@@ -14,10 +14,9 @@
 // which MSL requires on every reference and pointer type.
 //
 // No include of its own. `Barrier` and the three barrier families `cubic`,
-// `quadratic` and `logarithm` arrive from whatever declares them for the
-// backend that is compiling, which is barrier.hpp and the three family headers
-// under nvcc and on the host, and the segments spliced ahead of this one under
-// MSL.
+// `quadratic` and `logarithm` arrive from what each includer puts ahead of
+// this body: `data_records.hpp` for `Barrier` and the three family headers
+// `barrier/{cubic,quadratic,logarithm}.hpp`.
 //
 // The division goes through `fmath::div` rather than the operator, because MSL
 // spells the correctly rounded quotient `precise::divide` and the plain

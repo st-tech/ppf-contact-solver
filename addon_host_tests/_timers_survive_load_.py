@@ -29,6 +29,11 @@ DROPPED_BY_A_LOAD = {
     # The load_post handler forgets the reads it was making; the next draw
     # registers it again.
     ("ui/dynamics/overlay_geometry/pins.py", "_read_members_tick"),
+    # Auto Apply of an edit in the file that was open. The next edit registers
+    # it again.
+    ("nodes/editor.py", "_auto_apply"),
+    # Reads the map on screen again after a mesh edit. A load takes the map off.
+    ("nodes/map_view.py", "_reread"),
 }
 
 

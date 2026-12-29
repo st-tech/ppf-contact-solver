@@ -14,16 +14,21 @@
 from ...i18n.text import iface_
 
 from ...core.hair_curves import pin_is_weighted
+from ...core.pattern import missing_layer
 from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix
 from ...core.uuid_registry import _vg_slot_exists, get_object_by_uuid
 from ...models.groups import (
     decode_vertex_group_identifier,
     group_missing_uv_object,
+    iterate_active_object_groups,
     multigrid_refusal,
     sand_radius_conflict,
     withdrawn_shell_model_refusal,
 )
-from ...models.material_maps import pin_tracks_rest_shape, wants_anisotropic_bending
+from ...models.material_maps import (
+    changing_rest_angle, ease_in_conflict, eases_in, pin_tracks_rest_shape, wants_anisotropic_bending, wants_shear_limit,
+    wants_woven_scales, woven_model_refusal,
+)
 
 
 def _note(icon: str, message: str, **values):
@@ -35,6 +40,16 @@ def draw_note(layout, note) -> None:
     icon, message, values = note
     text = iface_(message).format(**values) if values else message
     layout.label(text=text, icon=icon)
+
+
+def draw_playback_note(layout, state, note) -> None:
+    """Draw the ``playback_note`` *note* as Take FPS from Scene, the setting
+    that ends it: a label has no tooltip."""
+    icon, message, values = note
+    row = layout.row()
+    row.alignment = "LEFT"
+    row.prop(state, "use_scene_fps", text=iface_(message).format(**values),
+             icon=icon, emboss=False, translate=False)
 
 
 def note_dict(note) -> dict:
@@ -99,7 +114,16 @@ def allowance_note(group, spec):
 
 
 def rest_shape_note(group, assigned):
-    """The status of an object whose rest shape follows its shape-key mix."""
+    """The status of an object whose rest shape is a flat pattern or follows
+    its shape-key mix."""
+    if assigned.rest_shape_source == "UV_PATTERN":
+        if group.object_type != "SHELL":
+            return _note("ERROR", "A flat pattern needs a Shell group")
+        obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+        why = missing_layer(obj, assigned.pattern_uv_map)
+        if why is not None:
+            return _note("ERROR", why)
+        return _note("GROUP_UVS", "Cut flat from the UV map; Transfer checks the pattern")
     if assigned.rest_shape_source != "SHAPE_KEY_MIX":
         return None
     obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
@@ -115,6 +139,14 @@ def rest_shape_note(group, assigned):
     return _note("SHAPEKEY_DATA", "Mix is not animated: the rest shape is the current mix")
 
 
+def grain_note(assigned):
+    """Why the grain angle of a Shell object has nothing to turn, or None."""
+    obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+    if not assigned.grain_angle or obj is None or obj.type != "MESH" or obj.data.uv_layers:
+        return None
+    return _note("ERROR", "The grain is an angle on the UV map, and there is none")
+
+
 def bend_mix_note(group, assigned):
     """``(readable, note)`` for a shape-key-mix bending reference."""
     obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
@@ -126,6 +158,11 @@ def bend_mix_note(group, assigned):
             "SHAPEKEY_DATA", "Mix is not animated: the rest angle is the current mix")
     if group.object_type != "SHELL":
         return False, _note("ERROR", "An animated mix needs a Shell group")
+    changing = changing_rest_angle(group)
+    if changing == "Keeps Folds":
+        return False, _note("ERROR", "Mix is animated and Keeps Folds is on: Transfer refuses this")
+    if changing is not None:
+        return False, _note("ERROR", "Mix is animated and Bend Plasticity is on: Transfer refuses this")
     return True, _note("ACTION", "Mix is animated: the rest angle follows it")
 
 
@@ -268,6 +305,7 @@ def pin_notes(group, pin_idx, pin_item) -> list:
         pin_plasticity_note(group, pin_item),
         pin_weight_note(pin_item, obj),
         pin_order_note(group, pin_idx, pin_item, obj),
+        pin_follow_note(group, pin_item, obj),
     )
     return [note for note in found if note is not None]
 
@@ -292,8 +330,9 @@ def inter_object_note(group):
 
 
 def missing_uv_note(group):
-    """Anisotropic bending reads each face's UV direction."""
-    if group.object_type != "SHELL" or not wants_anisotropic_bending(group):
+    """What differs along the threads reads each face's UV direction."""
+    if group.object_type != "SHELL" or not (
+            wants_anisotropic_bending(group) or wants_woven_scales(group) or wants_shear_limit(group)):
         return None
     obj = group_missing_uv_object(group)
     if obj is None:
@@ -301,11 +340,34 @@ def missing_uv_note(group):
     return _note("ERROR", "{name} has no UV map", name=obj.name)
 
 
+def woven_model_note(group):
+    """The thread factors act in the Baraff-Witkin model alone."""
+    if woven_model_refusal(group) is None:
+        return None
+    return _note("ERROR", "Woven Shear and Stretch Scale need the Baraff-Witkin model")
+
+
 def shrink_strain_note(group):
     if (group.object_type != "SHELL" or not group.enable_strain_limit
             or (group.shrink_x == 1.0 and group.shrink_y == 1.0)):
         return None
     return _note("ERROR", "Shrink/extend disables strain limiting")
+
+
+def ease_in_note(group):
+    """What Transfer refuses beside this group's Ease In. A keyframed shrink is
+    told by Transfer alone: finding it reads every curve of the scene."""
+    if not eases_in(group):
+        return None
+    clash = ease_in_conflict(list(iterate_active_object_groups(group.id_data)))
+    if clash is None:
+        return None
+    _, kind, other, _ = clash
+    if kind == "PLASTICITY":
+        return _note("ERROR", "Plasticity in '{name}': Transfer refuses this", name=other.name)
+    if kind == "TRACKING":
+        return _note("ERROR", "Rest-pose tracking in '{name}': Transfer refuses this", name=other.name)
+    return _note("ERROR", "Shape-key rest shape in '{name}': Transfer refuses this", name=other.name)
 
 
 def sand_radius_note(group):
@@ -328,18 +390,42 @@ def scene_gravity_off_note(scene, state):
     return _note("INFO", "Gravity is turned off in the Scene Settings")
 
 
+def playback_note(scene, use_scene_fps, frame_rate, time_scale):
+    """How much slower or faster than real the solved frames play. The scene
+    shows them at its own rate, and each covers 1 / (FPS x Time Scale) seconds.
+    None with Take FPS from Scene, where Time Scale alone says it."""
+    if use_scene_fps:
+        return None
+    plays = scene.render.fps / scene.render.fps_base
+    if abs(frame_rate - plays) < 0.05:
+        return None
+    slower = frame_rate * time_scale / plays
+    if slower >= 1.005:
+        return _note("TIME", "Plays {factor}x slower", factor=f"{round(slower, 2):g}")
+    if slower <= 0.995:
+        return _note("TIME", "Plays {factor}x faster", factor=f"{round(1.0 / slower, 2):g}")
+    return None
+
+
+def scene_playback_note(scene, state):
+    return playback_note(scene, state.use_scene_fps, state.frame_rate, state.time_scale)
+
+
 def scene_notes(scene, state) -> list:
     """The status lines of the Scene Configuration panel."""
-    found = (multigrid_note(scene, state), scene_gravity_off_note(scene, state))
+    found = (scene_playback_note(scene, state), multigrid_note(scene, state),
+             scene_gravity_off_note(scene, state))
     return [note for note in found if note is not None]
 
 
 def pin_capture_note(group, pin_item, obj):
     """The line under a pin's Capture Deformation button while it holds no
     cache. A STATIC or PDRD group draws no such button."""
+    from ...core.pin_follow import follows
     from .pin_capture_ops import pin_has_captured_anim, pin_object_supports_capture
 
-    if group.object_type in ("STATIC", "PDRD") or pin_has_captured_anim(pin_item):
+    if (group.object_type in ("STATIC", "PDRD") or pin_has_captured_anim(pin_item)
+            or follows(pin_item)):
         return None
     hair = obj is not None and obj.type == "CURVES"
     if pin_object_supports_capture(obj):
@@ -353,6 +439,60 @@ def pin_capture_note(group, pin_item, obj):
         "Nothing moves this pin's hair object" if hair
         else "No deforming modifier on this pin's object",
     )
+
+
+def pin_follow_note(group, pin_item, obj):
+    """Why the surface a pin follows cannot be followed, from declarations."""
+    from ...core.pin_follow import follows, refusal
+
+    if obj is None or not follows(pin_item):
+        return None
+    why = refusal(pin_item.id_data, None, group, pin_item, obj, allow_eval=False)
+    # The reason comes translated and complete, so it is shown as it is.
+    return _note("ERROR", "{reason}", reason=why) if why else None
+
+
+def strands_note(density: float, diameter: float):
+    """What a rod of *density* kg/m is to a fluid simulator's air."""
+    from ...models.fluid_sims import packed_width, strands_of
+
+    many, size = strands_of(density, diameter), f"{1000.0 * diameter:.4g}"
+    if many == 1:
+        return _note("INFO", "Stands for 1 strand of {size} mm in the air", size=size)
+    return _note("INFO", "Stands for {count} strands of {size} mm in the air, {thick} mm thick packed together",
+                 count=f"{many:,}", size=size, thick=f"{1000.0 * packed_width(density):.2g}")
+
+
+def fluid_sim_note(group):
+    from ...models.fluid_sims import INFLUENCED_TYPES, influence_name, picks_missing_sim
+
+    name = influence_name(group)
+    if name and group.object_type not in INFLUENCED_TYPES:
+        return _note("ERROR", "Clear the fluid simulator: air has no surface to push on here")
+    if picks_missing_sim(group):
+        return _note("ERROR", "The fluid simulator '{name}' is gone: pick another or clear it",
+                     name=name)
+    if name and group.object_type == "ROD":
+        return strands_note(group.rod_density, group.strand_diameter)
+    return None
+
+
+def angle_map_note(scene, obj):
+    """A mesh that carries rest angle maps nothing reads."""
+    from ...mesh_ops.seam_ops import _is_shell
+
+    if obj.ppf_angle_maps and not _is_shell(scene, obj):
+        return _note("INFO", "Maps act only in a Shell group")
+    return None
+
+
+def stitch_line_note(scene, obj):
+    """A mesh that carries stitch lines nothing reads."""
+    from ...mesh_ops.seam_ops import _is_shell
+
+    if obj.ppf_stitch_lines and not _is_shell(scene, obj):
+        return _note("INFO", "Lines act only in a Shell group")
+    return None
 
 
 def group_notes(group) -> list:
@@ -371,5 +511,7 @@ def group_notes(group) -> list:
     found.append(shell_model_note(group))
     found.append(missing_uv_note(group))
     found.append(shrink_strain_note(group))
+    found.append(ease_in_note(group))
     found.append(sand_radius_note(group))
+    found.append(fluid_sim_note(group))
     return [note for note in found if note is not None]

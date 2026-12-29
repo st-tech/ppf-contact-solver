@@ -172,12 +172,13 @@ on:
       shards:
         description: 'Instances per platform for the rig (each runs 1/N of the scenarios)'
         required: true
-        default: &shards '4'
+        default: &shards '8'
         type: choice
         options:
           - '1'
           - '2'
           - '4'
+          - '8'
   # Full Deploy (full-deploy.yml) calls this workflow as one of its stages,
   # with these inputs; each default is the dispatch input's (`*name`).
   workflow_call:
@@ -749,10 +750,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.shards == '4' && '[0,1,2,3]' || inputs.shards == '2' && '[0,1]' || '[0]') }}
+        shard: ${{ fromJSON(inputs.shards == '8' && '[0,1,2,3,4,5,6,7]' || inputs.shards == '4' && '[0,1,2,3]' || inputs.shards == '2' && '[0,1]' || '[0]') }}
     if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['linux-gpu'] > 0 }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Above what the steps below may take together (18 of setup, 150 of rig,
+    # 30 of collecting). A job limit ends a shard as "cancelled", with no
+    # report.
+    timeout-minutes: 200
     permissions:
       id-token: write
       contents: read

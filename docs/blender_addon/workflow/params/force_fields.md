@@ -38,7 +38,7 @@ fields, the box reads **No force field objects**.
 | Field          | What it does to the simulated objects |
 | -------------- | ------------------------------------- |
 | **Force**      | Pushes from the center (Plane shape: from the plane); negative **Strength** pulls. **Strength** is in m/s². |
-| **Wind**       | Blows air along its Z axis at **Strength** m/s. Acts through air drag, so faces toward the flow get more. Needs **Air Density** above 0. |
+| **Wind**       | Blows air along its Z axis at **Strength** m/s. Acts through air drag, so faces toward the flow get more. Needs **Air Drag** above 0. |
 | **Vortex**     | Swirls around its Z axis. **Inflow** damps velocity. |
 | **Turbulence** | Smooth random pushes with swirls **Size** across (**Size** above 0). **Strength** in m/s². |
 | **Magnetic**   | Pushes at right angles to motion, so resting surfaces feel nothing. |
@@ -71,16 +71,17 @@ The solver reads:
 :::{note}
 **Transfer** stops, naming the object, on unsupported settings:
 
-- **Charge**, **Boid**, **Lennard-Jones**, or **Curve Guide** fields (no effect
-  on Blender cloth either).
-- Other shapes or falloffs.
-- **Flow** above 0, except Wind, Vortex, and Fluid Flow.
-- **Multiple Springs** (Harmonic), **2D**, or **Absorption**.
-- **Affect Location** off.
-- **Apply Density**, except on Fluid Flow.
-- Turbulence **Size** 0.
-- Zero or negative scale.
-- Wind with **Air Density** 0.
+| Kind | Refused |
+|---|---|
+| Field types | **Charge**, **Boid**, **Lennard-Jones**, or **Curve Guide** (no effect on Blender cloth either) |
+| Shapes | Other shapes or falloffs |
+| Settings | **Flow** above 0, except Wind, Vortex, and Fluid Flow |
+| | **Multiple Springs** (Harmonic), **2D**, or **Absorption** |
+| | **Affect Location** off |
+| | **Apply Density**, except on Fluid Flow |
+| Values | Turbulence **Size** 0 |
+| | Zero or negative scale |
+| | Wind with **Air Drag** 0 |
 :::
 
 Fields that keyframes, drivers, parents, or constraints can move are sampled
@@ -100,16 +101,16 @@ A **Texture** field pushes by an image:
 
 **Transfer** refuses, with a reason:
 
-- no texture or image; procedural or node-driven textures;
-- the Checker extension; **Root Texture Coordinates**;
-- image sequences, movies, tiled (UDIM), or Render Result images; other color
-  spaces;
-- non-default **Flip Axis**, **Crop**, **Brightness**, **Contrast**,
-  **Saturation**, color factors, color ramp, **Filter Size**, **Calculate
-  Alpha**;
-- non-default **Repeat** or **Mirror** under the Repeat extension;
-- with **Use Coordinates**, a sheared transform (rotated child of a
-  non-uniformly scaled parent).
+| About | Refused |
+|---|---|
+| Source | No texture or image; procedural or node-driven textures |
+| | Image sequences, movies, tiled (UDIM), or Render Result images |
+| | Other color spaces |
+| Texture settings | The Checker extension; **Root Texture Coordinates** |
+| | Non-default **Flip Axis**, **Crop**, **Filter Size**, **Calculate Alpha** |
+| | Non-default **Brightness**, **Contrast**, **Saturation**, color factors, color ramp |
+| | Non-default **Repeat** or **Mirror** under the Repeat extension |
+| Transform | With **Use Coordinates**, a sheared transform (rotated child of a non-uniformly scaled parent) |
 
 ### Fluid Flow
 
@@ -178,17 +179,15 @@ objects.
 
 Allowed Python:
 
-- `import math`, the only import. Angles are in radians. It gives:
-  - `math.sqrt`, `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`,
-    `math.atan`, `math.atan2`, `math.sinh`, `math.cosh`, `math.tanh`;
-  - `math.exp`, `math.log`, `math.pow`, `math.hypot`, `math.fabs`,
-    `math.floor`, `math.ceil`;
-  - `math.pi`, `math.e`, `math.tau`.
-- `+ - * / // % **`, comparisons, `and`, `or`, `not`, `if` / `elif` / `else`,
-  `x if c else y`, local variables.
-- `for i in range(n)` with a literal integer `n`, unrolled (at most 4096
-  iterations), without `return` inside.
-- `abs`, `min`, `max`, `float`, and the noise below.
+| Kind | Allowed |
+|---|---|
+| Import | `import math`, the only import. Angles are in radians. |
+| `math` functions | `math.sqrt`, `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`, `math.atan`, `math.atan2`, `math.sinh`, `math.cosh`, `math.tanh` |
+| | `math.exp`, `math.log`, `math.pow`, `math.hypot`, `math.fabs`, `math.floor`, `math.ceil` |
+| `math` constants | `math.pi`, `math.e`, `math.tau` |
+| Operators and statements | `+ - * / // % **`, comparisons, `and`, `or`, `not`, `if` / `elif` / `else`, `x if c else y`, local variables |
+| Loops | `for i in range(n)` with a literal integer `n`, unrolled (at most 4096 iterations), without `return` inside |
+| Built-ins | `abs`, `min`, `max`, `float`, and the [noise](#built-in-noise) below |
 
 <!-- [feature] op:scene.force_field_builtins -->
 Every path must end with `return (ax, ay, az)`. **Built-in Functions** lists all
@@ -280,16 +279,24 @@ Renames and deletions update the lists. **Static** groups cannot be added.
 2. Set **Preview Resolution** (arrows along X, Y, Z): default 8 8 8, range 2 to <!-- [feature] prop:State.force_field_preview_resolution -->
    48. The line below reads like `512 arrows at the current frame, drawing only`.
 
+What the arrows show:
+
 - Arrow colors: orange (acceleration), blue (Wind air velocity), purple
   (script).
-- Resolution affects drawing only.
-- Undrawable fields are named under *Not drawn:* with the reason.
 - Arrows follow the current frame.
 - Each color is scaled to its strongest arrow, so lengths do not compare between
   colors or show absolute strength.
+- Resolution affects drawing only.
 - **Hide all directional arrows** in
   [Visualization](../../getting_started/tour.md#visualization) hides them with
   gravity, wind, and velocity arrows.
+
+What is not drawn, or drawn differently:
+
+- Undrawable fields are named under *Not drawn:* with the reason.
+- Blender runs only scripts inside the script subset, since a `.blend` may come from anyone.
+  Another one is named there with its line.
+- A costly script is drawn at fewer points.
 
 ## Per-Group Weight
 

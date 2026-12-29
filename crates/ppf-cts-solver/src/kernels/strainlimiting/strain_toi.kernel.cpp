@@ -57,25 +57,53 @@ shell_max_strain(const Mat3x2f &deformation) {
     return fmath::max(sigma[0], sigma[1]) - 1.0f;
 }
 
+// What a woven face is limited in: the strain along warp and along weft, the
+// columns of the deformation gradient, and the cosine of the angle between them,
+// which is the sine of the angle by which it left 90 degrees.
+[[seam::device_fn]] inline void
+shell_woven_strain(const Mat3x2f &deformation, Vec2f &stretch, float &shear) {
+    const Vec3f warp = deformation.col(0);
+    const Vec3f weft = deformation.col(1);
+    const float warp_norm = warp.norm();
+    const float weft_norm = weft.norm();
+    stretch = Vec2f(warp_norm - 1.0f, weft_norm - 1.0f);
+    shear = fmath::div(warp.dot(weft), warp_norm * weft_norm);
+}
+
+// How far a face is past its limit, negative inside it. `shear_limit` as in
+// `FaceParam`.
+[[seam::device_fn]] inline float
+shell_limit_excess(const Mat3x2f &deformation, float limit,
+                   float shear_limit) {
+    if (!(shear_limit > 0.0f)) {
+        return shell_max_strain(deformation) - limit;
+    }
+    Vec2f stretch;
+    float shear;
+    shell_woven_strain(deformation, stretch, shear);
+    return fmath::max(fmath::max(stretch[0], stretch[1]) - limit,
+                      fmath::abs(shear) - shear_limit);
+}
+
 [[seam::device_fn]] inline float shell_strain_toi(
     const Vec3f &start0, const Vec3f &start1,
     const Vec3f &start2, const Vec3f &end0,
     const Vec3f &end1, const Vec3f &end2,
-    const Mat2x2f &inverse_rest, float limit, float max_t) {
+    const Mat2x2f &inverse_rest, float limit, float shear_limit, float max_t) {
     const Mat3x2f f0 =
         face_deformation_gradient(start0, start1, start2, inverse_rest);
     const Mat3x2f f1 =
         face_deformation_gradient(end0, end1, end2, inverse_rest);
     const Mat3x2f df = f1 - f0;
     float t = max_t;
-    if (shell_max_strain(f0 + t * df) >= limit) {
+    if (shell_limit_excess(f0 + t * df, limit, shear_limit) >= 0.0f) {
         float upper_t = t;
         float lower_t = 0.0f;
         float window = upper_t - lower_t;
         while (true) {
             t = 0.5f * (upper_t + lower_t);
             const float difference =
-                shell_max_strain(f0 + t * df) - limit;
+                shell_limit_excess(f0 + t * df, limit, shear_limit);
             if (difference < 0.0f) {
                 lower_t = t;
             } else {
@@ -167,12 +195,13 @@ rod_strain_value(const Vec3f &difference,
     const Vec3f &start2, const Vec3f &end0,
     const Vec3f &end1, const Vec3f &end2,
     const Mat2x2f &inverse_rest, float effective_limit,
-    float max_t) {
+    float shear_limit, float max_t) {
     if (!(effective_limit > 0.0f)) {
         return max_t;
     }
     return shell_strain_toi(start0, start1, start2, end0, end1, end2,
-                                inverse_rest, effective_limit, max_t);
+                                inverse_rest, effective_limit, shear_limit,
+                                max_t);
 }
 
 [[seam::device_fn]] inline float rod_strain_toi_gated(
@@ -212,7 +241,8 @@ rod_strain_value(const Vec3f &difference,
     const float limit = shell_effective_strain_limit(
         param.strainlimit, param.shrink_x, param.shrink_y);
     return shell_strain_toi_gated(start0, start1, start2, end0, end1, end2,
-                                  inverse_rest, limit, max_t);
+                                  inverse_rest, limit, param.shear_limit,
+                                  max_t);
 }
 
 [[seam::entry(count)]] void shell_strain_toi_from_records(

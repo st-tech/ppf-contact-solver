@@ -26,7 +26,7 @@ pub mod validate;
 // downstream callers don't need updating.
 pub use crate::kernels::decoder::{
     apply_transform_4x4, barycentric_project_anchors, closest_vertex_index,
-    keyframe_translation_segments, solid_orig_to_sim, summarize_tetra_jobs, StitchRows, TetraJob,
+    summarize_tetra_jobs, StitchRows, TetraJob,
 };
 
 pub use validate::{

@@ -6,6 +6,7 @@ import math
 
 import bpy  # pyright: ignore
 import gpu  # pyright: ignore
+import numpy as np
 
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
@@ -16,8 +17,8 @@ from ....models.groups import get_addon_data
 from .primitives import (
     _generate_arrow,
     _generate_sphere_wireframe,
-    _line_to_tris,
     _orthonormal_basis,
+    _segment_tris,
     _sphere_grid,
     _sphere_wire_lines,
 )
@@ -164,10 +165,11 @@ def _collider_hue_color(index, collider_type, saturation=0.6, value=0.85, alpha=
     return (r, g, b, alpha)
 
 
-def _build_collider_batches(view_distance):
+def _build_collider_batches(view_distance, items=None):
     """Build GPU batches for invisible collider previews (walls and spheres).
 
     All sizes are proportional to view_distance so they appear constant on screen.
+    *items* are drawn in place of the scene's colliders.
     """
     batches = []
     try:
@@ -184,7 +186,7 @@ def _build_collider_batches(view_distance):
     wall_idx = 0
     sphere_idx = 0
 
-    for item in state.invisible_colliders:
+    for item in state.invisible_colliders if items is None else items:
         if not item.show_preview:
             continue
         # Honor the "Active Until (frame)" cutoff: once the timeline has
@@ -216,47 +218,43 @@ def _build_collider_batches(view_distance):
             # Core grid on the plane (view-scaled)
             grid_size = scale
             grid_steps = 8
-            tris = []
-            for i in range(grid_steps + 1):
-                t = -grid_size + (2 * grid_size * i / grid_steps)
-                p1 = pos + tangent * t - bitangent * grid_size
-                p2 = pos + tangent * t + bitangent * grid_size
-                tris.extend(_line_to_tris(p1, p2, thickness))
-                p1 = pos - tangent * grid_size + bitangent * t
-                p2 = pos + tangent * grid_size + bitangent * t
-                tris.extend(_line_to_tris(p1, p2, thickness))
-
-            if tris:
+            center = np.array(pos, dtype=np.float64)
+            u = np.array(tangent, dtype=np.float64)
+            v = np.array(bitangent, dtype=np.float64)
+            # Per step, a line along the bitangent, then one along the tangent.
+            t = (-grid_size
+                 + (2 * grid_size * np.arange(grid_steps + 1) / grid_steps))[:, None]
+            tris = _segment_tris(
+                np.stack([center + u * t - v * grid_size,
+                          center - u * grid_size + v * t], axis=1),
+                np.stack([center + u * t + v * grid_size,
+                          center + u * grid_size + v * t], axis=1),
+                thickness,
+            )
+            if len(tris):
                 batch = batch_for_shader(shader, "TRIS", {"pos": tris})
                 batches.append((batch, (base_r, base_g, base_b, 0.3)))
 
             # Expanding dashed square outlines (infinite plane hint)
             n_rings = 4
             dash_count = 24
+            # Four edges of the square, each dashed
+            signs = np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)], dtype=np.float64)
+            corners = u * signs[:, :1] + v * signs[:, 1:]
+            steps = np.arange(dash_count)
+            t0 = (steps / dash_count)[:, None]
+            t1 = ((steps + 0.5) / dash_count)[:, None]
             for ring in range(1, n_rings + 1):
                 ring_size = grid_size * (1 + ring * 0.3)
                 alpha = 0.25 / (ring * 0.8)
-                dash_tris = []
-                # Four edges of the square, each dashed
-                corners = [
-                    (pos + tangent * (-ring_size) + bitangent * (-ring_size),
-                     pos + tangent * ring_size + bitangent * (-ring_size)),
-                    (pos + tangent * ring_size + bitangent * (-ring_size),
-                     pos + tangent * ring_size + bitangent * ring_size),
-                    (pos + tangent * ring_size + bitangent * ring_size,
-                     pos + tangent * (-ring_size) + bitangent * ring_size),
-                    (pos + tangent * (-ring_size) + bitangent * ring_size,
-                     pos + tangent * (-ring_size) + bitangent * (-ring_size)),
-                ]
-                for edge_start, edge_end in corners:
-                    edge_vec = edge_end - edge_start
-                    for d in range(dash_count):
-                        t0 = d / dash_count
-                        t1 = (d + 0.5) / dash_count
-                        p1 = edge_start + edge_vec * t0
-                        p2 = edge_start + edge_vec * t1
-                        dash_tris.extend(_line_to_tris(p1, p2, thickness * 0.7))
-                if dash_tris:
+                edge_start = center + corners * ring_size
+                edge = np.roll(edge_start, -1, axis=0) - edge_start
+                dash_tris = _segment_tris(
+                    edge_start[:, None, :] + edge[:, None, :] * t0,
+                    edge_start[:, None, :] + edge[:, None, :] * t1,
+                    thickness * 0.7,
+                )
+                if len(dash_tris):
                     batch = batch_for_shader(shader, "TRIS", {"pos": dash_tris})
                     batches.append((batch, (base_r, base_g, base_b, alpha)))
 
@@ -295,36 +293,24 @@ def _build_collider_batches(view_distance):
                     theta_min=-math.pi / 2, theta_max=0.0,
                 )
                 hemi_tris = _sphere_wire_lines(grid, segments, half_rings, thickness)
-                hemi_tris = [v + pos for v in hemi_tris]
+                hemi_tris += np.array(pos, dtype=np.float32)
 
                 # Cylinder extending upward from equator
                 cyl_height = scale * 1.5
-                cyl_tris = []
-                for j in range(segments):
-                    phi = 2 * math.pi * j / segments
-                    bx = radius * math.cos(phi)
-                    by = radius * math.sin(phi)
-                    bottom = pos + Vector((bx, by, 0))
-                    top = pos + Vector((bx, by, cyl_height))
-                    # Vertical lines
-                    cyl_tris.extend(_line_to_tris(bottom, top, thickness))
-                # Top and bottom rings
-                for z_off in (0.0, cyl_height):
-                    ring_pts = []
-                    for j in range(segments):
-                        phi = 2 * math.pi * j / segments
-                        ring_pts.append(pos + Vector((
-                            radius * math.cos(phi),
-                            radius * math.sin(phi),
-                            z_off,
-                        )))
-                    for j in range(segments):
-                        cyl_tris.extend(_line_to_tris(
-                            ring_pts[j], ring_pts[(j + 1) % segments], thickness,
-                        ))
+                center = np.array(pos, dtype=np.float64)
+                phi = 2 * math.pi * np.arange(segments) / segments
+                circle = center + radius * np.stack(
+                    [np.cos(phi), np.sin(phi), np.zeros(segments)], axis=1)
+                up = np.array((0.0, 0.0, cyl_height))
+                # Vertical lines, then the bottom and top rings
+                starts = np.concatenate([circle, circle, circle + up])
+                ends = np.concatenate(
+                    [circle + up, np.roll(circle, -1, axis=0),
+                     np.roll(circle, -1, axis=0) + up])
+                cyl_tris = _segment_tris(starts, ends, thickness)
 
-                all_tris = hemi_tris + cyl_tris
-                if all_tris:
+                all_tris = np.concatenate([hemi_tris, cyl_tris])
+                if len(all_tris):
                     batch = batch_for_shader(shader, "TRIS", {"pos": all_tris})
                     batches.append((batch, (base_r, base_g, base_b, 0.4)))
             else:
@@ -333,8 +319,8 @@ def _build_collider_batches(view_distance):
                     radius=radius, thickness=thickness,
                     segments=segments, rings=rings,
                 )
-                wire_tris = [v + pos for v in wire_tris]
-                if wire_tris:
+                wire_tris += np.array(pos, dtype=np.float32)
+                if len(wire_tris):
                     batch = batch_for_shader(shader, "TRIS", {"pos": wire_tris})
                     batches.append((batch, (base_r, base_g, base_b, 0.4)))
 

@@ -174,6 +174,7 @@ def _statistics_object_items(_self, context):
     return items
 
 
+# [node] action.get_object_statistics
 # [feature] op:scene.select_statistics_object
 class SCENE_OT_SelectStatisticsObject(Operator):
     """Choose the object whose simulation statistics the panel shows"""
@@ -235,6 +236,7 @@ def _selected_statistics_uuid(context):
     return objects[0][1].uuid if objects else ""
 
 
+# [node] action.export_statistics_csv
 # [feature] op:solver.export_statistics_csv
 class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
     """Save one statistics value of the chosen object, frame by frame, to a CSV file"""

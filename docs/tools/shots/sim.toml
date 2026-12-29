@@ -69,3 +69,11 @@ image = "simulating/statistics.png"
 panel = "STATISTICS_PT_Statistics"
 pre = "capture_sim.py"
 env = { PPF_CAPTURE_SIM = "statistics", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "simulating/start_pose_marks.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_start_pose.py"
+env = { PPF_CAPTURE_ANGLE = "35,32,4.2", PPF_CAPTURE_TARGET = "0.1,0.1,0", PPF_BLENDER_WINDOW = "1200x800" }

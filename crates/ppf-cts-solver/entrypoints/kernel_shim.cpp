@@ -26,9 +26,8 @@
 // 3 us against a per-row cost far below that. It is NOT for FFI amortization; a
 // call was measured at 1.33 ns.
 //
-// A handful of entries are NOT ranged, and each is a fold operator or a single
-// verdict rather than an element pass: `aabb_join_abi`, `_merge_active` and
-// `_overlap`, `pcg_alpha_entry` and `_beta`, `block_jacobi_invert_abi`.
+// A handful of entries are NOT ranged, and each is a single verdict rather than
+// an element pass: `aabb_overlap_abi` and `block_jacobi_invert_abi` among them.
 // Wrapping a fold operator in a loop here would put the fold's SHAPE in this
 // file, and this backend's determinism guarantee rests on that shape living in
 // one place, `src/driver/reduce.rs`, independent of how rayon split the work. For
@@ -85,8 +84,8 @@
 //                    eigenanalysis bodies call as `linalg::eig::symm*`.
 //   * cubic / quadratic / logarithm  the three barrier shapes
 //                    `barrier/contact_barrier.kernel.cpp` dispatches over. All
-//                    three are required: `barrier.hpp` is not a substitute,
-//                    because the body names the three namespaces directly.
+//                    three are required, because the body names the three
+//                    namespaces directly.
 #include "../src/kernels/linalg/eigsolve.hpp"
 
 #include "../src/kernels/barrier/cubic.hpp"
@@ -124,19 +123,6 @@ template <class M> static inline M *mat_mut_abi(float *p) {
     static_assert(alignof(M) == alignof(float),
                   "an SMat must carry natural alignment");
     return reinterpret_cast<M *>(p);
-}
-
-// And the same for the small INDEX vectors (Vec2u, Vec3u, Vec4u, Vec6u), which
-// are the same SMat storage over `unsigned`. Kept separate from the float form
-// rather than folded into it: the two happen to have the same element width on
-// every target this builds for, so one helper would type-check a float array
-// handed to an index parameter and say nothing.
-template <class M> static inline const M *uvec_abi(const uint32_t *p) {
-    static_assert(sizeof(M) == sizeof(uint32_t) * M::Size,
-                  "an index vector must be exactly its elements");
-    static_assert(alignof(M) == alignof(uint32_t),
-                  "an index vector must carry natural alignment");
-    return reinterpret_cast<const M *>(p);
 }
 
 // ---------------------------------------------------------------------------
@@ -276,14 +262,17 @@ void merge_runs_abi(const uint32_t *a, uint32_t na, const uint32_t *b,
 // Compacts a row in place, returning the surviving entry count. `index` and
 // `value` are the row's parallel arrays; `carried` is where the carried run ends
 // and the appended run begins. `appended_begin_out` reports where the surviving
-// carried entries end, which the caller needs to keep both runs ascending.
-uint32_t row_dedupe_abi(uint32_t *index, float *value, uint32_t count,
+// carried entries end, which the caller needs to keep both runs ascending, and
+// `arrival` is scratch of the row's length.
+uint32_t row_dedupe_abi(uint32_t *index, uint32_t *arrival, float *value,
+                            uint32_t count,
                             uint32_t carried, uint32_t *appended_begin_out) {
     // The C ABI keeps a POINTER, which is what a foreign caller can spell; the
     // neutral body takes a thread-space reference, because MSL has separate
     // address spaces and the device-side caller passes a local.
-    return dynamic_csr_finalize(index, reinterpret_cast<Mat3x3f *>(value),
-                                    count, carried, *appended_begin_out);
+    return dynamic_csr_finalize(index, arrival,
+                                    reinterpret_cast<Mat3x3f *>(value),
+                                    count, carried, 0u, *appended_begin_out);
 }
 
 } // extern "C"
@@ -371,12 +360,6 @@ extern "C" {
 // `entrypoints/entries.cpp`. The quantizer's bounds are the scene bounds the
 // caller reduced, and they cross as six scalars because every thread reads the
 // same box.
-
-uint32_t expand_bits_abi(uint32_t v) { return lbvh_expand_bits(v); }
-
-uint32_t morton_code_3d_abi(uint32_t x, uint32_t y, uint32_t z) {
-    return lbvh_morton_code_3d(x, y, z);
-}
 
 } // extern "C"
 
@@ -490,11 +473,6 @@ extern "C" {
 
 extern "C" {
 
-float shell_bend_directional_abi(float bend, float warp, float weft,
-                                     float sin2) {
-    return shell_bend_directional(bend, warp, weft, sin2);
-}
-
 // THE HINGE'S AREAL DENSITY IS NOT HERE. It reads the per-vertex mass and area
 // arrays at the hinge's own four slots, so `shell_bend_areal_density_gathered`
 // declares its own entry point beside the body
@@ -510,15 +488,12 @@ float shell_bend_directional_abi(float bend, float warp, float weft,
 // (`src/kernels/energy/model/shell_bend_stiffness.kernel.cpp`) and the range
 // shim is rendered into `entrypoints/entries.cpp`.
 
-// The (2, 1, 0, 3) permutation `dihedral_angle::remap` applies before any
-// dihedral quantity reads a position. A hinge's four indices in that order are
-// what every stage below takes.
-// THE HINGE'S FORCE AND HESSIAN ARE NOT HERE. They read four positions through
-// the hinge's own index list, which is `[[seam::indices(4)]]` over a
-// `[[seam::through]]` buffer, so
-// `shell_bend_force_hessian_verdict` declares its own entry point beside
-// the body (`src/kernels/energy/model/shell_bend.kernel.cpp`) and the range
-// shim is rendered into `entrypoints/entries.cpp`. The declaration also gives
+// THE HINGE'S REMAP, FORCE AND HESSIAN ARE NOT HERE. `shell_bend_remap` and
+// `shell_bend_embed` declare their own entry points beside their bodies
+// (`src/kernels/energy/model/shell_bend.kernel.cpp`) and the range shims are
+// rendered into `entrypoints/entries.cpp`. The embed reads four positions
+// through the hinge's own index list, which is `[[seam::indices(4)]]` over a
+// `[[seam::through]]` buffer, and the declaration also gives
 // those four slots a BOUND, which a hand-written loop does not have: it
 // subscripts the position array with an unchecked index, and Metal answers an
 // out-of-bounds read with 0.0 rather than a fault.
@@ -622,24 +597,12 @@ void barrier_gradient_entry(const float *gap, float ghat, float offset,
 
 extern "C" {
 
-// NEITHER HALF OF THE STRAIN LIMITER'S COORDINATE IS HERE ANY MORE. The shift
-// is `svd3x2_shifted` and the restore `shell_strain_restore_sigma`,
-// both neutral bodies with generated entry points in
-// `utility/svd3x2.kernel.cpp`, so the three compilers build them from one set
-// of bytes rather than from a launcher only one of them reads. The round trip
-// is still two passes and not one, for the fp32 reason that file states.
-
 // THE BARRIER'S DERIVATIVE PAIR IS NOT HERE. It is
 // `shell_strain_diff_table_gated` in
 // `src/kernels/strainlimiting/shell_strain.kernel.cpp`, a neutral body with a
 // generated entry point. The gate on a non-positive authored limit is in that
 // body too, since a branch on a physical quantity belongs with the physics and
 // not in a range shim.
-
-float shell_effective_strain_limit_abi(float strain_limit, float shrink_x,
-                                           float shrink_y) {
-    return shell_effective_strain_limit(strain_limit, shrink_x, shrink_y);
-}
 
 // THE LARGEST SINGULAR VALUE IS NOT HERE. One element gather into one element
 // scatter, so `shell_max_strain` declares its own entry point beside the
@@ -728,26 +691,6 @@ extern "C" {
 // rendered into `entrypoints/entries.cpp`. An entry point names the body it wraps,
 // so the symbol is `combine_friction_values_entry`.
 
-struct AnalyticContactArgs {
-    const float *local_hessian;   // 9 per contact
-    const float *slip;            // 3 per contact
-    const float *normal;          // 3 per contact
-    const float *signed_distance; // 1 per contact
-    const float *physical_gap;    // 1 per contact
-    const float *ghat;            // 1 per contact
-    const float *friction;        // 1 per contact
-    const float *mass;            // 1 per contact
-    const uint8_t *kinematic;     // 1 per contact
-    const uint8_t *with_friction; // 1 per contact
-    float *force;                 // 3 per contact
-    float *hessian;               // 9 per contact
-    float *friction_hessian;      // 9 per contact
-    float *friction_gradient;     // 3 per contact
-    float *out_normal;            // 3 per contact
-    float *stiffness;             // 1 per contact
-    uint8_t *valid_gap;           // 1 per contact
-};
-
 } // extern "C"
 
 // ---------------------------------------------------------------------------
@@ -821,19 +764,16 @@ void extend_contact4_entry(const float *weight, const float *force,
 } // extern "C"
 
 // ---------------------------------------------------------------------------
-// Bounding volumes: the leaf builders, the fold operator, and the overlap test.
+// Bounding volumes: the overlap test.
 //
 // `AABB` crosses as itself rather than as loose floats. It is a box of two
 // `Vec3f` corners plus an active flag, padded to a 32-byte stride so a random
 // node load is one sector, and taking it apart at the boundary would cost that
 // layout.
 //
-// THE FOLD IS NOT HERE. `join` and `merge_active` are exposed as the single
-// binary operator they are, and the propagate up the tree is the caller's,
-// because a fold's SHAPE is what decides determinism on this backend and it
-// belongs in one place with the other reductions. Both operators are min/max
-// only, so the result is order-independent anyway; the discipline still holds
-// because it is the discipline, not because this case needs it.
+// The leaf builders and the bottom-up merge are generated entries;
+// `aabb_overlap_abi` is the one box predicate exposed, for a test to compare
+// against.
 // ---------------------------------------------------------------------------
 
 #include "contact/aabb.kernel.cpp"
@@ -844,14 +784,6 @@ static_assert(offsetof(AABB, max) == 12, "AABB layout: max after min");
 static_assert(offsetof(AABB, active) == 24, "AABB layout: active after max");
 
 extern "C" {
-
-void aabb_join_abi(const AABB *a, const AABB *b, AABB *out) {
-    *out = aabb_join(*a, *b);
-}
-
-void aabb_merge_active_abi(const AABB *a, const AABB *b, AABB *out) {
-    *out = aabb_merge_active(*a, *b);
-}
 
 int aabb_overlap_abi(const AABB *a, const AABB *b) {
     return aabb_overlap(*a, *b) ? 1 : 0;

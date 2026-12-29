@@ -38,12 +38,6 @@ pub enum DecoderValidationError {
     ObjectMissingName,
     #[error("Object '{name}' missing required 'uuid' field")]
     ObjectMissingUuid { name: String },
-    #[error("Parameter data not set. Call set_path() first.")]
-    ParamDataNotSet,
-    #[error("Object data not found in the group.")]
-    ObjectDataMissing,
-    #[error("Scene must be populated before making the app")]
-    SceneNotPopulated,
     #[error("STATIC object '{name}' has more than one motion source ({sources}); the encoder should have rejected this.")]
     StaticBothAnimAndOps { name: String, sources: String },
     #[error("Unknown static op type {op_type}")]

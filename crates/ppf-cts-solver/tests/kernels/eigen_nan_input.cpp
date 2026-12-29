@@ -22,10 +22,7 @@
 //      starting from 0.0f. `fmaxf` returns the non-NaN operand (IEEE 754
 //      maxNum), so an ALL-NaN matrix leaves `scale` at exactly 0.0f and takes
 //      the `scale <= 0.0f` early return, which yields eigenvalues (0, 0, 0) and
-//      an identity basis. The Cardano path is never reached, so its acos clamp
-//      is not what produces this. That early return is load-bearing and must
-//      not be removed: it is what keeps an all-NaN block out of Cardano, whose
-//      `fmath::cos_bounded` carries a live assert of its own.
+//      an identity basis. The Jacobi sweeps are never reached.
 //   2. The same `fmaxf` property applies again in the inverter's own reduction
 //      over the three eigenvalues, so even a spectrum that DOES carry a NaN
 //      reduces to a finite maximum and passes a finiteness test on it.
@@ -38,8 +35,8 @@
 // either way.
 //
 // This covers the ALL-NaN block, which is what issue #144 produced. A PARTLY
-// NaN block keeps a positive scale, reaches Cardano, and traps in
-// `fmath::cos_bounded` rather than arriving here quietly.
+// NaN block keeps a positive scale and reaches the Jacobi sweeps, which this
+// test does not cover.
 //
 // WHY IT NEEDS NO DEVICE. Everything it asserts is a property of fp32
 // arithmetic that a host compiler reads out of the same neutral header: the
@@ -146,13 +143,13 @@ int main() {
 
     // 2. The mechanism: the scale reduction stays at zero, so the early
     //    return fires and hands back an identity basis. If this changes, the
-    //    block reaches Cardano and traps in fmath::cos_bounded instead, which
-    //    is a different failure with a different remedy.
+    //    block reaches the Jacobi sweeps instead, which is a different failure
+    //    with a different remedy.
     if (r[NAN_SCALE] != 0.0f) {
         fprintf(stderr,
                 "symm3x3's scale reduction over an all-NaN block is %g, not 0; "
                 "the `scale <= 0.0f` early return no longer fires and the "
-                "block now reaches the Cardano path\n",
+                "block now reaches the Jacobi sweeps\n",
                 r[NAN_SCALE]);
         ++failures;
     }

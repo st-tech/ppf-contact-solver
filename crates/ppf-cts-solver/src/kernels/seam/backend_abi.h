@@ -59,7 +59,7 @@ extern "C" {
 // `be_abi_version()` before it calls anything else, because the tree has a
 // measured history of a stale backend library surfacing as `Bus error: 10`
 // rather than as a named failure.
-#define PPF_BE_ABI_VERSION 3u
+#define PPF_BE_ABI_VERSION 6u
 
 // The portable per-argument size cap, and the size above which
 // `be_encode_dispatch` refuses a record. Not Metal's own 32752 B device
@@ -124,10 +124,9 @@ typedef struct BeLayoutProbe {
     uint32_t device_info_size;
     uint32_t config_size;
     uint32_t region_info_size;
-    uint32_t shader_cache_report_size;
     uint32_t max_args_bytes;
     uint32_t max_arenas;
-    uint32_t reserved[3];
+    uint32_t reserved[4];
 } BeLayoutProbe;
 
 void be_layout_probe(BeLayoutProbe *out);
@@ -271,11 +270,9 @@ typedef struct BeDiagRecord {
     float payload[4];
 } BeDiagRecord;
 
-// Reserved diagnostic ids. A trace site picks its own id at or above
-// PPF_BE_DIAG_ID_FIRST_USER so it cannot be confused with a violation.
+// Reserved diagnostic ids.
 #define PPF_BE_DIAG_ID_ASSERT 1u
 #define PPF_BE_DIAG_ID_BOUNDS 2u
-#define PPF_BE_DIAG_ID_FIRST_USER 16u
 
 // What a boundary reports back through the diagnostic channel.
 //
@@ -291,13 +288,6 @@ typedef struct BeDiagSummary {
     int32_t assert_hit;
     int32_t reserved;
     BeDiagRecord assert_record;
-    // Trace records written and dropped. The ring hands out a distinct slot per
-    // writer and drops the overflow rather than wrapping.
-    uint64_t trace_written;
-    uint64_t trace_dropped;
-    // How many records `be_diag_drain` will return.
-    uint32_t trace_count;
-    uint32_t reserved2;
 } BeDiagSummary;
 
 // How much work one dispatch covers, and the only launch geometry a call site
@@ -331,8 +321,9 @@ typedef struct BeExtent {
     // while the dynamic path validates nothing and silently returns wrong data
     // past the cap, so a clamp would run a kernel against memory it then
     // indexes past on a platform that does not fault. The limit to check
-    // against is `BeDeviceInfo::max_group_scratch_bytes`, which is the
-    // DOCUMENTED figure and not an empirical ceiling.
+    // against is the device's DOCUMENTED figure and never an empirical
+    // ceiling: 65536 B of dynamic group storage is correct on an M4 Pro and
+    // returns wrong values on an M1 at 64 concurrent groups.
     uint32_t scratch_bytes;
 } BeExtent;
 
@@ -404,23 +395,6 @@ typedef struct BeBackendConfig {
     // instead of a number that drifts.
     int32_t require_deferred_regions;
 
-    // Records the diagnostic ring can hold before it starts DROPPING, never
-    // wrapping. A wrapping ring tears, measured at 1 record in 1024 on Metal
-    // and 512 in 1024 on CUDA, and the low Metal rate is the more dangerous
-    // outcome rather than the safer one.
-    uint32_t diag_ring_slots;
-
-    // Where a compiled-pipeline cache may live, or NULL to disable caching.
-    // Driver-supplied so the library reads no environment variable to find it.
-    // Ignored by a backend with no such cache.
-    const char *pipeline_cache_dir;
-
-    // Where pre-compiled kernel artifacts are read from, or NULL to compile at
-    // open. Driver-supplied for the same reason. Pre-compiled and cached rather
-    // than JIT is condition 4 of the plan, so a NULL here is a development
-    // setting and a shipped build always names a directory.
-    const char *library_dir;
-
     BeLogFn log;
     void *log_context;
 
@@ -456,7 +430,7 @@ void be_close(BeBackend *be);
 // IDENTITY AND LIMITS
 // ===========================================================================
 
-// Facts about the device. Reporting and limits only.
+// Facts about the device. Reporting only.
 //
 // A DRIVER THAT BRANCHED ON ONE OF THESE would be a backend owning policy
 // through the back door, which is the one failure a boundary cannot prevent by
@@ -468,13 +442,6 @@ void be_close(BeBackend *be);
 typedef struct BeDeviceInfo {
     char device_name[128];
     uint32_t max_arenas;
-    uint64_t max_arena_bytes;
-    uint32_t max_threads_per_group;
-    // The DOCUMENTED per-group limit, never an empirical ceiling. 65536 B of
-    // dynamic group storage is correct on an M4 Pro and returns wrong values on
-    // an M1 at 64 concurrent groups, so the permissive figure is a property of
-    // one device.
-    uint32_t max_group_scratch_bytes;
     // 1 where an out-of-bounds device access faults, 0 where it does not. Metal
     // is 0: an OOB read returns 0.0, an OOB write is dropped, a write 1 GiB
     // past the end completes with no error, and bounds are checked against the
@@ -482,6 +449,10 @@ typedef struct BeDeviceInfo {
     int32_t faults_on_oob;
     // 1 where this backend can record a replayable region in a deferred form.
     int32_t supports_deferred_regions;
+    // 1 where `be_encode_submit` and `be_replay` accept a NULL `out_diag`, issue
+    // the work and return without waiting for it. 0 where they always wait, and
+    // then `out_diag` is required.
+    int32_t submits_without_waiting;
 } BeDeviceInfo;
 
 void be_info(BeBackend *be, BeDeviceInfo *out);
@@ -509,12 +480,6 @@ uint32_t be_kernel_count(BeBackend *be);
 // for the life of the backend.
 const char *be_kernel_name(BeBackend *be, uint32_t kernel_id);
 
-// The id this library gives a name, so a driver can assert at startup that its
-// own generated ids agree with the loaded library's. Both tables are generated,
-// and both can be generated from different trees.
-BeStatus be_kernel_id_by_name(BeBackend *be, const char *name,
-                                   uint32_t *out, BeError *err);
-
 // `sizeof` the argument record this library was compiled against, or 0 for an
 // id outside the table. The run-time half of the layout cross-check: the
 // compile-time half is the generated `size_of` assertion on each side.
@@ -535,39 +500,11 @@ int32_t be_kernel_present(BeBackend *be, uint32_t kernel_id);
 BeStatus be_prepare_kernels(BeBackend *be, const uint32_t *ids,
                                  uint32_t count, BeError *err);
 
-// What the pipeline and library caches did this run. Data rather than a log
-// line, because the library depends on nothing but its platform and the driver
-// owns every message.
-typedef struct BeShaderCacheReport {
-    uint32_t libraries;
-    uint32_t libraries_prebuilt;
-    uint32_t caches_loaded;
-    uint32_t caches_started;
-    uint32_t caches_written;
-    uint32_t pipeline_hits;
-    uint32_t pipeline_misses;
-    uint32_t pipelines_uncached;
-    double compile_ms;
-    double prebuilt_load_ms;
-    double cache_open_ms;
-    double pipeline_ms;
-    double serialize_ms;
-} BeShaderCacheReport;
-
-void be_shader_cache_report(BeBackend *be, BeShaderCacheReport *out);
-
 // ===========================================================================
 // MEMORY
 // ===========================================================================
 
 // Allocates `count` elements of `elem_size` bytes at `align`.
-//
-// `label` is a stable name for the allocation, used in this library's own error
-// text and readable back through `be_handle_label`. The caller guarantees
-// it outlives the backend, so nothing is copied and nothing is owned. Handles
-// differ between backends because arena packing does; labels do not, which is
-// what lets an acceptance trace taken on two backends be compared byte for byte
-// once each handle field is replaced by its label.
 //
 // ASSERTS NATURAL ALIGNMENT AT ALLOCATION TIME, which is the earliest point the
 // question can be asked and the only point at which it can be answered loudly:
@@ -584,8 +521,7 @@ void be_shader_cache_report(BeBackend *be, BeShaderCacheReport *out);
 // FRESH BYTES ARE UNSPECIFIED unless `BeBackendConfig::poison_byte` says
 // otherwise. See that field for why zeroing is forbidden as a default.
 BeStatus be_alloc(BeBackend *be, size_t count, size_t elem_size,
-                       size_t align, const char *label, BeHandle *out,
-                       BeError *err);
+                       size_t align, BeHandle *out, BeError *err);
 
 // Grows an allocation, preserving its contents.
 //
@@ -600,9 +536,6 @@ BeStatus be_grow(BeBackend *be, BeHandle *handle, size_t new_count,
 // Frees the block and zeroes the handle, so a use after free addresses arena 0
 // with `allocated` 0 and every bounds check rejects it.
 BeStatus be_free(BeBackend *be, BeHandle *handle, BeError *err);
-
-// The label an allocation was given, or NULL for a handle naming no live block.
-const char *be_handle_label(BeBackend *be, BeHandle handle);
 
 // Host to device. `byte_offset` is measured from the start of the block, so a
 // caller may write a window of a block that carries several arrays end to end.
@@ -629,16 +562,6 @@ BeStatus be_read(BeBackend *be, BeHandle handle, size_t byte_offset,
 BeStatus be_copy(BeBackend *be, BeHandle dst, size_t dst_byte_offset,
                       BeHandle src, size_t src_byte_offset, size_t bytes,
                       BeError *err);
-
-// The hot small readback: a few floats read between replays of a region.
-//
-// Separate from `be_read` because the library keeps a pinned staging buffer
-// for it, and on CUDA that is worth about 20x: a pageable destination degrades
-// a small device-to-host copy to a roughly 100 microsecond blocking staged copy
-// against about 5 microseconds for a direct DMA. `first` is an element index,
-// not a byte offset.
-BeStatus be_read_scalars(BeBackend *be, BeHandle handle, uint32_t first,
-                              float *dst, uint32_t count, BeError *err);
 
 // The host address of a window inside a live block, or NULL where this
 // backend's device memory is not host-addressable.
@@ -720,27 +643,22 @@ BeStatus be_host_ptr(BeBackend *be, BeHandle handle, size_t byte_offset,
 // was recorded at and `be_replay` refuses an older one.
 uint64_t be_allocator_generation(BeBackend *be);
 
-uint32_t be_arena_count(BeBackend *be);
-uint64_t be_bytes_used(BeBackend *be);
 uint64_t be_bytes_reserved(BeBackend *be);
 
 // ===========================================================================
 // EXECUTION
 //
-// Execution is IMMEDIATE, with exactly one deferred construct, and that split
-// is a measured result rather than a preference.
-//
-// CUDA outside its linear solve is already synchronous: its dispatch macro ends
-// every non-queue site with a stream synchronize, and 122 of the 128 macro
-// dispatch sites reachable from one step take that form. So an immediate
-// primitive costs CUDA nothing across essentially the whole solver, and the
+// A submit EXECUTES ONCE, in the order it was issued; whether the caller waits
+// for it is `be_encode_submit`'s NULL `out_diag`. Exactly one construct REPLAYS,
+// and that split is a measured result rather than a preference: outside the
+// linear solve the argument records change from one use to the next, and the
 // hard problem collapses to ONE PLACE. There, CUDA issues five launches per
 // iteration captured into one graph launch and reads the residual only every
 // fourth iteration, which is 0.25 host round trips per iteration far from
 // tolerance and 1.0 near it, while Metal pays six command-buffer round trips
 // per iteration for the same loop, 24x as many.
 //
-// Hence: `be_encode_record` plus `be_replay`, and nothing else defers.
+// Hence: `be_encode_record` plus `be_replay`, and nothing else is recorded.
 // A recorded region is an inert list. It hands back no control flow: the trip
 // count, the observation cadence and the convergence predicate are all driver
 // code between calls. A `solve()` entry point here would hand a library the
@@ -818,11 +736,15 @@ BeStatus be_encode_fill(BeEncoder *enc, BeHandle dst,
                              size_t byte_offset, uint64_t bytes, uint8_t value,
                              BeError *err);
 
-// How many entries an encoder holds so far. For a gate that asserts the shape
-// of a phase without running it.
-uint32_t be_encoder_length(BeEncoder *enc);
-
 // Executes the encoded list once, waits, and drains the diagnostic channel.
+//
+// WITH A NULL `out_diag` IT ISSUES THE LIST AND RETURNS, on a backend that
+// declares `submits_without_waiting`. The work runs in the order it was issued,
+// `be_write`, `be_copy` and fills included, and `be_read` waits for all of it,
+// so no caller can observe the difference except through the diagnostics, which
+// stay in the channel until `be_wait`. A caller does not mix the two forms
+// without a `be_wait` between them.
+//
 // Closes the encoder, which is invalid afterward whatever the return value.
 // Valid only on ENCODE_IMMEDIATE.
 //
@@ -884,6 +806,21 @@ void be_region_info(BeRegion *region, BeRegionInfo *out);
 BeStatus be_replay(BeBackend *be, BeRegion *region, uint32_t repeats,
                         BeDiagSummary *out_diag, BeError *err);
 
+// Waits for every submit and replay issued with a NULL `out_diag`, and drains the
+// diagnostic channel once for all of them.
+//
+// `*out_submit` is the ordinal, counted from 0 since the last `be_wait`, of the
+// submit or replay whose launch claimed the first failing check, and UINT32_MAX
+// when there is none. The failure count covers all of them.
+//
+// A replay takes one ordinal, whatever its repeats, and one refused as stale
+// takes none. At most one replay may be outstanding, because a captured launch
+// cannot carry which replay it belongs to.
+//
+// Drains on a lost device as well, and then returns STATUS_DEVICE_LOST.
+BeStatus be_wait(BeBackend *be, BeDiagSummary *out_diag, uint32_t *out_submit,
+                 BeError *err);
+
 void be_region_release(BeBackend *be, BeRegion *region);
 
 // ===========================================================================
@@ -893,8 +830,8 @@ void be_region_release(BeBackend *be, BeRegion *region);
 //
 // The predicate that decides a failure is the first argument of an assert
 // written inside a neutral kernel body, so the physics half is already
-// single-sourced. What a library owns is the claim, the counter, the ring, the
-// reset and the readback. What it does NOT own is the answer to "is this run
+// single-sourced. What a library owns is the claim, the counter, the reset and
+// the readback. What it does NOT own is the answer to "is this run
 // over", because the same channel carries three different kinds of failure
 // under one buffer: an arena-validity check that is a driver defect, a bounds
 // check that exists only because one platform does not fault, and about a dozen
@@ -921,24 +858,11 @@ void be_region_release(BeBackend *be, BeRegion *region);
 //   outside this ABI.
 // ===========================================================================
 
-
-// Copies this boundary's trace records into caller memory. Returns as many as
-// fit and reports how many existed, so a short buffer is visible rather than
-// silent.
-//
-// RECORDS ARE RETURNED IN SLOT ORDER, WHICH IS NOT TIME ORDER. The cursor hands
-// out distinct slots, it does not order them, and recorded thread ids were
-// ascending in 0 of 32 repeats on both GPU backends. Key on record content,
-// never on record order.
-BeStatus be_diag_drain(BeBackend *be, BeDiagRecord *out,
-                            uint32_t capacity, uint32_t *out_count,
-                            BeError *err);
-
 // The source path a record's `file_id` names, or STATUS_MISUSE for an id
 // this library did not assign.
 //
-// The library owns the id because it produced the source: Metal assembles its
-// shader text and injects the mapping, CUDA hashes `__FILE__` at compile time.
+// The library owns the id because it produced the source: each device backend
+// hashes `__FILE__` at compile time and carries the table that reverses it.
 // It does NOT open the file and quote the line, which is the driver's job, and
 // that split is why a device assert reads identically whichever backend
 // produced it.
@@ -993,7 +917,7 @@ void be_counters_reset(BeBackend *be);
 PPF_BE_STATIC_ASSERT(sizeof(BeHandle) == 16, "BeHandle ABI changed");
 PPF_BE_STATIC_ASSERT(sizeof(BeDiagRecord) == 32, "BeDiagRecord ABI changed");
 PPF_BE_STATIC_ASSERT(sizeof(BeExtent) == 16, "BeExtent ABI changed");
-PPF_BE_STATIC_ASSERT(sizeof(BeDiagSummary) == 72, "BeDiagSummary ABI changed");
+PPF_BE_STATIC_ASSERT(sizeof(BeDiagSummary) == 48, "BeDiagSummary ABI changed");
 PPF_BE_STATIC_ASSERT(sizeof(BeCounters) == 80, "BeCounters ABI changed");
 #endif
 

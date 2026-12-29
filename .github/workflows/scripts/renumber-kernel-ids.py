@@ -77,17 +77,29 @@ print(f"canonical entries: {len(canon)}")
 kp = ROOT / "crates/ppf-cts-solver/src/driver/kernels.rs"
 ks = kp.read_text()
 
-# TABLE rows, each `decl_generated*(  id::X,  X_NAME, ...)` through its `    ),`
+# TABLE rows: the comment lines directly above a row, then
+# `decl_generated*(  id::X,  X_NAME, ...)` or the same wrapped in
+# `speculative(...)`, through the closing `),` or `)),` at the row's own
+# indent. The comments travel with their row, and the rows must tile the table
+# with nothing between them, because the rewrite below keeps only the rows.
 GAP = r"(?:\s|//[^\n]*\n)*"
-row_re = re.compile(r"[ \t]*decl_generated\w*\(" + GAP + r"id::(\w+)," + GAP + r"(\w+_NAME),.*?\n[ \t]*\),\n", re.S)
+row_re = re.compile(
+    r"(?:^[ \t]*//[^\n]*\n)*^([ \t]*)(speculative\()?decl_generated\w*\("
+    + GAP + r"id::(\w+)," + GAP + r"(\w+_NAME),.*?\n\1\)(?(2)\)),\n",
+    re.S | re.M)
 rows = list(row_re.finditer(ks))
 print(f"TABLE rows: {len(rows)}")
+for a, b in zip(rows, rows[1:]):
+    if a.end() != b.start():
+        sys.exit("renumber-kernel-ids: text between two TABLE rows is not part "
+                 "of either, and reordering would drop it: "
+                 f"{ks[a.end():b.start()]!r}")
 by_entry = {}
 for m in rows:
-    sym = names.get(m.group(2))
+    sym = names.get(m.group(4))
     if sym is None:
-        sys.exit(f"no NAME constant for {m.group(2)}")
-    by_entry[sym.removesuffix("_entry")] = (m.group(1), m.group(0))
+        sys.exit(f"no NAME constant for {m.group(4)}")
+    by_entry[sym.removesuffix("_entry")] = (m.group(3), m.group(0))
 missing = [c for c in canon if c not in by_entry]
 extra = [e for e in by_entry if e not in canon]
 if missing or extra:
@@ -99,8 +111,6 @@ ks = ks[:start] + "".join(by_entry[c][1] for c in canon) + ks[end:]
 
 # 2. the id constants, renumbered to canonical position.
 want = {by_entry[c][0]: i for i, c in enumerate(canon)}
-def setid(m):
-    return f"{m.group(1)}{want[m.group(2)]})" if m.group(2) in want else m.group(0)
 ks = re.sub(r"(pub const (\w+): KernelId = KernelId\()\d+\)",
             lambda m: f"pub const {m.group(2)}: KernelId = KernelId({want[m.group(2)]})"
                       if m.group(2) in want else m.group(0), ks)

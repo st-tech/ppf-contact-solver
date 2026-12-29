@@ -24,6 +24,10 @@
 #   F. before_the_starting_frame: the object's own pose is baked, and an
 #      object disabled in viewports there is refused with nothing changed.
 #   G. cache_modifier_with_no_file: still baked and evicted, nothing to lose.
+#   H. edit_mode: both tools and Bake Animation refuse, and a running bake
+#      waits, with the cache and the group left as they were.
+#   I. hair_left_behind_is_named: bake_all_single_frame names the Hair Curves
+#      objects it leaves on their cache, as the button's warning does.
 
 from __future__ import annotations
 
@@ -216,6 +220,57 @@ try:
         and pc2.MODIFIER_NAME not in obj.modifiers and heights(obj.data) == [0.0],
         {"failed": failed, "reply": payload, "mesh": heights(obj.data)})
     discard(obj)
+
+    bake_ops = imp(".ui.dynamics.bake_ops")
+    rows = {}
+    for tool in ("single", "all", "animation"):
+        obj, uuid, group, path = make("edit_%s" % tool)
+        scene.frame_set(3)
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        if tool == "animation":
+            payload, failed = call("bake_group_animation", group_uuid=uuid, object_name=obj.name)
+        else:
+            payload, failed = bake(tool, uuid, obj.name)
+        rows[tool] = {"failed": failed, "reply": payload,
+                      "cache_file": os.path.exists(path),
+                      "assigned": len(group.assigned_objects)}
+        if tool == "animation":
+            job = bake_ops._bake_job
+            job["objects"] = [{"obj_uuid": group.assigned_objects[0].uuid, "n_frames": 2}]
+            try:
+                waits = (bake_ops._tick_job(), job["status"])
+            finally:
+                bake_ops._reset_job()
+        bpy.ops.object.mode_set(mode="OBJECT")
+        discard(obj)
+    mcp_check(
+        result, "H_edit_mode",
+        all(row["failed"] and "Edit Mode" in str(row["reply"]) and row["cache_file"]
+            and row["assigned"] == 1 for row in rows.values())
+        and waits[0] is True and "Edit Mode" in waits[1],
+        {"rows": rows, "waits": waits})
+
+    obj, uuid, group, path = make("withhair")
+    curves = bpy.data.hair_curves.new("Strands")
+    curves.add_curves([3])
+    hair = bpy.data.objects.new("Strands", curves)
+    scene.collection.objects.link(hair)
+    created, _ = call("create_group")
+    rod = created["group_uuid"]
+    call("set_group_type", group_uuid=rod, type="ROD")
+    call("add_objects_to_group", group_uuid=rod, object_names=["Strands"])
+    pc2._curve_cache[pc2.object_pc2_key_readonly(hair)] = np.zeros(
+        (2, 3, 3), dtype=np.float32)
+    payload, failed = call("bake_all_single_frame")
+    left = [a.name for a in groups.get_active_group_by_uuid(
+        bpy.context.scene, rod).assigned_objects]
+    mcp_check(
+        result, "I_hair_left_behind_is_named",
+        not failed and payload.get("unbaked_hair_curves") == ["Strands"]
+        and payload.get("baked_object_count") == 1
+        and "Strands" in payload.get("message", "") and left == ["Strands"],
+        {"failed": failed, "reply": payload, "left": left})
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))
     result["errors"].append(traceback.format_exc())

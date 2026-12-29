@@ -62,34 +62,3 @@ hinge_atomic_embed_force(const Vec4u &hinge,
         }
     }
 }
-
-// THE SAME EMBED WITH THE ELEMENT AS THE THREAD INDEX AND THE RUN DECIDED HERE,
-// which is `energy.cu`'s shape: it dispatches over the full element count and
-// gates on the element's own material rather than over a list the host
-// compacted out of a downloaded array.
-//
-// THE ORDER IS THE COMPACTED RUN'S ORDER. The gate skips exactly the elements
-// the run omitted and the surviving ones are visited in the same ascending
-// sequence, so the `Scatter::Atomic` row's serial ascending pass on the host arm
-// reaches the four-vertex embeds in the order it did before.
-[[seam::entry(element)]]
-[[seam::device_fn]] inline void
-hinge_live_embed_force(const float *live,
-                       const unsigned *hinge,
-                       const float *gradient,
-                       compute::atomic_float_t *force,
-                       unsigned element) {
-    if (live[element] <= 0.0f) {
-        return;
-    }
-    Vec4u quad;
-    for (unsigned i = 0; i < 4; ++i) {
-        quad[i] = hinge[4u * element + i];
-    }
-    Mat3x4f local;
-    for (unsigned k = 0; k < 12u; ++k) {
-        local.m[k] = gradient[12u * element + k];
-    }
-    hinge_atomic_embed_force(quad, local, force);
-}
-

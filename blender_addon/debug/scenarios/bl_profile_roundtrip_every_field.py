@@ -204,6 +204,9 @@ try:
     param_types = [i.identifier for i in state.bl_rna.properties["dyn_params"]
                    .fixed_type.properties["param_type"].enum_items]
 
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["keyframes"])
+    utils = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
+
     def scene_setup(k):
         for n in scene_fields:
             setattr(state, n, nondefault(state, n, k))
@@ -218,23 +221,35 @@ try:
             key.frame = 9
             for n in plain_names(key.bl_rna, key_skip):
                 setattr(key, n, nondefault(key, n, k))
-        state.dyn_params.clear()
+        scene = bpy.context.scene
+        scene.animation_data_clear()
+        # A profile carries a schedule from the starting frame on.
+        encoder = __import__(pkg + ".core.encoder", fromlist=["resolve_start_frame"])
+        first = encoder.resolve_start_frame(state)
+        scene.frame_set(first)
+        later = {
+            "gravity_3d": (0.5 * k, 0.25, -3.0 - k),
+            "wind_direction": (1.0, 0.5 * k, 0.25),
+            "wind_strength": 2.0 + k,
+            "air_density": 0.001 + 0.0005 * k,
+            "air_friction": 0.05 * k,
+            "vertex_air_damp": 0.001 * k,
+            "step_size": 0.002 + 0.0005 * k,
+        }
         for ptype in param_types:
-            d = state.dyn_params.add()
-            d.param_type = ptype
-            d.keyframes.add().frame = 1
-            key = d.keyframes.add()
-            key.frame = 7
-            for n in plain_names(key.bl_rna, key_skip):
-                setattr(key, n, nondefault(key, n, k))
+            for prop in schedule.param_props(ptype):
+                state.keyframe_insert(prop, frame=first)
+                setattr(state, prop, later[prop])
+                state.keyframe_insert(prop, frame=first + 6)
+        for curve in utils.get_id_fcurves(scene):
+            for point in curve.keyframe_points:
+                point.interpolation = "LINEAR"
+        scene.frame_set(first + 6)
+        scene.frame_set(first)
 
     # The fields a collider or a parameter keyframe of another type has but
     # does not use, which an entry does not hold.
     wall_unused = ("radius", "hemisphere", "invert")
-    key_values = ("gravity_value", "wind_direction_value", "wind_strength_value",
-                  "scalar_value")
-    key_used = {"GRAVITY": ("gravity_value",),
-                "WIND": ("wind_direction_value", "wind_strength_value")}
 
     def scene_snap():
         colliders = snap_rows(state.invisible_colliders,
@@ -246,13 +261,14 @@ try:
             if row["collider_type"] == "WALL":
                 for key in row["keyframes"]:
                     key.pop("radius")
-        dyn = snap_rows(state.dyn_params, ("keyframes_index",), "keyframes")
-        for row in dyn:
-            used = key_used.get(row["param_type"], ("scalar_value",))
-            for key in row["keyframes"]:
-                for n in key_values:
-                    if n not in used:
-                        key.pop(n)
+        def rounded(v):
+            return ([round(x, 5) for x in v] if isinstance(v, list)
+                    else round(v, 5) if isinstance(v, float) else v)
+
+        dyn = [{"param_type": t, "keyframes": [
+                    {n: rounded(v) for n, v in key.items()}
+                    for key in schedule.keyframes(bpy.context.scene, state, t)]}
+               for t in param_types]
         return {"fields": {n: val(getattr(state, n)) for n in scene_fields},
                 "colliders": colliders, "dyn": dyn}
 
@@ -260,7 +276,7 @@ try:
         for n in scene_fields:
             state.property_unset(n)
         state.invisible_colliders.clear()
-        state.dyn_params.clear()
+        bpy.context.scene.animation_data_clear()
 
     ok, detail = both_ways("SCENE", scene_setup, scene_snap, scene_clear, state,
                            "scene_profile_path", bpy.ops.scene.save_scene_profile,

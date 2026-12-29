@@ -14,9 +14,8 @@
 # This reads every tool handler function (@mcp_handler and the
 # group, debug, simulation, connection and remote variants) in mcp/ and refuses a bare truth
 # test (`if x`, `not x`, `x or y`) of a parameter annotated `str | None`.
-# connect_ssh's container and proxy_jump are the two arguments for which an
-# empty text IS the documented "none" (no container, no jump host), named
-# below with the reason.
+# The arguments for which an empty text IS the documented "none" (no container,
+# no jump host, no lining) are named below with the reason.
 
 from __future__ import annotations
 
@@ -29,6 +28,9 @@ MCP = Path(__file__).resolve().parent.parent / "blender_addon" / "mcp"
 EMPTY_IS_NONE = {
     ("connect_ssh", "container"): "no container means plain SSH",
     ("connect_ssh", "proxy_jump"): "no jump host: the ~/.ssh/config entry applies",
+    ("add_finished_view", "lining"): "no lining: the same cloth on both sides",
+    ("add_finished_view", "edge"): "no material of its own: the cut edge shows the cloth",
+    ("add_finished_view", "facing"): "no facing: the lining covers all of the inside",
 }
 
 

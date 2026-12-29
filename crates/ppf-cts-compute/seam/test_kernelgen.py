@@ -94,12 +94,12 @@ def run(source_text, target="cu", emit="entry", extra=()):
         out = os.path.join(tmp, "out.txt")
         with open(src, "w", encoding="utf-8") as f:
             f.write(source_text)
-        # A TABLE FRAGMENT SPELLS ITS ARGUMENT HEADER FROM THE KERNEL ROOT,
-        # so a fixture written outside that root is refused by the generator
-        # before anything under test runs. The fixture's own directory is
-        # therefore the root for this emit kind, which is exactly what a build
-        # passes: the tree the source sits in.
-        root_args = (["--kernel-root", tmp] if emit == "table"
+        # A TABLE FRAGMENT SPELLS ITS ARGUMENT HEADER, AND A METAL BODY ITS
+        # `#line`, FROM THE KERNEL ROOT, so a fixture written outside that root
+        # is refused by the generator before anything under test runs. The
+        # fixture's own directory is therefore the root for these emit kinds,
+        # which is exactly what a build passes: the tree the source sits in.
+        root_args = (["--kernel-root", tmp] if emit in ("table", "body")
                      else KERNEL_ROOT_ARGS)
         proc = subprocess.run(
             [sys.executable, "-B", KERNELGEN, "--target", target,
@@ -1058,7 +1058,7 @@ for target in ("cu", "metal", "cpp"):
     body = accepts(f"{target} body rendering still works", good,
                    target=target, emit="body")
     neutral_lines = good.count("\n")
-    rendered_lines = body.count("\n") - (0 if target == "metal" else 2)
+    rendered_lines = body.count("\n") - 2
     check(f"{target} body rendering preserves the line count",
           rendered_lines == neutral_lines,
           f"{rendered_lines} against {neutral_lines}")
@@ -1438,22 +1438,9 @@ plain = accepts("--emit args renders a file with no entry declaration",
 check("that rendering says the file declares no entry",
       "declares no [[seam::args]] entry" in plain)
 
-# METAL SPLITS TOO, AND FOR A REASON THAT IS EASY TO MISS. Its entry rendering
-# is spliced into one shader, so the record looks like it needs one home. The
-# host is the second: the shader READS the record and the ObjC++ that fills it
-# WRITES it, and those are different translation units. Without this rendering
-# the host writes its half by hand, which is a mirror pair.
-metal_args = accepts("--emit args renders for --target metal",
-                     ARGS_BODY + ARGS_ENTRY, target="metal", emit="args")
-check("the metal args half asserts the record layout",
-      "static_assert(sizeof(" in metal_args and
-      "static_assert(offsetof(" in metal_args)
-check("the metal args half declares no launcher and names no CUDA type",
-      "cudaStream_t" not in metal_args and 'extern "C"' not in metal_args)
-
-# THE OTHER TWO TARGETS HAVE ONE CONSUMER EACH, so splitting them would be a
+# THE OTHER TARGETS HAVE ONE CONSUMER EACH, so splitting them would be a
 # second file nobody includes. Refused by name rather than rendered empty.
-for target in ("cpp", "rust"):
+for target in ("cpp", "rust", "metal"):
     code, _, err, _ = run(ARGS_BODY + ARGS_ENTRY, target=target, emit="args")
     check(f"--emit args is refused for --target {target}",
           code == 2 and "has no " + target + " rendering" in err,

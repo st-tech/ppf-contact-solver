@@ -15,7 +15,7 @@ _ADDON = os.path.join(os.path.dirname(__file__), "..", "blender_addon")
 # Dropdowns whose position cannot go stale, and why.
 _ELSEWHERE = {
     "solver_gpu": "numbered by the device it names",
-    "material_preset_selection": "reads NONE again as soon as it is used",
+    "material_preset_selection": "read from the group's values, never stored",
     "items": "example list: an operator's own argument",
     "example": "an operator's own argument",
     "object_uuid": "an operator's own argument",

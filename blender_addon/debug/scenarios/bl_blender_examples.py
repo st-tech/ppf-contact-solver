@@ -4,8 +4,8 @@
 # License: GPL-3.0-or-later
 #
 # Every script in `examples/blender/` built, transferred, solved and fetched
-# through the add-on, the way an artist runs one (cards and woven at a smaller
-# size inside their LIMITS, the rest at their defaults).
+# through the add-on, the way an artist runs one (cards, woven and the tailoring
+# ones at a smaller size inside their LIMITS, the rest at their defaults).
 #
 # The scripts only author a scene: nothing else in the rig runs them, and
 # `run_suite.py` sweeps the notebooks alone. Yet each one reaches the solver
@@ -25,9 +25,10 @@
 # Per example, one check:
 #   `<stem>`: the build reaches READY, the run writes FRAMES frames, and every
 #   object of a non-STATIC group comes back with a PC2 cache of at least two
-#   samples, at least one of which moved.
+#   samples, at least one of which moved. The parts in SMALL_PARTS go through
+#   no other piece on any frame.
 #
-# ON DEMAND: seven full-resolution examples, two of which tetrahedralize, is
+# ON DEMAND: eleven examples (three of them tailoring, at a small grid), two of which tetrahedralize, is
 # more than a default sweep should pay for coverage no other scenario needs.
 # Run it by name, with a per-scenario timeout of an hour, before changing the
 # decoder, the scene builder or an example script.
@@ -54,6 +55,7 @@ import os
 import time
 import traceback
 
+import mathutils
 import numpy as np
 
 result.setdefault("phases", [])
@@ -69,6 +71,9 @@ RUMBA = os.path.expanduser(
 )
 # Arguments an example needs to run at all, and nothing that changes its scene.
 ARGS = {
+    "fluid-flag": {"res": 0.05, "cell": 0.08},
+    "fluid-fan": {"res": 0.04, "cell": 0.05},
+    "fluid-papers": {"res": 0.04, "cell": 0.08, "sheets": 2},
     "character-anim": {"obj_dir": RUMBA, "max_frames": FRAMES},
     # Scaled down inside each script's LIMITS: the two heaviest builds took
     # 97 s and 85 s at their defaults, against the rig's 60 s ceiling. The
@@ -76,6 +81,31 @@ ARGS = {
     # size, so the decoder and the builder run the same code.
     "cards": {"mesh_res": 3, "n_stack": 4},
     "woven": {"n": 64, "scale": 0.5},
+    # Tailoring examples at a small grid: the seams still sew by arc length.
+    "tailor-closed-tube": {"n": 6},
+    "tailor-side-seam": {"n": 6},
+    "tailor-sleeve-cap": {"n": 6},
+    "tailor-jacket": {"n": 16},
+    "tailor-vest": {"n": 18},
+    "tailor-shirt": {"n": 36},
+    "tailor-trousers": {"n": 18},
+    "tailor-overalls": {"n": 26},
+    "tailor-jeans": {"n": 22},
+    "tailor-skirt": {"n": 12},
+    "tailor-pencil-skirt": {"n": 18},
+    "tailor-circle-skirt": {"n": 12},
+    "tailor-pleated-skirt": {"n": 24, "pleats": 14},
+    "tailor-dress": {"n": 36},
+    "tailor-apron": {"n": 36},
+    "tailor-umbrella": {"n": 12},
+    "tailor-tote": {"n": 16},
+    "tailor-bucket-bag": {"n": 16},
+}
+# Small parts an example draws on its cloth, and the piece each sits on. They
+# may go through nothing else, cloth or steel, on any fetched frame.
+SEATED = 0.003  # the middle of a small part is this near to its piece, m
+SMALL_PARTS = {
+    "tailor-umbrella": {"Button": "Tie band", "Stud": "Tie band"},
 }
 
 
@@ -86,6 +116,44 @@ def _load(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+# Which of *parts* goes through which grouped mesh, or has left the piece it
+# sits on, and on which frames. A part that has come off goes through nothing.
+def _pierced(scene, parts):
+    from mathutils.bvhtree import BVHTree
+
+    def tree(obj, graph):
+        shown = obj.evaluated_get(graph)
+        mesh = shown.to_mesh()
+        points = [shown.matrix_world @ v.co for v in mesh.vertices]
+        faces = [tuple(f.vertices) for f in mesh.polygons]
+        shown.to_mesh_clear()
+        return BVHTree.FromPolygons(points, faces)
+
+    grouped = []
+    for group in dh.groups.iterate_active_object_groups(scene):
+        for assigned in group.assigned_objects:
+            obj = dh.uuid_registry.get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+            if obj is not None and obj.type == "MESH" and obj.name not in parts:
+                grouped.append(obj)
+    found = {}
+    for frame in range(1, FRAMES + 1):
+        scene.frame_set(frame)
+        graph = bpy.context.evaluated_depsgraph_get()
+        trees = {obj.name: tree(obj, graph) for obj in grouped}
+        for part, seat in parts.items():
+            mine = tree(bpy.data.objects[part], graph)
+            for name, other in trees.items():
+                if name != seat and mine.overlap(other):
+                    found.setdefault(f"{part} through {name}", []).append(frame)
+            shown = bpy.data.objects[part].evaluated_get(graph)
+            mesh = shown.to_mesh()
+            middle = shown.matrix_world @ (sum((v.co for v in mesh.vertices), mathutils.Vector()) / len(mesh.vertices))
+            shown.to_mesh_clear()
+            if trees[seat].find_nearest(middle)[3] > SEATED:
+                found.setdefault(f"{part} off {seat}", []).append(frame)
+    return found
 
 
 def _dynamic_objects(scene):
@@ -158,12 +226,14 @@ try:
                     if samples >= 2:
                         moved = max(moved, float(np.abs(arr[-1] - arr[0]).max()))
                 objects[obj.name] = {"type": kind, "samples": samples}
+            pierced = _pierced(bpy.context.scene, SMALL_PARTS[stem]) if stem in SMALL_PARTS else {}
             ok = (
                 state.solver.name in ("READY", "RESUMABLE")
                 and state.frame >= FRAMES - 1
                 and bool(objects)
                 and all(o["samples"] >= 2 for o in objects.values())
                 and moved > 0.0
+                and not pierced
             )
             dh.record(stem, ok, {
                 "solver": state.solver.name,
@@ -171,6 +241,7 @@ try:
                 "max_displacement": moved,
                 "objects": dict(list(objects.items())[:8]),
                 "n_objects": len(objects),
+                "pierced": pierced,
                 "seconds": round(time.time() - started, 1),
             })
         except Exception as exc:
@@ -189,11 +260,11 @@ _DRIVER_TEMPLATE = dl.DRIVER_LIB + _DRIVER_BODY
 
 
 # One scenario per example script (this one and ``bl_blender_examples_part2`` to
-# ``_part7``): each builds, solves and fetches its share, every 7th script from
+# ``_part23``): each builds, solves and fetches its share, every 23th script from
 # its own position of the sorted list, so each runs in tens of seconds and
 # together they run every example once. A test pins that there is one share
 # per script.
-SHARD = (0, 7)
+SHARD = (0, 29)
 
 
 def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:

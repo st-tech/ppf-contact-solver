@@ -85,6 +85,9 @@ Also left out:
   *"N object(s) hidden in the viewport were not exported: names"*. Collections
   excluded from the view layer are omitted without warning, so check the success
   line's mesh count. <!-- [feature] msg:_ExportSimCacheBase.object_s_hidden_in_the_viewport -->
+- **Selection locks.** An object's **Disable Selection** is lifted and
+  restored. A collection's cannot be: the export fails with *Selection is
+  disabled by a collection for: names*. Allow selecting them, then export again.
 - **Materials.** Only deforming geometry is written; USD material export is off.
 
 ## The Frame Range

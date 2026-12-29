@@ -15,7 +15,13 @@ from .statistics import *  # noqa: F401, F403
 from .material_maps import *  # noqa: F401, F403
 from .presets import *  # noqa: F401, F403
 from .force_field import *  # noqa: F401, F403
+from .fluid_sim import *  # noqa: F401, F403
+from .flow_view import *  # noqa: F401, F403
 from .examples import *  # noqa: F401, F403
 from .jupyter import *  # noqa: F401, F403
 from .material_keyframes import *  # noqa: F401, F403
 from .previews import *  # noqa: F401, F403
+from .nodes import *  # noqa: F401, F403
+from .stitch_lines import *  # noqa: F401, F403
+from .angle_maps import *  # noqa: F401, F403
+from .refine import *  # noqa: F401, F403

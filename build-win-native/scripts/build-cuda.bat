@@ -24,8 +24,8 @@ REM It renders the neutral `*.kernel.cpp` bodies with the transcompiler
 REM (scripts/gen_cuda.py drives seam/kernelgen.py) into the .kernel.cu / .args.cuh
 REM the ABI translation unit includes and the .entry.cu the entry-declaring kernels
 REM need, assembles the kernel table, then compiles backend/backend.cu, the two
-REM mechanism TUs (arena, diagnostics), the generated entries, SimpleLog and the
-REM print_rust stub, and device-links them into libsimbackend_cuda.dll.
+REM mechanism TUs (arena, diagnostics) and the generated entries, and
+REM device-links them into libsimbackend_cuda.dll.
 REM
 REM CPP_DIR is ppf-cts-compute/cuda: the CUDA MECHANISM (arena, diagnostic
 REM transport, dispatch) and the ABI backend TU, none of it simulation. KERNEL_DIR
@@ -52,12 +52,11 @@ set EIGEN_DIR=%DEPS%\%EIGEN_STEM%
 
 REM Source files. The CUDA backend library is, exactly as the Linux Makefile
 REM builds it, the one ABI translation unit backend\backend.cu, the two mechanism
-REM TUs arena\arena.cu and diagnostics\diagnostics.cu, the host C++ SimpleLog and
-REM print_rust stub, and one object per generated entry point. There is no
+REM TUs arena\arena.cu and diagnostics\diagnostics.cu, and one object per
+REM generated entry point. There is no
 REM hand-listed "logic" set any more, because no directory holds simulation
 REM written against CUDA: every kernel is a neutral *.kernel.cpp the
 REM transcompiler renders below.
-set CPP_SRCS=%KERNEL_DIR%\simplelog\SimpleLog.cpp %KERNEL_DIR%\stub.cpp
 set BACKEND_SRC=%CPP_DIR%\backend\backend.cu
 set MECH_SRCS=%CPP_DIR%\arena\arena.cu %CPP_DIR%\diagnostics\diagnostics.cu
 
@@ -113,7 +112,7 @@ REM is frozen to the exact cubins we ship, no forward-JIT fallback. One native
 REM SASS cubin per supported arch is therefore emitted at the link, from the
 REM manifest above. nvcc forbids -dlto beside -gencode at compile (hence
 REM code=lto_<floor>), but needs the full -gencode list at the link.
-set NVCC_COMMON=-std=c++17 --expt-relaxed-constexpr --extended-lambda -O3 -Wno-deprecated-gpu-targets --diag-error=2803
+set NVCC_COMMON=-std=c++17 --expt-relaxed-constexpr --extended-lambda -O3 -gen-opt-lto -Wno-deprecated-gpu-targets --diag-error=2803
 REM -Werror=attributes (Linux NVCC_FLAGS) is a GCC flag MSVC rejects (D8021), so it is
 REM not passed here; the Linux build and CI enforce that attribute check.
 set NVCC_DEFINES=-DWIN32 -DNDEBUG -D_WINDOWS -D_USRDLL -D__NVCC__ -DEIGEN_WARNINGS_DISABLED -DTHRUST_IGNORE_DEPRECATED_CPP_DIALECT -DCUB_IGNORE_DEPRECATED_CPP_DIALECT -DSHIPPED_ARCH_STR="\"!ARCH_LIST_STR!\""
@@ -195,13 +194,6 @@ for /f "usebackq delims=" %%f in ("%ENTRY_LIST%") do (
     >>"!OBJS_RSP!" echo "%ENTRY_OBJ_DIR%\%%~nf.obj"
 )
 
-echo Compiling host C++ TUs...
-for %%f in (%CPP_SRCS%) do (
-    >>"!COMPILE_JOBS!" echo %%~nxf^|%NVCC% -c %NVCC_COMMON% %NVCC_DEFINES% %NVCC_INCLUDES% %NVCC_XCOMPILER% %NVCC_SUPPRESS% "%%f" -o "%OBJ_DIR%\%%~nf.obj"
-    set OBJS=!OBJS! "%OBJ_DIR%\%%~nf.obj"
-    >>"!OBJS_RSP!" echo "%OBJ_DIR%\%%~nf.obj"
-)
-
 set COMPILE_JOBS_N=%NUMBER_OF_PROCESSORS%
 if defined PPF_WIN_BUILD_JOBS set COMPILE_JOBS_N=%PPF_WIN_BUILD_JOBS%
 echo Running the compiles, !COMPILE_JOBS_N! at a time...
@@ -260,8 +252,8 @@ for /f %%C in ('type "!OBJS_RSP!" ^| find /c /v ""') do set /a OBJ_COUNT=%%C
 echo Linking !OBJ_COUNT! objects from the response file.
 if !OBJ_COUNT! LSS 4 (
     echo ERROR: the link response file holds only !OBJ_COUNT! objects.
-    echo        Expected the ABI TU, two mechanism TUs, the generated entries
-    echo        and the host C++ TUs. Something above failed to record its object.
+    echo        Expected the ABI TU, two mechanism TUs and the generated entries.
+    echo        Something above failed to record its object.
     exit /b 1
 )
 

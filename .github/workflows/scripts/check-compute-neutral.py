@@ -39,22 +39,6 @@
 # order because the Metal half needs a Mac to verify and mixing the two would
 # have made a failure unattributable.
 #
-# WHAT THE METAL MOVE HAD TO CUT rather than carry, because two files were part
-# mechanism and part simulation. `bringup.mm` hard-coded the two parity
-# self-tests as steps; it now runs whatever the linked backend lists through
-# `backend_module_table`, so it knows a module's name and nothing else, and
-# `shader_dump.mm` names no module either. The recipe split the same way: which
-# solver headers become shader segments is `shader_segments.mk`, which the
-# caller supplies through `BACKEND_LOGIC_ROOT`, and what stays here is flags,
-# kernelgen, objects and the link.
-#
-# HOW THAT MOVE WAS VERIFIED, since neither this check nor any other in CI can
-# see it: a pre-compiled Metal library is named by a hash over the ASSEMBLED
-# shader text, so the four `.metallib` keys are a fingerprint of every segment,
-# every provenance string and the order they are spliced in. On an Apple M1 the
-# four keys and the four assembled texts are byte-identical before and after,
-# and every parity self-test passes on both sides of the move.
-#
 # ======================================================================
 # WHAT THIS CHECK CAN CATCH, AND WHAT IT CANNOT. Read this before
 # trusting a green run.
@@ -108,7 +92,7 @@
 # OVERSIGHT. A 23-word vocabulary of solver terms run over the mechanism source
 # files fails 24 of 28, and 15 of 28 with the word "solver" itself removed from
 # it: "Schwarz" in `cpu/mem.rs` and `metal/metal_context.hpp`, "PCG" in
-# `cuda/utility/dispatcher.cu`, `cuda/seam_cuda.cuh` and `cuda/cuda_vec.hpp`,
+# `cuda/seam_cuda.cuh`,
 # "DataSet" in `src/device.rs`, `cpu/host.rs` and `metal/arena.hpp`, "Newton" in
 # `cpu/sched.rs`. Every one is prose: a comment explaining why a pool grows the
 # way it does, or why a helper is `__device__` alone, and the `seam_cuda.cuh`
@@ -126,10 +110,12 @@
 # has no caller in this crate: it would have to be called across the C ABI,
 # which puts its declaration in a header this gate reads.
 
+import importlib.util
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 CRATE = "crates/ppf-cts-compute"
 
@@ -155,6 +141,8 @@ MECHANISM = {
         "PLATFORM: creates the libdir and prints cargo:LIBDIR; compiles nothing",
     "src/lib.rs":
         "PLATFORM: module declarations and a re-export",
+    "src/env_options.rs":
+        "PLATFORM: every environment variable the Rust host reads at run time",
     "src/device.rs":
         "ALLOC/FREE/COPY/LAUNCH: the trait, whose whole method set is alloc, "
         "grow, free, write, read, run, record, replay, counters",
@@ -175,6 +163,9 @@ MECHANISM = {
         "set worth re-reading if the rule is ever tightened",
     "src/build/mod.rs":
         "PLATFORM: module declaration",
+    "src/build/toolkit.rs":
+        "PLATFORM: the CUDA toolkit probe both build scripts share, so they "
+        "agree on whether the backend library is linked",
     "cpu/recipe.rs":
         "PLATFORM: runs the generator and drives cc::Build",
 
@@ -228,15 +219,8 @@ MECHANISM = {
         "ALLOC/FREE/COPY: the allocator's interface, and nvcc's alone: "
         "g_bases and resolve carry __device__, so a compiler that does not "
         "know that keyword cannot read it",
-    "cuda/utility/dispatcher.cu":
-        "LAUNCH: the dispatch primitive and its macro",
-    "cuda/utility/dispatcher.hpp":
-        "LAUNCH: the name a caller reaches the dispatch primitive by; the "
-        "recipe compiles dispatcher.cu into no object of its own, so this is "
-        "how the eleven callers pull it in",
     "cuda/cuda_utils.hpp":
-        "PLATFORM: maps a cudaError_t to a fatal code; stages a transfer "
-        "through pinned scratch",
+        "PLATFORM: maps a cudaError_t to a fatal code",
     # ---- the ROCm target ---------------------------------------------
     "rocm/seam_hip.hiph":
         "PLATFORM: the hipcc prologue, the HIP arm of what seam_cuda.cuh is "
@@ -274,39 +258,18 @@ MECHANISM = {
         "[[seam::entry]] declarations, and a record crosses it as opaque bytes "
         "whose only checked property is its length",
     "rocm/diagnostics/diagnostics.hip":
-        "PLATFORM: the ring and assert channel, create/reset/read/destroy",
-    "rocm/hip_vec.hpp":
-        "ALLOC/FREE: the hipcc definition of ArenaPtr/ArenaVec/ArenaVecVec, the "
-        "(arena, offset) handles the allocator hands out. It names vec/vec.hpp "
-        "rather than data.hpp, so the scene model is not in its closure",
-    "rocm/mem.hpp":
-        "COPY: hipMemcpy in both directions, over the neutral view types and "
-        "the arena handles beside it. It states no size of its own: every "
-        "count is the caller's",
-    "rocm/utility/dispatcher.hip":
-        "LAUNCH: the dispatch primitive and its macro",
-    "rocm/utility/dispatcher.hpp":
-        "LAUNCH: the name a caller reaches the dispatch primitive by, as "
-        "cuda/utility/dispatcher.hpp is on that target",
+        "PLATFORM: the assert channel, create/reset/read/destroy",
     "cuda/seam_cuda.cuh":
         "PLATFORM: the nvcc rendering table, flat defines with no conditional",
     "cuda/repeatable.cuh":
         "PLATFORM: the float atomic add a repeatable run uses, whose result does "
         "not depend on the order the threads arrive in",
-    "cuda/cuda_vec.hpp":
-        "ALLOC/FREE: the nvcc definition of ArenaPtr/ArenaVec/ArenaVecVec, the "
-        "(arena, offset) handles the allocator hands out. It names vec/vec.hpp "
-        "rather than data.hpp, so the scene model is not in its closure",
-    "cuda/mem.hpp":
-        "COPY: cudaMemcpy in both directions, over the neutral view types and "
-        "the arena handles beside it. It states no size of its own: every "
-        "count is the caller's",
     "cuda/diagnostics/diagnostics.hpp":
         "PLATFORM: the channel's interface and the device-side macros a kernel "
         "body writes through. The RECORD layout is not here: it is what the "
         "two sides agree on, so it stays in the neutral tree",
     "cuda/diagnostics/diagnostics.cu":
-        "PLATFORM: the ring and assert channel, create/reset/read/destroy, "
+        "PLATFORM: the assert channel, create/reset/read/destroy, "
         "and nothing beyond those four",
     "cuda/tests/backend_globals.cu":
         "PLATFORM: storage for the driver's extern globals so a test links",
@@ -326,27 +289,20 @@ MECHANISM = {
         "MTLBuffer per arena",
     "metal/arena.hpp":
         "ALLOC/FREE/COPY: its interface",
-    "metal/pipeline_cache.mm":
-        "PLATFORM: MTLBinaryArchive open, make, flush, prune",
-    "metal/pipeline_cache.hpp":
-        "PLATFORM: its interface",
     "metal/shader_compiler.mm":
-        "PLATFORM: the MSL rendering table and segment concatenation",
-    "metal/shader_compiler.hpp":
-        "PLATFORM: its interface",
+        "PLATFORM: the MSL half of the backend macro seam, as the text "
+        "msl_prologue.py copies",
+    "metal/env_options.hpp":
+        "PLATFORM: every environment variable the backend and its tools read, "
+        "each an accessor over getenv",
     "metal/diagnostics.mm":
         "PLATFORM: the diagnostic channel's transport half",
     "metal/diagnostics.hpp":
         "PLATFORM: its interface",
-    "metal/shader_dump.mm":
-        "PLATFORM: runs bring-up with no scene and writes the assembled source; "
-        "names no module, taking the list from backend_module_table",
-    "metal/embed_source.py":
-        "PLATFORM: wraps a source file as a C string literal",
     "metal/msl_prologue.py":
         "PLATFORM: copies this backend's own shader prologue out of "
         "shader_compiler.mm and diagnostics.mm into a file, so an offline "
-        "compile sees the names a run-time compile sees. It reads two of this "
+        "compile sees the backend's names. It reads two of this "
         "crate's own sources and knows nothing of what they are a prologue for",
     "metal/entry_harness.py":
         "LAUNCH: assembles the translation unit that hands one GENERATED entry "
@@ -360,18 +316,8 @@ MECHANISM = {
         "every function name the library exports. It names no kernel, reads no "
         "argument record and dispatches nothing; the library path arrives on "
         "argv. Any program with a .metallib could run it",
-    "metal/bringup.mm":
-        "PLATFORM: the order the device, allocator, diagnostic channel and "
-        "shader prologue are started in, then whatever modules the linked "
-        "backend lists. It knows a module's name and that it either succeeds "
-        "or explains itself, and nothing else",
-    "metal/bringup.hpp":
-        "PLATFORM: its interface, plus BringupModule and the "
-        "backend_module_table seam the linked backend fills",
     "metal/Makefile":
-        "PLATFORM: recipe. Which shader segments there are is not in it: that "
-        "list names solver headers one by one and travels with the sources "
-        "that splice them, included from a caller-supplied BACKEND_LOGIC_ROOT",
+        "PLATFORM: recipe: flags, kernelgen renderings, objects and the link",
 }
 
 # DEBT: carries simulation. Each entry leaves when its logic becomes neutral
@@ -423,13 +369,6 @@ NEUTRAL_KERNEL_HEADERS = {
     "float_math.hpp":
         "PLATFORM: the float-only transcendental spellings the rendering "
         "tables map onto",
-    "vec/vec.hpp":
-        "ALLOC/COPY: Vec<T> and VecVec<T>, the plain-old-data VIEW an "
-        "allocation is handed back as. Bounds-checked subscript, resize, and "
-        "clear through kernels::fill_view, which it declares and no backend "
-        "header does; no arithmetic on what it holds. NOT primitives/vec_ops.hpp, "
-        "which declares the same fill beside the PCG's scalar_div and its "
-        "breakdown latch",
     "seam/seam.hpp":
         "PLATFORM: picks the rendering table for the compiler in hand, which "
         "is the definition of how a device is made to compute",
@@ -455,9 +394,6 @@ CLOSURE_EXCEPTIONS = {
 # per file is recorded so a new one fails even in an allowed file.
 # ======================================================================
 KERNEL_ENTRIES_ALLOWED = {
-    "cuda/utility/dispatcher.cu": (
-        2, "LAUNCH: indexed_apply and indexed_apply_diag ARE the dispatch "
-           "primitive"),
     "cuda/tests/test_cuda_arena.cu": (
         3, "ALLOC: a device kernel is the only way to read back what the "
            "allocator handed out"),
@@ -480,9 +416,6 @@ KERNEL_ENTRIES_ALLOWED = {
         1, "LAUNCH: `repeatable_fold` ends each accumulating launch of a "
            "repeatable run by rounding the order-free sums into their cells. It "
            "knows a float cell and its bins and nothing of what either means"),
-    "metal/metal_context.mm": (
-        1, "PLATFORM: sentinel_math_mode is the mathMode Safe probe, which "
-           "is a compile-options question rather than a computed value"),
 }
 
 # ======================================================================
@@ -493,7 +426,7 @@ KERNEL_ENTRIES_ALLOWED = {
 CEILING_DEBT_LINES = {"cuda": 0, "metal": 0}
 CEILING_DEBT_FILES = {"cuda": 0, "metal": 0}
 CEILING_CLOSURE_EXCEPTIONS = 0
-CEILING_KERNEL_ENTRY_FILES = 6
+CEILING_KERNEL_ENTRY_FILES = 4
 
 INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]+"([^"]+)"', re.M)
 GLOBAL_RE = re.compile(r"\b__global__\b")
@@ -510,6 +443,28 @@ def tracked(prefix):
     out = subprocess.run(["git", "ls-files", prefix],
                          capture_output=True, text=True, check=True).stdout
     return [p for p in out.splitlines() if p]
+
+
+def published(paths):
+    """The tracked paths the publish copies, and how many it withholds.
+
+    THE CENSUS IS OVER THE CRATE AS IT SHIPS. A file `copy-to-pub-main.py`
+    never copies is no part of the crate a reader of the public tree receives,
+    so it has no verb to name and no table row: a row naming it would be a
+    ghost in the tree that ships and would publish the existence of a withheld
+    file. The publish script's own `is_skipped` decides, rather than a second
+    list here, so the two cannot disagree. The publish script withholds itself,
+    so in the public tree it is absent and nothing there is withheld either.
+    """
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "copy-to-pub-main.py")
+    if not os.path.exists(script):
+        return paths, 0
+    spec = importlib.util.spec_from_file_location("copy_to_pub_main", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    kept = [p for p in paths if not module.is_skipped(Path(p))]
+    return kept, len(paths) - len(kept)
 
 
 def untracked(prefix):
@@ -592,6 +547,7 @@ def main():
         sys.exit(f"check-compute-neutral: {KERNEL_ROOT} does not exist, so rule "
                  f"3 would resolve no include and pass over nothing.")
 
+    paths, withheld = published(paths)
     rels = sorted(p[len(CRATE) + 1:] for p in paths)
     failures = []
     stale = []
@@ -692,7 +648,8 @@ def main():
 
     # ================= report =========================================
     print("compute-neutral census (ratchet)")
-    print(f"  tracked files              : {len(rels)}")
+    print(f"  tracked files              : {len(rels)} "
+          f"(and {withheld} the publish withholds, outside the census)")
     print(f"  classified mechanism       : {sum(1 for r in rels if r in MECHANISM)}")
     print(f"  classified debt            : {sum(1 for r in rels if r in DEBT)}")
     print(f"  rule 0 cargo isolation     : "

@@ -260,6 +260,29 @@ pub struct FaceParam {
     // (repr(C) ABI).
     pub bend_warp: f32,
     pub bend_weft: f32,
+    // Factors on the membrane's stretch stiffness along warp (UV X) and weft
+    // (UV Y) and on its shear, BaraffWitkin only; 1.0 each is the plain
+    // material. MUST mirror the C++ FaceParam in data_records.hpp (repr(C) ABI).
+    pub warp_scale: f32,
+    pub weft_scale: f32,
+    pub shear_scale: f32,
+    // The sine of the largest angle warp and weft may close by. Positive, the
+    // strain limit holds along warp and along weft and this between them; 0.0,
+    // the strain limit holds in every direction.
+    pub shear_limit: f32,
+    // The friction of the bending beside its stiffness, both curvatures (1/m)
+    // carried to the hinges as `bend` is: the most the cloth keeps once let go
+    // (HB/B of a KES-B test) and the change over which the friction builds up.
+    // MUST mirror the C++ FaceParam in data_records.hpp (repr(C) ABI).
+    pub bend_friction: f32,
+    pub bend_friction_range: f32,
+    // The creep's dead zone given as a curvature (1/m), beside the angle
+    // `bend_plasticity_threshold`; carried to the hinges as it is.
+    // MUST mirror the C++ FaceParam in data_records.hpp (repr(C) ABI).
+    pub bend_plasticity_curvature: f32,
+    // The share of what bends past the dead zone that stays; carried to the
+    // hinges as it is. MUST mirror the C++ FaceParam (repr(C) ABI).
+    pub bend_plasticity_share: f32,
     // The rate (1/s) the bend rest angle returns to its built value at, and
     // the RECIPROCAL (s/rad) of the hinge speed above which bend creep stops,
     // 0.0 for no such limit. Kept as a reciprocal because it is averaged over
@@ -295,6 +318,14 @@ impl std::hash::Hash for FaceParam {
         self.bend_damping.to_bits().hash(state);
         self.bend_warp.to_bits().hash(state);
         self.bend_weft.to_bits().hash(state);
+        self.warp_scale.to_bits().hash(state);
+        self.weft_scale.to_bits().hash(state);
+        self.shear_scale.to_bits().hash(state);
+        self.shear_limit.to_bits().hash(state);
+        self.bend_friction.to_bits().hash(state);
+        self.bend_friction_range.to_bits().hash(state);
+        self.bend_plasticity_curvature.to_bits().hash(state);
+        self.bend_plasticity_share.to_bits().hash(state);
         self.bend_recovery.to_bits().hash(state);
         self.bend_creep_slowness.to_bits().hash(state);
     }
@@ -322,6 +353,14 @@ impl PartialEq for FaceParam {
             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
+            && self.warp_scale.to_bits() == other.warp_scale.to_bits()
+            && self.weft_scale.to_bits() == other.weft_scale.to_bits()
+            && self.shear_scale.to_bits() == other.shear_scale.to_bits()
+            && self.shear_limit.to_bits() == other.shear_limit.to_bits()
+            && self.bend_friction.to_bits() == other.bend_friction.to_bits()
+            && self.bend_friction_range.to_bits() == other.bend_friction_range.to_bits()
+            && self.bend_plasticity_curvature.to_bits() == other.bend_plasticity_curvature.to_bits()
+            && self.bend_plasticity_share.to_bits() == other.bend_plasticity_share.to_bits()
             && self.bend_recovery.to_bits() == other.bend_recovery.to_bits()
             && self.bend_creep_slowness.to_bits() == other.bend_creep_slowness.to_bits()
     }
@@ -348,6 +387,17 @@ pub struct HingeParam {
     // Tail-appended; MUST mirror the C++ HingeParam (repr(C)).
     pub bend_warp: f32,
     pub bend_weft: f32,
+    // Bending friction, area-averaged from the adjacent faces.
+    // MUST mirror the C++ HingeParam (repr(C)).
+    pub bend_friction: f32,
+    pub bend_friction_range: f32,
+    // The creep's dead zone as a curvature, added to `plasticity_threshold`
+    // once the hinge's own width has made it an angle.
+    // MUST mirror the C++ HingeParam (repr(C)).
+    pub plasticity_curvature: f32,
+    // The share of a yield the rest angle takes.
+    // MUST mirror the C++ HingeParam (repr(C)).
+    pub plasticity_share: f32,
     // Bend recovery (1/s) and the bend-creep slowness (s/rad), area-averaged
     // from the adjacent faces; see `FaceParam`.
     pub recovery: f32,
@@ -366,6 +416,10 @@ impl std::hash::Hash for HingeParam {
         self.bend_damping.to_bits().hash(state);
         self.bend_warp.to_bits().hash(state);
         self.bend_weft.to_bits().hash(state);
+        self.bend_friction.to_bits().hash(state);
+        self.bend_friction_range.to_bits().hash(state);
+        self.plasticity_curvature.to_bits().hash(state);
+        self.plasticity_share.to_bits().hash(state);
         self.recovery.to_bits().hash(state);
         self.creep_slowness.to_bits().hash(state);
     }
@@ -381,6 +435,10 @@ impl PartialEq for HingeParam {
             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
+            && self.bend_friction.to_bits() == other.bend_friction.to_bits()
+            && self.bend_friction_range.to_bits() == other.bend_friction_range.to_bits()
+            && self.plasticity_curvature.to_bits() == other.plasticity_curvature.to_bits()
+            && self.plasticity_share.to_bits() == other.plasticity_share.to_bits()
             && self.recovery.to_bits() == other.recovery.to_bits()
             && self.creep_slowness.to_bits() == other.creep_slowness.to_bits()
     }
@@ -1026,6 +1084,13 @@ pub struct Stitch {
     /// mean.
     pub rest_length: f32,
     pub has_rest_length: u32,
+    /// The distance between its two points where the scene places them.
+    pub start: f32,
+    /// Nonzero asks for bending across the seam once it closes (`seam_bend`).
+    pub bend: u32,
+    /// The angle that bending rests at, radians, positive closing the side the
+    /// source's face normals point to. Read only when `bend` is nonzero.
+    pub bend_angle: f32,
 }
 
 #[repr(C)]
@@ -1158,8 +1223,7 @@ pub struct MaterialParamUpdate {
 /// next to `update_constraint` when a time-varying rest shape is streamed (the
 /// `rest_vert_schedule` path). `driver::rest_shape::apply` copies them into
 /// `DataSet::inv_rest2x2` / `inv_rest3x3`, which the elastic kernels re-read
-/// each Newton iteration. Field order must mirror `RestShapeUpdate` in
-/// `data.hpp` (repr(C) ABI).
+/// each Newton iteration.
 #[repr(C)]
 #[derive(Serialize, Deserialize)]
 pub struct RestShapeUpdate {
@@ -1222,15 +1286,13 @@ pub struct ParamSet {
     // Appended at the tail; field order and byte layout MUST mirror the C++
     // ParamSet in data.hpp (repr(C) ABI).
     pub max_newton_steps: u32,
-    // Diagnostic A/B lever (PPF_DISABLE_PIN_DOF_REMOVAL=1, set host-side in
-    // advance()): revert every fix pin from an exact Dirichlet BC back to a
-    // barrier penalty. It must reach the device, because BOTH halves have to
-    // flip together: `driver::step` stops marking the pin's rows for
-    // elimination AND `contact/vertex_constraint.kernel.cpp` must assemble the
-    // barrier for it, or the pin would have neither and simply vanish.
-    // Appended at the tail; field order and byte layout MUST mirror the C++
-    // ParamSet in data.hpp (repr(C) ABI).
-    pub disable_pin_dof_removal: bool,
+    /// How much of its first gap a stitch still keeps, 1 to 0.
+    pub stitch_closing: f32,
+    /// Above 0, the air drags with the square of the speed, `air_density` is in
+    /// kg/m3 and this is the drag coefficient of a surface facing the flow.
+    pub air_drag_coefficient: f32,
+    /// A drag linear in the speed beside either law, N/m2 per m/s.
+    pub air_drag_low_speed: f32,
 }
 
 #[repr(C)]
@@ -1241,16 +1303,14 @@ pub struct StepResult {
     pub pcg_success: bool,
     pub intersection_free: bool,
     /// False when the Newton loop hit `max_newton_steps` without reaching an
-    /// acceptable step. Field order must mirror `StepResult` in
-    /// `data.hpp` (repr(C) ABI).
+    /// acceptable step.
     pub newton_progress: bool,
     /// False when a prescribed (fix-pinned) vertex's swept path crosses an
     /// analytic collider it cannot yield to.
     pub pin_feasible: bool,
     /// False when a contact pair begins the step already inside the contact
     /// offset (two surfaces start out touching or overlapping), so the
-    /// conservative CCD cannot advance from a separated start. Appended at the
-    /// tail; field order must mirror `StepResult` in `data.hpp`.
+    /// conservative CCD cannot advance from a separated start.
     pub contact_separated: bool,
 }
 
@@ -1394,22 +1454,6 @@ pub struct DataSet {
     /// Per-grain inverse moment of inertia `1/((2/5) m r^2)` for a solid
     /// sphere, zero for non-grain vertices so the integrate skips them.
     pub grain_inv_inertia: CVec<f32>,
-    /// Per-grain contact-friction torque `tau = sum r x F_t`, a transient
-    /// working buffer the contact embed writes and the post-solve integrate
-    /// consumes (overwritten each step). Built as zeros; zero for non-grains.
-    pub grain_torque: CVec<Vec3f>,
-    /// Per-grain angular friction stiffness `K = sum lambda*radius^2`, written
-    /// alongside `grain_torque` and used for the semi-implicit omega step that
-    /// stops the friction torque from overshooting the rolling rate. Transient,
-    /// built as zeros.
-    pub grain_ang_stiff: CVec<f32>,
-    /// Per-grain SUM of unit contact normals over all the grain's contacts this
-    /// step (zero when airborne). Written by the contact embed and consumed by
-    /// the post-solve integrate, which normalizes it to the dominant contact
-    /// direction and caps the spin at the tangential no-slip rate. Summing (not
-    /// last-wins) keeps the clamp correct under multiple simultaneous contacts.
-    /// Transient, built as zeros.
-    pub grain_contact_normal: CVec<Vec3f>,
     /// Implicit (Schur-condensed) rolling: `1/I_center = 1/((2/5) m r^2)`, the
     /// bare center inertia for the Schur condense/recover (grain_inv_inertia
     /// stays `1/I_eff` for the staggered grain-grain path). Zero for non-grains.
@@ -1417,26 +1461,14 @@ pub struct DataSet {
     /// Start-of-step angular-velocity snapshot, held across Newton iterations as
     /// the inertia reference for the implicit rolling solve. Built as zeros.
     pub grain_omega_prev: CVec<Vec3f>,
-    /// Transient per-grain Schur blocks (zeroed each Newton iteration, summed over
-    /// the grain's floor/sphere contacts): `grain_a` is the SPD angular block `A`,
-    /// `grain_b` the translation<->rotation coupling `B`, `grain_grot` the
-    /// rotational gradient. (The C++ DataSet spells `A`/`B` uppercase per the math
-    /// convention for matrices; here they are the same fields in the same order.)
-    pub grain_a: CVec<Mat3x3f>,
-    pub grain_b: CVec<Mat3x3f>,
-    pub grain_grot: CVec<Vec3f>,
     /// Slot-replay assembly tables (item 3). Each holds the flat FixedCSRMat
     /// value-slot index of every 3x3 block the corresponding element writes,
     /// row-major (ii*N + jj), with 0xFFFFFFFF sentinels for lower-triangle
-    /// (push() no-op) blocks. Empty when PPF_SLOT_REPLAY=0 (kernels fall back to
-    /// push()). Field order and byte layout MUST mirror the Vec<unsigned> tail
-    /// of the C++ DataSet in data.hpp (repr(C) ABI); tail-append only.
-    pub tet_hess_slots: CVec<u32>,
-    pub face_hess_slots: CVec<u32>,
+    /// (push() no-op) blocks. Empty for a `DataSet` built without
+    /// `builder.rs` (the test fixtures), where the kernels search the row.
     pub edge_hess_slots: CVec<u32>,
     pub hinge_hess_slots: CVec<u32>,
     pub rod_bend_hess_slots: CVec<u32>,
-    pub stitch_hess_slots: CVec<u32>,
     /// Compact enabled lock records. Empty means no translation lock is active.
     /// `translation_lock_index` maps global vertices to these entries, using
     /// `u32::MAX` for a vertex outside every locked physical mass group.
@@ -1462,7 +1494,7 @@ pub struct DataSet {
     /// listing the vertices it is linked to; a collision-mesh vertex carries
     /// [`START_LINK_COLLISION_VERTEX`]. Built by `builder::start_link_table`.
     /// Empty (size 0) when nothing was linked, which the contact passes read
-    /// as "no table". Mirrors the tail of the C++ `DataSet` in `data.hpp`.
+    /// as "no table".
     pub start_link: CVecVec<u32>,
     /// Cosserat rods (`cosserat.rs`): one material frame per Cosserat rod edge,
     /// a SLOT, in the frame builder's chain order. Every array is empty when the
@@ -1493,10 +1525,23 @@ pub struct DataSet {
     /// Tie constraints (`driver/tie.rs`): per tie, the held vertex; per tie,
     /// `TIE_SLOTS` controller vertices and their affine weights, a shorter tie
     /// padded with weight zero. Every array is empty when the scene has no
-    /// tie. Mirrors the tail of the C++ `DataSet` in `data.hpp`.
+    /// tie.
     pub tie_vertex: CVec<u32>,
     pub tie_ctrl: CVec<u32>,
     pub tie_weight: CVec<f32>,
+    /// Stitch lines (`stitch_line.rs`), empty without one: the edges, their
+    /// rest lengths and weights, and their materials;
+    pub line_edge: CVec<Vec2u>,
+    pub line_prop: CVec<EdgeProp>,
+    pub line_param: CVec<EdgeParam>,
+    /// per vertex a line bends at, its neighbor, itself and its other neighbor,
+    /// the two line edges between them, the layer it is dispatched in, and its
+    /// weight and rest angle.
+    pub line_node: CVec<Vec3u>,
+    pub line_site_edge: CVec<Vec2u>,
+    pub line_layer: CVec<u32>,
+    pub line_site_mass: CVec<f32>,
+    pub line_site_angle: CVec<f32>,
     /// Which creep parameters some material keyframe turns on, as a union of
     /// the `CREEP_*` bits. The parameter tables hold the build-time values, so
     /// a rate animated up from 0 is not in them, and the creep passes are

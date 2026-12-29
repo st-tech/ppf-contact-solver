@@ -7,9 +7,7 @@
 //! where each free vertex sits in the reduced vector, and what each body's
 //! joint and lock constraints are.
 //!
-//! A transcription of `build_rigid_map` in
-//! `src/kernels/energy/model/pdrd_rigid.hpp`, which is itself the neutral form
-//! of the reference's. That function is host orchestration around the eighteen
+//! A transcription of the reference's `build_rigid_map`. That function is host orchestration around the eighteen
 //! generated rows; the rows are shared and the orchestration is not, so the
 //! Rust driver needs its own copy for the same reason it has its own Newton
 //! loop.
@@ -24,6 +22,14 @@
 //! of a solve, which is why the reference caches it behind `built` and rebuilds
 //! only when the counts change. Nothing in the step loop can move a vertex
 //! between a body and the cloth.
+//!
+//! WHERE A CLOTH VERTEX SITS FOLLOWS THE PINS ([`RigidMap::place`]). The layout
+//! is the cloth that moves freely, the bodies, and last the cloth whose motion
+//! is given. The Dirichlet pass has left a given vertex the identity as its row,
+//! and the solve is seeded with its exact correction, so its residual and its
+//! search direction are zero throughout. The solve therefore works on the first
+//! `solved` floats alone, which on a garment worn by an animated figure is a
+//! small part of the vector.
 
 use super::lock_math::{
     rotation_lock_enabled, rotation_mode_valid, translation_lock_enabled,
@@ -55,12 +61,16 @@ pub struct RigidMap {
     pub n_cloth: usize,
     /// `3 * n_cloth + 6 * n_bodies`, the reduced vector's length.
     pub dim: usize,
-    /// `3 * n_cloth`, where the bodies' six-vectors begin.
+    /// Where the bodies' six-vectors begin: three floats for each cloth vertex
+    /// that is not pinned come before them.
     pub body_base: usize,
+    /// `body_base + 6 * n_bodies`, the part of the reduced vector that has
+    /// unknowns in it. The pinned cloth vertices follow it.
+    pub solved: usize,
     /// Per vertex: its 0-based body id, or `RIGID_UNSET` for a free vertex.
     pub vbody: Vec<u32>,
     /// Per vertex: its float offset in the reduced vector, meaningful only for
-    /// a free one.
+    /// one that no body carries.
     pub cloth_off: Vec<u32>,
     /// Per body: the joint mode and, for a hinge, its world axle.
     pub jmode: Vec<u32>,
@@ -89,6 +99,21 @@ impl RigidMap {
         self.n_bodies > 0
             && (self.any_joint || self.any_translation_lock || self.any_rotation_lock)
     }
+
+    /// Lay the reduced vector out for a pin set: the cloth vertices that
+    /// `pinned` does not name, the bodies, then the ones it does.
+    pub fn place(&mut self, pinned: impl Fn(usize) -> bool) {
+        let cloth = |v: &usize| self.vbody[*v] == RIGID_UNSET;
+        let free = (0..self.nrow).filter(cloth).filter(|&v| !pinned(v)).count();
+        self.body_base = 3 * free;
+        self.solved = self.body_base + 6 * self.n_bodies;
+        let (mut next_free, mut next_pinned) = (0, self.solved);
+        for vertex in (0..self.nrow).filter(cloth) {
+            let next = if pinned(vertex) { &mut next_pinned } else { &mut next_free };
+            self.cloth_off[vertex] = *next as u32;
+            *next += 3;
+        }
+    }
 }
 
 /// Build the reduction's topology from the scene.
@@ -105,9 +130,9 @@ pub unsafe fn build(data: &DataSet, nrow: usize) -> Result<RigidMap, String> {
         ..RigidMap::default()
     };
 
-    // THE PARTITION. A vertex whose `pdrd_body_index` is zero is free and takes
-    // the next three floats of the reduced vector; one that names a body is
-    // carried by that body's six and takes none. The index is 1-BASED in the
+    // THE PARTITION. A vertex whose `pdrd_body_index` is zero is cloth and takes
+    // three floats of the reduced vector; one that names a body is carried by
+    // that body's six and takes none. The index is 1-BASED in the
     // scene and 0-based here, which is the reference's own convention and the
     // reason `idx1 - 1` appears rather than a cast.
     let props: &[crate::data::VertexProp] = super::scene::slice(&data.prop.vertex);
@@ -116,15 +141,14 @@ pub unsafe fn build(data: &DataSet, nrow: usize) -> Result<RigidMap, String> {
         let one_based = props[vertex].pdrd_body_index;
         if one_based == 0 {
             map.vbody[vertex] = RIGID_UNSET;
-            map.cloth_off[vertex] = 3 * n_cloth as u32;
             n_cloth += 1;
         } else {
             map.vbody[vertex] = one_based - 1;
         }
     }
     map.n_cloth = n_cloth;
-    map.body_base = 3 * n_cloth;
     map.dim = 3 * n_cloth + 6 * n_bodies;
+    map.place(|vertex| props.get(vertex).is_some_and(|prop| prop.fix_index > 0));
 
     if n_bodies == 0 {
         return Ok(map);
@@ -316,6 +340,27 @@ mod tests {
         }
     }
 
+    /// Pinned cloth goes behind the bodies, whichever order the vertices are in,
+    /// and comes back when it is released.
+    #[test]
+    fn pinned_cloth_is_laid_out_behind_the_solved_part() {
+        let mut scene = TestScene::new(6);
+        scene.vertex_props_mut()[1].pdrd_body_index = 1;
+        scene.vertex_props_mut()[0].fix_index = 1;
+        scene.vertex_props_mut()[3].fix_index = 2;
+        scene.data.prop.pdrd_body = CVec::from(&[body(PDRD_JOINT_FREE)][..]);
+        // Safety: as above.
+        let mut map = unsafe { build(&scene.data, 6) }.expect("a pinned scene builds");
+        assert_eq!((map.body_base, map.solved, map.dim), (9, 15, 21));
+        assert_eq!(map.vbody[1], 0);
+        let cloth = |map: &RigidMap| [0, 2, 3, 4, 5].map(|v| map.cloth_off[v]);
+        assert_eq!(cloth(&map), [15, 0, 18, 3, 6]);
+
+        map.place(|_| false);
+        assert_eq!((map.body_base, map.solved, map.dim), (15, 21, 21));
+        assert_eq!(cloth(&map), [0, 3, 6, 9, 12]);
+    }
+
     /// A hinge, or a lock naming a body, is what makes the projection necessary.
     #[test]
     fn a_joint_or_a_lock_is_what_needs_projecting() {
@@ -388,7 +433,8 @@ mod tests {
 /// STAGED ONCE, when the topology is built. The partition is a pure function of
 /// the scene and fixed for the lifetime of a solve, so nothing in the step loop
 /// re-uploads these; the reference caches the same arrays behind its `built`
-/// flag for the same reason.
+/// flag for the same reason. `cloth_off` alone is staged again, when the pins
+/// change ([`Staged::stage_layout`]).
 #[derive(Default)]
 pub struct Staged {
     pub vbody: ppf_cts_compute::StagedBuffer<u32>,
@@ -434,6 +480,19 @@ pub struct Staged {
 }
 
 impl Staged {
+    /// Stage where each cloth vertex sits, which [`RigidMap::place`] decides.
+    pub fn stage_layout<D: ppf_cts_compute::Device>(
+        &mut self,
+        device: &mut D,
+        map: &RigidMap,
+    ) -> Result<(), ppf_cts_compute::Fault> {
+        self.cloth_off
+            .size(device, map.nrow, ppf_cts_compute::AllocLabel("pdrd.cloth_off"))?;
+        self.cloth_off.at()[..map.nrow].copy_from_slice(&map.cloth_off);
+        self.cloth_off.upload(device)?;
+        Ok(())
+    }
+
     /// Stage the topology.
     ///
     /// A triple is staged as three flat floats, which is the layout a `Vec3f`
@@ -455,9 +514,7 @@ impl Staged {
         self.vbody.at()[..nrow].copy_from_slice(&map.vbody);
         self.vbody.upload(device)?;
 
-        self.cloth_off.size(device, nrow, AllocLabel("pdrd.cloth_off"))?;
-        self.cloth_off.at()[..nrow].copy_from_slice(&map.cloth_off);
-        self.cloth_off.upload(device)?;
+        self.stage_layout(device, map)?;
 
         self.prot.size(device, 3 * nrow, AllocLabel("pdrd.prot"))?;
 

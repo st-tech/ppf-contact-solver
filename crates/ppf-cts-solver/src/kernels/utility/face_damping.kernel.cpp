@@ -53,19 +53,3 @@
     hessian *= 1.0f + scale;
 }
 
-// THE ENTRY POINT'S FORM. It forwards unchanged: this body already spells its
-// six positions one by one, which is what `[[seam::through]]` hands it, so the
-// composition adds no work and exists for its NAME. That name is the one the
-// driver's kernel id, its launcher and its dispatch label already carry, and
-// all five members of this damping family are spelled the same way, so the set
-// reads as one family rather than as five separate namings.
-[[seam::device_fn]] inline void face_damping(
-    const Vec3f &x0, const Vec3f &x1,
-    const Vec3f &x2, const Vec3f &current0,
-    const Vec3f &current1,
-    const Vec3f &current2, float beta, float dt,
-    Mat3x3f &gradient, Mat9x9f &hessian) {
-    face_add_stiffness_damping(x0, x1, x2, current0, current1, current2,
-                                   beta, dt, gradient, hessian);
-}
-

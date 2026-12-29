@@ -31,12 +31,9 @@
 //! destinations into arena handles, which is the debt `ppf_cts_compute::HostRef`
 //! records. There is no shared body this module reaches around.
 //!
-//! WHY THE LENGTHS MUST MATCH EXACTLY here, where the CUDA backend's own
-//! upload helper accepts a shorter source. `mem::copy_to_device`
-//! (`ppf-cts-compute/cuda/mem.hpp`) copies `src.size` elements and then ASSIGNS
-//! `dst.size = src.size`, so a short upload silently shortens the destination
-//! container. Doing that here would mean writing the `DataSet`
-//! record itself, which this backend never does: it only ever writes through
+//! WHY THE LENGTHS MUST MATCH EXACTLY. Accepting a shorter source would mean
+//! shortening the destination container to match, which is writing the
+//! `DataSet` record itself, and this backend never does: it only ever writes through
 //! the buffer pointers the record holds (see `super::scene`). A source that
 //! does not cover the destination is a rest shape that does not describe this
 //! mesh, so it stops the run by name instead.

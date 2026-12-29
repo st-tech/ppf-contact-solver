@@ -100,7 +100,7 @@ fn quick_engine() -> (ServerEngine, Arc<dyn EffectExecutor>) {
         ..Default::default()
     };
     (
-        ServerEngine::new(cfg),
+        common::engine(cfg),
         Arc::new(DefaultExecutor::new()) as Arc<dyn EffectExecutor>,
     )
 }
@@ -129,6 +129,10 @@ fn drive_to_running(engine: &ServerEngine, name: &str, root: &Path) {
     assert_eq!(engine.state().solver, Solver::Running);
 }
 
+/// How long a test waits for the monitor to report. A wait ends as soon as the
+/// report is there, so only a loaded host ever comes near this.
+const VERDICT_WAIT: Duration = Duration::from_secs(30);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn monitor_detects_frame_updates() {
     let dir = tempfile::tempdir().unwrap();
@@ -137,7 +141,7 @@ async fn monitor_detects_frame_updates() {
         monitor_interval_ms: 25,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
 
     drive_to_running(&engine, "p", dir.path());
@@ -161,7 +165,7 @@ async fn monitor_dispatches_finished_on_finished_file() {
         monitor_interval_ms: 25,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
 
     drive_to_running(&engine, "p", dir.path());
@@ -192,7 +196,7 @@ async fn monitor_reports_crash_after_grace_period() {
         solver_startup_grace_ms: 50,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
 
     drive_to_running(&engine, "p", dir.path());
@@ -232,7 +236,7 @@ async fn monitor_marks_resumable_when_state_files_exist_at_finish() {
         monitor_interval_ms: 25,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
 
     drive_to_running(&engine, "p", dir.path());
@@ -266,7 +270,7 @@ async fn monitor_dispatches_saving_when_sentinel_appears() {
         solver_startup_grace_ms: 60_000,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
 
     drive_to_running(&engine, "p", dir.path());
@@ -299,11 +303,12 @@ async fn monitor_abrupt_exit_names_signal_from_sidecar() {
     stage_signal_sidecar(dir.path(), "SIGSEGV");
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Failed,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(s.solver, Solver::Failed);
     assert_eq!(s.crash_kind, "killed_by_signal");
@@ -320,11 +325,12 @@ async fn monitor_abrupt_exit_without_evidence_reports_unknown_with_raw_facts() {
     stage_dead_without_outcome(dir.path(), 9);
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Failed,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(s.crash_kind, "unknown_abrupt");
     assert!(s.error.contains("frame 9"), "unexpected error: {}", s.error);
@@ -349,11 +355,12 @@ async fn monitor_classification_ignores_log_text() {
         stage_dead_without_outcome(dir.path(), 4);
         stage_stderr(dir.path(), body);
         let monitor = spawn_monitor(engine.clone(), executor);
-        let _ = wait_until(
+        wait_until(
             || engine.state().solver == Solver::Failed,
-            Duration::from_millis(1000),
+            VERDICT_WAIT,
         )
-        .await;
+        .await
+        .expect("the monitor reached no verdict");
         kinds.push(engine.state().crash_kind);
         monitor.abort();
     }
@@ -376,11 +383,12 @@ async fn monitor_attaches_stderr_tail_on_abrupt_exit() {
     );
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Failed,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert!(
         s.error
@@ -404,11 +412,12 @@ async fn monitor_sigterm_without_a_request_is_not_a_finish() {
     stage_signal_sidecar(dir.path(), "SIGTERM");
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver != Solver::Running,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(
         s.solver,
@@ -437,11 +446,12 @@ async fn monitor_terminate_request_is_a_clean_stop() {
     .unwrap();
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver != Solver::Running,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(s.solver, Solver::Idle, "a requested stop is not a crash");
     assert!(s.crash_kind.is_empty());
@@ -461,11 +471,12 @@ async fn monitor_seals_its_verdict_into_the_status_record() {
     stage_signal_sidecar(dir.path(), "SIGSEGV");
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Failed,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let rec = status::read(&out_dir(dir.path())).unwrap().unwrap();
     assert_eq!(rec.phase, Phase::Ended);
     match rec.outcome {
@@ -495,11 +506,12 @@ async fn monitor_attaches_tails_on_launch_failure() {
     );
     let monitor = spawn_monitor(engine.clone(), executor);
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Failed,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(s.crash_kind, "launch_failed");
     assert!(
@@ -521,16 +533,17 @@ async fn monitor_torn_record_while_saving_reports_crash() {
         solver_startup_grace_ms: 50,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = common::engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
     drive_to_running(&engine, "p", dir.path());
     stage_saving(dir.path(), 8);
     let monitor = spawn_monitor(engine.clone(), executor);
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver == Solver::Saving,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     assert_eq!(engine.state().solver, Solver::Saving);
 
     // Truncate the record, as an interrupted in-place write leaves it.
@@ -538,11 +551,12 @@ async fn monitor_torn_record_while_saving_reports_crash() {
     let full = std::fs::read(&path).unwrap();
     std::fs::write(&path, &full[..full.len() / 2]).unwrap();
 
-    let _ = wait_until(
+    wait_until(
         || engine.state().solver != Solver::Saving,
-        Duration::from_millis(1000),
+        VERDICT_WAIT,
     )
-    .await;
+    .await
+    .expect("the monitor reached no verdict");
     let s = engine.state();
     assert_eq!(
         s.solver,

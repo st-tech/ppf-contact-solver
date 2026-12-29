@@ -27,15 +27,8 @@ LIBDIR=$(OUT_DIR)/lib
 #
 # Without this line make takes its default goal from the first explicit target
 # in the file, which is a position rather than a decision: adding a rule above
-# `all` silently changes what a bare `make` builds. That is not hypothetical
-# here. `crates/ppf-cts-solver/build.rs` invokes this recipe with NO goal on the
-# ordinary CUDA path (it names goals only when the ABI library is also wanted),
-# so the day the kernel-table concatenation landed above `all`, a from-scratch
-# build made one .inc file, exited 0, and produced no library at all. The
-# failure surfaced two steps later as build.rs's own guard reporting that the
-# recipe reported success and the image does not exist, and it was invisible to
-# every warm-cache build, which is every build that had already made the image
-# once.
+# `all` silently changes what a bare `make` builds, and such a build can exit 0
+# having produced no library.
 .DEFAULT_GOAL := all
 
 # The compiler this recipe uses, printed for the solver's build script, which
@@ -73,9 +66,6 @@ endif
 # tree until the neutral Rust driver took over driving it, and it is deleted, so
 # what this recipe builds is this directory's own mechanism, the C boundary the
 # driver calls, and one object per generated entry point: no simulation at all.
-#
-# Metal still has an orchestrator and still passes a root, but to its OWN recipe
-# (../metal/Makefile), which is where that machinery lives now.
 
 # THE DECLARATION HEADERS A STANDALONE ENTRY TRANSLATION UNIT NEEDS, SUPPLIED BY
 # THE CALLER FOR THE SAME REASON THE TWO ROOTS ABOVE ARE.
@@ -168,12 +158,14 @@ NVCC_FLAGS += $(foreach warn,$(SUPPRESS_WARNINGS),--diag-suppress=$(warn))
 # -gencode at compile, hence code=lto_<floor> here and the full -gencode list
 # only at the link.
 NVCC_FLAGS += -gencode arch=compute_$(CUDA_ARCH_FLOOR),code=lto_$(CUDA_ARCH_FLOOR)
+# Optimize each TU before its LTO intermediate is written. Without this the link
+# keeps a tree walk's visitor and query box in local memory and loads them again
+# at every node: the penetration scans take about 3 times as long.
+NVCC_FLAGS += -gen-opt-lto
 # The architectures this image ships, as text, for the run-time rejection
 # message. Single-quoted so the embedded ", " survives the shell and reaches
 # nvcc as one argument holding a C string literal.
 NVCC_FLAGS += -DSHIPPED_ARCH_STR='"$(CUDA_ARCH_LIST_STR)"'
-# nvcc flags for C++ files (compiled as host code)
-NVCC_CPP_FLAGS=-std=c++17 -O3 -MMD -MP -Xcompiler -fPIC,-Wall,-Wno-unused-function,-Werror=attributes
 
 # ---------------------------------------------------------------------------
 # Neutral kernel sources.
@@ -277,8 +269,8 @@ KERNEL_TABLE_RUST := $(KERNELGEN_DIR)/kernel_table.rs
 #   $(KERNELGEN_DIR)  the rendered kernels, which a translation unit names as
 #                     `contact/grain_pair.kernel.cu`. First, so a rendering is
 #                     never shadowed.
-#   .                 this directory, for the three CUDA-only headers that are
-#                     mechanism (cuda_vec.hpp, cuda_utils.hpp, seam_cuda.cuh).
+#   .                 this directory, for the CUDA-only headers that are
+#                     mechanism (cuda_utils.hpp, seam_cuda.cuh).
 #                     A neutral header names one by BARE FILENAME, so the
 #                     neutral tree carries no path into this crate and the
 #                     backend build is what supplies the spelling; a logic
@@ -365,41 +357,17 @@ $(KERNEL_TABLE_RUST): $(KERNEL_TABLE_RS)
 	mkdir -p $(@D)
 	{ echo '['; cat $^; echo ']'; } > $@
 
-# Source files, in two sets that are compiled identically and come from two
-# different crates.
-#
-# MECHANISM_DIRS are this crate's own: the arena that hands out device memory
-# and the transport half of the diagnostic channel. utility/dispatcher.cu is
-# deliberately absent, and is not an omission: dispatcher.hpp ends with
-# `#include "dispatcher.cu"`, so it is an include rather than a translation
-# unit, and compiling it standalone only produces a dead object.
-#
-# LOGIC_DIRS AND LOGIC_KERNEL_FILES ARE EMPTY, AND THAT IS THE POINT. They named
-# the CUDA orchestrator's translation units, every one of which carried
-# simulation, which is why none of them was ever a MECHANISM_DIR. That tree is
-# deleted, so a CUDA build compiles no simulation at all. They stay DECLARED
-# because check-shared-wiring.py enumerates the CUDA translation units by
-# reading these three variables and refuses to report a pass without them.
+# Source files. MECHANISM_DIRS are this crate's own: the arena that hands out
+# device memory and the transport half of the diagnostic channel. No source
+# here carries simulation, so a CUDA build compiles none.
 MECHANISM_DIRS=arena diagnostics
-LOGIC_DIRS=
-LOGIC_KERNEL_FILES=
 MECHANISM_FILES=$(foreach dir,$(MECHANISM_DIRS),$(dir)/$(dir).cu)
 # The ABI translation unit: the C boundary the neutral Rust driver calls. It is
 # mechanism by the same test as the arena and the diagnostic channel, and it
 # names no kernel: its table is generated and its argument records cross as
 # opaque bytes.
 ABI_FILES=backend/backend.cu
-LOGIC_FILES=$(foreach dir,$(LOGIC_DIRS),$(dir)/$(dir).cu) $(LOGIC_KERNEL_FILES)
-# Two host C++ translation units, compiled from the neutral tree: the logging
-# bridge every backend links and the print_rust stub. Named relative to
-# $(KERNEL_ROOT), which the pattern rule below prepends, so the object paths
-# stay inside $(OUT_DIR) whatever the caller's kernel root is.
-SIMPLELOG_FILES=simplelog/SimpleLog.cpp
-STUB_FILES=stub.cpp
-
-# Object files. The two source sets get two object trees, so a path under
-# $(OUT_DIR) says which crate its source came from and the two pattern rules
-# below cannot both match one object.
+# Object files.
 MECHANISM_OBJS=$(addprefix $(OUT_DIR)/cuda/,$(MECHANISM_FILES:%.cu=%.o))
 ABI_OBJS=$(addprefix $(OUT_DIR)/cuda/,$(ABI_FILES:%.cu=%.o))
 # EVERY GENERATED ENTRY POINT IS A TRANSLATION UNIT OF THE ABI LIBRARY. An
@@ -457,11 +425,7 @@ compiles and links cleanly with no generated entry point in the library)
 endif
 
 ENTRY_OBJS=$(patsubst %.kernel.cpp,$(OUT_DIR)/cuda-entry/%.o,$(KERNEL_ENTRY_SRCS))
-LOGIC_OBJS=$(addprefix $(OUT_DIR)/cuda-logic/,$(LOGIC_FILES:%.cu=%.o))
-CUDA_OBJS=$(MECHANISM_OBJS) $(LOGIC_OBJS)
-SIMPLELOG_OBJS=$(addprefix $(OUT_DIR)/cpp/,$(SIMPLELOG_FILES:%.cpp=%.o))
-STUB_OBJS=$(addprefix $(OUT_DIR)/cpp/,$(STUB_FILES:%.cpp=%.o))
-DEPS = $(CUDA_OBJS:.o=.d) $(SIMPLELOG_OBJS:.o=.d) $(STUB_OBJS:.o=.d) \
+DEPS = $(MECHANISM_OBJS:.o=.d) \
        $(ABI_OBJS:.o=.d) $(ENTRY_OBJS:.o=.d)
 
 # `abi` IS THE WHOLE PRODUCT, so `all` is an alias for it. There is no second
@@ -487,7 +451,7 @@ $(OUT_DIR)/cuda/%.o: %.cu Makefile $(CUDA_ARCH_FILE)
 # (the `|`) is what keeps a re-render from rebuilding every object regardless.
 # kernelgen.py writes only when the text changes, so a no-op re-render does not
 # move the mtime either.
-$(CUDA_OBJS): | $(KERNEL_CU) $(KERNEL_ENTRY_CU) $(KERNEL_ARGS_CUH) $(DIAG_FILES)
+$(MECHANISM_OBJS): | $(KERNEL_CU) $(KERNEL_ENTRY_CU) $(KERNEL_ARGS_CUH) $(DIAG_FILES)
 
 # One object per generated entry rendering. The source is under $(OUT_DIR), not
 # under either crate's tree, so this rule cannot be confused with the two above
@@ -529,11 +493,6 @@ $(OUT_DIR)/cuda/backend/%.o: backend/%.cu Makefile $(CUDA_ARCH_FILE)
 $(ENTRY_OBJS): | $(KERNEL_CU) $(KERNEL_ENTRY_CU) $(KERNEL_ARGS_CUH)
 $(ABI_OBJS): | $(KERNEL_CU) $(KERNEL_ENTRY_CU) $(KERNEL_ARGS_CUH)
 $(ABI_OBJS): $(KERNEL_TABLE)
-
-# Compile C++ files with nvcc (uses host compiler internally)
-$(OUT_DIR)/cpp/%.o: $(KERNEL_ROOT)/%.cpp Makefile
-	mkdir -p $(@D)
-	$(NVCC) -c $(NVCC_CPP_FLAGS) $< -o $@
 
 # Link CUDA library: -dlto runs whole-program optimization on the lto_<floor> objects
 # and emits one native SASS cubin per architecture (no PTX, see the note above).
@@ -589,29 +548,19 @@ $(OUT_DIR)/cpp/%.o: $(KERNEL_ROOT)/%.cpp Makefile
 # carries no Newton loop, no PCG recurrence and no contact narrow phase, which
 # is what makes it a compute target rather than a second solver.
 #
-# SimpleLog and the print_rust stub are linked in rather than reached through
-# libsimplelog.so, exactly as the orchestrator's image does it, so the two
-# libraries are independent artifacts that can be loaded together or apart.
 #
 # Credit: subfauna reported "named symbol not found" on an RTX 50-series card
 # (GitHub issue #92), and Nimrod-Yohan asked for and tested older
 # architectures (GitHub issue #141).
 $(LIBDIR)/libppfbe_cuda.so: $(MECHANISM_OBJS) $(ABI_OBJS) $(ENTRY_OBJS) \
-                            $(SIMPLELOG_OBJS) $(STUB_OBJS) $(CUDA_ARCH_FILE)
+                            $(CUDA_ARCH_FILE)
 	mkdir -p $(LIBDIR)
 	$(NVCC) -shared -dlto -t 0 $(CUDA_GENCODE) -o $@ $(filter-out $(CUDA_ARCH_FILE),$^)
 
-# Built on request rather than by `all`, because a build that is not routing
-# the driver at CUDA pays a second five-architecture device link for an image
-# it will not load. The Rust table is a prerequisite so that asking for the
-# library also produces the driver's half of the same table.
+# The Rust table is a prerequisite so that asking for the library also produces
+# the driver's half of the same table.
 .PHONY: abi
-abi: $(LIBDIR)/libppfbe_cuda.so $(LIBDIR)/libsimplelog.so $(KERNEL_TABLE_RUST)
-
-# SimpleLog library (for standalone use)
-$(LIBDIR)/libsimplelog.so: $(SIMPLELOG_OBJS)
-	mkdir -p $(LIBDIR)
-	$(NVCC) -shared -o $@ $^
+abi: $(LIBDIR)/libppfbe_cuda.so $(KERNEL_TABLE_RUST)
 
 # -MP above makes nvcc emit a phony target for every header it names in the
 # dependency file. Without it, a `.d` from an earlier build that names a

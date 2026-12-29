@@ -12,10 +12,9 @@
 //! these slices alias the host's live buffers, and a stray write here corrupts
 //! the caller's own `DataSet` rather than a mirror of it.
 //!
-//! WHY THERE IS NO MIRROR. `CVec<T>` (`src/cvec.rs`) and the C++ `Vec<T>`
-//! (`src/kernels/vec/vec.hpp`) are the same `repr(C)` triple, and `backend.rs`
-//! already reads `dataset.vertex.curr.data` by host pointer straight after
-//! `fetch()`. Copying every container into a second set would cost about sixty
+//! WHY THERE IS NO MIRROR. `CVec<T>` (`src/cvec.rs`) is a `repr(C)` triple, and
+//! `backend.rs` already reads `dataset.vertex.curr.data` by host pointer
+//! straight after `fetch()`. Copying every container into a second set would cost about sixty
 //! copies per step and would buy nothing: there is no device on the far side of
 //! this backend. It is also why `fetch()`, `fetch_inv_rest()` and
 //! `fetch_rest_angles()` are legitimately empty here, and why each of them says
@@ -209,7 +208,7 @@ impl SceneView {
     ///
     /// # Safety
     /// The `DataSet` must still be live.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub unsafe fn curr_components(&self) -> *const f32 {
         self.get().vertex.curr.data as *const f32
     }
@@ -227,7 +226,7 @@ impl SceneView {
     /// # Safety
     /// The `DataSet` must still be live and no other reference to the buffer
     /// may be active.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub unsafe fn prev_components(&self) -> *mut f32 {
         self.get().vertex.prev.data as *mut f32
     }

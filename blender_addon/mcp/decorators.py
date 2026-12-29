@@ -21,7 +21,7 @@ import types
 from collections.abc import Callable
 from typing import Any, Literal, Union, get_type_hints
 
-from .deferred import Deferred
+from .deferred import Deferred, drive
 
 # Registry for all decorated handlers
 _handler_registry: dict[str, dict[str, Any]] = {}
@@ -321,6 +321,9 @@ def get_json_schema_type(python_type: type) -> dict[str, Any]:
         item_type = python_type.__args__[0] if python_type.__args__ else str
         return {"type": "array", "items": get_json_schema_type(item_type)}
 
+    if getattr(python_type, "__origin__", None) is dict:
+        return get_json_schema_type(dict)
+
     # Basic type mapping
     type_mapping = {
         str: {"type": "string"},
@@ -380,6 +383,7 @@ PROVEN_ANNOTATIONS: dict[str, dict[str, bool]] = {
     "set_console_log_path": _IDEMPOTENT_PROVEN,
     # No idempotentHint: new_script=true makes another Text on every call.
     "set_object_included": _IDEMPOTENT_PROVEN,
+    "set_object_refine_in_passes": _IDEMPOTENT_PROVEN,
     "set_group_overlay_color": _IDEMPOTENT_PROVEN,
     "set_group_material_properties": _IDEMPOTENT_PROVEN,
     "set_group_material_locks": _IDEMPOTENT_PROVEN,
@@ -391,6 +395,7 @@ PROVEN_ANNOTATIONS: dict[str, dict[str, bool]] = {
     "set_velocity_keyframe": _IDEMPOTENT_PROVEN,
     "set_merge_pair_properties": _IDEMPOTENT_PROVEN,
     "set_visualization_settings": _IDEMPOTENT_PROVEN,
+    "set_flow_view_settings": _IDEMPOTENT_PROVEN,
     "set_group_type": _IDEMPOTENT_PROVEN,
     "set_viewport_preview": _IDEMPOTENT_PROVEN,
     "set_scene_parameters": _IDEMPOTENT_PROVEN,
@@ -646,12 +651,17 @@ def checked_argument(name: str, value: Any, hint: Any) -> Any:
         for member in members:
             if type(value) is member:
                 return integer_argument(name, value) if member is int else value
+        # A parameterized list member (list[int]) takes a list, each item held
+        # to the item type.
+        for member in members:
+            if getattr(member, "__origin__", None) is list and isinstance(value, list | tuple):
+                return checked_argument(name, value, member)
         # JSON does not tell 2.0 from 2, and the schema's "integer" takes both.
         if int in members and type(value) is float and value.is_integer():
             return integer_argument(name, value)
         raise ValidationError(
             f"Parameter '{name}' must be one of "
-            f"{', '.join(m.__name__ for m in members)}, got {value!r}"
+            f"{', '.join(getattr(m, '__name__', str(m)) for m in members)}, got {value!r}"
         )
 
     if getattr(hint, "__origin__", None) is Literal:
@@ -857,6 +867,28 @@ def _formatted(result) -> dict[str, Any]:
         return {"status": "success", "result": result}
 
 
+#: Tools that only stop work under way. They edit nothing a running step holds.
+_STOPS_ONLY = frozenset({
+    "abort_bake", "abort_operation", "abort_pin_deformation_capture",
+    "abort_resolve_intersections", "abort_static_deformation_capture",
+    "save_and_quit_simulation", "stop_node_actions", "stop_render_animation",
+    "terminate_simulation",
+})
+
+
+def _refuse_under_a_button_run(tool: str) -> None:
+    """While a button's operation runs in slices the artist's keys and clicks
+    are held back, so nothing can be edited under it. A call is held back the
+    same way, unless it only reads or only stops work."""
+    from ..core import stepped
+    from .undo_steps import READS
+
+    if tool in READS or tool in _STOPS_ONLY:
+        return
+    if reason := stepped.refusal():
+        raise MCPError(reason)
+
+
 def mcp_handler(
     func: Callable | None = None,
     *,
@@ -924,50 +956,68 @@ def mcp_handler(
             return result.map(english)
         return english(result)
 
+    def _body(args: dict[str, Any]):
+        # A copy that fired no update (Scene > Full Copy) still shares its
+        # original's UUID; the call reads and writes the file as it is.
+        from ..core.uuid_registry import settle_shared_uuids
+
+        settle_shared_uuids()
+
+        # Validate and convert arguments
+        validated_args = validate_and_convert_args(func, args)
+
+        # An argument that carries an add-on property's value is held to
+        # that property's limits, which mcp.rna_bindings reads off the
+        # property. Imported at call time like core.client below: it
+        # touches Blender only for a tool its table names.
+        from .rna_bindings import canonical_arguments, check_arguments
+
+        validated_args.update(canonical_arguments(
+            func.__name__, func,
+            {name: validated_args[name] for name in args if name in validated_args},
+        ))
+        check_arguments(
+            func.__name__,
+            func,
+            {name: validated_args[name] for name in args if name in validated_args},
+        )
+
+        _refuse_under_a_button_run(func.__name__)
+
+        # Call the original function. A generator presses a sliced operator,
+        # and is answered when that run ends (``deferred.drive``).
+        with _around():
+            result = func(**validated_args)
+            if inspect.isgenerator(result):
+                return drive(result, func.__name__, _around, _answer)
+        return result
+
+    def _around():
+        """What a handler's body runs within, a slice of one that answers
+        later included."""
+        from ..core.uuid_registry import object_index
+        from .undo_steps import READS
+
+        # A tool that only reads finds each object of a group by UUID from
+        # one walk of the file: Blender's own lookup by name walks the
+        # object list, so a read of a group of N objects cost N squared.
+        walk = object_index() if func.__name__ in READS else contextlib.nullcontext()
+        stack = contextlib.ExitStack()
+        stack.enter_context(english_text())
+        stack.enter_context(walk)
+        return stack
+
     def _call(args: dict[str, Any]) -> dict[str, Any]:
+        return _answer(lambda: _body(args))
+
+    def _answer(work: Callable) -> dict[str, Any]:
+        """The reply of *work*, which returns what the handler answers or
+        raises its refusal."""
         try:
-            # A copy that fired no update (Scene > Full Copy) still shares its
-            # original's UUID; the call reads and writes the file as it is.
-            from ..core.uuid_registry import settle_shared_uuids
-
-            settle_shared_uuids()
-
-            # Validate and convert arguments
-            validated_args = validate_and_convert_args(func, args)
-
-            # An argument that carries an add-on property's value is held to
-            # that property's limits, which mcp.rna_bindings reads off the
-            # property. Imported at call time like core.client below: it
-            # touches Blender only for a tool its table names.
-            from .rna_bindings import canonical_arguments, check_arguments
-
-            validated_args.update(canonical_arguments(
-                func.__name__, func,
-                {name: validated_args[name] for name in args if name in validated_args},
-            ))
-            check_arguments(
-                func.__name__,
-                func,
-                {name: validated_args[name] for name in args if name in validated_args},
-            )
-
-            # A tool that only reads finds each object of a group by UUID from
-            # one walk of the file: Blender's own lookup by name walks the
-            # object list, so a read of a group of N objects cost N squared.
-            from ..core.uuid_registry import object_index
-            from .undo_steps import READS
-
-            # Call the original function
-            with english_text(), (
-                object_index() if func.__name__ in READS
-                else contextlib.nullcontext()
-            ):
-                result = func(**validated_args)
-
+            result = work()
             if isinstance(result, Deferred):
                 return result.map(_formatted)
             return _formatted(result)
-
         except MCPError as e:
             return {"status": "error", "message": str(e)}
         except Exception as e:

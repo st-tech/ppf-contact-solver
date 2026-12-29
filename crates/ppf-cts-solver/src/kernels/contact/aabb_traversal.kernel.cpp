@@ -15,10 +15,9 @@
 // host have one address space and are handed the same declarations with it
 // removed.
 //
-// The two tree arrays are `[[seam::device]]` because they are the whole BVH,
-// one allocation every thread reads. Everything else the query touches is this
-// thread's own: the visitor, the query primitive, the diagnostic handle and the
-// traversal stack.
+// The tree is `[[seam::device]]` because it is one allocation every thread
+// reads. Everything else the query touches is this thread's own: the visitor,
+// the query primitive and the diagnostic handle.
 //
 // No include of its own. `AABB` arrives from whatever declares it for the
 // backend that is compiling, which is data.hpp under nvcc and on the host and
@@ -37,88 +36,92 @@
 // translation unit happened to pull in first.
 #include "aabb.kernel.cpp"
 
-enum : unsigned { AABB_MAX_QUERY = 128u };
-
+// EVERY LEAF WHOSE BOX THE QUERY TOUCHES, in the tree's own order.
+//
+// NO STACK. A node says where to go next either way: into its first child when
+// the query touches its box, past its whole subtree when it does not. The nodes
+// lie in preorder, so both links point forward, and a walk is one pass over the
+// array that skips what it does not need.
+//
+// A LINK THAT DOES NOT POINT FORWARD IS A BROKEN TREE. It is reported, since a
+// walk that stopped there would miss pairs, and it ends the walk, which
+// otherwise might never end.
+//
+// `first` is where the walk starts, `TREE_END` for a walk of nothing.
 template <typename F, typename T, typename D>
-[[seam::device_fn]] inline unsigned aabb_query(
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root, F &op,
+[[seam::device_fn]] inline unsigned aabb_query_from(
+    const TreeNode *tree, unsigned node_count, unsigned first, F &op,
     const T &query, D diag) {
-    unsigned stack[AABB_MAX_QUERY];
     unsigned count = 0;
-    unsigned head = 0;
-    if (node_count == 0) {
-        return 0;
-    }
-    DIAG_ASSERT4(diag, root < node_count, static_cast<float>(root),
-                static_cast<float>(node_count), 0.0f, 0.0f);
-    if (root >= node_count) {
-        return 0;
-    }
-    // EVERY NODE ON THE STACK HAS ALREADY PASSED ITS BOX TEST. A child is
-    // tested when its parent is expanded, before it is pushed, rather than
-    // after it is popped, so a rejected child costs its box load and nothing
-    // else: no stack store, no loop turn, no stack load. Both children's boxes
-    // are loaded together.
-    //
-    // THE VISITOR IS HANDED THE SAME PRIMITIVES IN THE SAME ORDER. Every
-    // visitor's `test` is `aabb_overlap(box, q)`, a pure function of the
-    // node's box and the query, so when it runs cannot change its answer; the
-    // accepted children are pushed in the shipped order (`first`, then
-    // `second`), and the stack holds exactly the accepted subset of what the
-    // test-at-pop walk held at the same point, so it is never deeper and the
-    // overflow guard below cannot fire where it did not.
-    //
-    const AABB root_box = aabb[root];
-    if (!op.test(root_box, query)) {
-        return 0;
-    }
-    stack[head++] = root;
-    while (head) {
-        const unsigned index = stack[--head];
-        const unsigned first = node[2 * index];
-        const unsigned second = node[2 * index + 1];
-        if (second == 0) {
-            DIAG_ASSERT4(diag, first > 0, static_cast<float>(first),
-                        static_cast<float>(index), 0.0f, 0.0f);
-            if (first > 0 && op(first - 1)) {
-                ++count;
-            }
-        } else {
-            if (head + 2 >= AABB_MAX_QUERY) {
-                DIAG_ASSERT4(diag, false, static_cast<float>(head),
-                            static_cast<float>(AABB_MAX_QUERY),
-                            static_cast<float>(index),
-                            static_cast<float>(root));
-                break;
-            }
-            DIAG_ASSERT4(diag, first > 0 && second > 0,
-                        static_cast<float>(first), static_cast<float>(second),
-                        static_cast<float>(index), 0.0f);
-            if (first == 0 || second == 0) {
-                break;
-            }
-            // A CHILD INDEX IS DATA, so it is bounds-checked before its box
-            // is read, where the walk used to check it after the pop.
-            DIAG_ASSERT4(diag, first - 1 < node_count && second - 1 < node_count,
-                        static_cast<float>(first - 1),
-                        static_cast<float>(second - 1),
-                        static_cast<float>(node_count),
-                        static_cast<float>(index));
-            if (first - 1 >= node_count || second - 1 >= node_count) {
-                break;
-            }
-            const AABB first_box = aabb[first - 1];
-            const AABB second_box = aabb[second - 1];
-            if (op.test(first_box, query)) {
-                stack[head++] = first - 1;
-            }
-            if (op.test(second_box, query)) {
-                stack[head++] = second - 1;
+    unsigned index = first;
+    while (index < node_count) {
+        // A LOCAL COPY: the visitor's `test` takes a thread-space reference
+        // under MSL.
+        const TreeNode node = tree[index];
+        unsigned next = node.next;
+        if (op.test(tree_node_box(node), query)) {
+            if (node.child >= TREE_LEAF) {
+                if (op(node.child & ~TREE_LEAF)) {
+                    ++count;
+                }
+            } else {
+                next = node.child;
             }
         }
+        DIAG_ASSERT4(diag, next > index, static_cast<float>(next),
+                     static_cast<float>(index), static_cast<float>(node_count),
+                     0.0f);
+        if (next <= index) {
+            return count;
+        }
+        index = next;
     }
+    DIAG_ASSERT4(diag, index == TREE_END, static_cast<float>(index),
+                 static_cast<float>(node_count), 0.0f, 0.0f);
     return count;
+}
+
+// The whole tree.
+template <typename F, typename T, typename D>
+[[seam::device_fn]] inline unsigned aabb_query(
+    const TreeNode *tree, unsigned node_count, F &op,
+    const T &query, D diag) {
+    return aabb_query_from(tree, node_count,
+                           node_count == 0u ? static_cast<unsigned>(TREE_END) : 0u,
+                           op, query, diag);
+}
+
+// THE TREE AGAINST ITS OWN LEAVES, EACH PAIR ONCE. `at` is the place of the
+// query's own leaf, and the walk starts at the node after it.
+//
+// In preorder the nodes after a leaf hold exactly the leaves after it, and the
+// chain of `next` links from the leaf is the same chain a walk of the whole tree
+// follows once it is past that leaf. The links go over the small nodes the
+// build leaves out, here as there, and a leaf is always linked to. So of two
+// overlapping leaves the earlier one reaches the later one, once, and the later
+// one never reaches the earlier. The pair then comes in the tree's order, not in
+// the primitives' order; a visitor that needs index order sorts it.
+template <typename F, typename T, typename D>
+[[seam::device_fn]] inline unsigned aabb_query_after(
+    const TreeNode *tree, unsigned node_count, unsigned at, F &op,
+    const T &query, D diag) {
+    DIAG_ASSERT4(diag, at < node_count, static_cast<float>(at),
+                 static_cast<float>(node_count), 0.0f, 0.0f);
+    if (at >= node_count) {
+        return 0u;
+    }
+    const unsigned first = tree[at].next;
+    return aabb_query_from(tree, node_count, first, op, query, diag);
+}
+
+// THE QUERY A THREAD RUNS, when the queries are the primitives of a tree of
+// their own: thread `t` takes the primitive of that tree's leaf `t`, so
+// neighboring threads run neighboring queries and read the same nodes. Each
+// query still reads and writes its own primitive's slots; only the assignment
+// of queries to threads changes. `order` is that tree's `node` array.
+[[seam::device_fn]] inline unsigned query_of_leaf(
+    const unsigned *order, unsigned leaf) {
+    return order[2u * leaf] - 1u;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,8 +137,7 @@ template <typename F, typename T, typename D>
 // slot needs none of that: the layout is the same whatever the backend's
 // partition is, which is what lets the partition BE the backend's.
 //
-// COUNTS PAST CAPACITY ON PURPOSE, the discipline `pair_cache_record` follows:
-// the requirement is knowable even on the pass that could not meet it, so the
+// COUNTS PAST CAPACITY ON PURPOSE: the requirement is knowable even on the pass that could not meet it, so the
 // caller sizes the retry instead of guessing.
 struct AabbPairCollect {
     unsigned *out;
@@ -150,7 +152,7 @@ struct AabbPairCollect {
     // fails with "calling a __device__ function from a __host__ function".
     // Neither the Metal shader compiler nor the host oracle sees this, because
     // MSL has no host/device split and the host build compiles everything for
-    // the host, so `--features cuda-abi` is the only gate that catches it.
+    // the host, so only a CUDA build catches it.
     [[seam::device_fn]] bool test(const AABB &box,
                                   const AABB &q) const {
         return aabb_overlap(box, q);
@@ -167,8 +169,7 @@ struct AabbPairCollect {
 };
 
 [[seam::device_fn]] inline unsigned aabb_query_pairs(
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query, unsigned *out,
     unsigned capacity, DiagHandle diag, unsigned element) {
     const AABB box = query[element];
@@ -177,7 +178,7 @@ struct AabbPairCollect {
     }
     AabbPairCollect collect{out, 2u * element * capacity, capacity, 0u,
                             element};
-    aabb_query(node, node_count, aabb, root, collect, box, diag);
+    aabb_query(aabb, node_count, collect, box, diag);
     // THE COUNT THIS QUERY WANTED, not the count it wrote. A value above
     // `capacity` is the retry size the caller needs and is not an error here.
     // RETURNED rather than written: the entry's one `[[seam::scatter]]` puts it
@@ -194,8 +195,7 @@ struct AabbPairCollect {
 // What it RETURNS is one value at its own index, the count this query wanted,
 // and that is the scatter. One call returns one value, so there is one scatter.
 [[seam::entry(count, element)]] void aabb_query_pairs(
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query,
     unsigned *out,
     [[seam::scatter]] unsigned *found, unsigned capacity,

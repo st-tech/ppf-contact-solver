@@ -54,15 +54,15 @@ _CONNECT_REQUIREMENTS = {
         ("module", "paramiko"),
     ),
     "DOCKER": (
-        ("nonempty", "container"), ("remote_path", "docker_path"), ("module", "docker"),
+        ("nonempty", "container"), ("container_path", "docker_path"), ("module", "docker"),
     ),
     "DOCKER_SSH": (
         ("nonempty", "host"), ("nonempty", "container"), ("local_path", "key_path"),
-        ("remote_path", "docker_path"), ("module", "paramiko"),
+        ("container_path", "docker_path"), ("module", "paramiko"),
     ),
     "DOCKER_SSH_COMMAND": (
         ("nonempty", "command"), ("nonempty", "container"),
-        ("remote_path", "docker_path"), ("module", "paramiko"),
+        ("container_path", "docker_path"), ("module", "paramiko"),
     ),
 }
 
@@ -78,11 +78,16 @@ def _names_windows_path(rule: str, kind: str) -> bool:
     native root are on this machine, and only the Windows Native root and a
     key on a Windows client are Windows paths.
     """
-    if rule == "remote_path":
+    if rule in ("remote_path", "container_path"):
         return False
     if rule == "native_path":
         return kind == "WIN_NATIVE"
     return sys.platform == "win32"
+
+
+# `docker exec -w` and the Docker API take the directory verbatim, with no shell
+# to expand "~" or to resolve a relative path.
+CONTAINER_PATH_NOT_ABSOLUTE = "Container Path must start with '/' ('~' is not expanded)"
 
 
 def path_warnings(props) -> list[str]:
@@ -100,7 +105,7 @@ def path_warnings(props) -> list[str]:
     else:
         checks = tuple(
             (rule, what) for rule, what in _CONNECT_REQUIREMENTS.get(kind, ())
-            if rule in ("local_path", "remote_path")
+            if rule in ("local_path", "remote_path", "container_path")
         )
     lines = []
     for rule, what in checks:
@@ -109,6 +114,8 @@ def path_warnings(props) -> list[str]:
         ch = check(getattr(props, what), windows=_names_windows_path(rule, kind))
         if ch is not None:
             lines.append(f"{what}: Path cannot contain {ch!r}")
+        elif rule == "container_path" and not getattr(props, what).startswith("/"):
+            lines.append(f"{what}: {CONTAINER_PATH_NOT_ABSOLUTE}")
     return lines
 
 
@@ -174,6 +181,8 @@ def connect_refusal(context) -> str | None:
         ch = check(value, windows=_names_windows_path(rule, kind))
         if ch is not None:
             return f"{label} contains {ch!r}, which a path here cannot hold"
+        if rule == "container_path" and not value.startswith("/"):
+            return CONTAINER_PATH_NOT_ABSOLUTE
     return None
 
 
@@ -227,6 +236,7 @@ def _refresh_ssh_panel_bridge():
     refresh_ssh_panel()
 
 
+# [node] action.connect
 # [feature] op:ssh.run_command
 @refuse_when_unavailable
 class REMOTE_OT_Connect(Operator):
@@ -377,7 +387,14 @@ class REMOTE_OT_Connect(Operator):
 
         self._connection_established = False
         self._start_time = time.time()
-        self._timer = attach_modal(self, context, get_timer_wait_time())
+        self._attempt = com.connect_serial
+        try:
+            self._timer = attach_modal(self, context, get_timer_wait_time())
+        except BaseException:
+            # The attempt is started and nothing is left to watch it: it
+            # stayed Connecting, and every later connect was refused.
+            com.disconnect()
+            raise
         return {"RUNNING_MODAL"}
 
     def _detach_timer(self, context):
@@ -391,6 +408,11 @@ class REMOTE_OT_Connect(Operator):
     def modal(self, context, event):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
+        # A later attempt has its own watcher: this one's clock and its
+        # disconnect are not that attempt's.
+        if com.connect_serial != self._attempt:
+            self._detach_timer(context)
+            return {"CANCELLED"}
         # Check is_connected() before the cancel/timeout branches: a fast connect
         # (e.g. a native) can reach ONLINE before the first timer tick, which would
         # otherwise be misread as a cancellation since is_connecting() is False.
@@ -424,6 +446,7 @@ class REMOTE_OT_Connect(Operator):
         return {"PASS_THROUGH"}
 
 
+# [node] action.disconnect
 # [feature] op:ssh.cancel_connect
 @refuse_when_unavailable
 class REMOTE_OT_CancelConnect(Operator):
@@ -442,6 +465,7 @@ class REMOTE_OT_CancelConnect(Operator):
         return {"FINISHED"}
 
 
+# [node] action.disconnect
 # [feature] op:ssh.disconnect
 @refuse_when_unavailable
 class REMOTE_OT_Disconnect(Operator):
@@ -460,6 +484,13 @@ class REMOTE_OT_Disconnect(Operator):
         return {"FINISHED"}
 
 
+def work_in_flight() -> bool:
+    """Whether a transfer, a fetch or a build is there to abort."""
+    status = com.info.status
+    return status == RemoteStatus.BUILDING or (com.busy() and status.abortable())
+
+
+# [node] action.abort_operation
 # [feature] op:ssh.abort
 @refuse_when_unavailable
 class REMOTE_OT_Abort(Operator):
@@ -473,11 +504,16 @@ class REMOTE_OT_Abort(Operator):
         # Something in flight that the panel offers Abort or Cancel for: a
         # transfer, a fetch or a build. A command or query in flight, and an
         # abort still taking effect, have no button.
-        status = com.info.status
-        return com.busy() and (status.abortable() or status == RemoteStatus.BUILDING)
+        # A build shows BUILDING whether or not this add-on started it.
+        from ..nodes import passes
+
+        return work_in_flight() or passes.running()
 
     def execute(self, context):
-        if not com.abort():
+        from ..nodes import passes
+
+        stopped = passes.abandon()
+        if work_in_flight() and not com.abort() and not stopped:
             return not_taken_up(self)
         redraw_all_areas(context)
         return {"FINISHED"}
@@ -513,6 +549,7 @@ def stop_server_refusal() -> str | None:
     return None
 
 
+# [node] action.start_remote_server
 # [feature] op:ssh.start_server
 @refuse_when_unavailable
 class REMOTE_OT_StartServer(AsyncOperator):
@@ -580,6 +617,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [node] action.stop_remote_server
 # [feature] op:ssh.cancel_start_server
 @refuse_when_unavailable
 class REMOTE_OT_CancelStartServer(Operator):
@@ -599,6 +637,7 @@ class REMOTE_OT_CancelStartServer(Operator):
         return {"FINISHED"}
 
 
+# [node] action.stop_remote_server
 # [feature] op:ssh.stop_server
 @refuse_when_unavailable
 class REMOTE_OT_StopServer(AsyncOperator):
@@ -643,6 +682,7 @@ _listener_cache: tuple[int, float, str] | None = None
 LISTENER_OURS = "ours"
 LISTENER_FOREIGN = "foreign"
 LISTENER_FREE = "free"
+LISTENER_SILENT = "silent"
 
 
 def is_local_server_type(server_type: str) -> bool:
@@ -651,11 +691,13 @@ def is_local_server_type(server_type: str) -> bool:
 
 def local_listener_verdict(port: int) -> str:
     """Whether a ppf-cts-server, some other program, or nothing listens on
-    loopback *port*, cached for ``_LISTENER_TTL_S``."""
+    loopback *port*, cached for ``_LISTENER_TTL_S``. A listener that has not
+    answered within the short wait a panel draw allows is ``LISTENER_SILENT``:
+    a busy host's server of ours looks like that."""
     import time
 
     global _listener_cache
-    from ..core.connection import _port_is_in_use, _probe_ppf_cts_server
+    from ..core.connection import _port_is_in_use, _query_ppf_cts_server
 
     now = time.monotonic()
     if (
@@ -664,12 +706,15 @@ def local_listener_verdict(port: int) -> str:
         and now - _listener_cache[1] < _LISTENER_TTL_S
     ):
         return _listener_cache[2]
-    if _probe_ppf_cts_server(port, timeout=0.5):
+    silence: list = []
+    if _query_ppf_cts_server(port, timeout=0.5, silence=silence) is not None:
         verdict = LISTENER_OURS
-    elif _port_is_in_use(port):
-        verdict = LISTENER_FOREIGN
-    else:
+    elif not _port_is_in_use(port):
         verdict = LISTENER_FREE
+    elif silence:
+        verdict = LISTENER_SILENT
+    else:
+        verdict = LISTENER_FOREIGN
     _listener_cache = (port, now, verdict)
     return verdict
 
@@ -678,10 +723,11 @@ def force_terminate_note(props) -> tuple[str, str, dict, str | None]:
     """The status line under the Force Terminate Process button, untranslated,
     as ``(icon, message, values, listener)``.
 
-    Three answers: a server of ours is listening on the port, nothing is,
-    or the port cannot be checked from here and why. A local type is asked
-    on the loopback, and ``listener`` is the verdict (``LISTENER_OURS``,
-    ``LISTENER_FOREIGN`` or ``LISTENER_FREE``); a remote type is reachable
+    The answers: a server of ours is listening on the port, another program
+    holds it, its holder has not answered, nothing does, or the port cannot be
+    checked from here and why. A local type is asked on the loopback, and
+    ``listener`` is the verdict (``LISTENER_OURS``, ``LISTENER_FOREIGN``,
+    ``LISTENER_SILENT`` or ``LISTENER_FREE``); a remote type is reachable
     only through the connection, and a panel draw must never issue a backend
     command, so its answer is read off the engine's own view of the server
     and ``listener`` is None. The panel draws it translated
@@ -695,6 +741,9 @@ def force_terminate_note(props) -> tuple[str, str, dict, str | None]:
                     {"port": port}, verdict)
         if verdict == LISTENER_FOREIGN:
             return ("ERROR", "Port {port} is held by another program",
+                    {"port": port}, verdict)
+        if verdict == LISTENER_SILENT:
+            return ("QUESTION", "The program on port {port} has not answered",
                     {"port": port}, verdict)
         return ("INFO", "Nothing is listening on port {port}", {"port": port}, verdict)
     if com.is_server_running():
@@ -761,6 +810,7 @@ def terminate_local_server(context):
     return report
 
 
+# [node] action.force_terminate_server
 # [feature] op:solver.force_terminate_port
 @refuse_when_unavailable
 class SOLVER_OT_ForceTerminatePort(AsyncOperator):
@@ -889,6 +939,7 @@ def connection_settings_open(cls=None) -> bool:
     return reason is None
 
 
+# [node] action.load_profile
 # [feature] op:ssh.open_profile
 @refuse_when_unavailable
 class REMOTE_OT_OpenProfile(Operator):
@@ -942,6 +993,7 @@ class REMOTE_OT_OpenProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.clear_profile_path
 # [feature] op:ssh.clear_profile
 class REMOTE_OT_ClearProfile(Operator):
     """Clear the loaded connection profile."""
@@ -957,6 +1009,7 @@ class REMOTE_OT_ClearProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.load_profile
 # [feature] op:ssh.reload_profile
 @refuse_when_unavailable
 class REMOTE_OT_ReloadProfile(Operator):
@@ -975,6 +1028,7 @@ class REMOTE_OT_ReloadProfile(Operator):
         return reload_selected(self, context, root.ssh_state, "profile_selection")
 
 
+# [node] action.refresh_solver_gpus
 # [feature] op:ssh.refresh_gpu_devices
 class REMOTE_OT_RefreshGpuDevices(Operator):
     """Re-run nvidia-smi and rebuild the GPU list."""
@@ -997,6 +1051,7 @@ class REMOTE_OT_RefreshGpuDevices(Operator):
         return {"FINISHED"}
 
 
+# [node] action.save_profile
 # [feature] op:ssh.save_profile
 class REMOTE_OT_SaveProfile(Operator):
     """Save current connection settings to a profile."""
@@ -1005,7 +1060,7 @@ class REMOTE_OT_SaveProfile(Operator):
     bl_label = "Save Profile"
 
     # [feature] prop:REMOTE_OT_SaveProfile.filepath
-    filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:REMOTE_OT_SaveProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:REMOTE_OT_SaveProfile.entry_name
@@ -1028,7 +1083,9 @@ class REMOTE_OT_SaveProfile(Operator):
         root = get_addon_data(context.scene)
         props = root.ssh_state
         data = read_connection_profile(props)
-        if props.profile_path and props.profile_selection != "NONE":
+        # A file named by the caller, or picked in the dialog, is written
+        # even when the row has been bound meanwhile.
+        if not self.filepath and props.profile_path and props.profile_selection != "NONE":
             abs_path = bpy.path.abspath(props.profile_path)
             if not write_profile_entry(self, abs_path, props.profile_selection, data):
                 return {"CANCELLED"}

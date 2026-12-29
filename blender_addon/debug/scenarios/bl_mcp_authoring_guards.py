@@ -73,6 +73,10 @@ _rid = [1700]
 # Numeric arguments whose tools/list schema states no minimum or maximum, each
 # with what holds them instead. Frame and index arguments are not listed.
 UNBOUNDED = {
+    # sizes of a fixed mesh of 32 sides, refused at 0 and below
+    "add_air_nozzle.radius", "add_air_nozzle.width", "add_air_nozzle.height",
+    "add_air_nozzle.length",
+    "resize_air_nozzle.radius",
     # a property with no limit of its own (signed quantities)
     "add_pin_operation.spin_angular_velocity", "add_pin_operation.torque_magnitude",
     "set_pin_operation.spin_angular_velocity", "set_pin_operation.torque_magnitude",
@@ -81,8 +85,11 @@ UNBOUNDED = {
     # checked by the handler against the object or the setting named
     "add_pin_operation.spin_center_vertex", "add_pin_operation.scale_center_vertex",
     "set_pin_operation.spin_center_vertex", "set_pin_operation.scale_center_vertex",
+    "fasten.vertex", "tack.vertex_a", "tack.vertex_b",
     "add_material_map.target_value", "set_material_map.target_value",
     "set_group_material_keyframe.value", "set_scene_keyframe.value",
+    # a timeline frame: no tracer is released where no air was fetched
+    "set_flow_view_settings.tracer_frame",
 }
 
 
@@ -238,6 +245,7 @@ try:
                               "lock_translation_all": True}),
         ("set_pdrd_hinge", {}),
         ("set_rest_shape_source", {"source": "INITIAL"}),
+        ("set_grain_angle", {"angle": 0.0}),
         # The default backend, named: an empty call is refused, and a value
         # the object already holds is no change a RIGID group refuses.
         ("set_object_tet_settings", {"tet_backend": "FTETWILD"}),
@@ -353,11 +361,12 @@ try:
     call("set_scene_parameters", {"wind_direction": [1, 0, 0], "wind_strength": 4.0})
     api.param.dyn("wind").time(30).change((0, 1, 0))
     state = scene.zozo_contact_solver.state
-    wind = next(d for d in state.dyn_params if d.param_type == "WIND").keyframes[-1]
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["keyframes"])
+    wind = schedule.keyframes(scene, state, "WIND")[-1]
     mcp_check(result, "H_python_keyframes_keep_what_they_do_not_name",
               got == [(10, (0, 0, 2), 1.0), (20, (0, 0, 2), 0.5), (40, (1, 0, 2), 0.5)]
-              and moved == (0, 0, 4) and round(wind.wind_strength_value, 3) == 4.0,
-              {"sphere": got, "wall": moved, "wind": wind.wind_strength_value})
+              and moved == (0, 0, 4) and round(wind["wind_strength"], 3) == 4.0,
+              {"sphere": got, "wall": moved, "wind": wind["wind_strength"]})
 
     # ----- I --------------------------------------------------------
     call("add_invisible_sphere", {"position": [1, 2, 3], "radius": 0.5})
@@ -366,16 +375,15 @@ try:
     call("add_collider_keyframe", {"index": index, "frame": 20, "use_hold": True})
     ball_keys = [(k["position"], k["radius"]) for k in
                  call("list_collider_keyframes", {"index": index})["keyframes"]]
+    call("set_scene_parameters", {"air_density": 0.005})
     call("add_dynamic_param", {"param_type": "AIR_DENSITY"})
     call("add_dynamic_param_keyframe",
          {"param_type": "AIR_DENSITY", "frame": 10, "value": 0.002})
     call("add_dynamic_param_keyframe",
          {"param_type": "AIR_DENSITY", "frame": 20, "use_hold": True})
-    call("set_scene_parameters", {"air_density": 0.005})
     listed = next(d for d in call("list_dynamic_params")["dynamic_params"]
                   if d["param_type"] == "AIR_DENSITY")
-    kept = next(d for d in state.dyn_params
-                if d.param_type == "AIR_DENSITY").keyframes[1].scalar_value
+    kept = schedule.keyframes(scene, state, "AIR_DENSITY")[1]["value"]
     values = [round(k["value"], 4) for k in listed["keyframes"]]
     mcp_check(result, "I_keyframe_lists_report_what_the_solve_uses",
               ball_keys == [([1, 2, 3], 0.5), ([0, 0, 5], 0.5), ([0, 0, 5], 0.5)]

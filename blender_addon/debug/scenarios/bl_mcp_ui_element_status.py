@@ -12,7 +12,7 @@
 # empty list is indistinguishable from a surface that genuinely holds nothing,
 # so a caller learns nothing from it. This scenario is the gate on that: all
 # four categories stay populated with operators Blender has actually
-# registered, and a category outside the four is refused by name. Only a real
+# registered, and a category outside the list is refused by name. Only a real
 # Blender can show it, because the answer comes from importing the UI modules
 # and polling every operator class they register.
 #
@@ -66,7 +66,7 @@ result.setdefault("phases", [])
 result.setdefault("errors", [])
 result.setdefault("checks", {})
 
-CATEGORIES = ("solver", "dynamics", "client", "debug")
+CATEGORIES = ("solver", "dynamics", "client", "debug", "nodes")
 TOOL = "get_ui_element_status"
 
 
@@ -96,7 +96,7 @@ def operator_defects(entries, expected_category):
         elif not isinstance(entry.get("bl_idname"), str) or not entry.get("bl_idname"):
             defects.append({"entry": entry, "why": "no bl_idname"})
         elif entry.get("category") not in CATEGORIES:
-            defects.append({"entry": entry, "why": "category outside the four"})
+            defects.append({"entry": entry, "why": "category outside the list"})
         elif expected_category and entry.get("category") != expected_category:
             defects.append({"entry": entry, "why": "category is not the one asked for"})
         if len(defects) >= 5:
@@ -116,7 +116,7 @@ def property_defects(entries):
         elif not isinstance(entry.get("type"), str) or not entry.get("type"):
             defects.append({"entry": entry, "why": "no type"})
         elif entry.get("category") not in CATEGORIES:
-            defects.append({"entry": entry, "why": "category outside the four"})
+            defects.append({"entry": entry, "why": "category outside the list"})
         if len(defects) >= 5:
             break
     return defects

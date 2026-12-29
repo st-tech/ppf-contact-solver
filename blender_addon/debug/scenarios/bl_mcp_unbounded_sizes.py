@@ -301,6 +301,13 @@ except Exception as exc:
 # frame) gets a hard maximum instead.
 _SOLVER = "a value the solver reads, not a size the add-on works through"
 UNBOUNDED_BY_DESIGN = {
+    ("add_air_nozzle", "radius"): "a size of a mesh with a fixed 32 sides",
+    ("add_air_nozzle", "width"): "a size of a mesh with a fixed four sides",
+    ("add_air_nozzle", "height"): "a size of a mesh with a fixed four sides",
+    ("add_air_nozzle", "length"): "a size of a mesh with a fixed face count",
+    ("add_air_nozzle", "speed"): _SOLVER,
+    ("resize_air_nozzle", "radius"): "a scale of a mesh with a fixed face count",
+    ("set_fluid_emitter", "speed"): _SOLVER,
     ("capture_viewport_image", "max_size"): "capped by the viewport's own size",
     ("add_invisible_sphere", "radius"): "a radius, drawn with fixed segments",
     ("set_collider_properties", "radius"): "a radius, drawn with fixed segments",
@@ -308,6 +315,13 @@ UNBOUNDED_BY_DESIGN = {
     ("set_collider_properties", "contact_gap"): _SOLVER,
     ("set_collider_properties", "thickness"): _SOLVER,
     ("set_merge_pair_properties", "stitch_stiffness"): _SOLVER,
+    ("set_flow_view_settings", "largest_value"): "what the last color stands for, not a size",
+    ("set_flow_view_settings", "tracer_frame"): "a timeline frame; no tracer is released where none was fetched",
+    ("set_flow_view_settings", "tracer_life"): "frames a tracer lives; the fetched frames end it, whatever it is",
+    ("sew_seam", "stitch_stiffness"): _SOLVER,
+    ("fasten", "vertex"): "one vertex, refused when the piece has none of that number",
+    ("tack", "vertex_a"): "one vertex, refused when the piece has none of that number",
+    ("tack", "vertex_b"): "one vertex, refused when the piece has none of that number",
     ("set_scene_parameters", "frame_rate"):
         "a solver step is at most one frame, so a higher rate adds no steps "
         "per frame (bl_mcp_solver_sized_values runs 2**31 - 1)",
@@ -341,6 +355,8 @@ UNBOUNDED_BY_DESIGN = {
     ("convert_to_particle_mesh", "extra_spacing"):
         "a wider spacing makes fewer grains",
     ("convert_to_particle_mesh", "rng_seed"): "a seed",
+    ("add_rest_angle_map", "seed"): "a seed",
+    ("set_rest_angle_map", "seed"): "a seed",
     ("add_dynamic_param_keyframe", "value"): _SOLVER,
     ("scan_meshes", "merge_threshold"):
         "the scan is refused past NEAR_DUPLICATE_NEIGHBORS per vertex (check E)",

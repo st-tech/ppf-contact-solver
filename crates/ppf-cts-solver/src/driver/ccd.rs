@@ -63,13 +63,15 @@
 //! this module introduces a length of its own, and nothing in it may.
 
 
-// Two entry points here have no PRODUCTION caller and are kept anyway.
-// `park_floor` and `Overlap`'s size are what a test compares against the shared
-// header, which is the only way this side can notice the parking floor or the
-// record layout moving; `pair_count` is what a caller asks when it wants to know
-// the filter saw anything at all.
-#![allow(dead_code)]
+// THE HOST SWEEPS ARE TEST-ONLY. Production sweeps every pair on the device
+// (`super::contact`, `super::collider`) and folds the result through
+// `Filter::fold_time` and `Filter::record_overlap`. The per-pair host calls
+// below (`point_triangle` and its siblings, `collision::*`, the `park_*`
+// queries, `Filter::accept`) are what a test runs against the shared bodies, one
+// pair at a time, so they are `#[cfg(test)]`.
+#[cfg(test)]
 use super::intersection::PositionTriple;
+#[cfg(test)]
 use crate::data::ParamSet;
 
 /// `accd::OverlapInfo`, the two fields a flagged pair reports.
@@ -97,6 +99,7 @@ impl Overlap {
     }
 }
 
+#[cfg(test)]
 // NOTHING IN THIS MODULE IS A DISPATCH, WHICH IS WHY NOTHING IN IT REACHES THE
 // `Device` TRAIT.
 //
@@ -224,6 +227,7 @@ extern "C" {
 /// A world length. The four sweeps rescale it into their own frame; a caller
 /// that passes it anywhere itself has almost certainly made the size-dependent
 /// mistake the module docs describe.
+#[cfg(test)]
 pub fn park_floor(ghat: f32) -> f32 {
     unsafe { park_floor_abi(ghat) }
 }
@@ -234,11 +238,13 @@ pub fn park_floor(ghat: f32) -> f32 {
 /// form and each hand that clearance to a `mass / gap^2`, so this is what keeps
 /// the divisor away from zero. Unlike [`park_floor`] it is a world length that
 /// callers pass down unrescaled, because those sweeps have no rescaled frame.
+#[cfg(test)]
 pub fn park_gap_analytic(clearance0: f32, ghat: f32, eps: f32) -> f32 {
     unsafe { park_gap_analytic_abi(clearance0, ghat, eps) }
 }
 
 /// The fraction of an analytic sweep at which its clearance reaches `park`.
+#[cfg(test)]
 pub fn park_crossing_analytic(clearance0: f32, clearance1: f32, park: f32) -> f32 {
     unsafe { park_crossing_analytic_abi(clearance0, clearance1, park) }
 }
@@ -362,6 +368,56 @@ pub fn decode_assembly_overlap(words: &[u32]) -> Option<AssemblyOverlap> {
 /// records.
 pub const OVERLAP_WORDS: usize = 6;
 
+/// `CcdOverlapRecord::flagged`: a pair that began the step overlapping, or the
+/// pair that set the slot's time of impact.
+const RECORD_OVERLAP: u32 = 1;
+const RECORD_LIMIT: u32 = 2;
+
+/// The pairs `ccd_record_limit` names, in the order of its kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitKind {
+    VertexFace,
+    VertexVertex,
+    VertexEdge,
+    EdgeEdge,
+    VertexColliderFace,
+    ColliderVertexFace,
+    EdgeColliderEdge,
+}
+
+/// The pair that set one slot's time of impact.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limit {
+    pub kind: LimitKind,
+    /// The query's own index, then the index of the element it met.
+    pub elements: (u32, u32),
+    pub offset: f32,
+    pub ghat: f32,
+}
+
+/// Decode one slot as the pair that set its time, or `None` if none did.
+pub fn decode_limit(words: &[u32; OVERLAP_WORDS]) -> Option<Limit> {
+    use LimitKind::*;
+    if words[0] != RECORD_LIMIT {
+        return None;
+    }
+    let kinds = [
+        VertexFace,
+        VertexVertex,
+        VertexEdge,
+        EdgeEdge,
+        VertexColliderFace,
+        ColliderVertexFace,
+        EdgeColliderEdge,
+    ];
+    Some(Limit {
+        kind: kinds[words[1] as usize - 10],
+        elements: (words[2], words[3]),
+        offset: f32::from_bits(words[5]),
+        ghat: f32::from_bits(words[4]),
+    })
+}
+
 /// Decode one slot of the per-query overlap array, or `None` if unwritten.
 ///
 /// A SLOT IS WRITTEN BY EXACTLY ONE THREAD, the query that owns it, so no
@@ -377,7 +433,7 @@ pub fn decode_overlap(words: &[u32]) -> Option<OverlappingStart> {
         "an overlap slot is {OVERLAP_WORDS} words; {} is a different record",
         words.len()
     );
-    if words[0] == 0 {
+    if words[0] != RECORD_OVERLAP {
         return None;
     }
     let kind = match words[1] {
@@ -449,6 +505,7 @@ pub fn certified_fraction(value: f32, what: &str) -> f32 {
 pub struct Filter {
     toi: f32,
     overlap: Option<OverlappingStart>,
+    #[cfg(test)]
     pairs: u64,
 }
 
@@ -464,6 +521,7 @@ impl Filter {
         Filter {
             toi: max_t,
             overlap: None,
+            #[cfg(test)]
             pairs: 0,
         }
     }
@@ -483,11 +541,13 @@ impl Filter {
     }
 
     /// How many pairs were swept.
+    #[cfg(test)]
     pub fn pair_count(&self) -> u64 {
         self.pairs
     }
 
     /// Fold in one pair's result.
+    #[cfg(test)]
     fn accept(&mut self, kind: Sweep, elements: (u32, u32), toi: f32, overlap: Overlap) {
         self.pairs += 1;
         // THE RECORD'S OWN FLAG, not the returned time. A zero `toi` does not
@@ -562,12 +622,14 @@ impl Filter {
 /// Nothing here converts or rescales a coordinate: the shared body differences
 /// the two poses and normalizes the frame itself, so the absolute magnitude of
 /// a coordinate never enters the sweep's arithmetic.
+#[cfg(test)]
 pub struct SweepFrame<'a> {
     pub x0: &'a [PositionTriple],
     pub x1: &'a [PositionTriple],
     pub param: &'a ParamSet,
 }
 
+#[cfg(test)]
 impl SweepFrame<'_> {
     fn pointers(&self) -> (*const f32, *const f32, *const ParamSet) {
         (
@@ -579,6 +641,7 @@ impl SweepFrame<'_> {
 }
 
 /// A vertex against a triangle.
+#[cfg(test)]
 pub fn point_triangle(
     frame: &SweepFrame,
     filter: &mut Filter,
@@ -608,6 +671,7 @@ pub fn point_triangle(
 }
 
 /// A vertex against an edge.
+#[cfg(test)]
 pub fn point_edge(
     frame: &SweepFrame,
     filter: &mut Filter,
@@ -636,6 +700,7 @@ pub fn point_edge(
 }
 
 /// A vertex against a vertex, which is what a SAND grain pair is.
+#[cfg(test)]
 pub fn point_point(
     frame: &SweepFrame,
     filter: &mut Filter,
@@ -652,6 +717,7 @@ pub fn point_point(
 }
 
 /// An edge against an edge.
+#[cfg(test)]
 pub fn edge_edge(
     frame: &SweepFrame,
     filter: &mut Filter,
@@ -1232,6 +1298,7 @@ mod tests {
 /// Both indices in `element_ids` are reported as the shared body's caller named
 /// them, dynamic first, so an overlap message reads in the same order the
 /// assembly's does.
+#[cfg(test)]
 pub mod collision {
     use super::{Filter, PositionTriple, Overlap, Sweep, SweepFrame};
 

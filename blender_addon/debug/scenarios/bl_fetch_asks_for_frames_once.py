@@ -62,6 +62,7 @@ runner._count_remote_frames = lambda root: FRAMES
 runner._drop_stale_session_artifacts = lambda epoch: epoch
 runner._ensure_anim_map = lambda root: None
 runner._anim_statistics_manifest = b""
+runner._ensure_fluid_scene = lambda *_: b""
 runner._anim_display_pin_map = None
 runner._anim_frames.clear()
 fetched = runner._fetched = Searched(

@@ -47,10 +47,12 @@ def initialize_integrated_system():
             dyn_params,
             group,
             material_maps,
+            nodes,
             object_ops,
             presets,
             remote,
             scene,
+            seam,
             simulation,
             statistics,
         )

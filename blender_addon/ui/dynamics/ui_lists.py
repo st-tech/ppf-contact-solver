@@ -263,14 +263,16 @@ _DYN_PARAM_ICONS = {
     "AIR_DENSITY": "MOD_FLUID",
     "AIR_FRICTION": "FORCE_DRAG",
     "VERTEX_AIR_DAMP": "MOD_SMOOTH",
+    "STEP_SIZE": "TIME",
 }
 
 _DYN_PARAM_LABELS = {
     "GRAVITY": "Gravity",
     "WIND": "Wind",
-    "AIR_DENSITY": "Air Density",
+    "AIR_DENSITY": "Air Drag",
     "AIR_FRICTION": "Air Friction",
     "VERTEX_AIR_DAMP": "Vertex Air Damping",
+    "STEP_SIZE": "Step Size",
 }
 
 
@@ -312,6 +314,45 @@ class SOLVER_UL_CheckpointFrames(bpy.types.UIList):
         elif self.layout_type == "GRID":
             layout.alignment = "CENTER"
             layout.label(text="", icon="KEYFRAME")
+
+
+# [feature] list:SOLVER_UL_RefineObjects
+class SOLVER_UL_RefineObjects(bpy.types.UIList):
+    """The cloth of the Shell groups, each with whether the passes refine it."""
+
+    def draw_item(
+        self, context, layout, data, item, icon, active_data, active_property, index
+    ):
+        from ...mesh_ops import refine_ops
+
+        found = next(((g, a) for g, a, obj in refine_ops.shells(context.scene) if obj == item), None)
+        if found is None:
+            return
+        group, assigned = found
+        row = layout.row()
+        row.prop(assigned, "refine_in_passes", text="")
+        row.prop(item, "name", text="", emboss=False, icon=GROUP_TYPE_ICONS["SHELL"]["object"])
+        if group.name.strip():
+            side = row.row()
+            side.alignment = "RIGHT"
+            side.active = False
+            side.label(text=group.name, translate=False)
+
+    def filter_items(self, context, data, propname):
+        from ...mesh_ops import refine_ops
+
+        objects = getattr(data, propname)
+        # In the order of the groups, as Dynamics Groups lists them.
+        place = {obj: k for k, (_, _, obj) in enumerate(refine_ops.shells(context.scene))}
+        shown = [self.bitflag_filter_item if obj in place else 0 for obj in objects]
+        if self.filter_name:
+            named = bpy.types.UI_UL_list.filter_items_by_name(self.filter_name, self.bitflag_filter_item, objects, "name")
+            shown = [a & b for a, b in zip(shown, named)]
+        order = sorted(range(len(objects)), key=lambda k: place.get(objects[k], len(place)))
+        rank = [0] * len(order)
+        for new, old in enumerate(order):
+            rank[old] = new
+        return shown, rank
 
 
 # [feature] list:SCENE_UL_SaveCheckpointFrames
@@ -416,6 +457,7 @@ class OBJECT_UL_CollisionWindowsList(bpy.types.UIList):
 
 classes = (
     OBJECT_UL_AssignedObjectsList,
+    SOLVER_UL_RefineObjects,
     OBJECT_UL_IntersectionAllowanceObjectsList,
     OBJECT_UL_PinVertexGroupsList,
     OBJECT_UL_PinOperationsList,

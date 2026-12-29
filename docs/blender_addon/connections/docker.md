@@ -92,23 +92,16 @@ needs internet access. The panel shows *Installing...*, then any error.
 ## Troubleshooting
 
 <!-- [feature] op:ssh.disconnect -->
-- **`Cannot reach the Docker daemon (...)`**: the message ends with *Check that
-  Docker is running, and on Linux that your user is in the 'docker' group.*
-  Start Docker (Docker Desktop on Windows), or join the group and log in again.
-- **`Container 'X' does not exist. ...`**: wrong name, or removed. Check
-  `docker ps -a`, or create it with the README command.
-- **`Error starting container 'X': ...`**: the daemon's reason follows the
-  colon.
-- **`Container 'X' does not publish port N to this machine ...`**: recreate it
-  with `-p N:N` (see {ref}`publishing <docker-port-publishing>`).
-- **`Server port N is already in use on the remote host ...`**: here **remote
-  host** means the container. A stale `ppf-cts-server` is likely: press
-  **Force Terminate Process**. Or **Disconnect**, set another published
-  **Docker Port**, and **Connect**. <!-- [feature] op:solver.force_terminate_port -->
-- **`Server reached SERVER_READY but the client cannot reach it ...`**: check
-  that the container {ref}`publishes the port <docker-port-publishing>`.
-- **`Server startup timed out.`**: the server was not ready within 16 seconds.
-  Check `server.log` in **Container Path**; the panel prints its last 20 lines.
+| Message or symptom | Cause and fix |
+| ------------------ | ------------- |
+| `Cannot reach the Docker daemon (...)` | The message ends with *Check that Docker is running, and on Linux that your user is in the 'docker' group.* Start Docker (Docker Desktop on Windows), or join the group and log in again. |
+| The same message while `docker ps` works in a terminal | The CLI uses a context (such as rootless Docker) that the add-on does not read. Start Blender with `DOCKER_HOST` set to the daemon's socket, shown by `docker context ls`. |
+| `Container 'X' does not exist. ...` | Wrong name, or removed. Check `docker ps -a`, or create it with the README command. |
+| `Error starting container 'X': ...` | The daemon's reason follows the colon. |
+| `Container 'X' does not publish port N to this machine ...` | Recreate it with `-p N:N` (see {ref}`publishing <docker-port-publishing>`). |
+| `Server port N is already in use on the remote host ...` | Here **remote host** means the container. A stale `ppf-cts-server` is likely: press **Force Terminate Process**. Or **Disconnect**, set another published **Docker Port**, and **Connect**. <!-- [feature] op:solver.force_terminate_port --> |
+| `Server reached SERVER_READY but the client cannot reach it ...` | Check that the container {ref}`publishes the port <docker-port-publishing>` under the same number. |
+| `Server startup timed out.` | The server was not ready within 16 seconds. Check `server.log` in **Container Path**; the panel prints its last 20 lines. |
 
 See also [Troubleshooting](../troubleshooting.md).
 

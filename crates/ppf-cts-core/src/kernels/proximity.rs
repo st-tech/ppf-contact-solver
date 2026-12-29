@@ -63,8 +63,9 @@ fn point_edge_dist_sq(p: [f64; 3], e0: [f64; 3], e1: [f64; 3]) -> f64 {
     dot3(d, d)
 }
 
+/// Squared distance between two segments, either of which may be a point.
 #[inline]
-fn edge_edge_dist_sq(a0: [f64; 3], a1: [f64; 3], b0: [f64; 3], b1: [f64; 3]) -> f64 {
+pub fn edge_edge_dist_sq(a0: [f64; 3], a1: [f64; 3], b0: [f64; 3], b1: [f64; 3]) -> f64 {
     let d1 = sub3(a1, a0);
     let d2 = sub3(b1, b0);
     let r = sub3(a0, b0);
@@ -113,8 +114,9 @@ fn edge_edge_dist_sq(a0: [f64; 3], a1: [f64; 3], b0: [f64; 3], b1: [f64; 3]) -> 
     dot3(diff, diff)
 }
 
+/// Squared distance from a point to a triangle.
 #[inline]
-fn point_triangle_dist_sq(
+pub fn point_triangle_dist_sq(
     p: [f64; 3],
     v0: [f64; 3],
     v1: [f64; 3],

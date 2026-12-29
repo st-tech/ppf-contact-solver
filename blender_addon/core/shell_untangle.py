@@ -818,8 +818,9 @@ def _arap(sc: _Scene, vert: np.ndarray, want_grad=True):
 # Minkowski penalty
 
 
-def _box_pairs(lo: np.ndarray, hi: np.ndarray, max_entries: int = 40_000_000):
-    """Index pairs (i < j) of boxes that overlap, from a uniform grid.
+def _box_pairs(lo: np.ndarray, hi: np.ndarray, max_entries: int = 40_000_000, among: int | None = None):
+    """Index pairs (i < j) of boxes that overlap, from a uniform grid. With
+    *among*, only the pairs whose i is below it.
 
     Each box is registered in every cell it touches. A pair is emitted from the
     one cell holding the larger of its two lower corners, so no pair is found
@@ -856,16 +857,21 @@ def _box_pairs(lo: np.ndarray, hi: np.ndarray, max_entries: int = 40_000_000):
     ends = np.concatenate([change, [total]])
     run_end = np.repeat(ends, np.diff(np.concatenate([[0], ends])))
     count = run_end - np.arange(total) - 1
+    if among is not None:
+        # The boxes of a cell are in the order of their index: the entry is the i.
+        count[owner >= among] = 0
     pairs = int(count.sum())
     if pairs > max_entries:
         raise MemoryError(f"the broad phase would test {pairs} candidate pairs")
     a_pos = np.repeat(np.arange(total), count)
     b_pos = a_pos + 1 + (np.arange(pairs) - np.repeat(np.cumsum(count) - count, count))
     ia, ib = owner[a_pos], owner[b_pos]
-    mx = np.floor(np.maximum(lo[ia], lo[ib]) / h).astype(np.int64)
-    keep = np.all(mx == cell[a_pos], axis=1)
-    keep &= np.all(lo[ia] <= hi[ib], axis=1) & np.all(lo[ib] <= hi[ia], axis=1)
-    ia, ib = ia[keep], ib[keep]
+    # One axis after the other: each leaves fewer pairs for the next.
+    for k in range(3):
+        la, lb = lo[ia, k], lo[ib, k]
+        keep = (la <= hi[ib, k]) & (lb <= hi[ia, k])
+        keep &= np.floor(np.maximum(la, lb) / h).astype(np.int64) == cell[a_pos, k]
+        a_pos, ia, ib = a_pos[keep], ia[keep], ib[keep]
     swap = ia > ib
     ia[swap], ib[swap] = ib[swap].copy(), ia[swap].copy()
     return ia, ib

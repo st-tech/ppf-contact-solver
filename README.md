@@ -142,6 +142,8 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 
 ## 📝 Change History
 
+- (2026.12.28) Added a [node interface](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/node_editor.html) to the Blender Add-on: a node graph can hold the whole solver setup in place of the sidebar panels.
+- (2026.12.28) Added a [fluid simulator](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/params/fluid_simulator.html): air that pushes cloth and soft bodies, and is pushed by them.
 - (2026.09.19) Added support for Apple (Metal) and AMD (ROCm) GPUs, and CPU support for x86_64 and aarch64 with SIMD optimization (AVX2 and NEON).
 - (2026.07.09) Added a [performance article](./articles/performance.md) benchmarking the speedup across all examples.
 - (2026.06.30) Added rigidbody support based on [Painless Differentiable Rotation Dynamics](https://dl.acm.org/doi/10.1145/3730944).
@@ -637,6 +639,8 @@ Each script below, run in Blender's Scripting editor, generates the simulated po
 |---|---|---|---|
 |[cards.py](./examples/blender/cards.py) [(Video)](https://zozo.box.com/s/3xihxxigc6atsoss4vrh72qppgdvihy5)|[five-twist.py](./examples/blender/five-twist.py) [(Video)](https://zozo.box.com/s/71a22jxs5r68wk08j283p4fwj1q4543u)|[noodle.py](./examples/blender/noodle.py) [(Video)](https://zozo.box.com/s/orx2xs715i15l4urmnxns8qs9djhntvs)|[woven.py](./examples/blender/woven.py) [(Video)](https://zozo.box.com/s/16pmmgkpk6r18ae90cwjaknod6cd7y2w)|
 |![](./docs/blender_addon/images/gallery/cards.webp)|![](./docs/blender_addon/images/gallery/five-twist.webp)|![](./docs/blender_addon/images/gallery/noodle.webp)|![](./docs/blender_addon/images/gallery/woven.webp)|
+
+Scripts with the [fluid simulator](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/params/fluid_simulator.html): [fluid-flag.py](./examples/blender/fluid-flag.py) (a flag in the wind), [fluid-fan.py](./examples/blender/fluid-fan.py) (a fan and ribbons) and [fluid-papers.py](./examples/blender/fluid-papers.py) (paper blown by a fast ball).
 
 ### 🌐 JupyterLab Examples
 

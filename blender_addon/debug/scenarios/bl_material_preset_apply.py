@@ -10,8 +10,8 @@
 # group's current Type, so a SHELL group lists only fabric presets and a SOLID
 # group only soft-solid presets; a PDRD group has no presets (its menu is just NONE).
 # Picking a preset applies its parameters via
-# ``core.material_presets.apply_material_preset`` and then resets the picker
-# back to NONE.
+# ``core.material_presets.apply_material_preset``. The dropdown then names the
+# preset whose values the group has, and reads "Custom" once one differs.
 #
 # This scenario exercises, for each of SHELL/SOLID/PDRD:
 #  - menu filtering: ``get_preset_items`` lists exactly NONE + this type's
@@ -22,7 +22,9 @@
 #  - apply correctness: selecting each SHELL/SOLID preset (the real EnumProperty
 #    update path) lands every applied key on its TOML value, even ones that
 #    coincide with the group default (the dirtying step forces a real write);
-#  - the picker resets itself to NONE after each apply;
+#  - the dropdown shows the preset just applied, "Custom" after one value is
+#    changed, the preset again once the value is back, and "Select Preset..."
+#    on a group nobody touched;
 #  - D2/D5: applying never changes the group's Type, and never touches contact
 #    gaps or pin vertex groups;
 #  - the loader rejects an unknown preset name.
@@ -72,6 +74,7 @@ try:
     groups_mod = __import__(pkg + ".models.groups",
                             fromlist=["get_group_by_uuid", "get_addon_data"])
 
+    ui_group = __import__(pkg + ".ui.object_group", fromlist=["ObjectGroup"])
     dh = DriverHelpers(pkg, result)
     dh.log("setup_start")
     plane = dh.reset_scene_to_pinned_plane(name="PresetPlane")
@@ -137,10 +140,13 @@ try:
         off0 = og.contact_offset
         pins0 = len(og.pin_vertex_groups)
 
+        first = mp.get_preset_items(otype)[0]
+        fresh = (og.material_preset_selection, mp.is_untouched(og))
+
         # (2) Apply each preset via the EnumProperty update path (the real UI
-        # code path); assert every applied key landed and the picker reset.
+        # code path); assert every applied key landed and the dropdown says so.
         apply_failures = []
-        reset_failures = []
+        shown_failures = []
         for name in expected_by_type.get(otype, []):
             p = presets[name]
             # Dirty fields whose preset value equals the group default first, so
@@ -179,9 +185,16 @@ try:
                         setattr(og, nkey, sentinel)
                     except Exception:
                         pass
-            og.material_preset_selection = name  # fires _on_material_preset_selected
-            if og.material_preset_selection != "NONE":
-                reset_failures.append(name)
+            og.material_preset_selection = name  # runs _set_material_preset
+            seen = [og.material_preset_selection]
+            number = next(k for k, v in p.items() if type(v) is float)
+            setattr(og, number, p[number] * 1.01)
+            seen += [og.material_preset_selection,
+                     ui_group._get_material_preset_items(og, bpy.context)[0][1]]
+            setattr(og, number, p[number])
+            seen.append(og.material_preset_selection)
+            if seen != [name, "NONE", "Custom", name]:
+                shown_failures.append([name, seen])
             for key, want in p.items():
                 if key in META:
                     continue
@@ -201,9 +214,10 @@ try:
              "failures": apply_failures[:8]},
         )
         dh.record(
-            f"{otype}_picker_resets_to_none",
-            not reset_failures,
-            {"unreset": reset_failures},
+            f"{otype}_dropdown_names_the_preset",
+            not shown_failures and fresh == ("NONE", True)
+            and first[1] == "Select Preset...",
+            {"wrong": shown_failures, "fresh": fresh, "first": first[1]},
         )
 
         # (3) D2/D5: Type unchanged; contact gaps and pins untouched.

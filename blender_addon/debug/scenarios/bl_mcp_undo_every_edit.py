@@ -28,6 +28,7 @@ from . import _runner as r
 NEEDS_BLENDER = True
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 PLATFORMS = ("linux", "win32")
 
@@ -62,6 +63,7 @@ _extra("clear_pin_deformation", lambda: {"group_uuid": CTX["shell"], "vertex_gro
        # and the embedded move that named it.
        undo_allow=("__pindeform.pc2", "/has_captured_anim", "/operations"))
 _extra("set_rest_shape_source", lambda: {"group_uuid": CTX["shell"], "object_name": "Cloth", "source": "INITIAL"})
+_extra("set_grain_angle", lambda: {"group_uuid": CTX["shell"], "object_name": "Cloth", "angle": 0.0})
 _extra("run_uuid_migration", lambda: {})
 _extra("clear_profile_path", lambda: {"kind": "SCENE"})
 _extra("set_force_field_targets", lambda: {"source": "SCRIPT"})

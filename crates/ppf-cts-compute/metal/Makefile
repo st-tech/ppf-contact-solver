@@ -3,20 +3,16 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 #
-# Builds libppfbe_metal.dylib, the Metal backend, as a DYNAMIC library.
-# Dynamic matches the CUDA backend (../cuda/Makefile builds libsimbackend_cuda.so
-# the same way), and here it is also required rather than preferred: the
-# backend must resolve print_rust to the Rust host at load time, which only a
-# dynamic library can do (see the link rule).
+# Builds libppfbe_metal.dylib, the Metal backend, as a DYNAMIC library,
+# matching the CUDA backend (../cuda/Makefile builds libppfbe_cuda.so the same
+# way).
 #
 # Target is arm64 only. Intel Macs are out of scope for this port.
 
 # The default goal, pinned rather than inherited. make takes the first EXPLICIT
-# target in the file, and shader_segments.mk is included above `all:` because it
-# needs OUT_DIR and KERNELGEN_DIR settled first. Without this line the first
-# rule in that fragment becomes the default, so a bare `make` (which is what
-# build.rs runs) would build one embedded `.inc` and report success, leaving the
-# dylib from the previous build in place.
+# target in the file, and `all:` sits below rules that need the variables
+# settled first, so without this line a bare `make` would build whatever the
+# first of those is and report success.
 .DEFAULT_GOAL := all
 
 OUT_DIR ?= build
@@ -43,30 +39,12 @@ ifeq ($(wildcard $(KERNEL_ROOT)/data.hpp),)
 $(error KERNEL_ROOT=$(KERNEL_ROOT) does not hold data.hpp: pass the neutral kernel tree of ppf-cts-solver)
 endif
 
-# WHERE THE BACKEND LOGIC TREE IS, SUPPLIED BY THE CALLER ON THE SAME TERMS.
-#
-# This recipe compiles two kinds of source, and the split is the architecture
-# rather than a layout preference. What sits beside this Makefile is MECHANISM:
-# the device, the arena, the command queue, the shader assembler, the pipeline
-# cache and the diagnostic transport, which is the closed list of things a
-# general compute API may hold. What sits under $(BACKEND_LOGIC_ROOT) is
-# SIMULATION written against Metal: a Newton loop, the shader assembly, the
-# parity self-tests and the hand-written MSL entry points. It cannot be here,
-# and it cannot be in ppf-cts-solver either, which carries no backend name at
-# all, so it lives in a crate whose name says it exists to be deleted.
-#
-# The path is an input for the same reason KERNEL_ROOT is: a recipe that
-# hardcoded the distance to another crate could not be published on its own.
-# EMPTY, because there is no backend logic tree on the Metal side any more.
-# The C++ orchestrator that was one is deleted: the neutral Rust driver drives
-# this backend, and what this recipe builds is this directory's own mechanism,
-# the C boundary the driver calls, and one object per generated entry point.
-BACKEND_LOGIC_ROOT ?=
-ifneq ($(BACKEND_LOGIC_ROOT),)
-ifeq ($(wildcard $(BACKEND_LOGIC_ROOT)/shader_segments.mk),)
-$(error BACKEND_LOGIC_ROOT=$(BACKEND_LOGIC_ROOT) does not hold shader_segments.mk: pass the backend logic tree)
-endif
-endif
+# What sits beside this Makefile is MECHANISM: the device, the arena, the
+# command queue and the diagnostic
+# transport, which is the closed list of things a general compute API may hold.
+# There is no simulation source on the Metal side: the neutral Rust driver
+# drives this backend, and what this recipe builds is this directory's own
+# mechanism, the C boundary the driver calls, and the generated entry points.
 
 CXX ?= clang++
 
@@ -84,28 +62,14 @@ CXXFLAGS := -std=c++17 -O2 -fPIC -fobjc-arc -arch arm64 \
 # this, which is the same arrangement the CUDA recipe uses (`-I$(KERNEL_ROOT)`).
 CXXFLAGS += -I$(KERNEL_ROOT)
 
-# `-I.` so a source under $(BACKEND_LOGIC_ROOT) resolves this crate's headers
-# (metal_context.hpp, arena.hpp, diagnostics.hpp, bringup.hpp) by name: a quoted
-# include resolves relative to the including FILE first, which for those sources
-# is the other tree.
-#
-# THERE IS DELIBERATELY NO `-I$(BACKEND_LOGIC_ROOT)`. The dependency points ONE
-# WAY: the logic tree includes this crate's interfaces, and nothing here
-# includes a header from there. Adding it would let a mechanism source reach a
-# solver type by name, and the build would not object. Its absence is what makes
-# that a compile error instead of a review item.
+# `-I.` so this crate's headers (metal_context.hpp, arena.hpp, diagnostics.hpp)
+# resolve by name from any including file.
 CXXFLAGS += -I.
 
-# Objective-C++ sources, this crate's own: the device, memory, diagnostic,
-# shader-assembly and pipeline-cache modules, plus bringup.mm, the one
-# definition of the order those modules are started in. Every one of them is
-# one of the five verbs or the platform machinery those five require.
-#
-# The sources carrying simulation are named by $(LOGIC_MM_SRCS), which
-# shader_segments.mk defines under $(BACKEND_LOGIC_ROOT), and are compiled by
-# their own rule below into their own object directory.
-MM_SRCS := bringup.mm metal_context.mm arena.mm diagnostics.mm \
-           shader_compiler.mm pipeline_cache.mm
+# Objective-C++ sources, this crate's own: the device, memory and diagnostic
+# modules. Every one of them is one of the five verbs or the platform
+# machinery those five require.
+MM_SRCS := metal_context.mm arena.mm diagnostics.mm
 
 # ---------------------------------------------------------------------------
 # Neutral kernel sources.
@@ -113,23 +77,12 @@ MM_SRCS := bringup.mm metal_context.mm arena.mm diagnostics.mm \
 # A kernel body lives once, as a `*.kernel.cpp` file under $(KERNEL_ROOT):
 # plain C++, no preprocessor conditional, no macro of its own, and no spelling
 # that belongs to one backend. ../seam/kernelgen.py renders one into the form
-# each compiler reads, and this backend needs TWO of the three.
+# each compiler reads. This backend reads the `*.kernel.metal` rendering, the
+# MSL form with the address spaces present as keywords, which the entry check
+# below compiles.
 #
-#   *.kernel.metal  the MSL form, with the address spaces present as keywords,
-#                   embedded as shader text by embed_source.py below.
-#   *.kernel.cpp    the host form, with the address spaces removed, included by
-#                   a source in the backend logic tree so that a self-test's
-#                   oracle is the same body the shader runs.
-#
-# The MSL form is line-for-line identical in count to the neutral source and
-# carries no #line of its own, because shader_compiler.mm injects `#line 1
-# "<path>"` as it splices the segment and maps a diagnostic back by counting
-# lines from there. The host form carries a two-line preamble ending in a
-# `#line` naming the neutral file, so a clang diagnostic points at the source
-# rather than at the rendering.
-#
-# find prunes the generated tree for the same reason the CUDA recipe does: the
-# host rendering carries the same `.kernel.cpp` name as its source.
+# find prunes a generated tree under the kernel root, whose host renderings
+# carry the same `.kernel.cpp` name as their sources.
 KERNELGEN := ../seam/kernelgen.py
 KERNELGEN_DIR := $(OUT_DIR)/kernelgen
 
@@ -162,21 +115,12 @@ KERNEL_SRCS := $(sort $(patsubst $(KERNEL_ROOT)/%,%,\
                                      -name '*.kernel.cpp' -print)))
 KERNEL_METAL := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.kernel.metal,\
                   $(KERNEL_SRCS))
-KERNEL_HOST := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.kernel.cpp,\
-                 $(KERNEL_SRCS))
 
 $(KERNELGEN_DIR)/%.kernel.metal.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
 	mkdir -p $(@D)
-	python3 -B $(KERNELGEN) --target metal --out $(basename $@) $<
+	python3 -B $(KERNELGEN) --target metal --kernel-root $(KERNEL_ROOT) --out $(basename $@) $<
 	touch $@
 $(KERNELGEN_DIR)/%.kernel.metal: $(KERNELGEN_DIR)/%.kernel.metal.stamp
-	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
-
-$(KERNELGEN_DIR)/%.kernel.cpp.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
-	mkdir -p $(@D)
-	python3 -B $(KERNELGEN) --target cpp --out $(basename $@) $<
-	touch $@
-$(KERNELGEN_DIR)/%.kernel.cpp: $(KERNELGEN_DIR)/%.kernel.cpp.stamp
 	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
 
 # ---------------------------------------------------------------------------
@@ -197,12 +141,9 @@ $(KERNELGEN_DIR)/%.kernel.cpp: $(KERNELGEN_DIR)/%.kernel.cpp.stamp
 #
 # WHAT THIS COMPILES AND WHAT IT DOES NOT. Each entry rendering is compiled ON
 # ITS OWN, against the backend's real MSL prologue and the real neutral body, by
-# `xcrun metal -c`. It does NOT assemble a shader: the shipped libraries are
-# spliced in an order that lives with those sources and is not reproduced here,
-# and their `#line` and `DIAG_FILE_ID` directives belong to that assembly. So
-# this answers "is the generated entry point valid MSL", and the fixture suite
-# answers "does the assembled shader compile and dispatch". Neither substitutes
-# for the other.
+# `xcrun metal -c`. So this answers "is the generated entry point valid MSL",
+# and the fixture suite answers "does the linked library dispatch". Neither
+# substitutes for the other.
 #
 # WHY IT IS PART OF `all`. A check nobody invokes is not a check, and this one
 # costs a few seconds beside a build that already renders every one of these
@@ -226,12 +167,8 @@ MSL_PROLOGUE := $(ENTRY_CHECK_DIR)/msl_prologue.metal
 # type name '__host__'` and a redefinition of a scalar type, neither of which
 # names the list. Both were properties of the headers, and both are fixed there.
 #
-# A quoted include costs the SHIPPED shader nothing, which is what makes this
-# available: the run-time assembler neutralizes every quoted include as it
-# splices (check-shared-wiring.py rule 3), so the shader keeps taking its
-# declarations from its own segment order and only an offline unit follows the
-# lines. An ANGLE include still cannot be made unconditional, and every one in
-# these files stays behind `#ifndef SM_MSL_CONCAT`.
+# An ANGLE include cannot be made unconditional, and every one in these files
+# stays behind `#ifndef SM_MSL_CONCAT`.
 #
 # WHY THERE ARE THREE ENTRIES RATHER THAN NONE. A neutral kernel body names its
 # own dependencies and entry_harness.py walks them, so a body needs nothing from
@@ -244,8 +181,8 @@ MSL_PROLOGUE := $(ENTRY_CHECK_DIR)/msl_prologue.metal
 #
 # The CUDA recipe carries an ENTRY_CONTEXT_HEADERS of its own for the same
 # reason and reads `data.hpp` directly, which nvcc can compile and the shader
-# compiler cannot: that header reaches `vec/vec.hpp`, whose raw `T *` has no
-# address space. `data_records.hpp` is the half of it that MSL can read.
+# compiler cannot: its `ParamSet` holds a `double`. `data_records.hpp` is the half
+# of it that MSL can read.
 ENTRY_CONTEXT_HEADERS ?= data_records.hpp linalg/eigsolve.hpp \
                          energy/model/detsqr.hpp
 
@@ -289,22 +226,6 @@ ENTRY_HARNESS := $(patsubst %.kernel.cpp,$(ENTRY_CHECK_DIR)/%.harness.metal,\
                    $(KERNEL_ENTRY_SRCS))
 ENTRY_AIR := $(patsubst %.kernel.cpp,$(ENTRY_CHECK_DIR)/%.air,\
                $(KERNEL_ENTRY_SRCS))
-
-# The HOST half of an entry's argument record. The shader reads the record and
-# the ObjC++ that fills it writes the record, and those are different
-# translation units, so the record needs a rendering the host can include. It
-# carries no launcher and names no CUDA type, which is why the CUDA `.args.cuh`
-# cannot stand in for it.
-KERNEL_ARGS_H := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.args.h,\
-                   $(KERNEL_ENTRY_SRCS))
-
-$(KERNELGEN_DIR)/%.args.h.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
-	mkdir -p $(@D)
-	python3 -B $(KERNELGEN) --target metal --emit args \
-		--kernel-root $(KERNEL_ROOT) --out $(basename $@) $<
-	touch $@
-$(KERNELGEN_DIR)/%.args.h: $(KERNELGEN_DIR)/%.args.h.stamp
-	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
 
 # THE GENERATED KERNEL TABLE, one fragment per neutral source concatenated in
 # SORTED SOURCE ORDER, because a kernel id is a row's POSITION in the result.
@@ -356,6 +277,22 @@ $(KERNEL_TABLE_RUST): $(KERNEL_TABLE_RS)
 $(KERNEL_TABLE_METAL): $(KERNEL_TABLE_FRAGS)
 	mkdir -p $(@D)
 	cat $(KERNEL_TABLE_FRAGS) > $@
+
+# One row per neutral source, reversing the file id a device assert records.
+DIAG_FILE_INC := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.diagfile.inc,$(KERNEL_SRCS))
+DIAG_FILES := $(KERNELGEN_DIR)/diag_files.inc
+
+$(KERNELGEN_DIR)/%.diagfile.inc.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
+	mkdir -p $(@D)
+	python3 -B $(KERNELGEN) --target metal --emit diagfile \
+		--kernel-root $(KERNEL_ROOT) --out $(basename $@) $<
+	touch $@
+$(KERNELGEN_DIR)/%.diagfile.inc: $(KERNELGEN_DIR)/%.diagfile.inc.stamp
+	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
+
+$(DIAG_FILES): $(DIAG_FILE_INC)
+	mkdir -p $(@D)
+	cat $^ > $@
 
 $(KERNELGEN_DIR)/%.entry.metal.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
 	mkdir -p $(@D)
@@ -418,18 +355,9 @@ $(ENTRY_CHECK_DIR)/%.air: $(ENTRY_CHECK_DIR)/%.harness.metal $(MSL_PROLOGUE) \
 # no symbol collision between translation units that each pulled in the same
 # neutral bodies.
 #
-# THE OFFLINE PATH SIDESTEPS SEGMENT ORDER ENTIRELY, and that is the point. The
-# shipped shader is assembled at RUN time by splicing segments in a hand-kept
-# order, because `newLibraryWithSource` is handed one string with no filesystem
-# behind it. `xcrun metal` is clang and HAS a filesystem, so each entry compiles
-# as its own translation unit with live includes and `xcrun metallib` links the
-# AIR objects, exactly as the CUDA recipe links one object per entry into
-# libppfbe_cuda.so. No order is reproduced here because none is needed.
-#
-# WHAT IT DOES NOT ANSWER. It says nothing about the shader the SHIPPED Metal
-# backend assembles today, which is a different translation unit built a
-# different way, and that one is only ever read by a RUN. This target is the precondition for retiring that
-# assembly, not a check on it.
+# Each entry compiles as its own translation unit with live includes and
+# `xcrun metallib` links the AIR objects, exactly as the CUDA recipe links one
+# object per entry into libppfbe_cuda.so.
 ENTRY_METALLIB := $(OUT_DIR)/lib/ppf_entries.metallib
 
 $(ENTRY_METALLIB): $(ENTRY_AIR)
@@ -455,14 +383,12 @@ $(ENTRY_PROBE): entries_probe.mm
 
 .PHONY: entries-lib
 # NO HARD PREREQUISITE ON THE AIR OBJECTS, and that is the whole shape of this
-# recipe. A Mac can build AND RUN this backend with no Metal shader compiler
-# installed, because the framework compiles the shader at run time from source;
-# making the toolchain a build requirement would break those machines for a
-# check. So the guard is the same one `entry-check` uses, tested by RUNNING the
+# recipe. The guard is the same one `entry-check` uses, tested by RUNNING the
 # compiler rather than by locating it, and the account it leaves is the one
 # cargo re-emits: `build.rs` captures make's output and prints it only on
 # FAILURE, so a skipped check is otherwise silent on exactly the builds it was
-# written for.
+# written for. `abi` itself names the linked library, so a build of the backend
+# still needs the toolchain.
 entries-lib:
 	@set -e; \
 	mkdir -p $(OUT_DIR); \
@@ -513,16 +439,12 @@ entries-lib:
 # The `.air` this recipe produces is `ENTRY_AIR` (see the definition above),
 # `$(ENTRY_METALLIB): $(ENTRY_AIR)` links exactly those objects with `xcrun
 # metallib`, and `be_open` loads the result by path. So this IS the shipped
-# library's compile, and its arithmetic mode is baked in HERE: the run-time
-# `mathMode` Safe that `metal_context.mm` sets applies to a library compiled
-# from SOURCE at run time and cannot reach a `.metallib` that was already
-# linked.
+# library's compile, and its arithmetic mode is baked in HERE: nothing at run
+# time can change it.
 #
 # It also used to say the offline default "is Safe". That may be true of the
 # toolchain in front of you and it is not something to depend on: a default is a
-# property of the machine, and `build-mac-native/build.sh` refuses outright to
-# compile an artifact whose flags do not contain this exact spelling. The two
-# shipped paths are held to one standard now.
+# property of the machine. check-metal-math-mode.py holds this recipe to it.
 #
 # -ferror-limit=0 REMOVES THE TRUNCATION, and it is the diagnostic half of the
 # same argument. clang stops after 20 errors and says "too many errors emitted,
@@ -537,10 +459,7 @@ entries-lib:
 METAL_ENTRY_FLAGS ?= -Wall -ferror-limit=0 -fmetal-math-mode=safe
 
 # Set to 1 to make a missing Metal toolchain a FAILURE rather than a loud
-# warning. The build leaves it at 0 because a Mac can build and RUN this backend
-# with no toolchain at all (the shader is compiled at run time by the Metal
-# framework, not by `xcrun metal`), so requiring it would refuse a build that
-# works. CI sets it to 1, where a silent skip would be the whole leg going
+# warning. CI sets it to 1, where a silent skip would be the whole step going
 # green over nothing.
 ENTRY_CHECK_REQUIRED ?= 0
 
@@ -575,7 +494,7 @@ BUILD_CHECK_STATUS := $(OUT_DIR)/build-check-status.txt
 # failing anyway. The exit status is unaffected: -k finishes what it can and
 # still exits nonzero, which the `set -e` above turns into a failing recipe.
 .PHONY: entry-check
-entry-check: $(KERNEL_METAL) $(KERNEL_ENTRY_METAL) $(KERNEL_ARGS_H) $(MSL_PROLOGUE) \
+entry-check: $(KERNEL_METAL) $(KERNEL_ENTRY_METAL) $(MSL_PROLOGUE) \
              $(ENTRY_HARNESS)
 	@set -e; \
 	if [ -z "$(KERNEL_ENTRY_SRCS)" ]; then \
@@ -602,71 +521,9 @@ entry-check: $(KERNEL_METAL) $(KERNEL_ENTRY_METAL) $(KERNEL_ARGS_H) $(MSL_PROLOG
 	rm -f $(BUILD_CHECK_STATUS); \
 	echo "$(words $(ENTRY_AIR)) of $(words $(ENTRY_AIR)) generated MSL entry renderings compiled"
 
-# ---------------------------------------------------------------------------
-# The shader text, one `.inc` per segment, and the sources that splice them.
-#
-# Each `.inc` holds one C string literal, written by embed_source.py and spliced
-# into the shader by a shader_add_segment call. Two kinds of input feed them:
-#
-#   $(KERNEL_ROOT)/<path>.hpp               an ordinary shared header, embedded
-#                                           verbatim.
-#   $(KERNELGEN_DIR)/<path>.kernel.metal    the MSL rendering of a neutral
-#                                           kernel, never the neutral source:
-#                                           the shader compiler needs the
-#                                           address spaces spelled as keywords,
-#                                           and the neutral source carries them
-#                                           as [[seam::...]] attributes instead.
-#
-# WHICH SEGMENTS THERE ARE IS NOT THIS FILE'S BUSINESS. The list names solver
-# headers one by one and pairs each with the C identifier a shader_add_segment
-# call in face_math.mm expects, so a reader of it learns what the solver
-# computes. It travels with those sources instead, and is included from the
-# caller-supplied tree.
-#
-# It is included HERE rather than at the top because it uses OUT_DIR,
-# KERNEL_ROOT and KERNELGEN_DIR, all of which are settled above. Make's working
-# directory stays this one, so the `embed_source.py` its rules name is the one
-# beside this Makefile.
-LOGIC_OBJ_DIR := $(OUT_DIR)/metal-logic
-ifneq ($(BACKEND_LOGIC_ROOT),)
-include $(BACKEND_LOGIC_ROOT)/shader_segments.mk
-ifndef LOGIC_MM_SRCS
-$(error $(BACKEND_LOGIC_ROOT)/shader_segments.mk defined no LOGIC_MM_SRCS: the backend logic tree would contribute no source and the dylib would link without a Newton loop)
-endif
-endif
-
-# SimpleLog is the plain-C++ logger the solver writes its per-step *.out data
-# files through, shared verbatim with the CUDA backend. It is compiled INTO this
-# dylib rather than linked as a separate library, so the Metal backend is one
-# artifact and build.rs has one thing to link.
-CPP_SRCS := $(KERNEL_ROOT)/simplelog/SimpleLog.cpp
-
-LOGIC_OBJS := $(addprefix $(LOGIC_OBJ_DIR)/,$(LOGIC_MM_SRCS:.mm=.o))
-OBJS := $(addprefix $(OUT_DIR)/,$(MM_SRCS:.mm=.o)) $(LOGIC_OBJS) \
-        $(addprefix $(OUT_DIR)/,$(notdir $(CPP_SRCS:.cpp=.o)))
+OBJS := $(addprefix $(OUT_DIR)/,$(MM_SRCS:.mm=.o))
 DEPS := $(OBJS:.o=.d)
 
-# -undefined dynamic_lookup leaves print_rust to be resolved against the Rust
-# host at load time. This is measured, not preferred: over six link
-# configurations the determinant of whether a backend log line reaches the host
-# is whether the
-# DYLIB DEFINES THE SYMBOL ITSELF. With a stub in the dylib the line is
-# swallowed under the default two-level namespace, under -flat_namespace and
-# under -export_dynamic -flat_namespace alike; without it the call reaches the
-# host under all three, with the host and backend addresses identical. So this
-# backend ships no print_rust stub (unlike $(KERNEL_ROOT)/stub.cpp, which the
-# CUDA recipe compiles) and
-# the link below is checked for exactly that.
-#
-# The flag is blanket, so any OTHER undefined symbol would also become a
-# load-time failure instead of a link-time one. The check after the link is what
-# keeps that from going unnoticed for the one symbol it matters for.
-#
-# The other half of the seam is on the Rust side and is equally required:
-# build.rs links the solver binary with -Wl,-exported_symbol,_print_rust,
-# because the release profile strips symbols and an unbound dynamic_lookup
-# reference resolves to address 0 rather than failing at load.
-#
 # libc++ is not named here because clang++ is the link driver and supplies it;
 # naming it as well makes the linker report a duplicate library. A link driven
 # by cc or ld directly would need -lc++.
@@ -676,27 +533,6 @@ DEPS := $(OBJS:.o=.d)
 # this directory), so the binary is not relocatable and dyld ignores a
 # co-located copy. It also makes the -Wl,-rpath build.rs emits actually do
 # something: an absolute install name is never resolved through an rpath.
-
-# ---------------------------------------------------------------------------
-# The offline shader dump tool.
-#
-# `ppf-metal-shader-dump` brings the backend's shader libraries up with no
-# scene and writes, per library, the assembled translation unit and the exact
-# `xcrun metal` arguments this backend's compile options amount to. That is what
-# build-mac-native/build.sh compiles into the `.metallib` artifacts a run then
-# loads instead of compiling its shader.
-#
-# It links the DYLIB, not the objects, and both halves of that matter. The text
-# it dumps is what the shipped backend assembles rather than what a second build
-# of the same sources would; and the pre-compiled lookup resolves its directory
-# through dladdr, so the tool looks where libppfbe_metal.dylib is, which is
-# where the solver will look and where the build installs.
-#
-# It lands in $(OUT_DIR), never in the source tree: cargo passes its own
-# OUT_DIR under target/, and two build scripts watch this directory
-# recursively, so an artifact inside it costs a measured 48 s rebuild of two
-# crates on every later build.
-DUMP_BIN := $(OUT_DIR)/bin/ppf-metal-shader-dump
 
 # `entries-lib` IS PART OF `all` FOR THE REASON `entry-check` IS: a check nobody
 # invokes is not a check, and this one is nearly free here. entry-check has
@@ -709,116 +545,35 @@ DUMP_BIN := $(OUT_DIR)/bin/ppf-metal-shader-dump
 # `abi` IS THE WHOLE PRODUCT, so `all` names it.
 all: abi entry-check entries-lib
 
-# @loader_path/../lib rather than an -L path: the tool is relocatable with the
-# pair of directories it sits in, and the dylib's install name is @rpath-based
-# precisely so a co-located copy is what loads.
-DUMP_LDFLAGS := -arch arm64 -Wl,-rpath,@loader_path/../lib \
-                -framework Metal -framework Foundation
-
-# NOT part of the default build, and it does not link today. shader_dump.mm calls
-# metal_backend::backend_bringup, which lives in bringup.mm and is DELIBERATELY not
-# in the shipped libppfbe_metal.dylib (the dylib is the runtime ABI entry points only).
-# The old tool linked the old orchestrator dylib that carried bringup; restoring the
-# shader pre-compile means linking the bring-up + shader-assembly objects here instead.
-# Until then build-mac-native/build.sh skips the pre-compile and the backend compiles
-# its shader at run time (about 6.5 s, OS-cached), which costs a slower first start only.
-$(DUMP_BIN): shader_dump.mm $(LIBDIR)/libppfbe_metal.dylib Makefile
-	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -I$(OUT_DIR) shader_dump.mm -o $@ \
-		-L$(LIBDIR) -lppfbe_metal $(DUMP_LDFLAGS)
-	@# The other end of the link contract checked below on the dylib. The
-	@# dylib leaves _print_rust undefined so it binds to whatever loaded it;
-	@# an executable that does not DEFINE it resolves that reference to
-	@# address 0 and dies at the backend's first log line.
-	@if ! nm -gU "$@" | grep -q " _print_rust$$"; then \
-		echo "ERROR: $@ does not define _print_rust, so the backend's"; \
-		echo "       logging seam would resolve to address 0 at run time."; \
-		rm -f "$@"; exit 1; \
-	fi
-
 # Objects depend on the Makefile so a flags change forces a recompile; the
 # compiler's mtime view only tracks sources.
 $(OUT_DIR)/%.o: %.mm Makefile
 	mkdir -p $(@D)
 	$(CXX) -c $(CXXFLAGS) -I$(OUT_DIR) -MMD -MP $< -o $@
 
-# The backend logic tree's sources, into their own object directory so the two
-# rules cannot both match one target. They compile with the same flags: a
-# source that is not mechanism is still the same language against the same
-# runtime, and nothing about the split is a compilation difference.
-$(LOGIC_OBJ_DIR)/%.o: $(BACKEND_LOGIC_ROOT)/%.mm Makefile $(BACKEND_LOGIC_ROOT)/shader_segments.mk
-	mkdir -p $(@D)
-	$(CXX) -c $(CXXFLAGS) -I$(OUT_DIR) -MMD -MP $< -o $@
-
-
-# The host renderings have to EXIST before clang runs; after that the -MMD
-# dependency file carries the real mtime relation, so editing a neutral kernel
-# source re-renders it and recompiles exactly the objects that include it.
-# kernelgen.py writes only when the text changes, so a no-op re-render moves no
-# mtime.
-# The argument records join them for the same reason: the host fills a record,
-# so it needs the record's type, and the rendering that carries it is generated.
-$(OBJS): | $(KERNEL_HOST) $(KERNEL_ARGS_H)
-
-$(OUT_DIR)/SimpleLog.o: $(KERNEL_ROOT)/simplelog/SimpleLog.cpp Makefile
-	mkdir -p $(@D)
-	$(CXX) -c $(CXXFLAGS) -MMD -MP $< -o $@
 
 # ===========================================================================
 # THE ABI LIBRARY: the Metal target as the C boundary the neutral driver calls.
 #
-# Arena, context, diagnostics and the boundary itself, and NOT one object of the
-# holding pen's orchestrator: this image carries no Newton loop, no PCG
-# recurrence and no contact narrow phase, which is what makes it a compute
+# Arena, context, diagnostics and the boundary itself: this image carries no
+# Newton loop, no PCG recurrence and no contact narrow phase, which is what makes it a compute
 # target rather than a second solver. It assembles no shader either: the kernels
 # reach it as `ppf_entries.metallib`, which `entries-lib` links from the
 # generated entry renderings, and `be_open` loads by path.
-#
-# Built on request rather than by `all`, on the same terms as the CUDA one: a
-# build that is not routing the driver at Metal pays neither the link nor the
-# table generation for an image it will not load.
 ABI_MM_SRCS := backend/backend.mm
 ABI_OBJS := $(addprefix $(OUT_DIR)/,$(ABI_MM_SRCS:.mm=.o))
-# The mechanism half of MM_SRCS. bringup.mm is deliberately absent: it starts
-# whatever modules the LINKED BACKEND lists, which is the orchestrator's
-# sequence, and this library has no modules of its own to start.
-ABI_MECHANISM_OBJS := $(addprefix $(OUT_DIR)/,\
-                        metal_context.o arena.o diagnostics.o \
-                        pipeline_cache.o shader_compiler.o)
-
-$(OUT_DIR)/backend/backend.o: backend/backend.mm $(KERNEL_TABLE_METAL) Makefile
+$(OUT_DIR)/backend/backend.o: backend/backend.mm $(KERNEL_TABLE_METAL) $(DIAG_FILES) Makefile
 	mkdir -p $(@D)
 	$(CXX) -c $(CXXFLAGS) -I$(KERNELGEN_DIR) -MMD -MP $< -o $@
 
-$(LIBDIR)/libppfbe_metal.dylib: $(ABI_OBJS) $(ABI_MECHANISM_OBJS) \
-                                $(addprefix $(OUT_DIR)/,$(notdir $(CPP_SRCS:.cpp=.o)))
+$(LIBDIR)/libppfbe_metal.dylib: $(ABI_OBJS) $(OBJS)
 	mkdir -p $(LIBDIR)
-	$(CXX) -dynamiclib -arch arm64 -undefined dynamic_lookup \
+	$(CXX) -dynamiclib -arch arm64 \
 		-install_name @rpath/libppfbe_metal.dylib \
 		-framework Metal -framework Foundation -o $@ $^
 
 .PHONY: abi
 abi: $(LIBDIR)/libppfbe_metal.dylib $(ENTRY_METALLIB) $(KERNEL_TABLE_RUST)
-
-	@# The measured link contract, verified rather than assumed: print_rust must
-	@# be UNDEFINED in this dylib. A definition here (a stub, or an accidental
-	@# one pulled in from a shared header) silently swallows every backend log
-	@# line at run time, with nothing to see anywhere.
-	@if nm -gU "$(LIBDIR)/libppfbe_metal.dylib" | grep -q " _print_rust$$"; then \
-		echo "ERROR: libppfbe_metal.dylib DEFINES _print_rust. The dylib must leave it undefined"; \
-		echo "       so it resolves to the Rust host; a local definition"; \
-		echo "       swallows every solver log line silently."; \
-		rm -f "$(LIBDIR)/libppfbe_metal.dylib"; exit 1; \
-	fi
-	@# There is deliberately NO "must reference _print_rust" check here, unlike the
-	@# CUDA recipe. print_rust is the CUDA backend's log seam; the Metal ABI backend
-	@# routes every log line through the g_open_log_context callback the host
-	@# installs at be_open (backend/backend.mm), so its dylib legitimately references
-	@# no _print_rust and a check that demanded one failed every COLD build while the
-	@# backend logged to the host correctly (measured: a fixture prints
-	@# check_intersection and the per-step lines with print_rust absent from the
-	@# dylib). The one hazard that IS Metal's, a LOCAL definition swallowing the
-	@# lines, is what the check above catches.
 
 # -MP makes the compiler emit a phony target for every header it names in the
 # dependency file. Without it, a `.d` from an earlier build that names a header
@@ -891,7 +646,7 @@ fixtures fixtures-poisoned:
 	cd $(REPO_ROOT); \
 	for fixture in $(METAL_FIXTURES); do \
 		echo "=== $$fixture (poison '$(METAL_POISON)')"; \
-		PPF_ALLOW_METAL_SKELETON=1 PYTHONPATH=. \
+		PYTHONPATH=. \
 			PPF_METAL_POISON_ALLOC=$(METAL_POISON) \
 			"$(FIXTURE_PYTHON)" "$$fixture"; \
 	done; \

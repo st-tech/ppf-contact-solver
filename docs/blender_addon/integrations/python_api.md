@@ -50,17 +50,19 @@ solver.param.frame_count  = 180
 solver.param.frame_rate   = 60             # the FPS field
 solver.param.step_size    = 0.001
 solver.param.gravity      = (0, 0, -9.8)   # alias for gravity_3d
-solver.param.air_density  = 0.001225
+solver.param.air_density  = 0.007          # Air Drag: like real air at 1 m/s
 ```
 
-- `gravity` is an alias for `gravity_3d`.
-- These values are kept but unused while the scene supplies them:
+`gravity` is an alias for `gravity_3d`. These values are kept but unused while the
+scene supplies them:
 
 | Property | Ignored while | Simulation uses |
 | --- | --- | --- |
 | `frame_rate` | **Take FPS from Scene** (`use_scene_fps`) | scene frame rate | <!-- [feature] prop:State.use_scene_fps -->
 | `gravity_3d` | **Take Gravity from Scene** (`use_scene_gravity`) | scene Gravity | <!-- [feature] prop:State.use_scene_gravity -->
 | `world_scaling` | **Take Unit Scale from Scene** (`use_scene_unit_scale`) | scene Unit Scale |
+
+Reads and writes follow these rules:
 
 - An unknown name raises `AttributeError` on read, `RuntimeError` on write.
 - Writes read values as `set_scene_parameters` does. Enums ignore case and
@@ -73,7 +75,7 @@ See [Scene Parameters](../workflow/params/scene.md) for defaults and ranges.
 ### Dynamic Parameters
 <!-- [feature] api:_DynParamBuilder -->
 
-Gravity, wind, air density, air friction, vertex air damping and step size can
+Gravity, wind, air drag, air friction, vertex air damping and step size can
 change during the run. Keyframe the scene state property to see it on the
 timeline and Graph Editor:
 
@@ -94,10 +96,10 @@ The data path is `gravity_3d`, not the alias. See
 **Constant** interpolation and **Transfer** refusals.
 
 <!-- [feature] api:_SceneProxy.dyn -->
-`solver.param.dyn()` builds a list schedule instead, in **frames** (the
+`solver.param.dyn()` keys the same sliders, in **frames** (the
 [JupyterLab Python API](../../jupyterlab_api/index.rst)'s `session.param.dyn()`
-uses seconds). Use one method per property. The builder raises `ValueError` for
-a property with timeline keyframes. So run this instead of the snippet above:
+uses seconds). Its first keyframe also keys the value at the **Starting
+Frame**, and keys are **Linear**. So run this instead of the snippet above:
 
 ```python
 # Flip gravity at frame 60: hold the initial value through 60, then switch at 61.
@@ -109,16 +111,15 @@ solver.param.dyn("wind").time(30).hold().time(31).change((0, 1, 0), strength=5.0
 # Scalars such as air_density take a float.
 solver.param.dyn("air_density").time(100).change(0.005)
 
-# Remove the list entry for gravity.
+# Remove every gravity keyframe.
 solver.param.dyn("gravity").clear()
 ```
 
 - Keys: `"gravity"`, `"wind"`, `"air_density"`, `"air_friction"`,
-  `"vertex_air_damp"`.
+  `"vertex_air_damp"`, `"step_size"`.
 - The cursor starts at frame 1, and each `time()` must be later. `time(1)` and
   `time(30).time(30)` raise.
-- `clear()` empties only the list. After a file reload converts it to curves, <!-- [feature] api:_DynParamBuilder.clear --> <!-- [feature] api:_Solver.clear -->
-  delete the curve in the Graph Editor.
+- `clear()` removes every keyframe of the setting. <!-- [feature] api:_DynParamBuilder.clear --> <!-- [feature] api:_Solver.clear -->
 
 <!-- [feature] api:_DynParamBuilder.change -->
 See [Dynamic Parameters](../workflow/params/dynamic.md) for `hold()` and
@@ -143,6 +144,8 @@ solver.connect()
 While connected or connecting, connection writes are refused. Call
 `solver.disconnect()` first.
 
+### Server Types
+
 `server_type` takes these identifiers:
 
 | Value                | Panel label                  |
@@ -156,6 +159,8 @@ While connected or connecting, connection writes are refused. Call
 | `MAC_NATIVE`         | **macOS Native**             |
 | `LINUX_NATIVE`       | **Linux Native**             |
 
+### Paths, Build and Port
+
 - Native paths: `win_native_path`, `mac_native_path`, `linux_native_path`. Give
   an absolute path: a leading `//` resolves against the `.blend`, but `~` is
   not expanded.
@@ -165,20 +170,28 @@ While connected or connecting, connection writes are refused. Call
   {ref}`Choosing the build <choosing-the-build>`.
 - `docker_port` is the server port for every type. The panel shows
   **Docker Port** only for Docker types.
-- `solver.connect()` returns at once; the connection completes on Blender's
-  event loop. A still-running script delays it.
-- `RuntimeError` refusals:
-  - a connection already open or connecting
-  - an empty required field (**Solver Path** on native)
-  - an empty project name, or one with characters other than letters, digits,
-    `.`, `-`, `_`
-- Connecting does not start the server: call `solver.start_remote_server()`
-  (**Start Server on Remote**) on an open connection.
+
+### Connecting
+
+`solver.connect()` returns at once; the connection completes on Blender's event
+loop. A still-running script delays it.
+
+It raises `RuntimeError` for:
+
+- a connection already open or connecting
+- an empty required field (**Solver Path** on native)
+- an empty project name, or one with characters other than letters, digits,
+  `.`, `-`, `_`
+
+Connecting does not start the server: call `solver.start_remote_server()`
+(**Start Server on Remote**) on an open connection.
 
 A transfer right after `connect()` fails, since the connection is not open yet.
 The Python API cannot report connection or server status. Transfer separately once the panel shows the connection.
-Or poll [MCP](./mcp.md)'s `get_connection_info`
+Or poll [MCP](mcp.md)'s `get_connection_info`
 (`connection_status.connected`) and `get_remote_status`.
+
+### Connecting from MCP
 
 MCP has `connect_ssh` (optional container for **Docker over SSH**),
 `connect_docker`, `connect_win_native`, `connect_mac_native` and
@@ -312,12 +325,13 @@ rod.create_pin(obj.name, "left", indices=[0, 7])   # pin control points 0 and 7
 `curve.name` is the name asked for. Blender adds a suffix in `finalize()` if it is taken. <!-- [feature] api:_CurveBuilder.name -->
 
 <!-- [feature] api:_CurveBuilder.set_material -->
+`create_curve` and the curve builder behave as follows:
+
 - `create_curve` removes a same-named curve unless `clear_existing=False`. A
   grouped curve or a non-curve object raises `ValueError`.
 - Other arguments: `bevel_resolution` (tube subdivisions, default 2),
   `resolution_u` (spline resolution, default 4), `dimensions` (`"3D"` default,
   or `"2D"`).
-- `curve.name` is the requested name. Blender adds a suffix if it is taken.
 - `add_spline(points, *, closed=False)` returns the spline index for <!-- [feature] api:_CurveBuilder.add_spline -->
   `set_material(index, material)`.
 - After `finalize()`, another `finalize()`, `add_spline` or `set_material` <!-- [feature] api:_CurveBuilder.finalize -->
@@ -326,6 +340,8 @@ rod.create_pin(obj.name, "left", indices=[0, 7])   # pin control points 0 and 7
   non-finite or non-3D point; fewer than two points.
 - `indices` on a mesh raises `ValueError`; meshes use vertex groups. See
   [Pins on a Curve Rod](../workflow/constraints/pins.md#pins-on-a-curve-rod).
+
+### Hair Curves
 
 A **Rod** group also takes Hair Curves. `create_pin(name, "Roots")` pins each
 curve's first two points. `indices` writes and pins a point attribute.
@@ -410,8 +426,12 @@ the spin). Call them in reverse, or reorder in the panel. See
 | `scale(factor, center, center_mode, center_direction, center_vertex, frame_start=1, frame_end=60, transition)` | Scale from a pivot, as in [Center-Mode Inference](#center-mode-inference-for-spin-and-scale) | <!-- [feature] api:_Pin.scale -->
 | `torque(magnitude, axis_component="PC3", flip, frame_start=1, frame_end=60)` | Torque about a principal axis of the pinned vertices                 | <!-- [feature] api:_Pin.torque -->
 | `set_animation(positions)`                                              | Drive the pin through per-frame vertex positions, as **Capture Deformation** does | <!-- [feature] api:_Pin.set_animation -->
+| `follow_surface(collider)`                                              | Move and turn with the skin of a **Static** collider, as [Follow Surface](../workflow/constraints/pins.md#follow-surface) does | <!-- [feature] api:_Pin.follow_surface -->
+| `stop_following()`                                                      | Stop following a surface                                                  | <!-- [feature] api:_Pin.stop_following -->
 | `unpin(frame)`                                                          | Release the pin after `frame` frames, counted from the solve's **Starting Frame** (the argument is a frame count, not a frame number) | <!-- [feature] api:_Pin.unpin -->
 | `delete()`                                                              | Remove this pin from its group; returns `None`                            | <!-- [feature] api:_Pin.delete -->
+
+Argument rules:
 
 <!-- [feature] api:_Pin.object_name --> <!-- [feature] api:_Pin.vertex_group_name -->
 - `transition`: `"LINEAR"` or `"SMOOTH"`, for `move_by` and `scale`. `spin`
@@ -495,8 +515,18 @@ solver.add_merge_pair("SleeveLeft", "BodyLeft")   # register a pair without movi
 solver.remove_merge_pair("Shirt", "Mannequin")
 solver.get_merge_pairs()                          # returns [("Shirt", "Mannequin"), ...]
 solver.clear_merge_pairs()
+
+solver.sew_seam("Sleeve", [0, 1, 2], "Body", [5, 6, 7])   # shell seams, see Tailoring Seams
+solver.set_merge_pair_properties("Sleeve", "Body", weld=True, stitch_stiffness=5.0)
+solver.sew_seam("Skirt", top, "Band", low, pleated=True)   # pleats tie as they are pressed
+worst = solver.flatten_to_pattern("Front")        # flat pattern in UVMap, worst stretch in %
+solver.param.post_snap_exactly = True             # show stitched parts joined on fetch
+solver.set_fold_lines(group.uuid, "Skirt", [[4, 14, 24]], angle=168)   # a pleat, see Fold Lines
+solver.add_stitch_line("Shirt", [(-0.2, 0, 1.4), (0.2, 0, 1.4)], preset="GATHER")   # see Stitch Lines
+solver.run_simulation(passes=3)   # more triangles where it needs them, see Run in Passes
+solver.add_rest_angle_map("Shirt", height=0.004, size=0.1)   # weak wrinkles, see Rest Angle Maps
 ```
-<!-- [feature] api:_Solver.add_merge_pair --> <!-- [feature] api:_Solver.remove_merge_pair --> <!-- [feature] api:_Solver.get_merge_pairs --> <!-- [feature] api:_Solver.clear_merge_pairs -->
+<!-- [feature] api:_Solver.add_merge_pair --> <!-- [feature] api:_Solver.remove_merge_pair --> <!-- [feature] api:_Solver.get_merge_pairs --> <!-- [feature] api:_Solver.clear_merge_pairs --> <!-- [feature] api:_Solver.set_merge_pair_properties -->
 
 <!-- [feature] api:_Solver.snap -->
 `solver.snap(a, b)` prepares a pair for **Transfer**:
@@ -656,6 +686,29 @@ cloth.param.force_field_weight = 0.0   # this group ignores every field
 See [Force Fields](../workflow/params/force_fields.md) for field types and
 scripts.
 
+## Fluid Simulators
+
+```python
+solver.add_fluid_sim("Air", cell_size=0.03)
+solver.set_fluid_emitter("Air", "Vent", velocity=(0.0, 0.0, 2.0))
+cloth.param.fluid_sim = "Air"          # "" for none
+nozzle = solver.add_air_nozzle("Air", location=(0.0, 0.0, 1.0), speed=8.0)
+solver.aim_air_nozzle("Air", nozzle, (1.0, 0.0, 1.0))
+solver.resize_air_nozzle("Air", nozzle, 0.08)
+solver.set_fluid_sim("Air", vorticity=0.3)
+for sim in solver.get_fluid_sims():
+    print(sim["name"], [e["object"] for e in sim["emitters"]])
+```
+
+Take them out again:
+
+```python
+solver.remove_fluid_emitter("Air", "Vent")
+solver.remove_fluid_sim("Air")
+```
+
+See [Fluid Simulator](../workflow/params/fluid_simulator.md) for every setting.
+
 ## Sand
 
 <!-- [feature] op:ppf.convert_to_particle_mesh -->
@@ -678,6 +731,26 @@ sand.param.sand_particle_mass = 10.0   # grams per grain
 
 See [Sand-Specific](../workflow/params/material.md#sand-specific).
 
+## Checking the Start Pose
+
+`solver.check_start_pose()` is
+[Check Start Pose](../workflow/sim/simulating.md#check-start-pose). It needs no
+connection:
+
+```python
+report = solver.check_start_pose()
+if not report["clean"]:  # faults, or something not tested
+    print(report["crossing"], report["too_close"])
+    print(report["off_pattern"], report["over_strain"])
+print(report["not_checked"])   # what the check left out
+```
+
+`ValueError` is raised when:
+
+- the timeline is off the **Starting Frame**;
+- no object in an active group can be checked;
+- a capture, bake or transfer is running.
+
 ## Deformation Captures
 
 <!-- [feature] api:_Solver.recapture_all_deformations --> <!-- [feature] api:_Solver.clear_all_deformations -->
@@ -685,9 +758,17 @@ See [Sand-Specific](../workflow/params/material.md#sand-specific).
 `solver.clear_all_deformations()` is **Clear All Deformations**.
 
 <!-- [feature] api:_Solver.is_capture_running -->
-Captures run on Blender's event loop, and the call returns after the first
-starts. A running script blocks the rest, and `--background` captures nothing.
-So schedule dependent work from a timer, gated on
+`solver.recapture_all_deformations(wait=True)` returns when every capture is
+written. Blender does not respond meanwhile. It also works in `--background`:
+
+```python
+solver.recapture_all_deformations(wait=True)
+solver.transfer_data()
+```
+
+Without `wait`, captures run on Blender's event loop, and the call returns after
+the first starts. A running script blocks the rest, and `--background` captures
+nothing. So schedule dependent work from a timer, gated on
 `solver.is_capture_running()`:
 
 ```python
@@ -708,6 +789,8 @@ Both raise `ValueError` with nothing to do, or while a capture or bake runs. See
 
 ## More from Python
 
+- [Tailoring Seams](../workflow/tailor.md):
+  `sew_seam`, `get_seams`, `suggest_seams` and the finished view.
 - [Mesh Cleaning](../workflow/scene/mesh_cleaning.md): `scan_meshes` returns its
   report; repairs take object names and return `solver`.
 - [Exporting](../workflow/sim/exporting.md): `export_usd`, `export_alembic`,
@@ -727,6 +810,8 @@ solver.transfer_data()
 solver.set(key="project_name", value="hero_shot")
 ```
 
+### Setting One Property
+
 <!-- [feature] prop:ZOZO_CTS_OT_Set.group_uuid -->
 <!-- [feature] op:zozo_contact_solver.set -->
 `solver.set` runs the buttonless **Set Property** operator. `value` is a string
@@ -734,7 +819,9 @@ converted to the type of property `key`. A float that is `nan`, `inf` or past
 single precision is refused with a `RuntimeError`. With `group_uuid` (**Group UUID**) it
 sets a group property; otherwise a scene or connection setting.
 
-Every [MCP](./mcp.md) tool has a matching operator, with these limits:
+### MCP Tools as Operators
+
+Every [MCP](mcp.md) tool has a matching operator, with these limits:
 
 - It returns only the operator status. `get_*`, `list_*` and status tools give
   no data; use the fluent methods or MCP.
@@ -763,7 +850,7 @@ Every [MCP](./mcp.md) tool has a matching operator, with these limits:
 - [Force Fields](../workflow/params/force_fields.md): types, script, targets.
 - [Mesh Cleaning](../workflow/scene/mesh_cleaning.md),
   [Exporting](../workflow/sim/exporting.md): repairs and exports.
-- [MCP Server](./mcp.md): the same surface for agents.
+- [MCP Server](mcp.md): the same surface for agents.
 
 :::{admonition} Under the hood
 :class: toggle
@@ -772,10 +859,10 @@ The fluent API is proxies that call operators and read scene state:
 
 - Writing `solver.param` goes through `zozo_contact_solver.set`, hence
   `RuntimeError` for unknown names.
-- The `.dyn()` list is `state.dyn_params`. Loading a `.blend` converts it to
-  animation curves and empties it.
-- An entry with a later key at or before **Starting Frame** cannot convert. It
-  stays, and **Transfer** refuses it by name.
+- An older file's keyframe list (`state.dyn_params`) becomes animation curves
+  when the file is opened.
+- A list entry with a later key at or before **Starting Frame** cannot
+  convert. It stays, and **Transfer** refuses it by name.
 - Collider `.time()` frames are tracked per builder and must strictly increase.
 
 <!-- [feature] prop:SCENE_OT_ForceFieldAddGroup.group -->

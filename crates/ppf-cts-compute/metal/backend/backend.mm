@@ -14,14 +14,11 @@
 // checked here. So this file names no kernel, declares no argument record and
 // reads no field of one.
 //
-// IT ASSEMBLES NO SHADER, AND THAT IS THE DIFFERENCE FROM THE BACKEND IN THE
-// HOLDING PEN. That one splices segments into one string at run time, in a
-// hand-kept order, because `newLibraryWithSource` is handed source with no
-// filesystem behind it. This one loads a library the BUILD produced: `xcrun
-// metal` is clang and has a filesystem, so each generated entry compiles
-// offline as its own translation unit with live includes and `xcrun metallib`
-// links the AIR. `entries_probe.mm` is what established that every entry in
-// such a library yields a pipeline.
+// IT ASSEMBLES NO SHADER. It loads a library the BUILD produced: `xcrun metal`
+// is clang and has a filesystem, so each generated entry compiles offline as
+// its own translation unit with live includes and `xcrun metallib` links the
+// AIR. `entries_probe.mm` is what established that every entry in such a
+// library yields a pipeline.
 //
 // WHAT MAKES THAT POSSIBLE IS THE GENERATED TABLE. `kernelgen.py --emit table
 // --target metal` renders one fragment per neutral kernel source; the build
@@ -205,22 +202,6 @@ namespace {
 
 BeBackend *g_backend = nullptr;
 
-// THE CALLER'S SINK, REACHED FROM A CALLBACK THAT CARRIES NO CONTEXT POINTER.
-// `context_create` takes a plain `void (*)(const char *)` and REQUIRES one:
-// this backend's non-fatal messages must not reach stderr, which the frontend
-// reads as a crashed run. These are file statics rather than fields because the
-// bridge is called during `be_open`, before there is a backend to hang them on,
-// and because this library supports one live backend at a time, which is the
-// same fact `g_backend` already rests on.
-BeLogFn g_open_log = nullptr;
-void *g_open_log_context = nullptr;
-
-void context_log_bridge(const char *message) {
-    if (g_open_log && message) {
-        g_open_log(g_open_log_context, 0, message);
-    }
-}
-
 void emit_log(BeBackend *be, int32_t level, const std::string &message) {
     if (be && be->log) {
         be->log(be->log_context, level, message.c_str());
@@ -402,8 +383,8 @@ BeStatus run_ops(BeBackend *be, const std::vector<Op> &ops,
                                 kKernels[op.kernel].arena_count_offset,
                             &live, sizeof(live));
             }
-            if (!context_set_bytes(be->ctx, cmd, 29, record.data(),
-                                   record.size(), &detail)) {
+            if (!context_set_bytes(be->ctx, cmd, kHandleBlockBindingIndex,
+                                   record.data(), record.size(), &detail)) {
                 return misuse(err, "binding the argument record for '" +
                                        std::string(kKernels[op.kernel].name) +
                                        "': " + detail);
@@ -453,9 +434,6 @@ BeStatus run_ops(BeBackend *be, const std::vector<Op> &ops,
         // `backend.cu:349` carries the same line, and the two backends have to
         // agree here or a Metal failure cannot be read at all.
         out_diag->assert_record = readback.assert_record;
-        out_diag->trace_written = readback.ring_written;
-        out_diag->trace_dropped = readback.ring_dropped;
-        out_diag->trace_count = static_cast<uint32_t>(readback.ring.size());
     }
     return STATUS_OK;
 }
@@ -487,8 +465,6 @@ extern "C" void be_layout_probe(BeLayoutProbe *out) {
     out->device_info_size = static_cast<uint32_t>(sizeof(BeDeviceInfo));
     out->config_size = static_cast<uint32_t>(sizeof(BeBackendConfig));
     out->region_info_size = static_cast<uint32_t>(sizeof(BeRegionInfo));
-    out->shader_cache_report_size =
-        static_cast<uint32_t>(sizeof(BeShaderCacheReport));
     out->max_args_bytes = PPF_BE_MAX_ARGS_BYTES;
     out->max_arenas = PPF_BE_MAX_ARENAS;
 }
@@ -517,9 +493,6 @@ extern "C" BeStatus be_open(const BeBackendConfig *config, BeBackend **out,
                            "Turn `repeatable` off, or use the CUDA or the CPU "
                            "backend");
     }
-    if (config->diag_ring_slots == 0) {
-        return misuse(err, "the diagnostic ring needs at least one slot");
-    }
 
     std::string detail;
     auto *be = new BeBackend();
@@ -535,12 +508,8 @@ extern "C" BeStatus be_open(const BeBackendConfig *config, BeBackend **out,
 
     // The device is created here rather than lazily, so a host with no usable
     // device fails at open, by name, with nothing to fall back to.
-    g_open_log = config->log;
-    g_open_log_context = config->log_context;
-    be->ctx = context_create(context_log_bridge, &detail);
+    be->ctx = context_create(&detail);
     if (!be->ctx) {
-        g_open_log = nullptr;
-        g_open_log_context = nullptr;
         delete be;
         return platform(err, "creating the Metal context: " + detail);
     }
@@ -550,7 +519,7 @@ extern "C" BeStatus be_open(const BeBackendConfig *config, BeBackend **out,
         delete be;
         return platform(err, "the Metal arena allocator refused to open");
     }
-    be->diag = diag_create(be->ctx, be->alloc, config->diag_ring_slots, &detail);
+    be->diag = diag_create(be->ctx, be->alloc, &detail);
     if (!be->diag) {
         allocator_destroy(be->alloc);
         context_destroy(be->ctx);
@@ -560,36 +529,22 @@ extern "C" BeStatus be_open(const BeBackendConfig *config, BeBackend **out,
     }
     diag_reset(be->diag);
 
-    // WHERE THE ENTRY LIBRARY IS, ASKED OF THE CALLER FIRST AND OF OURSELVES
-    // OTHERWISE. This library loads a pre-built .metallib rather than compiling
-    // source, so it has to find one. A caller that knows where the build put it
-    // says so; a caller that does not gets the directory this dylib was itself
-    // loaded from, which `context_prebuilt_library_dir` resolves through
-    // `dladdr` on our own code.
-    //
-    // THE SECOND ARM IS WHAT MAKES A RELOCATED COPY WORK, and it is not a
-    // convenience. The alternative is for the shipped binary to carry an
-    // absolute path to the machine that built it, baked in at compile time,
-    // which resolves to nothing on anyone else's machine and fails at run time
-    // with every load command looking correct. `ppf_entries.metallib` sits
-    // beside this dylib in both layouts the project ships, the build tree's
-    // library directory and the bundle's own, so asking our own location is
-    // the question with the same answer in both.
-    //
-    // The check moved here from be_open's argument validation because it can
-    // only be answered once `be->ctx` exists.
-    const char *library_dir =
-        (config->library_dir && *config->library_dir)
-            ? config->library_dir
-            : context_prebuilt_library_dir(be->ctx);
+    // WHERE THE ENTRY LIBRARY IS. This library loads a pre-built .metallib
+    // rather than compiling source, and `ppf_entries.metallib` sits beside this
+    // dylib in both layouts the project ships, the build tree's library
+    // directory and the bundle's own. So the directory is the one this dylib
+    // was itself loaded from, which `context_prebuilt_library_dir` resolves
+    // through `dladdr` on our own code. A path recorded at build time would
+    // name the machine that built the binary and resolve to nothing on any
+    // other.
+    const char *library_dir = context_prebuilt_library_dir(be->ctx);
     if (!library_dir || !*library_dir) {
         diag_destroy(be->diag);
         allocator_destroy(be->alloc);
         context_destroy(be->ctx);
         delete be;
-        return misuse(err, "no directory to load the entry library from: the "
-                           "caller named none and this dylib could not resolve "
-                           "its own location");
+        return misuse(err, "no directory to load the entry library from: this "
+                           "dylib could not resolve its own location");
     }
     const std::string path = std::string(library_dir) + "/ppf_entries.metallib";
     be->library = context_load_library(be->ctx, path.c_str(), &detail);
@@ -625,8 +580,6 @@ extern "C" void be_close(BeBackend *be) {
     context_destroy(be->ctx);
     if (g_backend == be) {
         g_backend = nullptr;
-        g_open_log = nullptr;
-        g_open_log_context = nullptr;
     }
     delete be;
 }
@@ -644,9 +597,6 @@ extern "C" void be_info(BeBackend *be, BeDeviceInfo *out) {
         std::strncpy(out->device_name, name, sizeof(out->device_name) - 1);
     }
     out->max_arenas = PPF_BE_MAX_ARENAS;
-    out->max_arena_bytes = context_max_buffer_length(be->ctx);
-    out->max_threads_per_group = context_max_threads_per_threadgroup(be->ctx);
-    out->max_group_scratch_bytes = context_max_threadgroup_memory(be->ctx);
     // METAL NEVER FAULTS ON AN OUT-OF-BOUNDS ACCESS: a read returns 0, a write
     // is dropped, and a write a gigabyte past the end completes with no error.
     // The driver reads this to decide whether it may rely on a trap.
@@ -662,22 +612,6 @@ extern "C" uint32_t be_kernel_count(BeBackend *) { return kKernelCount; }
 
 extern "C" const char *be_kernel_name(BeBackend *, uint32_t kernel_id) {
     return kernel_id < kKernelCount ? kKernels[kernel_id].name : nullptr;
-}
-
-extern "C" BeStatus be_kernel_id_by_name(BeBackend *, const char *name,
-                                         uint32_t *out, BeError *err) {
-    if (!name || !out) {
-        return misuse(err, "be_kernel_id_by_name needs a name and a slot");
-    }
-    for (uint32_t id = 0; id < kKernelCount; ++id) {
-        if (std::strcmp(name, kKernels[id].name) == 0) {
-            *out = id;
-            return STATUS_OK;
-        }
-    }
-    return set_error(err, STATUS_NO_KERNEL, 0,
-                     std::string("no kernel named '") + name +
-                         "' is in this library's table");
 }
 
 extern "C" uint32_t be_kernel_args_bytes(BeBackend *, uint32_t kernel_id) {
@@ -719,48 +653,17 @@ extern "C" BeStatus be_prepare_kernels(BeBackend *be, const uint32_t *ids,
     return STATUS_OK;
 }
 
-extern "C" void be_shader_cache_report(BeBackend *be,
-                                       BeShaderCacheReport *out) {
-    if (!out) {
-        return;
-    }
-    std::memset(out, 0, sizeof(*out));
-    if (!be) {
-        return;
-    }
-    ShaderCacheReport report{};
-    context_shader_cache_report(be->ctx, &report);
-    out->libraries = report.libraries;
-    out->libraries_prebuilt = report.libraries_prebuilt;
-    out->caches_loaded = report.archives_loaded;
-    out->caches_started = report.archives_started;
-    out->caches_written = report.archives_written;
-    out->pipeline_hits = report.pipeline_hits;
-    out->pipeline_misses = report.pipeline_misses;
-    out->pipelines_uncached = report.pipelines_uncached;
-    out->compile_ms = report.compile_ms;
-    out->prebuilt_load_ms = report.prebuilt_load_ms;
-    out->cache_open_ms = report.archive_open_ms;
-    out->pipeline_ms = report.pipeline_ms;
-    out->serialize_ms = report.serialize_ms;
-}
-
 // ===========================================================================
 // MEMORY
 // ===========================================================================
 
 extern "C" BeStatus be_alloc(BeBackend *be, size_t count, size_t elem_size,
-                             size_t align, const char *label, BeHandle *out,
-                             BeError *err) {
+                             size_t align, BeHandle *out, BeError *err) {
     if (!be || !out) {
         return misuse(err, "be_alloc needs a backend and an output slot");
     }
     ArenaHandle handle{};
     std::string detail;
-    // THE LABEL IS DROPPED, and `be_handle_label` reports that absence rather
-    // than inventing a string: this allocator takes no label, and a name this
-    // library made up would read as the caller's own.
-    (void)label;
     if (!allocator_alloc(be->alloc, count, elem_size, align, &handle,
                          &detail)) {
         return set_error(err, STATUS_BAD_ALLOC, 0, detail);
@@ -819,13 +722,6 @@ extern "C" BeStatus be_free(BeBackend *be, BeHandle *handle, BeError *err) {
     be->generation += 1;
     *handle = from_arena(h);
     return STATUS_OK;
-}
-
-extern "C" const char *be_handle_label(BeBackend *, BeHandle) {
-    // The Metal allocator carries a label for its own diagnostics and exposes
-    // no reader for one block, so this reports absence rather than inventing a
-    // string. The header allows a null return.
-    return nullptr;
 }
 
 extern "C" BeStatus be_write(BeBackend *be, BeHandle handle,
@@ -907,19 +803,6 @@ extern "C" BeStatus be_copy(BeBackend *be, BeHandle dst,
     return STATUS_OK;
 }
 
-extern "C" BeStatus be_read_scalars(BeBackend *be, BeHandle handle,
-                                    uint32_t first, float *dst, uint32_t count,
-                                    BeError *err) {
-    if (!be || (count > 0 && !dst)) {
-        return misuse(err, "be_read_scalars needs a backend and a destination");
-    }
-    if (count == 0) {
-        return STATUS_OK;
-    }
-    return be_read(be, handle, static_cast<size_t>(first) * sizeof(float), dst,
-                   static_cast<size_t>(count) * sizeof(float), err);
-}
-
 // THE ADDRESS, WHICH THIS TARGET HAS. Arenas are allocated
 // MTLResourceStorageModeShared, so the bytes a dispatch reads are already
 // mapped on the host and this hands back a pointer into that mapping rather
@@ -996,14 +879,6 @@ extern "C" BeStatus be_host_ptr(BeBackend *be, BeHandle handle,
 
 extern "C" uint64_t be_allocator_generation(BeBackend *be) {
     return be ? be->generation : 0;
-}
-
-extern "C" uint32_t be_arena_count(BeBackend *be) {
-    return be ? allocator_arena_count(be->alloc) : 0;
-}
-
-extern "C" uint64_t be_bytes_used(BeBackend *be) {
-    return be ? allocator_bytes_used(be->alloc) : 0;
 }
 
 extern "C" uint64_t be_bytes_reserved(BeBackend *be) {
@@ -1126,10 +1001,6 @@ extern "C" BeStatus be_encode_fill(BeEncoder *enc, BeHandle dst,
     return STATUS_OK;
 }
 
-extern "C" uint32_t be_encoder_length(BeEncoder *enc) {
-    return enc ? static_cast<uint32_t>(enc->ops.size()) : 0u;
-}
-
 extern "C" BeStatus be_encode_submit(BeEncoder *enc, BeDiagSummary *out_diag,
                                      BeError *err) {
     if (!enc) {
@@ -1235,6 +1106,18 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
     return STATUS_OK;
 }
 
+// NOTHING IS EVER OUTSTANDING HERE: a submit and a replay wait and drain before
+// they return, so there is no diagnostic left to collect.
+extern "C" BeStatus be_wait(BeBackend *be, BeDiagSummary *out_diag,
+                            uint32_t *out_submit, BeError *err) {
+    if (!be || !out_diag || !out_submit) {
+        return misuse(err, "be_wait needs a backend and two output slots");
+    }
+    std::memset(out_diag, 0, sizeof(*out_diag));
+    *out_submit = UINT32_MAX;
+    return STATUS_OK;
+}
+
 extern "C" void be_region_release(BeBackend *, BeRegion *region) {
     delete region;
 }
@@ -1243,38 +1126,36 @@ extern "C" void be_region_release(BeBackend *, BeRegion *region) {
 // DIAGNOSTICS AND COUNTERS
 // ===========================================================================
 
-extern "C" BeStatus be_diag_drain(BeBackend *be, BeDiagRecord *out,
-                                 uint32_t capacity, uint32_t *written,
-                                 BeError *err) {
-    if (!be || !written) {
-        return misuse(err, "be_diag_drain needs a backend and a count slot");
-    }
-    DiagReadback readback{};
-    std::string detail;
-    if (!diag_read(be->diag, &readback, &detail)) {
-        return platform(err, "reading the diagnostic channel: " + detail);
-    }
-    const uint32_t n = readback.ring.size() < capacity
-                           ? static_cast<uint32_t>(readback.ring.size())
-                           : capacity;
-    if (n > 0 && out) {
-        std::memcpy(out, readback.ring.data(), n * sizeof(BeDiagRecord));
-    }
-    *written = n;
-    return STATUS_OK;
-}
+namespace {
+struct DiagFile {
+    uint32_t absolute_id;
+    uint32_t relative_id;
+    const char *path;
+};
+const DiagFile kDiagFiles[] = {
+#include "diag_files.inc" // generated; $(KERNELGEN_DIR) is on the include path
+};
+} // namespace
 
-extern "C" BeStatus be_diag_file_path(BeBackend *, uint32_t, char *out,
+extern "C" BeStatus be_diag_file_path(BeBackend *, uint32_t file_id, char *out,
                                       size_t capacity, BeError *err) {
     if (!out || capacity == 0) {
         return misuse(err, "be_diag_file_path needs a buffer");
     }
-    // The Metal diagnostic channel registers files by id for the `#line`
-    // injection the assembler performs on SOURCE. This library assembles no
-    // source, so it has no path to report and says so with an empty string
-    // rather than a stale one.
-    out[0] = '\0';
-    return STATUS_OK;
+    // The id is a compile-time FNV-1a hash of __FILE__, so it is reversed by a
+    // table rather than by arithmetic.
+    for (const DiagFile &row : kDiagFiles) {
+        if (row.absolute_id != file_id && row.relative_id != file_id) {
+            continue;
+        }
+        if (std::strlen(row.path) + 1 > capacity) {
+            return misuse(err, "be_diag_file_path's buffer is too small");
+        }
+        std::memcpy(out, row.path, std::strlen(row.path) + 1);
+        return STATUS_OK;
+    }
+    // An id this library did not compile in: the host reports the number.
+    return misuse(err, "the id names no source this library carries");
 }
 
 extern "C" void be_counters(BeBackend *be, BeCounters *out) {

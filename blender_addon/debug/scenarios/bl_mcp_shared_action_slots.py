@@ -232,7 +232,9 @@ try:
 
     def session():
         # ----- A ---------------------------------------------------------
-        rod = poly_curve("RodA")
+        # Many points, so the bake takes several slices and is still running when
+        # the abort comes: a short rod is keyed in one.
+        rod = poly_curve("RodA", n=600)
         rod.data.bevel_depth = 0.01
         rod.data.keyframe_insert("bevel_depth", frame=1)
         rod.data.bevel_depth = 0.02

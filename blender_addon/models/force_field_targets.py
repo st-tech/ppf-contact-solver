@@ -206,6 +206,7 @@ def drop_group(scene, group_uuid: str) -> None:
     empty list keeps Apply to All Groups off, and Transfer then names it
     rather than guessing which groups it meant.
     """
+    from .collection_utils import index_after_removal
     from .groups import get_addon_data
 
     if not group_uuid:
@@ -213,10 +214,12 @@ def drop_group(scene, group_uuid: str) -> None:
     state = get_addon_data(scene).state
 
     def prune(collection, owner, index_attr):
-        for i in reversed(range(len(collection))):
-            if collection[i].uuid == group_uuid:
-                collection.remove(i)
-        setattr(owner, index_attr, min(getattr(owner, index_attr), len(collection) - 1))
+        gone = [i for i in range(len(collection)) if collection[i].uuid == group_uuid]
+        for i in reversed(gone):
+            collection.remove(i)
+        if gone:
+            setattr(owner, index_attr, index_after_removal(
+                getattr(owner, index_attr), gone, len(collection)))
 
     prune(state.force_field_script_groups, state, "force_field_script_groups_index")
     for entry in state.force_field_targets:

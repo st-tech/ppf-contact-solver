@@ -12,8 +12,9 @@
 # carry `options=NOT_ANIMATABLE` so Blender never offers the button.
 
 import bpy  # pyright: ignore
+import numpy as np
 
-from ...models.material_maps import gate_open, to_solver_value
+from ...models.material_maps import SOLVER_KEY, gate_open, to_solver_value
 from ..utils import get_id_fcurves
 from ...i18n.text import iface_
 
@@ -78,6 +79,15 @@ ANIMATABLE_MATERIAL_KEYS = {
     "bend-weft": {
         "prop": {"SHELL": "bend_weft"},
     },
+    "warp-scale": {
+        "prop": {"SHELL": "warp_scale"},
+    },
+    "weft-scale": {
+        "prop": {"SHELL": "weft_scale"},
+    },
+    "shear-ratio": {
+        "prop": {"SHELL": "shear_ratio"},
+    },
     "bending-damping": {
         "prop": {"SHELL": "bending_damping", "SOLID": "bending_damping",
                  "ROD": "bending_damping"},
@@ -106,6 +116,9 @@ ANIMATABLE_MATERIAL_KEYS = {
     },
     "bend-recovery": {
         "prop": {"SHELL": "bend_recovery"},
+    },
+    "bend-friction": {
+        "prop": {"SHELL": "bend_friction"},
     },
     # Contact geometry. Their value is not a single slider: a group either
     # authors an absolute distance or a fraction of each object's own
@@ -164,38 +177,62 @@ def _slot_of(scene, group):
     return get_group_slot_index(scene, group.uuid)
 
 
-def _drop_collinear(times, series):
-    """Drop samples that lie on the straight line between their neighbors.
+def _drop_collinear(times, series, always=()):
+    """The samples to keep, so that straight lines between them pass within
+    1e-6 of every other sample.
 
-    The solver interpolates linearly between samples, so a sample equal to the
-    interpolation of the two around it carries no information: removing it
-    reproduces the same curve exactly. A slider that is keyframed over a short
-    window and flat elsewhere collapses to a handful of samples, which matters
-    because every retained sample costs one value per element per key on disk.
+    The solver interpolates linearly between samples, so a slider keyframed
+    over a short window and flat elsewhere collapses to a handful of them,
+    which matters because every retained sample costs one value per element
+    per key on disk.
 
     `series` maps key -> list of values aligned to `times`; a sample is kept
-    when ANY key needs it.
+    when ANY key needs it, and so is every index in `always`. The bound holds
+    for a curve of any length, because every dropped sample is compared with
+    the line between the samples KEPT around it, never with its neighbors'.
+    It is relative to the size of that sample and its two neighbors, with no
+    absolute floor: stiffness runs to 1e5 while a damping coefficient sits
+    near 1e-6. A run of zeros has a tolerance of zero, which its exact
+    interpolation meets.
+
+    One pass: from the last kept sample, `low` and `high` hold the slopes a
+    line may have and still pass every sample since, and the sample before the
+    first line that does not is kept.
     """
     n = len(times)
     if n <= 2:
         return list(range(n))
+    values = np.array(list(series.values()), dtype=np.float64).reshape(len(series), n)
+    size = np.abs(values)
+    slack = size.copy()
+    np.maximum(slack[:, 1:], size[:, :-1], out=slack[:, 1:])
+    np.maximum(slack[:, :-1], size[:, 1:], out=slack[:, :-1])
+    slack *= 1e-6
+    low = np.full(len(series), -np.inf)
+    high = np.full(len(series), np.inf)
     keep = [0]
-    for i in range(1, n - 1):
-        t0, t1, t2 = times[i - 1], times[i], times[i + 1]
-        span = t2 - t0
-        w = (t1 - t0) / span if span > 0 else 0.0
-        needed = False
-        for values in series.values():
-            lerp = values[i - 1] + (values[i + 1] - values[i - 1]) * w
-            # Relative tolerance: stiffness runs to 1e5 while a damping
-            # coefficient sits near 1e-3, so a single absolute epsilon would
-            # either keep every stiffness sample or erase every damping one.
-            if abs(values[i] - lerp) > 1e-6 * max(1.0, abs(values[i])):
-                needed = True
-                break
-        if needed:
-            keep.append(i)
-    keep.append(n - 1)
+
+    def restart(index):
+        keep.append(index)
+        low.fill(-np.inf)
+        high.fill(np.inf)
+
+    for j in range(1, n):
+        last = keep[-1]
+        if times[j] <= times[last]:
+            restart(j)
+            continue
+        slope = (values[:, j] - values[:, last]) / (times[j] - times[last])
+        if ((slope < low) | (slope > high)).any():
+            last = j - 1
+            restart(last)
+            slope = (values[:, j] - values[:, last]) / (times[j] - times[last])
+        if j == n - 1 or j in always:
+            restart(j)
+            continue
+        reach = slack[:, j] / (times[j] - times[last])
+        np.maximum(low, slope - reach, out=low)
+        np.minimum(high, slope + reach, out=high)
     return keep
 
 
@@ -230,6 +267,8 @@ _SOLID_ANIMATED_KEYS = frozenset({"friction", "contact-gap", "contact-offset", "
 
 # The group properties holding a keyframable shrink.
 _SHRINK_PROPS = ("shrink_x", "shrink_y", "shrink")
+# The dampings a stitch line takes from its cloth.
+_LINE_DAMPING_PROPS = ("deformation_damping", "bending_damping")
 
 
 def keyable_material_props(group) -> dict:
@@ -272,12 +311,15 @@ def refuse_shrink_conflicts(scene, groups, by_path):
 
     A keyframed shrink rebuilds the rest shape every step. A strain limit is
     measured against the unshrunk rest shape, so a group keyframing its shrink
-    may not enable one. Plasticity commits its creep into the rest shape, and a
-    pin tracking its captured deformation streams the rest shape too; the
-    solver rebuilds every element's rest shape at once, so either of those on
-    ANY group would be overwritten every step.
+    may not enable one, and its stitch lines would keep their first lengths.
+    Plasticity commits its creep into the rest shape, and a
+    pin tracking its captured deformation streams the rest shape too, as Ease
+    In does; the solver rebuilds every element's rest shape at once, so any of
+    those on ANY group would be overwritten every step.
     """
-    from ...models.material_maps import pin_tracks_rest_shape
+    from ...mesh_ops import stitch_line_ops
+    from ...models.material_maps import eases_in, pin_tracks_rest_shape
+    from ..uuid_registry import resolve_assigned
 
     shrinking = []
     for group in groups:
@@ -300,6 +342,16 @@ def refuse_shrink_conflicts(scene, groups, by_path):
                     "keyframes."
                 ).format(group=group.name, prop=prop)
             )
+        for assigned in group.assigned_objects:
+            obj = resolve_assigned(assigned)
+            if obj is not None and assigned.included and stitch_line_ops.lined(group, obj):
+                raise ValueError(
+                    iface_(
+                        "'{object}' has stitch lines and group '{group}' keyframes "
+                        "'{prop}', which the lengths of the lines would not follow. "
+                        "Remove the shrink keyframes or the lines."
+                    ).format(object=obj.name, group=group.name, prop=prop)
+                )
     first, first_prop = shrinking[0]
     for group in groups:
         if group.object_type in ("SHELL", "SOLID") and group.enable_plasticity:
@@ -310,6 +362,19 @@ def refuse_shrink_conflicts(scene, groups, by_path):
                     "the rest shape, and a keyframed shrink rebuilds every rest "
                     "shape in the scene each step, which would erase that creep, "
                     "so the two cannot be set together. Turn off Plasticity, or "
+                    "remove the shrink keyframes."
+                ).format(
+                    group=group.name,
+                    other_group=first.name,
+                    first_prop=first_prop,
+                )
+            )
+        if eases_in(group):
+            raise ValueError(
+                iface_(
+                    "group '{group}' has Ease In on while group '{other_group}' "
+                    "keyframes '{first_prop}'. Both rewrite the rest shape every "
+                    "step, so they cannot be set together. Turn off Ease In, or "
                     "remove the shrink keyframes."
                 ).format(
                     group=group.name,
@@ -331,6 +396,42 @@ def refuse_shrink_conflicts(scene, groups, by_path):
                     first_prop=first_prop,
                 )
             )
+
+
+def refuse_keyed_line_damping(scene, groups, by_path):
+    """Raise ``ValueError`` when a group with stitch lines keyframes a damping:
+    the solver gives a line its cloth's damping once, when it builds."""
+    from ...mesh_ops import stitch_line_ops
+    from ..uuid_registry import resolve_assigned
+
+    for group in groups:
+        slot = _slot_of(scene, group)
+        if slot is None or group.object_type != "SHELL":
+            continue
+        keyed = [p for p in _LINE_DAMPING_PROPS if _keyed(by_path, slot, p)]
+        for assigned in group.assigned_objects if keyed else ():
+            obj = resolve_assigned(assigned)
+            if obj is not None and assigned.included and stitch_line_ops.lined(group, obj):
+                raise ValueError(
+                    iface_(
+                        "'{object}' has stitch lines and group '{group}' keyframes "
+                        "'{prop}', which the lines take only once, at the start. "
+                        "Remove the damping keyframes or the lines."
+                    ).format(object=obj.name, group=group.name, prop=keyed[0])
+                )
+
+
+def refuse_keyed_poisson_beside_shear(scene, groups, by_path):
+    """Raise ``ValueError`` when a group keyframes Poisson's ratio beside its
+    Shear Ratio, which is turned into the solver's factor with one value of it."""
+    for group in groups:
+        slot = _slot_of(scene, group)
+        if (slot is not None and group.object_type == "SHELL" and group.enable_shear_ratio
+                and _keyed(by_path, slot, "shell_poisson_ratio")):
+            raise ValueError(iface_(
+                "group '{group}' keyframes Poisson's Ratio while Woven Shear is on. Remove the keyframes, "
+                "or turn Woven Shear off"
+            ).format(group=group.name))
 
 
 def encode_param_anim(
@@ -360,6 +461,8 @@ def encode_param_anim(
     by_path = {fc.data_path: fc for fc in curves}
 
     refuse_shrink_conflicts(scene, groups, by_path)
+    refuse_keyed_line_damping(scene, groups, by_path)
+    refuse_keyed_poisson_beside_shear(scene, groups, by_path)
 
     frames = [start_frame + i for i in range(max(1, int(frame_count)))]
     per_group = {}
@@ -511,7 +614,7 @@ def encode_param_anim(
         return [values[i] for i in keep]
 
     per_group = {
-        uuid: {key: kept(values) for key, values in series.items()}
+        uuid: {SOLVER_KEY.get(key, key): kept(values) for key, values in series.items()}
         for uuid, series in per_group.items()
     }
     return times, per_group

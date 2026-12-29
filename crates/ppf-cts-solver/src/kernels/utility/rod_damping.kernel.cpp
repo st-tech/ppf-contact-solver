@@ -37,16 +37,3 @@
     hessian *= 1.0f + scale;
 }
 
-// THE ENTRY POINT'S FORM, forwarding unchanged for the reason
-// `utility/face_damping.kernel.cpp` states: this body already spells its four
-// positions one by one, and the composition carries the name the driver's kernel
-// id, its launcher and its dispatch label share with the rest of this family.
-[[seam::device_fn]] inline void rod_damping(
-    const Vec3f &x0, const Vec3f &x1,
-    const Vec3f &current0,
-    const Vec3f &current1, float beta, float dt,
-    Mat3x2f &gradient, Mat6x6f &hessian) {
-    rod_add_stiffness_damping(x0, x1, current0, current1, beta, dt, gradient,
-                                  hessian);
-}
-

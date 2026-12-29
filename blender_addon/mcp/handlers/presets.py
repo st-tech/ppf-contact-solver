@@ -70,6 +70,7 @@ from ...core.profile_gate import (
     entry_refusal,
 )
 from ...core.profile_gate import apply_entry as apply_gated_entry
+from ...core.scene_schedule import PARAM_FIELDS, param_props
 from ...core.selected_row import selected_row
 from ...core.uuid_registry import get_object_uuid
 from ...models.groups import (
@@ -291,6 +292,7 @@ def _preset_parameters(preset: dict) -> tuple[dict, list[str]]:
     return parameters, unknown
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_material_presets
 @mcp_handler
 def list_material_presets(object_type: str | None = None):
@@ -334,6 +336,7 @@ def list_material_presets(object_type: str | None = None):
     }
 
 
+# [node] material_preset
 # [feature] tool:apply_material_preset
 @group_handler
 def apply_material_preset(group_uuid: str, preset_name: str):
@@ -711,6 +714,7 @@ def _apply_entry(kind: str, entry: dict, owner, group, pin_item) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_profiles
 @mcp_handler
 def list_profiles(
@@ -787,7 +791,7 @@ def save_profile(
 
     A same-named entry is replaced, reported as 'replaced_existing_entry'. Other entries are kept. A file with a top-level key outside an [entry] table is refused; edit it by hand first.
 
-    SCENE omits World Scaling, Take Unit Scale from Scene, fix_xz, the Save Checkpoints list and force fields. MATERIAL omits SAND grain radius, material maps and padlocks. 'entry_keys' lists what was stored.
+    SCENE omits World Scaling, Take Unit Scale from Scene, fix_xz, the Save Checkpoints list, force fields and the emitters of fluid simulators. MATERIAL omits SAND grain radius, material maps and padlocks. 'entry_keys' lists what was stored.
 
     Without 'path', the bound file is written (the group's for MATERIAL and PIN). Passing 'path' writes and binds that file. The panel then selects the file and entry.
 
@@ -959,7 +963,17 @@ def load_profile(
     keyed = _keyframed(
         target, [prop_name for _k, prop_name, _v in assigned_values(kind, entry)]
     )
+    # A setting the entry carries a schedule for reads its curve's value at
+    # the current frame, not the entry's value at the starting frame.
+    scheduled = {
+        prop
+        for row in (entry.get("dyn_params", ()) if kind == "SCENE" else ())
+        if row.get("param_type") in PARAM_FIELDS
+        for prop in param_props(row["param_type"])
+    }
     for key, prop_name, value in assigned_values(kind, entry):
+        if prop_name in scheduled:
+            continue
         if prop_name in locked:
             kept_locked.append(key)
             continue

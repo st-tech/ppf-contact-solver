@@ -99,6 +99,7 @@ SKIP_DIRS = {"tests", "test", "benches", "examples", "__pycache__", "target", "b
 # filesystem call).
 CHOKEPOINTS = {
     "crates/ppf-cts-core/src/datamodel/app.rs": {"env"},
+    "crates/ppf-cts-core/src/env_options.rs": {"env"},
     "frontend/_utils_.py": {"env"},
     "crates/ppf-cts-disk/src/lib.rs": {"env", "disk"},
     "frontend/_disk_.py": {"env", "disk"},

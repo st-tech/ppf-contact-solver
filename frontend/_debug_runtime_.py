@@ -36,6 +36,8 @@ def install_debug_patches() -> None:
 
     import frontend  # type: ignore
 
+    from . import _rust  # type: ignore[attr-defined]
+
     # ``Utils.check_gpu`` raises when nvidia-smi is missing; the
     # rig doesn't need it. Same for ``get_driver_version``,
     # whose return value is checked against a min-version floor.
@@ -43,28 +45,9 @@ def install_debug_patches() -> None:
     frontend.Utils.get_driver_version = staticmethod(lambda: 999)
 
     # Per-process ``Utils.busy`` so a foreign worker's solver doesn't
-    # trip "Solver is already running" in parallel mode.
-    try:
-        import psutil as _psutil  # type: ignore
-    except ImportError:
-        _psutil = None
-    if _psutil is not None:
-        def _busy_local() -> bool:
-            try:
-                me = _psutil.Process(os.getpid())
-                children = me.children(recursive=True)
-            except (_psutil.NoSuchProcess, _psutil.AccessDenied, OSError):
-                return False
-            for child in children:
-                try:
-                    name = child.name()
-                    status = child.status()
-                except (_psutil.NoSuchProcess, _psutil.AccessDenied, OSError):
-                    continue
-                if "ppf-contact" in name and status != _psutil.STATUS_ZOMBIE:
-                    return True
-            return False
-        frontend.Utils.busy = staticmethod(_busy_local)
+    # trip "Solver is already running" in parallel mode. The solver's own
+    # scan, so a ``--probe`` or ``--version`` question is not read as a run.
+    frontend.Utils.busy = staticmethod(_rust.solver_busy_descendants_only)
 
     # Shadow the data root so per-worker isolation under the
     # orchestrator's temp tree works (production hardcodes

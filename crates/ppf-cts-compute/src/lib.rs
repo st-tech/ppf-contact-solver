@@ -34,6 +34,8 @@
 mod device;
 pub use device::*;
 
+mod env_options;
+
 // The C ABI target: one `Device` over any library exporting `be_*`. It
 // names no target, so there is one of it and not three, and which library was
 // loaded is what `be_backend_name` reports.

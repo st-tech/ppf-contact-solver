@@ -728,14 +728,6 @@ pub fn per_object_axis_bound(
 //
 // Replaces (frontend/_scene_.py ~3122-3125): the per-object pin index
 // flatten loop. Input: list of i64 slices.
-pub fn concat_i64_lists(parts: &[&[i64]]) -> Vec<i64> {
-    let total: usize = parts.iter().map(|p| p.len()).sum();
-    let mut out = Vec::with_capacity(total);
-    for p in parts {
-        out.extend_from_slice(p);
-    }
-    out
-}
 
 // ---------------------------------------------------------------------------
 // f64 formatter that matches Python `f"{float(x)}"` (str(float)) for
@@ -1063,15 +1055,6 @@ mod tests {
         let v: Vec<f64> = vec![];
         let lo = per_object_axis_bound(&v, &[], 0, true).unwrap();
         assert!(lo.is_infinite() && lo > 0.0);
-    }
-
-    #[test]
-    fn concat_i64_lists_basic() {
-        let a: Vec<i64> = vec![1, 2, 3];
-        let b: Vec<i64> = vec![];
-        let c: Vec<i64> = vec![10];
-        let out = concat_i64_lists(&[a.as_slice(), b.as_slice(), c.as_slice()]);
-        assert_eq!(out, vec![1, 2, 3, 10]);
     }
 
     #[test]

@@ -212,19 +212,35 @@ analytic_contact_evaluate(const Mat3x3f &local_hessian,
         return result;
     }
 
+    float stiffness_slope = 0.0f;
     if (kinematic) {
         result.stiffness = fmath::div(mass, ghat * ghat);
     } else if (result.valid_gap) {
-        result.stiffness = normal.dot(local_hessian * normal) +
-                           fmath::div(mass, physical_gap * physical_gap);
+        const float inertial = fmath::div(mass, physical_gap * physical_gap);
+        result.stiffness = normal.dot(local_hessian * normal) + inertial;
+        stiffness_slope = fmath::div(2.0f * inertial, physical_gap);
     } else {
         return result;
     }
 
     result.force =
         result.stiffness * push_gradient(signed_distance, normal, ghat);
-    result.hessian =
-        result.stiffness * push_hessian(signed_distance, normal, ghat);
+    // THE STIFFNESS'S OWN SLOPE IN THE GAP, `-2 m / gap^3`, times the push:
+    // `contact_stiffness_slope` says why the Newton matrix needs it.
+    float curvature = result.stiffness * push_curvature(signed_distance, ghat) +
+                      stiffness_slope * fmath::div(signed_distance * signed_distance, ghat);
+    // A KEYED WALL OR SPHERE HAS PASSED THE VERTEX, moving further in the step
+    // than the band is wide. The gap is then held at its least, so the
+    // stiffness has no slope, and the push is quadratic in the depth, so its
+    // own curvature would undo half the depth a solve. This one brings the
+    // vertex to the middle of the band in one, where the contact still holds
+    // it. It is the push's own curvature at the surface.
+    if (signed_distance <= -ghat) {
+        const float depth = -signed_distance;
+        curvature = result.stiffness *
+                    fmath::div(depth * depth, ghat * (depth - 0.5f * ghat));
+    }
+    result.hessian = curvature * normal * normal.transpose();
     if (include_friction) {
         Vec3f tangent;
         Mat3x3f projection;

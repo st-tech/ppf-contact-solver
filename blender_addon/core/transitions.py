@@ -267,6 +267,12 @@ def _start_turned_down(state: AppState, event: Event) -> bool:
     return bool(_start_refusal_in(r)) or _error_only(r)
 
 
+def _outside_build(state: AppState) -> bool:
+    """A build the server runs that the add-on shows no activity for."""
+    return (not state.busy and state.server == Server.RUNNING
+            and state.solver == Solver.BUILDING)
+
+
 def _cancel_build(state: AppState) -> list[Effect]:
     """The server's cancel of the build waited on, for a request that ends
     what is in flight (Abort, Terminate), decided on the activity the request
@@ -408,7 +414,8 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             )
 
         case Connected(remote_root=root, session_id=sid, saved_session_id=saved,
-                       saved_run_id=saved_run) \
+                       saved_run_id=saved_run,
+                       saved_upload_id=saved_upload) \
                 if state.phase == Phase.CONNECTING:
             # A fresh session id is minted on every successful connect so
             # downstream artifacts (PC2 headers, modifier binds, remote
@@ -441,6 +448,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     # taken under until an answer names another (see
                     # ``_interpret_response``).
                     known_run_id=saved_run,
+                    # And of the upload: one made by another client while
+                    # this add-on was not connected keeps the run's name, and
+                    # is the foreign upload the first answer naming it shows.
+                    known_upload_id=saved_upload,
                 ),
                 effects,
             )
@@ -849,7 +860,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return state, [DoSaveAndQuit()]
 
         # ── Abort ──────────────────────────────────────────
-        case AbortRequested() if state.busy and state.activity != Activity.ABORTING:
+        case AbortRequested() if (state.busy or _outside_build(state)) and state.activity != Activity.ABORTING:
             # An abort already waited on is not asked again: the second one
             # found no build to wait on (the activity was ABORTING, not
             # BUILDING) and ended the wait at once, with the server still
@@ -879,7 +890,15 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # it, or a run started outside just after a Fetch All was
             # aborted), nothing but the run's end ended it, and every live
             # fetch queued meanwhile carried the raised flag.
-            waits = state.server == Server.RUNNING and state.activity == Activity.BUILDING
+            #
+            # A build this add-on did not start (another client's, or one
+            # found running at Connect) is cancelled the same way: it is
+            # shown with no activity, and only the server says it runs.
+            outside = _outside_build(state)
+            waits = state.server == Server.RUNNING and (
+                outside or state.activity == Activity.BUILDING)
+            cancel = ([DoQuery({"request": "cancel_build"})] if outside
+                      else _cancel_build(state))
             return (
                 replace(state,
                         activity=Activity.ABORTING if waits else Activity.IDLE,
@@ -891,7 +910,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                         traffic=state.traffic if waits else "",
                         pending_build=False,
                         pending_build_preserve_output=False),
-                [*_cancel_build(state), DoSetInterrupt(), DoClearAnimation()],
+                [*cancel, DoSetInterrupt(), DoClearAnimation()],
             )
 
         case AbortRequested():
@@ -1512,6 +1531,22 @@ _ANSWER_STRINGS = ("status", "error", "root", "info", "run_id", "run_parent_id",
 _ANSWER_LISTS = ("violations", "exemptions", "other_solver_projects", "saved_states")
 
 
+def _malformed_join(found) -> bool:
+    """Whether *found*, the server's ``stitch_join``, is not what it sends."""
+    def count(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+    return not (
+        isinstance(found, dict) and count(found.get("stitches")) and count(found.get("joined"))
+        and isinstance(found.get("left"), list)
+        and all(isinstance(row, dict)
+                and "cross_stitch" in row and (row["cross_stitch"] is None or count(row["cross_stitch"]))
+                and isinstance(row.get("objects"), list) and all(isinstance(name, str) for name in row["objects"])
+                and all(isinstance(row.get(cause), list) and all(map(count, row[cause]))
+                        for cause in ("open", "unsound", "blocked"))
+                for row in found["left"]))
+
+
 def _answer_shape_error(r: dict) -> str:
     """What is wrong with the types of the fields of an answer the reducer
     reads, or "" when they are the types the server sends (response/shape.rs:
@@ -1531,6 +1566,23 @@ def _answer_shape_error(r: dict) -> str:
             r["saved_states"], (list, tuple)) else ()):
         if isinstance(n, bool) or not isinstance(n, int) or n < 0:
             return f"Server response has a malformed saved_states entry ({n!r}): protocol error."
+    easing = r.get("rest_easing")
+    if easing is not None:
+        waiting = easing.get("waiting") if isinstance(easing, dict) else None
+        worst = easing.get("worst_stretch") if isinstance(easing, dict) else None
+        if (isinstance(waiting, bool) or not isinstance(waiting, int) or waiting < 0
+                or isinstance(worst, bool) or not isinstance(worst, (int, float))
+                or not abs(worst) < float("inf")):
+            return f"Server response has a malformed rest_easing ({easing!r}): protocol error."
+    widest = r.get("stitch_gap")
+    if widest is not None:
+        numbers = [widest.get(k) if isinstance(widest, dict) else None for k in ("gap", "closing")]
+        if (any(isinstance(n, bool) or not isinstance(n, (int, float)) or not 0.0 <= n < float("inf")
+                for n in numbers)
+                or "object" not in widest or not isinstance(widest["object"], (str, type(None)))):
+            return f"Server response has a malformed stitch_gap ({widest!r}): protocol error."
+    if r.get("stitch_join") is not None and _malformed_join(r["stitch_join"]):
+        return f"Server response has a malformed stitch_join ({r['stitch_join']!r}): protocol error."
     for key in ("frame", "progress"):
         if key not in r or (key == "progress" and r[key] is None):
             continue

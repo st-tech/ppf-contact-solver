@@ -218,6 +218,11 @@ class Console:
             self._reported.add(message)
         self.write(message)
 
+    def forget_reported(self):
+        """Let :meth:`write_once` write the messages it already wrote."""
+        with self.lock:
+            self._reported.clear()
+
     def process_messages(self):
         """Write messages to the console text."""
         with self.lock:

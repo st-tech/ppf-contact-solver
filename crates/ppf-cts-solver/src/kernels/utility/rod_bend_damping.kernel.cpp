@@ -71,20 +71,3 @@
     }
 }
 
-// THE ENTRY POINT'S FORM, the arity-3 member of the pair
-// `utility/hinge_damping.kernel.cpp` states in full: the three positions and
-// three start-of-step poses arrive as six arguments and are rebuilt into the two
-// arrays this body takes, and the lagged Hessian stays last as a separate input.
-[[seam::device_fn]] inline void rod_bend_damping(
-    const Vec3f &x0, const Vec3f &x1,
-    const Vec3f &x2, const Vec3f &current0,
-    const Vec3f &current1,
-    const Vec3f &current2, float beta, float dt,
-    Mat3x3f &gradient, Mat9x9f &hessian,
-    const Mat9x9f &lagged) {
-    const Vec3f x[3] = {x0, x1, x2};
-    const Vec3f current[3] = {current0, current1, current2};
-    rod_bend_add_stiffness_damping_lagged(x, current, beta, dt, gradient,
-                                              hessian, lagged);
-}
-

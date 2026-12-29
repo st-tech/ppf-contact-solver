@@ -5,10 +5,10 @@
 //
 // THE DIAGNOSTIC CHANNEL'S TRANSPORT FOR THE CUDA TARGET.
 //
-// A device has no way to report an assertion or a trace to the host except
-// through memory the host can read back, so the channel is platform machinery
-// the five verbs require: an arena block, a header, a ring of records, and the
-// device-side macros a kernel body writes through. The Metal backend answers
+// A device has no way to report an assertion to the host except through memory
+// the host can read back, so the channel is platform machinery the five verbs
+// require: a header, the one assert record, and the device-side macros a kernel
+// body writes through. The Metal backend answers
 // the same macro names from `metal/diagnostics.hpp`, which is what lets one
 // kernel body compile on both.
 //
@@ -23,7 +23,6 @@
 #include "diagnostic_record.hpp"
 
 #include <string>
-#include <vector>
 
 namespace diagnostics {
 
@@ -31,14 +30,11 @@ struct Header {
     unsigned assert_claim;
     unsigned assert_ready;
     unsigned fail_count;
-    unsigned ring_cursor;
-    unsigned ring_dropped;
-    unsigned ring_capacity;
-    unsigned reserved0;
-    unsigned reserved1;
+    // `Channel::submit` of the launch that claimed the record.
+    unsigned assert_submit;
 };
 
-static_assert(sizeof(Header) == 32, "diagnostic header ABI changed");
+static_assert(sizeof(Header) == 16, "diagnostic header ABI changed");
 
 // THE CHANNEL LIVES IN MAPPED HOST MEMORY, NOT IN THE ARENA, and that is a
 // transfer decision rather than a storage one. It is drained once per BOUNDARY
@@ -49,9 +45,8 @@ static_assert(sizeof(Header) == 32, "diagnostic header ABI changed");
 // copy exists to count.
 //
 // IT COSTS NOTHING ON THE HOT PATH BECAUSE THE DEVICE BARELY WRITES IT.
-// `DIAG_ASSERT4` reaches the header only when its condition FAILS, and no
-// neutral kernel in the tree uses `DIAG_TRACE`, so a healthy run touches these
-// pages from the device zero times. A run that does touch them is reporting a
+// `DIAG_ASSERT4` reaches the header only when its condition FAILS, so a healthy
+// run touches these pages from the device zero times. A run that does touch them is reporting a
 // violated invariant and is about to abort, which is not a path to tune.
 //
 // `host_base` and `device_base` ADDRESS THE SAME BYTES. The host side reads and
@@ -61,26 +56,29 @@ struct Channel {
     unsigned char *host_base{nullptr};
     unsigned char *device_base{nullptr};
     size_t bytes{0};
-    unsigned ring_capacity{0};
+    // Which submit this launch belongs to. It crosses with the launch and is
+    // stored beside a claimed record, so a host that drains once for several
+    // submits still learns which of them failed the check.
+    unsigned submit{0};
 };
 
 struct Readback {
     bool assert_hit{false};
     BeDiagRecord assert_record{};
+    unsigned assert_submit{0};
     unsigned fail_count{0};
-    unsigned ring_written{0};
-    unsigned ring_dropped{0};
-    std::vector<BeDiagRecord> ring;
 };
 
-bool create(unsigned ring_capacity, Channel *out, std::string *error);
+bool create(Channel *out, std::string *error);
 // The channel's own pages are mapped host memory and owe the arena nothing.
 void destroy(Channel *channel);
 void reset(const Channel &channel);
 bool read(const Channel &channel, Readback *out, std::string *error);
 
-bool create_global(unsigned ring_capacity, std::string *error);
+bool create_global(std::string *error);
 const Channel &global();
+// The `Channel::submit` every launch issued from here on carries.
+void set_submit(unsigned submit);
 
 // The path a device report's file id names, or null when this library compiled
 // no such file. See `file_path` for why a miss is not guessed at.
@@ -93,16 +91,12 @@ const char *file_path(unsigned id);
 // runs it when `PPF_DIAG_SELFTEST` is set.
 bool selftest_global(std::string *error);
 
-void reset_global();
-bool read_global(Readback *out, std::string *error);
-void reset_assert_global();
-void check_assert_global();
-
 
 struct Device {
     Header *header;
     BeDiagRecord *records;
     unsigned thread_id;
+    unsigned submit;
 };
 
 
@@ -110,7 +104,7 @@ __device__ inline Device bind(const Channel &channel, unsigned thread_id) {
     unsigned char *base = channel.device_base;
     Device out{reinterpret_cast<Header *>(base),
                reinterpret_cast<BeDiagRecord *>(base + sizeof(Header)),
-               thread_id};
+               thread_id, channel.submit};
     return out;
 }
 
@@ -180,6 +174,7 @@ using DiagHandle = diagnostics::Device;
                 if (atomicCAS(&(diag).header->assert_claim, 0u, 1u) == 0u) {   \
                     CUDA_DIAG_FILL(&(diag).records[0], DIAG_ID_ASSERT, \
                                        diag, p0, p1, p2, p3);                  \
+                    (diag).header->assert_submit = (diag).submit;              \
                     __threadfence_system();                                    \
                     atomicExch(&(diag).header->assert_ready, 1u);              \
                 }                                                              \
@@ -196,23 +191,6 @@ using DiagHandle = diagnostics::Device;
         unsigned _ppf_n = (unsigned)(count);                                   \
         DIAG_ASSERT4(diag, _ppf_i < _ppf_n, (float)_ppf_i, (float)_ppf_n,      \
                     0.0f, 0.0f);                                              \
-    } while (0)
-
-// Guarded for the same reason as DIAG_ASSERT4: with no channel attached the
-// cursor increment is a null device write, so a trace site would crash a build
-// that merely forgot to create the channel.
-#define DIAG_TRACE(diag, id, p0, p1, p2, p3)                                   \
-    do {                                                                       \
-        if ((diag).header == nullptr) {                                        \
-            break;                                                             \
-        }                                                                      \
-        unsigned _ppf_slot = atomicAdd(&(diag).header->ring_cursor, 1u);       \
-        if (_ppf_slot < (diag).header->ring_capacity) {                        \
-            CUDA_DIAG_FILL(&(diag).records[1u + _ppf_slot], id, diag, p0, \
-                               p1, p2, p3);                                    \
-        } else {                                                               \
-            atomicAdd(&(diag).header->ring_dropped, 1u);                       \
-        }                                                                      \
     } while (0)
 
 #endif

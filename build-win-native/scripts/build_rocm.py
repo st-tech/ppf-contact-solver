@@ -31,6 +31,7 @@
 import argparse
 import concurrent.futures
 import os
+import re
 import subprocess
 import sys
 
@@ -78,6 +79,23 @@ def targets_from_manifest(path):
     if not out:
         fail(f"no 'target' line in {path}")
     return out
+
+
+def makefile_list(makefile, name):
+    """A space-separated list the ROCm Makefile assigns, read off the recipe.
+
+    The mechanism sources and the entry-context headers are named ONCE, in
+    rocm/Makefile, and this build reads them from there rather than restating
+    them: a translation unit added to or removed from that recipe then reaches
+    the Windows build with no second edit. A variable that is missing or empty
+    stops the build rather than compiling a library short of it.
+    """
+    with open(makefile, encoding="utf-8") as handle:
+        text = handle.read()
+    found = re.search(rf"^{name}[ \t]*[?:]?=[ \t]*(.*)$", text, re.M)
+    if not found or not found.group(1).split():
+        fail(f"{makefile} assigns no {name}")
+    return found.group(1).split()
 
 
 def main():
@@ -217,8 +235,8 @@ def main():
     if not sources:
         fail(f"no *.kernel.cpp under {kernels}")
 
-    # RENDERED N AT A TIME, IN THE SORTED ORDER. Four kernelgen processes per
-    # file, 93 files, was over 370 interpreter starts one after another (the
+    # RENDERED N AT A TIME, IN THE SORTED ORDER. Several kernelgen processes per
+    # file, 93 files, was hundreds of interpreter starts one after another (the
     # CUDA half of the same render measured 4 min 10 s serially on 8 vCPUs).
     # Each file is independent; the fragments are collected by index over the
     # sorted list, so kernel_table.inc is byte-for-byte the serial walk's.
@@ -242,10 +260,18 @@ def main():
             result = run(cmd)
             if result.returncode:
                 return (result, f"render {stem} {emit}")
-        return (None, base + ".table.inc", base + ".diagfile.inc")
+        # The driver's half of the table, which the solver's build script copies.
+        result = run([args.python, args.kernelgen, "--target", "rust", "--emit",
+                      "table", "--kernel-root", kernels, "--out",
+                      base + ".table.rs", source])
+        if result.returncode:
+            return (result, f"render {stem} table.rs")
+        return (None, base + ".table.inc", base + ".diagfile.inc",
+                base + ".table.rs")
 
     fragments = []
     diag_fragments = []
+    rust_fragments = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = [pool.submit(render_one, source) for source in sources]
         for future in futures:
@@ -255,11 +281,19 @@ def main():
                 diagnose(result[0], result[1])
             fragments.append(result[1])
             diag_fragments.append(result[2])
+            rust_fragments.append(result[3])
     table = os.path.join(gen, "kernel_table.inc")
     with open(table, "w", encoding="utf-8") as handle:
         for fragment in fragments:
             handle.write(open(fragment, encoding="utf-8").read())
     print(f"  kernel_table.inc: {os.path.getsize(table)} bytes")
+    # The same rows in the same order as a Rust array literal, as gen_cuda.py
+    # writes them.
+    with open(os.path.join(gen, "kernel_table.rs"), "w", encoding="utf-8") as handle:
+        handle.write("[\n")
+        for fragment in rust_fragments:
+            handle.write(open(fragment, encoding="utf-8").read())
+        handle.write("]\n")
     # diag_files.inc turns a device report's file id back into a path.
     # `diagnostics.hip` includes it and is compiled below, so this build owes
     # the file exactly as the Makefile does.
@@ -269,13 +303,17 @@ def main():
             handle.write(open(fragment, encoding="utf-8").read())
     print(f"  diag_files.inc: {os.path.getsize(diag_table)} bytes")
 
+    makefile = os.path.join(rocm, "Makefile")
+    context = []
+    for header in makefile_list(makefile, "ENTRY_CONTEXT_HEADERS"):
+        context += ["-include", header]
+
     def compile_one(source, output):
         os.makedirs(os.path.dirname(output), exist_ok=True)
         return run([cc] + flags +
                    ["-I", kernels, "-I", rocm, "-I", gen,
-                    "-I", os.path.dirname(source),
-                    "-include", "data.hpp", "-include", "linalg/eigsolve.hpp",
-                    "-c", source, "-o", output])
+                    "-I", os.path.dirname(source)] + context +
+                   ["-c", source, "-o", output])
 
     # THE COMPILES RUN IN PARALLEL AND THE LINK ORDER DOES NOT. Each object is
     # its own process with its own output file, so they share nothing, and on the
@@ -286,8 +324,7 @@ def main():
     # line does not depend on which compile finished first, and a failure is
     # reported for the first failing object in that order.
     jobs = []
-    for rel in ("backend/backend.hip", "arena/arena.hip",
-                "diagnostics/diagnostics.hip", "utility/dispatcher.hip"):
+    for rel in makefile_list(makefile, "MECHANISM_SRCS"):
         output = os.path.join(obj, "mech_" + rel.replace("/", "_")[:-4] + ".obj")
         jobs.append((f"compile {rel}", os.path.join(rocm, rel), output))
     mechanism = len(jobs)

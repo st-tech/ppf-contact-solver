@@ -184,7 +184,7 @@ fn take_session(dir: &std::path::Path, frame: i32) -> Result<Session, String> {
         }
     };
     let on_disk = status::read(dir);
-    let passed = match std::env::var(status::RESUMED_FROM_ENV) {
+    let passed = match crate::env_options::resumed_from_launch() {
         Ok(id) => Some(id),
         Err(std::env::VarError::NotPresent) => None,
         Err(e) => return Err(format!("{} is not text: {e}; this run was not started", status::RESUMED_FROM_ENV)),
@@ -240,7 +240,7 @@ pub fn take(output_dir: &str, frame: i32) -> Result<Session, String> {
 }
 
 /// The seal lock of the session whose output is `dir`, waited for.
-fn take_seal_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
+fn take_seal_lock(dir: &std::path::Path) -> Result<Lock, String> {
     let Some(session) = dir.parent() else {
         return Err(format!("the output directory {} has no session directory above it", dir.display()));
     };
@@ -254,7 +254,7 @@ fn take_seal_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
         .map_err(|e| format!("the session's seal lock {} could not be opened: {e}; this run was not started", path.display()))?;
     file.lock()
         .map_err(|e| format!("the session's seal lock {} could not be taken: {e}; this run was not started", path.display()))?;
-    Ok(file)
+    Ok(Lock::holding(file))
 }
 
 /// What the solver exits with when it does not take its session.

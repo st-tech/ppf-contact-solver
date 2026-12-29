@@ -6,6 +6,7 @@ import struct
 from typing import Literal
 
 import bpy  # pyright: ignore
+from ...core.op_reports import hearing
 from ...core.selection import set_mode
 import mathutils  # pyright: ignore
 
@@ -34,7 +35,9 @@ from ...models.groups import (
     pin_identifier,
 )
 from ...core.encoder.param_anim import keyable_material_props
+from ...core.grain import degrees as grain_degrees
 from ...core.limits import MAX_VERTEX_ROWS
+from ...core.linked_data import linked_data_refusal
 from ...models.material_locks import (
     LOCKABLE_MATERIAL_PROPS,
     is_locked,
@@ -259,8 +262,9 @@ def _add_pin_vertex_group_impl(
 
     from ...core import mutation
 
+    pinned_uuid = get_object_uuid(obj) if obj else None
     already = any(
-        item.object_uuid == (get_object_uuid(obj) if obj else None)
+        item.object_uuid == pinned_uuid
         and decode_vertex_group_identifier(item.name)[1] == vg_name
         for item in group.pin_vertex_groups
     )
@@ -303,12 +307,14 @@ def _group_label(name: str) -> str:
     return f"'{name}'" if name.strip() else "(unnamed; the panel shows it as Group N)"
 
 
+# [node] group
 # [feature] tool:create_group
 @group_handler
 def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
 
-    Refused when every group slot is in use.
+    Refused when every group slot is in use. Also when the slot taken has
+    keyframes in an action linked from another .blend.
 
     Args:
         name: Optional display name. Refused when only spaces, or holding a line break, control character or bidirectional control.
@@ -360,10 +366,13 @@ def create_group(name: str = "", type: str = "SOLID"):
     raise MCPError("Failed to create group")
 
 
+# [node] group
 # [feature] tool:delete_group
 @group_handler
 def delete_group(group_uuid: str):
     """Delete a group by UUID, with its material keyframes.
+
+    Refused when those keys are in an action linked from another .blend.
 
     Args:
         group_uuid: UUID of the group.
@@ -388,12 +397,14 @@ def delete_group(group_uuid: str):
     }
 
 
+# [node] group
 # [feature] tool:delete_all_groups
 @group_handler
 def delete_all_groups():
     """Delete all active groups, with their material keyframes.
 
-    Refused when there is no group.
+    Refused when there is no group, or those keys are in an action linked from
+    another .blend.
     """
     # Count active groups before deletion
     scene = bpy.context.scene
@@ -410,12 +421,14 @@ def delete_all_groups():
     }
 
 
+# [node] group
 # [feature] tool:duplicate_group
 @group_handler
 def duplicate_group(group_uuid: str):
     """Duplicate a dynamics group (material params only, no objects or pins).
 
-    Refused when every group slot is in use.
+    Refused when every group slot is in use. Also when the slot taken has
+    keyframes in an action linked from another .blend.
 
     Args:
         group_uuid: UUID of the source group.
@@ -455,6 +468,7 @@ def duplicate_group(group_uuid: str):
     }
 
 
+# [node] action.rename_group_object
 # [feature] tool:rename_group_object
 @group_handler
 def rename_group_object(group_uuid: str, object_name: str, new_name: str):
@@ -491,6 +505,7 @@ def rename_group_object(group_uuid: str, object_name: str, new_name: str):
     }
 
 
+# [node] group.name
 # [feature] tool:rename_group
 @group_handler
 def rename_group(group_uuid: str, name: str):
@@ -524,6 +539,8 @@ def bake_group_animation(group_uuid: str, object_name: str):
     - no simulated animation;
     - an unreadable cache, or one not fitting the edited mesh or curve;
     - a mesh another object shares (Linked Duplicate);
+    - keys that would go into an action linked from another .blend;
+    - a curve needing over 250,000 animation curves (9 per bezier point, 4 per other point) or 50,000,000 keyframes (curves times frames);
     - during another bake, a deformation capture, scene encode, Render Animation or Resolve Intersections;
     - while fetched or running-simulation frames are being applied.
 
@@ -541,12 +558,15 @@ def bake_group_animation(group_uuid: str, object_name: str):
     if refusal:
         # The reason as the button's tooltip gives it, not bpy.ops' own text.
         raise MCPError(refusal)
-    with selected_row(group, "assigned_objects_index", idx):
+    with selected_row(group, "assigned_objects_index", idx), hearing() as said:
         _refuse_cancelled(
             bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index),
-            f"Bake did not start for '{object_name}': it needs the fetched "
-            "simulation of a mesh or a curve (a Hair Curves object takes no "
-            "keyframes).",
+            said.refusal(
+                f"Bake did not start for '{object_name}'",
+                f"Bake did not start for '{object_name}': it needs the fetched "
+                "simulation of a mesh or a curve (a Hair Curves object takes "
+                "no keyframes).",
+            ),
         )
     return {
         "message": (
@@ -588,11 +608,14 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     if refusal:
         # The reason as the button's tooltip gives it, not bpy.ops' own text.
         raise MCPError(refusal)
-    with selected_row(group, "assigned_objects_index", idx):
+    with selected_row(group, "assigned_objects_index", idx), hearing() as said:
         _refuse_cancelled(
             bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index),
-            f"Nothing was baked: '{object_name}' carries no simulated animation "
-            "to bake. Run and fetch the simulation first.",
+            said.refusal(
+                f"Nothing was baked for '{object_name}'",
+                f"Nothing was baked: '{object_name}' carries no simulated "
+                "animation to bake. Run and fetch the simulation first.",
+            ),
         )
     return {
         "message": f"Baked single frame for '{object_name}'",
@@ -602,6 +625,7 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     }
 
 
+# [node] include
 # [feature] tool:set_object_included
 @group_handler
 def set_object_included(group_uuid: str, object_name: str, included: bool):
@@ -634,6 +658,44 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
     raise MCPError(f"Object '{object_name}' not in group {group_uuid}")
 
 
+# [node] refine_in_passes
+# [feature] tool:set_object_refine_in_passes
+@group_handler
+def set_object_refine_in_passes(group_uuid: str, object_name: str, refine_in_passes: bool):
+    """Set whether the passes of a run give an object of a Shell group more triangles.
+
+    Off, run_simulation with `passes` and refine_shells without names leave its mesh as it is. On at first.
+
+    Args:
+        group_uuid: UUID of the Shell group.
+        object_name: Assigned object.
+        refine_in_passes: True to refine it, False to keep its mesh.
+    """
+    group = get_active_group_by_uuid_helper(group_uuid)
+    if group.object_type != "SHELL":
+        raise MCPError(f"Group {group_uuid} is a {group.object_type} group, and only SHELL groups are refined")
+    from ...core.uuid_registry import get_object_uuid
+    obj = bpy.data.objects.get(object_name)
+    if not obj:
+        raise MCPError(f"Object '{object_name}' not found in scene")
+    obj_uuid = get_object_uuid(obj)
+    if not obj_uuid:
+        raise MCPError(_unidentified_reason(object_name, group_uuid))
+
+    for assigned in group.assigned_objects:
+        if assigned.uuid == obj_uuid:
+            assigned.refine_in_passes = bool(refine_in_passes)
+            return {
+                "message": f"Set '{object_name}' refine_in_passes={refine_in_passes}",
+                "group_uuid": group_uuid,
+                "object_name": object_name,
+                "object_uuid": obj_uuid,
+                "refine_in_passes": bool(refine_in_passes),
+            }
+    raise MCPError(f"Object '{object_name}' not in group {group_uuid}")
+
+
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_group
 @group_handler
 def get_group(group_uuid: str):
@@ -649,6 +711,7 @@ def get_group(group_uuid: str):
     return {"group": _serialize_group(group)}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_active_groups
 @group_handler
 def get_active_groups():
@@ -669,6 +732,10 @@ def _assignment_refusal(obj, group) -> str | None:
     if refusal is None:
         return None
     kind, value = refusal
+    if kind == "finished_view":
+        return f"Object '{obj.name}' is the finished view of sewn pieces, not cloth. Add the pieces instead."
+    if kind == "fastened":
+        return f"Object '{obj.name}' is fastened to a piece and is never simulated. Unfasten it first."
     if kind == "not_particle_mesh":
         return (
             f"Object '{obj.name}' is not a particle mesh. Convert it with "
@@ -694,9 +761,10 @@ def _check_selectable(objects) -> None:
     # An object linked earlier in this same tick has no base until the view
     # layer resyncs, and would read as outside it.
     view_layer.update()
+    in_layer = {obj.name for obj in view_layer.objects}
     refused = [
         obj.name for obj in objects
-        if obj.name not in view_layer.objects
+        if obj.name not in in_layer
         or obj.hide_select
         or not obj.visible_get(view_layer=view_layer)
     ]
@@ -709,6 +777,7 @@ def _check_selectable(objects) -> None:
         )
 
 
+# [node] group.objects
 # [feature] tool:add_objects_to_group
 @group_handler
 def add_objects_to_group(group_uuid: str, object_names: list[str]):
@@ -724,7 +793,7 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     - an object outside the view layer, hidden in the viewport or with Disable Selection;
     - an object linked from another .blend, or a library override.
 
-    The viewport selection is unchanged.
+    The viewport selection is unchanged. `notes` says what joining hair set.
 
     Hair Curves point i is vertex i for pins and results. Each curve needs at least two points and must be Catmull Rom or Poly; Bezier and NURBS fail at Transfer.
 
@@ -739,6 +808,7 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         get_object_by_uuid,
         get_object_uuid,
         get_or_create_object_uuid,
+        object_index,
     )
 
     # Validate the target group up front so we don't partially
@@ -748,7 +818,10 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         raise MCPError(f"Group with UUID '{group_uuid}' not found or not active")
     if not object_names:
         raise MCPError("object_names must name at least one object")
-    unknown = [name for name in object_names if bpy.data.objects.get(name) is None]
+    from ...core.utils import objects_by_name
+
+    by_name = objects_by_name()
+    unknown = [name for name in object_names if name not in by_name]
     if unknown:
         raise MCPError(
             f"No such object(s): {', '.join(repr(n) for n in unknown)}. Nothing was added."
@@ -768,63 +841,75 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     warnings = []
     listed_uuids = set()
 
-    # Resolve each caller-supplied name to its UUID, then work off UUID.
+    from ...core.utils import accepts_object_type
+
+    # Every identifier is stamped before the lookups by UUID start: a new stamp
+    # drops the walk they share, so stamping between two of them would walk
+    # the file once per object.
     for obj_name in object_names:
-        obj = bpy.data.objects.get(obj_name)
+        obj = by_name[obj_name]
+        if accepts_object_type(obj, target_group.object_type):
+            get_or_create_object_uuid(obj)
 
-        from ...core.utils import accepts_object_type
+    # Resolve each caller-supplied name to its UUID, then work off UUID. The
+    # loop adds, removes and renames no object, so the lookups by UUID share
+    # one walk of the file.
+    with object_index():
+        for obj_name in object_names:
+            obj = by_name[obj_name]
 
-        if not accepts_object_type(obj, target_group.object_type):
-            warnings.append(
-                f"Object '{obj_name}' has type {obj.type!r} which is not "
-                f"accepted by a {target_group.object_type} group"
-            )
-            continue
+            if not accepts_object_type(obj, target_group.object_type):
+                warnings.append(
+                    f"Object '{obj_name}' has type {obj.type!r} which is not "
+                    f"accepted by a {target_group.object_type} group"
+                )
+                continue
 
-        obj_uuid = get_or_create_object_uuid(obj)
-        if obj.library is not None or not obj_uuid:
-            raise MCPError(
-                f"Object '{obj_name}' is linked from another .blend (or is a "
-                "library override), so what the add-on records on it would be "
-                "lost when the file is reopened. Make it local first (Object > "
-                "Relations > Make Local > Selected Objects and Data). Nothing "
-                "was added."
-            )
-        # Re-resolve via UUID so subsequent ops don't rely on name identity.
-        obj = get_object_by_uuid(obj_uuid) or obj
+            obj_uuid = get_or_create_object_uuid(obj)
+            if obj.library is not None or not obj_uuid:
+                raise MCPError(
+                    f"Object '{obj_name}' is linked from another .blend (or is a "
+                    "library override), so what the add-on records on it would be "
+                    "lost when the file is reopened. Make it local first (Object > "
+                    "Relations > Make Local > Selected Objects and Data). Nothing "
+                    "was added."
+                )
+            # Re-resolve via UUID so subsequent ops don't rely on name identity.
+            obj = get_object_by_uuid(obj_uuid) or obj
 
-        if obj_uuid in all_assigned_uuids:
-            warnings.append(
-                f"Object '{obj.name}' (uuid={obj_uuid}) already assigned to a group"
-            )
-            continue
-        # A name given twice is assigned once by the operator, so the reply
-        # lists it once.
-        if obj_uuid in listed_uuids:
-            warnings.append(
-                f"Object '{obj.name}' is listed more than once; it is added once"
-            )
-            continue
-        listed_uuids.add(obj_uuid)
+            if obj_uuid in all_assigned_uuids:
+                warnings.append(
+                    f"Object '{obj.name}' (uuid={obj_uuid}) already assigned to a group"
+                )
+                continue
+            # A name given twice is assigned once by the operator, so the reply
+            # lists it once.
+            if obj_uuid in listed_uuids:
+                warnings.append(
+                    f"Object '{obj.name}' is listed more than once; it is added once"
+                )
+                continue
+            listed_uuids.add(obj_uuid)
 
-        # The UI operator refuses these with an error but still assigns the
-        # rest of the selection, so the call would answer with an error
-        # after changing the group. They are refused here, before anything
-        # is written, with the operator's own reasons.
-        refusal = _assignment_refusal(obj, target_group)
-        if refusal is not None:
-            raise MCPError(refusal)
+            # The UI operator refuses these with an error but still assigns the
+            # rest of the selection, so the call would answer with an error
+            # after changing the group. They are refused here, before anything
+            # is written, with the operator's own reasons.
+            refusal = _assignment_refusal(obj, target_group)
+            if refusal is not None:
+                raise MCPError(refusal)
 
-        to_add.append(obj)
-        valid_objects.append({"name": obj.name, "uuid": obj_uuid})
+            to_add.append(obj)
+            valid_objects.append({"name": obj.name, "uuid": obj_uuid})
 
     held_here = {item.uuid for item in target_group.assigned_objects}
     if not to_add and not all(
-        get_object_uuid(bpy.data.objects[name]) in held_here
+        get_object_uuid(by_name[name]) in held_here
         for name in object_names
     ):
         raise MCPError("Nothing was added: " + "; ".join(warnings))
 
+    notes = []
     if to_add:
         _check_selectable(to_add)
         # Resolve UUID to the object_group_N slot the operator addresses
@@ -835,11 +920,13 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         # Use the UI operator, handing it exactly these objects as the
         # selection it reads, so neither the viewport selection nor the
         # current mode decides which of them it sees.
-        with bpy.context.temp_override(selected_objects=to_add):
+        with bpy.context.temp_override(selected_objects=to_add), hearing() as said:
             _refuse_cancelled(
                 bpy.ops.object.add_objects_to_group(group_index=group_index),
-                "The objects could not be added",
+                said.refusal("The objects could not be added"),
             )
+        warnings += said.of("WARNING")
+        notes = said.of("INFO")
         held = {item.uuid for item in target_group.assigned_objects}
         missing = [o["name"] for o in valid_objects if o["uuid"] not in held]
         if missing:
@@ -855,10 +942,12 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         "message": f"Added {len(valid_objects)} objects to group {group_uuid}",
         "added_objects": valid_objects,
         "warnings": warnings,
+        "notes": notes,
         "group_uuid": group_uuid,
     }
 
 
+# [node] group.objects
 # [feature] tool:remove_object_from_group
 @group_handler
 def remove_object_from_group(group_uuid: str, object_name: str):
@@ -928,6 +1017,7 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     }
 
 
+# [node] group.objects
 # [feature] tool:remove_all_objects_from_group
 @group_handler
 def remove_all_objects_from_group(group_uuid: str):
@@ -1066,7 +1156,9 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
     the one set_pdrd_hinge takes, so a value read here can be passed straight
     back to the tool that writes it.
     """
+    from ...mesh_ops import refine_ops
     from ...ui.dynamics import status_notes
+    from ...ui.dynamics.start_frame_ops import start_frame_of
 
     notes = (
         status_notes.translation_lock_note(assigned),
@@ -1082,6 +1174,8 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
         "vertex_count": len(obj.data.vertices) if obj.type == "MESH" else 0,
         "face_count": len(obj.data.polygons) if obj.type == "MESH" else 0,
         "included": bool(assigned.included),
+        "refine_in_passes": bool(assigned.refine_in_passes),
+        "refined": bool(refine_ops.refined([obj])),
         "missing": False,
         "locks": {
             "lock_translation_enable": bool(assigned.lock_translation_enable),
@@ -1105,6 +1199,10 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
         "shape_keys": _shape_key_names(obj),
         "bend_reference": _bend_reference(assigned),
         "rest_shape_source": assigned.rest_shape_source,
+        "pattern_uv_map": assigned.pattern_uv_map,
+        "pattern_scale": float(assigned.pattern_scale),
+        "grain_angle": grain_degrees(assigned.grain_angle),
+        "start_frame": start_frame_of(obj),
         "intersection_allowances": _intersection_allowances(group, assigned),
         "tet": _tet_settings(assigned),
         "static_op_count": len(assigned.static_ops),
@@ -1113,6 +1211,7 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_group_objects
 @group_handler
 def get_group_objects(group_uuid: str):
@@ -1120,8 +1219,10 @@ def get_group_objects(group_uuid: str):
 
     Per object:
 
-    - "included" (set_object_included), "locks" (set_object_locks), "pdrd_hinge" (set_pdrd_hinge).
-    - "tet" (set_object_tet_settings) and "rest_shape_source" (set_rest_shape_source).
+    - "included" (set_object_included), "refine_in_passes" (set_object_refine_in_passes, read for SHELL), "locks" (set_object_locks), "pdrd_hinge" (set_pdrd_hinge).
+    - "tet" (set_object_tet_settings) and "rest_shape_source", "pattern_uv_map", "pattern_scale" (set_rest_shape_source), "grain_angle" in degrees (set_grain_angle).
+    - "refined": the mesh is a refined one, temporary until baked (restore_original_meshes).
+    - "start_frame": the solved frame it starts from (start_from_frame), or null at its first start.
     - Three row counts. Read rows with list_static_ops, list_velocity_keyframes and list_collision_windows.
     - "notes": panel status lines on locks, rest shape and bending reference. Level "error" names what Transfer or build refuses.
     - "shape_keys": the object's shape keys, Basis first, for set_bend_reference_shape_key. Empty if none.
@@ -1161,6 +1262,7 @@ def get_group_objects(group_uuid: str):
     }
 
 
+# [node] allow_intersection
 # [feature] tool:set_intersection_allowance_objects
 @group_handler
 def set_intersection_allowance_objects(
@@ -1261,6 +1363,7 @@ def set_intersection_allowance_objects(
     }
 
 
+# [node] group.object_type
 # [feature] tool:set_group_type
 @group_handler
 def set_group_type(group_uuid: str, type: str):
@@ -1440,11 +1543,16 @@ def _create_mesh_vertex_group(
             "panel's Create button cannot reach it. Show its scene, or "
             "include its collection, then call again."
         )
-    if obj.library is not None or obj.data.library is not None:
+    if obj.library is not None:
         raise MCPError(
             f"Object '{obj.name}' is library-linked, so its vertex groups and "
             "weights cannot be written. Make it local first."
         )
+    # A local object can hold a mesh linked from another .blend, or an
+    # override of one; Blender drops a vertex group written there at save.
+    linked = linked_data_refusal([obj])
+    if linked:
+        raise MCPError(linked)
     if obj.vertex_groups.get(vg_name) is not None and not replace:
         raise MCPError(
             f"Object '{obj.name}' already has a vertex group named '{vg_name}'. "
@@ -1506,6 +1614,7 @@ def _create_mesh_vertex_group(
     return created
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_vertex_groups
 @group_handler
 def list_vertex_groups(object_name: str):
@@ -1599,6 +1708,7 @@ def _point_positions(obj):
     return world.astype(np.float32)
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_object_vertices
 @group_handler
 def get_object_vertices(
@@ -1726,7 +1836,7 @@ def select_pin_vertices(
         if select
         else bpy.ops.object.deselect_pin_vertices
     )
-    with selected_row(group, "pin_vertex_groups_index", index):
+    with selected_row(group, "pin_vertex_groups_index", index), hearing() as said:
         if not operator.poll():
             raise MCPError(
                 "Select and Deselect work in Edit Mode of the pin's object; "
@@ -1734,7 +1844,7 @@ def select_pin_vertices(
             )
         _refuse_cancelled(
             operator("EXEC_DEFAULT", group_index=slot),
-            f"Nothing was {'selected' if select else 'deselected'}",
+            said.refusal(f"Nothing was {'selected' if select else 'deselected'}"),
         )
     return {
         "message": (
@@ -1744,6 +1854,7 @@ def select_pin_vertices(
     }
 
 
+# [node] action.create_vertex_group
 # [feature] tool:create_vertex_group
 @group_handler
 def create_vertex_group(
@@ -1761,7 +1872,8 @@ def create_vertex_group(
 
     Refused, changing nothing, for:
 
-    - a non-MESH object, or one library-linked or outside the active view layer;
+    - a non-MESH object, or one outside the active view layer;
+    - a library-linked object, or one whose mesh is linked (or an override);
     - empty or out-of-range indices;
     - an existing name, unless replace=true.
 
@@ -1792,6 +1904,7 @@ def _parse_pin_identifier(vertex_group_identifier: str) -> tuple[str, str]:
     return parse_pin_identifier(vertex_group_identifier, ValidationError)
 
 
+# [node] pin
 # [feature] tool:add_pin_vertex_group
 @group_handler
 def add_pin_vertex_group(
@@ -1832,11 +1945,16 @@ def _sync_pin_names(group) -> None:
     rename, leaves the stored name behind until the panel next draws; a reader
     that never draws (these tools) follows the object here, as the panel does.
     """
-    from ...core.uuid_registry import resolve_pin
+    from ...core.uuid_registry import object_index, pin_names_synced, resolve_pin
 
-    for pin_item in group.pin_vertex_groups:
-        if pin_item.object_uuid:
-            resolve_pin(pin_item)
+    if pin_names_synced(group.uuid):
+        return
+    # One walk of the file finds every pin's object. Blender's lookup by name
+    # walks the object list once per pin.
+    with object_index():
+        for pin_item in group.pin_vertex_groups:
+            if pin_item.object_uuid:
+                resolve_pin(pin_item)
 
 
 def _find_deleted_pin(group, obj_name: str, vg_name: str):
@@ -1892,6 +2010,7 @@ def _pin_order(group) -> list[str]:
     return order
 
 
+# [node] pin
 # [feature] tool:remove_pin_vertex_group
 @group_handler
 def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
@@ -1937,6 +2056,7 @@ def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_pins
 @group_handler
 def list_pins(group_uuid: str):
@@ -2182,6 +2302,7 @@ def move_pin_vertex_group(
     }
 
 
+# [node] group.color
 # [feature] tool:set_group_overlay_color
 @group_handler
 def set_group_overlay_color(
@@ -2237,8 +2358,11 @@ def set_group_overlay_color(
 _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
     "SHELL": {
         "force_field_weight",
+        "fluid_sim",
         "enable_strain_limit",
         "strain_limit_percent",
+        "shear_limit_degrees",
+        "ease_in",
         "shell_density",
         "shell_young_modulus",
         "shell_poisson_ratio",
@@ -2246,6 +2370,15 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "bend",
         "bend_warp",
         "bend_weft",
+        "warp_scale",
+        "weft_scale",
+        "enable_shear_ratio",
+        "shear_ratio",
+        "keep_folds",
+        "fold_radius",
+        "fold_share",
+        "bend_friction",
+        "bend_friction_range",
         "shrink_x",
         "shrink_y",
         "deformation_damping",
@@ -2254,6 +2387,7 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "friction",
         "enable_inflate",
         "inflate_pressure",
+        "stitch_weld",
         "stitch_stiffness",
         "enable_plasticity",
         "plasticity",
@@ -2283,6 +2417,7 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
     },
     "SOLID": {
         "force_field_weight",
+        "fluid_sim",
         "solid_density",
         "solid_young_modulus",
         "solid_poisson_ratio",
@@ -2319,6 +2454,8 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
     },
     "ROD": {
         "force_field_weight",
+        "fluid_sim",
+        "strand_diameter",
         "rod_density",
         "rod_young_modulus",
         "rod_model",
@@ -2354,6 +2491,7 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "contact_gap_limit_percent",
     },
     "STATIC": {
+        "fluid_sim",
         "friction",
         "enable_soft_constraint",
         "soft_constraint_stiffness",
@@ -2376,6 +2514,7 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
     },
     "PDRD": {
         "force_field_weight",
+        "fluid_sim",
         "pdrd_density",
         "pdrd_restitution",
         "friction",
@@ -2393,7 +2532,6 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "contact_offset",
         "contact_gap_rat",
         "contact_offset_rat",
-        "contact_gap_limit_percent",
         "use_group_bounding_box_diagonal",
     },
     "SAND": {
@@ -2583,6 +2721,15 @@ def _check_material_value(group, name: str, value) -> None:
     """
     from ..rna_bindings import float32_decimal
 
+    if name == "fluid_sim" and isinstance(value, str) and value:
+        from ...models.fluid_sims import influence_name, sim_by_name
+
+        sims = get_addon_data(group.id_data).state
+        if value != influence_name(group) and sim_by_name(sims, value) is None:
+            raise MCPError(
+                f"There is no fluid simulator '{value}'. Add it with add_fluid_sim, or pass one "
+                "list_fluid_sims names, or an empty text for none. Nothing was written."
+            )
     prop = _material_property(group, name)
     taken = _material_value_taken(prop, value)
     if taken is not None:
@@ -2627,6 +2774,15 @@ def _check_material_value(group, name: str, value) -> None:
             )
 
 
+def _shown_preset(group) -> str | None:
+    """What the Material Preset menu of *group* shows, or None for its
+    "Select Preset..."."""
+    from ...core.material_presets import is_untouched, preset_of
+
+    return preset_of(group) or (None if is_untouched(group) else "Custom")
+
+
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_group_material_properties
 @group_handler
 def get_group_material_properties(group_uuid: str):
@@ -2648,9 +2804,11 @@ def get_group_material_properties(group_uuid: str):
 
     Values are as authored. Both contact pairs are reported, except on ROD and SAND: absolute (contact_gap, contact_offset) and relative (contact_gap_rat, contact_offset_rat). use_group_bounding_box_diagonal selects the pair used. Relative values are fractions of each object's OWN bounding-box diagonal.
 
-    contact_gap_limit_percent (not SAND) caps an element's solved gap at that percent of the room to mesh neighbors.
+    contact_gap_limit_percent (not SAND or PDRD) caps an element's solved gap at that percent of the room to mesh neighbors.
 
     SAND reports sand_grain_radius with "fixed": true, set by convert_to_particle_mesh; writes are refused.
+
+    "material_preset" is what the panel's preset menu shows. It names the preset whose every value the group has. It is "Custom" when the values are those of none, and null on a group never changed.
 
     Other fields: "notes" (panel status lines) and "has_loose_edge_stitches". The latter says whether loose edges exist for stitch_stiffness (null unless SHELL or SOLID).
 
@@ -2697,6 +2855,7 @@ def get_group_material_properties(group_uuid: str):
         has_stitches = group_has_stitch(group)
     return {
         "notes": notes,
+        "material_preset": _shown_preset(group),
         "has_loose_edge_stitches": has_stitches,
         "group_uuid": group_uuid,
         "group_name": group.name,
@@ -2708,15 +2867,21 @@ def get_group_material_properties(group_uuid: str):
 
 # The material fields the panel draws only while a checkbox of the group is on.
 _FIELDS_BEHIND_SWITCH = {
-    "enable_strain_limit": ("strain_limit_percent",),
+    "enable_strain_limit": ("strain_limit_percent", "shear_limit_degrees", "ease_in"),
     "enable_inflate": ("inflate_pressure",),
     "enable_plasticity": ("plasticity", "plasticity_threshold"),
     "enable_skin": ("skin_young_modulus", "skin_poisson_ratio", "enable_skin_strain_limit"),
     "enable_skin_strain_limit": ("skin_strain_limit_percent",),
     "enable_bend_plasticity": ("bend_plasticity", "bend_plasticity_threshold", "bend_recovery", "bend_creep_max_speed"),
+    "enable_shear_ratio": ("shear_ratio",),
+    "keep_folds": ("fold_radius", "fold_share"),
     "enable_soft_constraint": ("soft_constraint_stiffness",),
     "allow_rest_proximity": ("rest_proximity_distance",),
 }
+
+
+# Switches the panel draws inside another switch's box.
+_SWITCH_INSIDE_SWITCH = {"enable_skin_strain_limit": "enable_skin"}
 
 
 def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> None:
@@ -2732,6 +2897,7 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
     the parameters the panel hides beside the ones it shows, and a client
     that writes the report back is not asking for a change.
     """
+    from ...models.material_maps import cut_from_pattern
     from ..rna_bindings import stored_equal
 
     def resulting(name):
@@ -2755,26 +2921,27 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
                 f"a {group.object_type} group draws none",
             )
     offered = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type, set())
-    # Under From Reference Geometry the reference owns the rest angle, and
-    # the Bend Plasticity box is not drawn at all.
-    if "enable_bend_plasticity" in offered:
-        written = given((
-            "enable_bend_plasticity", "bend_plasticity",
-            "bend_plasticity_threshold", "bend_recovery", "bend_creep_max_speed",
-        ))
-        if written and resulting("bend_rest_angle_source") == "FROM_REFERENCE":
-            _refuse_unshown(
-                written,
-                "while bend_rest_angle_source is not FROM_REFERENCE",
-                "pass another bend_rest_angle_source, which the same call may",
-            )
+    if group.object_type == "SHELL" and resulting("keep_folds"):
+        written = given(("enable_bend_plasticity", "bend_plasticity", "bend_plasticity_threshold"))
+        if written:
+            _refuse_unshown(written, "while keep_folds is off", "pass keep_folds false, which the same call may")
     for switch, fields in switches.items():
+        if switch == "enable_bend_plasticity" and group.object_type == "SHELL" and resulting("keep_folds"):
+            continue  # Keeps Folds shows the recovery and the speed limit too
         written = given(fields)
-        if written and not resulting(switch):
+        if not written:
+            continue
+        # A switch drawn inside another switch's box is offered only while
+        # that one is on too; the outermost one that is off is the blocker.
+        chain = [switch]
+        while chain[-1] in _SWITCH_INSIDE_SWITCH:
+            chain.append(_SWITCH_INSIDE_SWITCH[chain[-1]])
+        blocker = next((s for s in reversed(chain) if not resulting(s)), None)
+        if blocker is not None:
             _refuse_unshown(
                 written,
-                f"while {switch} is on",
-                f"pass {switch} true, which the same call may",
+                f"while {blocker} is on",
+                f"pass {blocker} true, which the same call may",
             )
     # The contact box draws one pair of distances, picked by its switch.
     if _CONTACT_MODE_SWITCH in offered:
@@ -2788,18 +2955,34 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
             f"while {_CONTACT_MODE_SWITCH} is {'off' if relative else 'on'}",
             "set_group_material_properties switches it when given these distances",
         )
-    # Stitch Stiffness is greyed out on a group with nothing it would act on.
-    if given(["stitch_stiffness"]):
+    # Ease In is drawn for cloth cut from a flat pattern only.
+    if given(["ease_in"]) and not cut_from_pattern(group):
+        _refuse_unshown(
+            ["ease_in"],
+            "on a group with an object cut from a flat pattern, and this one has none",
+            "set its Rest Shape with set_rest_shape_source UV_PATTERN first",
+        )
+    # The stitch fields are greyed out on a group with nothing they would act
+    # on, and Stitch Stiffness where the stitches are welded.
+    written = given(["stitch_stiffness", "stitch_weld"])
+    if written:
         from ...ui.dynamics.panels import group_has_stitch
 
         if not group_has_stitch(group):
             _refuse_unshown(
-                ["stitch_stiffness"],
+                written,
                 "on a group with loose-edge stitches, and this one has none",
                 "give an included object of the group a loose edge first",
             )
+    if group.object_type == "SHELL" and given(["stitch_stiffness"]) and resulting("stitch_weld"):
+        _refuse_unshown(
+            ["stitch_stiffness"],
+            "while stitch_weld is off",
+            "pass stitch_weld false, which the same call may",
+        )
 
 
+# [node] material
 # [feature] tool:set_group_material_properties
 @group_handler
 def set_group_material_properties(group_uuid: str, properties: dict):
@@ -2813,7 +2996,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     Enum values ignore case and surrounding spaces.
 
-    Hidden or greyed state is judged after the call, so a switch can go with its values. Examples: strain_limit_percent with enable_strain_limit off; the contact pair not in use; bend plasticity under FROM_REFERENCE; stitch_stiffness without stitches.
+    Hidden or greyed state is judged after the call, so a switch can go with its values. Examples: strain_limit_percent with enable_strain_limit off; the contact pair not in use; bend plasticity while keep_folds is on; stitch_stiffness without stitches or with stitch_weld on. ease_in needs an object cut from a flat pattern (set_rest_shape_source UV_PATTERN).
 
     Unchanged values are accepted, so a get_group_material_properties "properties" report can be written back. Exceptions: a withdrawn enum, or a SAND switch still on. This includes hidden parameters, the idle contact pair, SAND sand_grain_radius and STATIC allow_self_intersection. With both contact pairs, also pass use_group_bounding_box_diagonal and leave the idle pair unchanged.
 
@@ -2823,9 +3006,9 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     Supported properties by group type:
 
-    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold. Also bend_recovery (1/s, how fast creases open again; needs enable_bend_plasticity), bend_creep_max_speed (rad/s, cloth bending faster takes no crease; 0 is no limit).
+    - SHELL: enable_strain_limit, strain_limit_percent, ease_in, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also warp_scale (Baraff-Witkin only, like the next three), weft_scale, enable_shear_ratio, shear_ratio (shear over stretch stiffness, about 0.05). Also shear_limit_degrees (needs a strain limit; 30 to 45, 0 is none), keep_folds, fold_radius. Also fold_share (needs keep_folds; 0 to 1, how much of a tighter bend stays). Also bend_friction (0 is none; largest curvature kept once let go, in 1/m, about 20 to 40), bend_friction_range (1/m, 10). Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, stitch_weld, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold. Also bend_recovery (1/s, how fast creases open again; needs enable_bend_plasticity or keep_folds), bend_creep_max_speed (rad/s, cloth bending faster takes no crease; 0 is no limit).
     - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio, enable_skin_strain_limit, skin_strain_limit_percent
-    - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold, bend_recovery, bend_creep_max_speed
+    - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold, bend_recovery, bend_creep_max_speed, strand_diameter
     - PDRD: pdrd_density, pdrd_restitution, friction (the hinge is per object: set_pdrd_hinge)
     - SAND: sand_particle_mass, sand_friction (loose grain-center vertices). The grain radius, set by convert_to_particle_mesh, is also the contact offset. So contact_gap is its only contact distance
     - STATIC: friction, enable_soft_constraint, soft_constraint_stiffness (soft constraints are springs that let contact push a collider off its animation)
@@ -2834,13 +3017,14 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     - FLAT: flat hinge or straight joint.
     - FROM_GEOMETRY: the starting pose.
-    - FROM_REFERENCE: each object's own reference, set with set_bend_reference, set_bend_reference_shape_key or set_bend_reference_shape_key_mix. Scene build refuses an object without one. Bend Plasticity does not apply.
+    - FROM_REFERENCE: each object's own reference, set with set_bend_reference, set_bend_reference_shape_key or set_bend_reference_shape_key_mix. Scene build refuses an object without one. Keeps Folds and Bend Plasticity change the angles from there. With an animated shape-key mix Transfer refuses both, and get_group_objects says so in the object's notes.
 
     Plasticity (SOLID, SHELL) lets the rest shape creep toward the current one. Bend plasticity (SHELL, ROD) does so for the rest angle.
 
     force_field_weight (not STATIC) scales force fields and the force-field script: 1.0 as authored, 0.0 none.
+    fluid_sim (not SAND) names the fluid simulator whose air pushes the group and is pushed by it; "" for none. strand_diameter (ROD, meters) is how thick one strand is. A heavier rod stands for as many as weigh the same. Give a rope or wire its own diameter. The notes say how many.
 
-    Rayleigh damping is deformation_damping (SOLID, SHELL, ROD) and bending_damping (SHELL, ROD). young_mod_density_normalized False reads Young's modulus as true pascals. PDRD groups carry only density, restitution, friction, contact, intersection and force field settings.
+    Rayleigh damping is deformation_damping (SOLID, SHELL, ROD) and bending_damping (SHELL, ROD). young_mod_density_normalized False reads Young's modulus as true pascals. PDRD groups carry only density, restitution, friction, contact, intersection, force field and fluid simulator settings.
 
     length_factor (ROD) scales rest lengths: below 1.0 tensions a pinned rod, above 1.0 slackens. Mass is unchanged. Bending stiffness varies as its inverse square, so halving it quadruples stiffness.
 
@@ -2868,7 +3052,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     - ROD is absolute only, with no switch.
     - A use_group_bounding_box_diagonal passed with distances must match their mode.
 
-    contact_gap_limit_percent (not SAND; 1 to 50, default 25) works in both modes. Unless the object allows self-intersection, it caps element gaps at that percent of neighbor room minus twice the contact offset. Room is the smallest altitude of adjacent triangles, or shortest adjacent rod segment. Wider gaps swell the mesh and stiffen bending. On STATIC and PDRD it keeps large-box gaps at mesh scale.
+    contact_gap_limit_percent (not SAND or PDRD; 1 to 50, default 25) works in both modes. Unless the object allows self-intersection, it caps element gaps at that percent of neighbor room minus twice the contact offset. Room is the smallest altitude of adjacent triangles, or shortest adjacent rod segment. Wider gaps swell the mesh and stiffen bending. On STATIC it keeps large-box gaps at mesh scale.
 
     Returns:
         Dict with success message and properties set
@@ -3095,6 +3279,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 # ---------------------------------------------------------------------------
 
 
+# [node] lock_material
 # [feature] tool:set_group_material_locks
 @group_handler
 def set_group_material_locks(group_uuid: str, locks: dict):

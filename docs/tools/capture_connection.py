@@ -26,6 +26,9 @@ Optional switches, each ``1`` to turn it on:
 ``PPF_CAPTURE_DEBUG``
     Tick Debug Options.
 
+A Windows Native capture gets a stand-in folder literally named ``C:\\ppf``
+under ``/tmp``, so the Linux capture reads the path a Windows user sees.
+
 A Linux Native or macOS Native capture gets a stand-in solver folder under
 ``/tmp`` holding empty server files, which is all the panel looks at before
 Connect.
@@ -79,6 +82,18 @@ def _stand_in_solver(backends) -> None:
         os.chmod(server, 0o755)
 
 
+def _stand_in_windows_solver() -> str:
+    os.makedirs("/tmp/ppf-docs-win", exist_ok=True)
+    os.chdir("/tmp/ppf-docs-win")
+    root = "C:\\ppf"
+    for backend in ("cuda", "rocm", "cpu"):
+        folder = os.path.join(root, "target", backend, "release")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "ppf-cts-server.exe"), "wb"):
+            pass
+    return root
+
+
 def main() -> None:
     server_type = os.environ.get("PPF_CAPTURE_CONNECTION", "CUSTOM")
     root = get_addon_data(bpy.context.scene)
@@ -94,7 +109,9 @@ def main() -> None:
     for field, value in PLACEHOLDERS.items():
         setattr(state, field, value)
 
-    if server_type == "LINUX_NATIVE":
+    if server_type == "WIN_NATIVE":
+        state.win_native_path = _stand_in_windows_solver()
+    elif server_type == "LINUX_NATIVE":
         _stand_in_solver(("cuda", "rocm", "cpu"))
         state.linux_native_path = ROOT
     elif server_type == "MAC_NATIVE":

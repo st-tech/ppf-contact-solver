@@ -18,7 +18,7 @@ from ..i18n.text import iface_
 from ..core.client import communicator as com
 from ..core import backends
 from ..core.protocol import HEADER_JSON_DATA, is_ok_reply, read_reply_line
-from ..core.utils import redraw_all_areas
+from ..core.utils import find_invalid_name_char, redraw_all_areas
 from ..models.groups import get_addon_data
 from ..core.availability import refuse_when_unavailable
 
@@ -205,6 +205,13 @@ def export_notebook(context, filepath: str) -> str:
     if ntpath.basename(filepath) == ".ipynb":
         raise NotebookError(iface_("The notebook has no file name before .ipynb"))
 
+    # The notebook opens the project the panel names, so the connection must
+    # be working on it: a refused rename would write a notebook that opens a
+    # project the server has no data for.
+    from .solver import _check_project_name_sync
+    error = _check_project_name_sync(context, wait=False)
+    if error:
+        raise NotebookError(error)
     state = get_addon_data(context.scene).state
     # `{project_name}` in the template feeds `BlenderApp.open(...)`,
     # which keys off the project name on the remote server (the
@@ -215,6 +222,16 @@ def export_notebook(context, filepath: str) -> str:
     # notebook failed to load. Fall back to the filename stem only
     # when the addon's project_name field is empty.
     project_name = state.project_name.strip() or notebook_project_name(filepath)
+    # The name goes into the notebook's source as a string literal and is the
+    # project the notebook opens, which the server holds only under a name
+    # that passes Connect's check.
+    bad = find_invalid_name_char(project_name)
+    if bad is not None:
+        raise NotebookError(iface_(
+            "The project name contains {bad}; a project name holds only "
+            "letters, digits, '.', '-' and '_', and does not end in '.', "
+            "start with '--' or name a Windows device"
+        ).format(bad=repr(bad)))
 
     notebook = copy.deepcopy(JUPYTER_NOTEBOOK_TEMPLATE)
     for cell in notebook["cells"]:
@@ -298,6 +315,7 @@ def delete_notebook(context) -> str:
     return filepath
 
 
+# [node] action.export_jupyter_notebook
 # [feature] op:solver.jupyter_export
 @refuse_when_unavailable
 class JUPYTER_OT_Export(Operator):
@@ -336,6 +354,7 @@ class JUPYTER_OT_Export(Operator):
         return {"FINISHED"}
 
 
+# [node] none: opens a web page
 # [feature] op:solver.jupyter_open
 @refuse_when_unavailable
 class JUPYTER_OT_OpenURL(Operator):
@@ -355,6 +374,7 @@ class JUPYTER_OT_OpenURL(Operator):
         return {"FINISHED"}
 
 
+# [node] action.delete_jupyter_notebook
 # [feature] op:solver.jupyter_delete
 @refuse_when_unavailable
 class JUPYTER_OT_Delete(Operator):

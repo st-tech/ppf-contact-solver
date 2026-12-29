@@ -569,6 +569,20 @@ pub struct ForceFieldData {
 }
 
 impl ForceFieldData {
+    /// The field on the vertices `join` left. A joined vertex takes the mean
+    /// weight and every source that reached one of its members.
+    pub fn joined(mut self, join: &crate::join::Join) -> Self {
+        self.weight = self.weight.map(|weight| join.mean::<1>(&weight));
+        self.target_mask = self.target_mask.map(|mask| {
+            let mut out = vec![0; join.count];
+            for (bits, &v) in mask.iter().zip(&join.new_of) {
+                out[v as usize] |= bits;
+            }
+            out
+        });
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.scripts.is_empty()
     }
@@ -1484,6 +1498,17 @@ mod tests {
 
     fn script(code: Vec<u32>, constants: Vec<f32>) -> Script {
         Script { code, constants, source: String::new(), target: ALL_TARGETS }
+    }
+
+    #[test]
+    fn a_joined_vertex_takes_the_field_of_both() {
+        let field = ForceFieldData {
+            weight: Some(vec![1.0, 0.0, 3.0]),
+            target_mask: Some(vec![1, 4, 2]),
+            ..Default::default()
+        };
+        let joined = field.joined(&crate::join::Join::new(3, &[[0, 2]]));
+        assert_eq!((joined.weight, joined.target_mask), (Some(vec![2.0, 0.0]), Some(vec![3, 4])));
     }
 
     #[test]

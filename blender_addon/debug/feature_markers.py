@@ -33,6 +33,10 @@ inside ``iface_`` or an f-string). It is the message the user reads in the statu
 bar. The docs list it with when it appears and what to do. A message built
 only from an exception (``str(exc)``) has no literal text and is not a feature.
 
+A ``node:`` is one node type of the node editor, and a ``recipe:`` one of its
+ready-made weight maps, both as ``nodes/catalog.py`` and ``nodes/recipes.py``
+list them. The docs must say what it does and what goes in and out.
+
 and the doc text that covers it carries the same id::
 
     <!-- [feature] op:ppf.connect -->
@@ -43,6 +47,12 @@ or a code block takes it on a line of its own beside it.
     python3 blender_addon/debug/feature_markers.py check        # list every gap
     python3 blender_addon/debug/feature_markers.py add-code     # mark new code features
     python3 blender_addon/debug/feature_markers.py add-docs     # stub markers in docs
+
+Not tracked, on purpose. A tooltip (a property or operator ``description``) repeats
+the row the property marker already requires. An error raised as an exception
+(``raise ValueError("...")``, most of them MCP argument errors) is a refusal the
+docs describe by its rule (the refusal tables and the MCP reference), not one
+message at a time. Both can be added as a kind if a gap shows up.
 
 ``check`` is what CI runs (addon_host_tests/_feature_markers_.py). It lives under blender_addon/ so the rig, which syncs only that and a few other folders, can run it inside Blender (bl_feature_markers_live). It fails on
 a feature with no code marker, a code marker with no feature, a feature no doc
@@ -66,6 +76,8 @@ DOCS = ROOT / "docs"
 DOC_PAGES = DOCS / "blender_addon"
 
 CODE_MARK = re.compile(r"^(\s*)#\s*\[feature\]\s+(\S+)\s*$")
+# The markers of debug/node_markers.py, which may sit between ours and a definition.
+NODE_PANEL_MARK = re.compile(r"^\s*#\s*\[(panel|node)\]\s")
 DOC_MARK = re.compile(r"<!--\s*\[feature\]\s+(\S+?)\s*-->")
 
 # Operators no page needs, by bl_idname, each with why.
@@ -89,8 +101,11 @@ EXEMPT_PROPERTY_LABELS: dict[str, str] = {
     "Last Session": "hidden storage: the last connection's session id",
     "Mesh Hash JSON": "hidden storage: hashes of the transferred meshes",
     "Pending Mesh Hash JSON": "hidden storage: hashes awaiting the upload",
+    "Start Not Sent": "hidden storage: cloth has a new start since the last Transfer",
     "Transfer World Matrices JSON": "hidden storage: transforms at Transfer",
     "Pending Transfer World Matrices JSON": "hidden storage: transforms awaiting the upload",
+    "Transfer Edits JSON": "hidden storage: digests of the objects at Transfer",
+    "Pending Transfer Edits JSON": "hidden storage: digests awaiting the upload",
     "Statistics Object": "hidden storage behind the menu drawn as Object",
     "Log Path": "drawn with no text, under the heading Console Log Export",
     "MCP Settings": "drawn as a triangle beside the MCP Server header",
@@ -100,6 +115,7 @@ EXEMPT_PROPERTY_LABELS: dict[str, str] = {
     "Pin Size": "drawn as Size",
     "Reference Source": "drawn as Source",
     "UUID Migration Result": "drawn as its value, the line under Run UUID Migration",
+    "Upload": "hidden storage: a field of the record of fetched frames",
 }
 # Generated property families: the call that makes the key, and its attribute names.
 GENERATED_NAMES: dict[str, str] = {"lock_name": "lock_*"}
@@ -213,11 +229,17 @@ def inventory() -> tuple[list[Feature], list[str]]:
             add(f"prop:{owner}.{pattern}", path, node, label or "", pattern=pattern,
                 no_doc=GENERATED_NO_DOC.get(f"{owner}.{pattern}", ""))
     for path, tree in parsed:
-        for owner, node, text in _hints(tree):
+        for owner, node, text in _label_hints(tree):
             slug = "_".join(re.findall(r"[a-z0-9]+", re.sub(r"\{[^}]*\}|%[sdr]", " ", text.lower()))[:6])
             n = _hint_ids.setdefault((path, owner, slug), 0) + 1
             _hint_ids[(path, owner, slug)] = n
             add(f"hint:{owner}.{slug}" + (f"_{n}" if n > 1 else ""), path, node, text)
+        if path.parent.name == "nodes" and path.name in NODE_LISTS:
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id in NODE_LISTS[path.name] and node.args and _str(node.args[0])):
+                    kind = NODE_LISTS[path.name][node.func.id]
+                    add(f"{kind}:{_str(node.args[0])}", path, node)
         if path.as_posix().endswith("ui/dynamics/overlay.py"):
             lines = path.read_text(encoding="utf-8").split("\n")
             for node in ast.walk(tree):
@@ -307,6 +329,12 @@ def _class_kinds(trees: list[ast.Module]) -> dict[str, set[str]]:
 
 
 HINT_MIN_WORDS = 4
+# The calls in nodes/ whose first argument names a node type or a recipe.
+NODE_LISTS = {
+    "catalog.py": {"NodeType": "node", "_setting": "node", "_value": "node"},
+    "recipes.py": {"Recipe": "recipe"},
+}
+
 # Builders in ui/dynamics/overlay.py that each draw one kind of overlay.
 OVERLAY_BUILDERS = {"_rebuild_rod": "rods", "_rebuild_pin": "pins", "_rebuild_snap": "snaps",
                     "_draw_overlay_labels": "labels"}
@@ -365,7 +393,7 @@ def _statements(tree: ast.Module):
     yield from walk(tree, "")
 
 
-def _hints(tree: ast.Module):
+def _label_hints(tree: ast.Module):
     """``(owner, statement, text)`` for each label statement that explains something."""
     for owner, stmt in _statements(tree):
         call = stmt.value if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) else None
@@ -447,8 +475,9 @@ def _marked_above(feature: Feature) -> set[str]:
     """The ids in the comment block directly above a feature."""
     lines = feature.path.read_text(encoding="utf-8").splitlines()
     ids, at = set(), feature.start - 2
-    while at >= 0 and CODE_MARK.match(lines[at]):
-        ids.add(CODE_MARK.match(lines[at]).group(2))
+    while at >= 0 and (CODE_MARK.match(lines[at]) or NODE_PANEL_MARK.match(lines[at])):
+        if CODE_MARK.match(lines[at]):
+            ids.add(CODE_MARK.match(lines[at]).group(2))
         at -= 1
     return ids
 

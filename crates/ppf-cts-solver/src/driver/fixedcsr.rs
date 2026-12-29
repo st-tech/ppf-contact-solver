@@ -23,9 +23,9 @@
 //!
 //! # The pattern is built by `builder.rs` and is READ here, never derived
 //!
-//! `DataSet::fixed_index_table` (`builder.rs:1440`) is the sparsity: row `i`
+//! `DataSet::fixed_index_table` (built in `builder::build`) is the sparsity: row `i`
 //! holds the ascending column indices `j >= i` that any element stencil can
-//! write. `DataSet::transpose_table` (`builder.rs:1455`) is its mirror: row `j`
+//! write. `DataSet::transpose_table` (built beside it) is its mirror: row `j`
 //! holds `(i, slot)` for every stored off-diagonal block whose column is `j`.
 //! Both are `repr(C)` `CVecVec`s the host already owns, so this module borrows
 //! them and allocates only the values.
@@ -49,10 +49,6 @@
 //! direction that is quietly wrong, which is precisely the failure class this
 //! backend has no hardware fault to catch.
 
-// The container is landed ahead of the assembly and driver that consume it; the
-// allow comes off in the change that wires them.
-#![allow(dead_code)]
-
 use crate::cvecvec::CVecVec;
 use crate::data::{DataSet, Mat3x3f, Vec2u};
 
@@ -61,6 +57,7 @@ use super::kernels::FixedCsrAtomicPushArgs;
 use super::scene::{Fatal, FatalResult};
 use super::spmv::FixedCsrView;
 
+#[cfg(test)]
 // THE ONE ENTRY POINT THIS MODULE STILL NAMES DIRECTLY, AND WHY IT STAYS.
 // The push, which is the one pass here that has a thread index, went behind the
 // seam; what is left is a SINGLE-PAIR QUERY, and it is not a dispatch.
@@ -216,6 +213,7 @@ impl<'a> FixedCsr<'a> {
     ///
     /// # Safety
     /// `data` must point at a live `DataSet` that outlives `'a`.
+    #[cfg(test)]
     pub unsafe fn from_dataset<D: Device>(
         device: &mut D,
         refs: FixedPatternRefs,
@@ -239,6 +237,7 @@ impl<'a> FixedCsr<'a> {
     ///
     /// # Safety
     /// `data` must point at a live `DataSet` that outlives `'a`.
+    #[cfg(test)]
     pub unsafe fn adopt_from_dataset<D: Device>(
         device: &mut D,
         refs: FixedPatternRefs,
@@ -318,6 +317,7 @@ impl<'a> FixedCsr<'a> {
     }
 
     /// As [`Self::from_dataset`], for a pattern assembled by a caller.
+    #[cfg(test)]
     pub fn new<D: Device>(
         device: &mut D,
         refs: FixedPatternRefs,
@@ -342,6 +342,7 @@ impl<'a> FixedCsr<'a> {
         Ok(Self { pattern, refs, value })
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> u32 {
         self.pattern.rows
     }
@@ -367,6 +368,7 @@ impl<'a> FixedCsr<'a> {
     /// same applies to [`Self::copy_from`], which is a copy rather than a
     /// computation. Both are device operations now: this one is a `fill_zero`
     /// over the value allocation and that one a device-to-device copy.
+    #[cfg(test)]
     pub fn clear<D: Device>(&mut self, device: &mut D) -> FatalResult<()> {
         let bytes = self.value.len() * std::mem::size_of::<f32>();
         let handle = self.value.handle();
@@ -383,6 +385,7 @@ impl<'a> FixedCsr<'a> {
     /// The two must share a pattern; they do by construction (both are built
     /// from the scene's one table), and the assertion is what makes that a
     /// checked claim rather than a remembered one.
+    #[cfg(test)]
     pub fn copy_from<D: Device>(&mut self, device: &mut D, other: &FixedCsr<'_>) -> FatalResult<()> {
         if self.value.len() != other.value.len() || self.pattern.rows != other.pattern.rows {
             return Err(Fatal::invariant(format!(
@@ -426,6 +429,7 @@ impl<'a> FixedCsr<'a> {
     }
 
     /// Bring the mirror current, which every host read below requires.
+    #[cfg(test)]
     pub fn download<D: Device>(&mut self, device: &mut D) -> FatalResult<()> {
         self.value.download(device).map_err(|error| {
             Fatal::invariant(format!(
@@ -439,12 +443,14 @@ impl<'a> FixedCsr<'a> {
         self.value.handle()
     }
 
+    #[cfg(test)]
     pub fn values(&self) -> &[f32] {
         self.value.host()
     }
 
     /// Block `(i, j)` as the shared body reads it: the zero block when the
     /// pattern carries no slot, and the stored transpose when `i > j`.
+    #[cfg(test)]
     pub fn read(&self, i: u32, j: u32) -> [f32; BLOCK_FLOATS] {
         let mut out = [0.0f32; BLOCK_FLOATS];
         // Safety: the pattern was validated at construction, the value array is
@@ -513,68 +519,13 @@ impl<'a> FixedCsr<'a> {
     /// reads it once. A per-block verdict would be an array the host then
     /// walks, which is the staging being removed.
     ///
-    /// # Safety
-    /// Every handle must outlive the dispatch.
-    /// The same push with the element as the THREAD INDEX and the run decided
-    /// in the kernel.
-    ///
-    /// THERE IS NO ACTIVE LIST anywhere in the energy path: it dispatches over
-    /// the full element count and gates on the element's own props. This is
-    /// that shape, and what it saves is not the dispatch but the list, which
-    /// the host could only build by downloading the array the gate reads.
+    /// THE ELEMENT IS THE THREAD INDEX AND THE GATE IS AN UNSIGNED VERDICT, the
+    /// rod strain limiter's `ok`, which its own body scatters as `unsigned`. A
+    /// `Handle` carries no type, so a float gate over that array would compile
+    /// and reinterpret the bits.
     ///
     /// # Safety
     /// Every handle must outlive the call.
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe fn push_element_blocks_gated<D: Device>(
-        &mut self,
-        device: &mut D,
-        staging: &mut super::state::PushStaging,
-        live: ppf_cts_compute::Handle,
-        index: ppf_cts_compute::Handle,
-        hessian: ppf_cts_compute::Handle,
-        arity: u32,
-        count: u32,
-        what: &str,
-    ) -> FatalResult<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        staging.refused.size(device, 1, AllocLabel("csr.push_refused"))?;
-        { let h = staging.refused.handle(); device.fill_zero(h, 4)?; }
-        staging.witness.size(device, 2, AllocLabel("csr.push_witness"))?;
-        { let h = staging.witness.handle(); device.fill_zero(h, 8)?; }
-        let (fixed_index, fixed_offset, fixed_value, row_count) = self.device_push_refs();
-        let args = crate::driver::kernels::FixedPushElementBlocksGatedArgs {
-            live,
-            index,
-            hessian,
-            arity,
-            fixed_index,
-            fixed_offset,
-            fixed_value,
-            row_count,
-            refused: staging.refused.handle(),
-            witness: staging.witness.handle(),
-            count,
-            seam_arena_count: 0,
-        };
-        // Safety: the caller's handles outlive the call, and `Device::launch`
-        // executes and waits before returning.
-        unsafe { device.launch("assemble.fixed_push", &args, count) }?;
-        self.report_refusals(device, staging, what)
-    }
-
-    /// The same push over an UNSIGNED verdict rather than a float scale.
-    ///
-    /// A `Handle` carries no type, so handing a `u32` verdict array to the
-    /// float form above would compile and reinterpret the bits: `1u` is a
-    /// denormal above zero and `0u` is exactly it, so it would even appear to
-    /// work. The rod strain limiter's `ok` is scattered as `unsigned` by its
-    /// own body, and this is the entry that reads it as one.
-    ///
-    /// # Safety
-    /// As [`FixedCsr::push_element_blocks_gated`].
     pub unsafe fn push_element_blocks_live<D: Device>(
         &mut self,
         device: &mut D,
@@ -608,118 +559,9 @@ impl<'a> FixedCsr<'a> {
             count,
             seam_arena_count: 0,
         };
-        // Safety: the caller's handles outlive the call, and `Device::launch`
-        // executes and waits before returning.
+        // Safety: the caller's handles outlive the call, and the device runs
+        // what it was issued before anything issued later.
         unsafe { device.launch("assemble.fixed_push_live", &args, count) }?;
-        self.report_refusals(device, staging, what)
-    }
-
-    /// The same push, deposited at a precomputed slot table.
-    ///
-    /// THE SLOT-TABLE DEPOSIT. It reads the slot `builder.rs` computed for
-    /// each block instead of searching the row for it, and there is no verdict
-    /// to report: a slot came from the pattern the matrix was built over, so
-    /// nothing can be refused and this takes no `staging` and calls no
-    /// `report_refusals`.
-    ///
-    /// # Safety
-    /// Every handle must name a live allocation that outlives the dispatch.
-    /// The slot deposit with the run decided in the thread.
-    ///
-    /// # Safety
-    /// Every handle must name a live allocation that outlives the dispatch.
-    pub unsafe fn push_element_blocks_gated_at<D: Device>(
-        &mut self,
-        device: &mut D,
-        live: ppf_cts_compute::Handle,
-        slots: ppf_cts_compute::Handle,
-        hessian: ppf_cts_compute::Handle,
-        arity: u32,
-        count: u32,
-    ) -> FatalResult<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        let (_, _, fixed_value, _) = self.device_push_refs();
-        let args = crate::driver::kernels::FixedPushElementBlocksGatedAtArgs {
-            live,
-            slots,
-            hessian,
-            arity,
-            fixed_value,
-            count,
-            seam_arena_count: 0,
-        };
-        // Safety: the caller's handles outlive the call.
-        unsafe { device.launch("assemble.fixed_push_gated_at", &args, count) }?;
-        Ok(())
-    }
-
-    pub unsafe fn push_element_blocks_at<D: Device>(
-        &mut self,
-        device: &mut D,
-        active: ppf_cts_compute::Handle,
-        slots: ppf_cts_compute::Handle,
-        hessian: ppf_cts_compute::Handle,
-        arity: u32,
-        count: u32,
-    ) -> FatalResult<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        let (_, _, fixed_value, _) = self.device_push_refs();
-        let args = crate::driver::kernels::FixedPushElementBlocksAtArgs {
-            active,
-            slots,
-            hessian,
-            arity,
-            fixed_value,
-            count,
-            seam_arena_count: 0,
-        };
-        // Safety: the caller's handles outlive the call.
-        unsafe { device.launch("assemble.fixed_push_at", &args, count) }?;
-        Ok(())
-    }
-
-    pub unsafe fn push_element_blocks<D: Device>(
-        &mut self,
-        device: &mut D,
-        staging: &mut super::state::PushStaging,
-        active: ppf_cts_compute::Handle,
-        index: ppf_cts_compute::Handle,
-        hessian: ppf_cts_compute::Handle,
-        arity: u32,
-        count: u32,
-        what: &str,
-    ) -> FatalResult<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        // THREE SLOTS: the count, and one refused block's row and column, so
-        // the fatal below can name a block rather than only a number.
-        staging.refused.size(device, 1, AllocLabel("csr.push_refused"))?;
-        { let h = staging.refused.handle(); device.fill_zero(h, 4)?; }
-        staging.witness.size(device, 2, AllocLabel("csr.push_witness"))?;
-        { let h = staging.witness.handle(); device.fill_zero(h, 8)?; }
-        let (fixed_index, fixed_offset, fixed_value, row_count) = self.device_push_refs();
-        let args = crate::driver::kernels::FixedPushElementBlocksArgs {
-            active,
-            index,
-            hessian,
-            arity,
-            fixed_index,
-            fixed_offset,
-            fixed_value,
-            row_count,
-            refused: staging.refused.handle(),
-            witness: staging.witness.handle(),
-            count,
-            seam_arena_count: 0,
-        };
-        // Safety: the caller's handles outlive the call, and `Device::launch`
-        // executes and waits before returning.
-        unsafe { device.launch("assemble.fixed_push", &args, count) }?;
         self.report_refusals(device, staging, what)
     }
 
@@ -753,10 +595,10 @@ impl<'a> FixedCsr<'a> {
         what: &str,
     ) -> FatalResult<()> {
         staging.refused.download(device)?;
-        staging.witness.download(device)?;
         let refused = staging.refused.host()[0];
-        let (row, column) = (staging.witness.host()[0], staging.witness.host()[1]);
         if refused > 0 {
+            staging.witness.download(device)?;
+            let (row, column) = (staging.witness.host()[0], staging.witness.host()[1]);
             return Err(Fatal::invariant(format!(
                 "solver driver: the scene's fixed sparsity has no slot for Hessian block \
                  ({row}, {column}), one of {refused} a {what} contributes, so that coupling \
@@ -837,9 +679,9 @@ impl<'a> FixedCsr<'a> {
             seam_arena_count: 0,
         };
         // Safety: every index was just bounds-checked, the lengths agree, and
-        // every buffer the record names is borrowed by this call. `Device::run`
-        // executes and waits before returning, so none of those borrows ends
-        // before the dispatch has.
+        // every buffer the record names is borrowed by this call. The device
+        // runs what it was issued before anything issued later, a write into any
+        // of them included.
         unsafe { device.launch("assemble.fixed_csr.push", &args, count as u32) }?;
         // THE VERDICT COMES BACK. A `false` here is a LOST HESSIAN COUPLING and
         // every caller checks it, so the mirror the dispatch staled has to be
@@ -1081,7 +923,8 @@ mod tests {
     /// Build the two tables the way `builder.rs` does, from an upper-triangle
     /// pattern given as one ascending column list per row.
     ///
-    /// A deliberate re-expression of `builder.rs:1440-1464` rather than a call
+    /// A deliberate re-expression of the two tables' loops in `builder::build`
+    /// rather than a call
     /// into it: what is under test is whether this module reads that layout
     /// correctly, so the fixture has to produce the layout independently.
     fn tables(rows: &[Vec<u32>]) -> (CVecVec<u32>, CVecVec<Vec2u>) {
@@ -1118,7 +961,6 @@ mod tests {
         // The push takes the pattern's two arrays as handles, so the
         // fixture owns their device image the way the state does.
         let pattern_dev = PatternDevice::of(&mut device, &pattern);
-        let mut staging = super::super::state::PushStaging::default();
         let matrix = FixedCsr::new(&mut device, pattern_dev.refs(), pattern).expect("valid pattern");
         // Four vertices, all pairs, upper triangle: 4 + 3 + 2 + 1.
         assert_eq!(matrix.nnz(), 10);
@@ -1162,106 +1004,6 @@ mod tests {
                 assert_eq!(lower[3 * c + r], block[3 * r + c]);
             }
         }
-    }
-
-    #[test]
-    fn the_slot_deposit_lands_what_the_row_search_lands() {
-        // THE SLOT DEPOSIT AGAINST THE ROW SEARCH, at the level of the CSR
-        // operation rather than of a physics layer.
-        // `push_element_blocks` searches each block's row for its slot;
-        // `push_element_blocks_at` reads the slot `builder.rs` precomputed.
-        // The two must fill the matrix identically, which is what makes the
-        // table an optimization of the LOOKUP rather than a second opinion
-        // about where a block belongs.
-        //
-        // THE HESSIAN IS DELIBERATELY ASYMMETRIC, every one of the 144 entries
-        // distinct, so a transposed or permuted slot lands a different number
-        // rather than the same one. A symmetric fixture cannot see that.
-        let mut device = host_device();
-        let (index, transpose) = tables(&tet_rows());
-
-        // The element is the whole tet, so its sixteen blocks cover every pair
-        // in the pattern, upper triangle and lower alike.
-        let tet: [u32; 4] = [0, 1, 2, 3];
-        let hessian: Vec<f32> = (0..144).map(|k| 1.0 + k as f32).collect();
-        // The slot table `builder.rs` would ship: row `i` holds the columns
-        // `tet_rows()[i]`, laid out flat in that order, and a lower-triangle
-        // pair is the sentinel.
-        const SENTINEL: u32 = 0xFFFF_FFFF;
-        let rows = tet_rows();
-        let mut row_offset = vec![0u32; rows.len() + 1];
-        for (i, row) in rows.iter().enumerate() {
-            row_offset[i + 1] = row_offset[i] + row.len() as u32;
-        }
-        let mut slots = Vec::with_capacity(16);
-        for ii in 0..4usize {
-            for jj in 0..4usize {
-                let (r, c) = (tet[ii], tet[jj]);
-                slots.push(if r > c {
-                    SENTINEL
-                } else {
-                    let at = rows[r as usize].iter().position(|&x| x == c).expect("in pattern");
-                    row_offset[r as usize] + at as u32
-                });
-            }
-        }
-
-        let mut fill = |use_slots: bool| -> Vec<f32> {
-            let pattern = pattern_of(&index, &transpose);
-            let pattern_dev = PatternDevice::of(&mut device, &pattern);
-            let mut staging = super::super::state::PushStaging::default();
-            let mut matrix =
-                FixedCsr::new(&mut device, pattern_dev.refs(), pattern).expect("valid pattern");
-            let mut active = ppf_cts_compute::StagedBuffer::<u32>::default();
-            active.size(&mut device, 1, AllocLabel("test.active")).expect("sized");
-            active.at()[0] = 0;
-            let active_h = active.upload_span(&mut device, 1).expect("uploaded");
-            let mut hess = ppf_cts_compute::StagedBuffer::<f32>::default();
-            hess.size(&mut device, 144, AllocLabel("test.hessian")).expect("sized");
-            hess.at().copy_from_slice(&hessian);
-            let hess_h = hess.upload_span(&mut device, 144).expect("uploaded");
-            let mut nodes = ppf_cts_compute::StagedBuffer::<u32>::default();
-            nodes.size(&mut device, 4, AllocLabel("test.tet")).expect("sized");
-            nodes.at().copy_from_slice(&tet);
-            let nodes_h = nodes.upload_span(&mut device, 4).expect("uploaded");
-            if use_slots {
-                let mut table = ppf_cts_compute::StagedBuffer::<u32>::default();
-                table.size(&mut device, 16, AllocLabel("test.slots")).expect("sized");
-                table.at().copy_from_slice(&slots);
-                let table_h = table.upload_span(&mut device, 16).expect("uploaded");
-                // Safety: every handle outlives the dispatch below.
-                unsafe {
-                    matrix
-                        .push_element_blocks_at(&mut device, active_h, table_h, hess_h, 4, 1)
-                        .expect("the slot deposit runs");
-                }
-            } else {
-                // Safety: every handle outlives the dispatch below.
-                unsafe {
-                    matrix
-                        .push_element_blocks(
-                            &mut device, &mut staging, active_h, nodes_h, hess_h, 4, 1, "test",
-                        )
-                        .expect("the search deposit runs");
-                }
-            }
-            matrix.download(&mut device).expect("the values read back");
-            matrix.values().to_vec()
-        };
-
-        let by_search = fill(false);
-        let by_slots = fill(true);
-        assert_eq!(by_slots.len(), by_search.len());
-        assert_eq!(
-            by_slots, by_search,
-            "the slot deposit and the row search fill the matrix differently"
-        );
-        // AND SOMETHING LANDED, or the comparison above is two zeroed matrices
-        // agreeing and says nothing about either path.
-        assert!(
-            by_slots.iter().any(|&v| v != 0.0),
-            "the slot deposit wrote no block at all"
-        );
     }
 
     #[test]
@@ -1448,7 +1190,7 @@ mod tests {
 
         let mut got = vec![0.0f32; 3 * n];
         let x_d = pattern_array_f32(&mut device, &x, "test.x");
-        let mut got_d = pattern_array_f32(&mut device, &got, "test.got");
+        let got_d = pattern_array_f32(&mut device, &got, "test.got");
         // Safety: every handle names a live allocation on this device.
         unsafe {
             spmv::fixed_csr_spmv(
@@ -1487,7 +1229,6 @@ mod tests {
         // The push takes the pattern's two arrays as handles, so the
         // fixture owns their device image the way the state does.
         let pattern_dev = PatternDevice::of(&mut device, &pattern);
-        let mut staging = super::super::state::PushStaging::default();
         let fatal = FixedCsr::new(&mut device, pattern_dev.refs(), pattern)
             .expect_err("an unsorted row must be refused");
         assert!(fatal.detail.contains("ascending"), "{}", fatal.detail);
@@ -1504,7 +1245,6 @@ mod tests {
         // The push takes the pattern's two arrays as handles, so the
         // fixture owns their device image the way the state does.
         let pattern_dev = PatternDevice::of(&mut device, &pattern);
-        let mut staging = super::super::state::PushStaging::default();
         let fatal = FixedCsr::new(&mut device, pattern_dev.refs(), pattern)
             .expect_err("a lower-triangle entry must be refused");
         assert!(fatal.detail.contains("upper triangle"), "{}", fatal.detail);
@@ -1581,7 +1321,6 @@ mod tests {
         // The push takes the pattern's two arrays as handles, so the
         // fixture owns their device image the way the state does.
         let pattern_dev = PatternDevice::of(&mut device, &pattern);
-        let mut staging = super::super::state::PushStaging::default();
         let fatal = FixedCsr::new(&mut device, pattern_dev.refs(), pattern)
             .expect_err("a misfiled transpose entry must be refused");
         assert!(fatal.detail.contains("files slot"), "{}", fatal.detail);
@@ -1598,7 +1337,6 @@ mod tests {
         // The push takes the pattern's two arrays as handles, so the
         // fixture owns their device image the way the state does.
         let pattern_dev = PatternDevice::of(&mut device, &pattern);
-        let mut staging = super::super::state::PushStaging::default();
         let matrix = FixedCsr::new(&mut device, pattern_dev.refs(), pattern).expect("no rows is not an error");
         assert_eq!(matrix.rows(), 0);
         assert_eq!(matrix.nnz(), 0);

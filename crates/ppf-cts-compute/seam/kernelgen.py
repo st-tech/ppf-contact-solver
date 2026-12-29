@@ -40,12 +40,11 @@ and every device function in scope becomes a host function. Rewriting the text
 per target dissolves that collision: no name has to mean two things at once.
 
 LINE NUMBERS ARE EXACT, and the mechanism is that no transform ever adds or
-removes a line. Every rewrite is a within-line substitution. The `metal` output
-is therefore line-for-line identical in count to the neutral file, which is what
-`../metal/shader_compiler.mm` needs: it injects `#line 1 "<path>"` itself and
-maps a diagnostic back by counting lines in the segment it spliced. The `cu` and
-`cpp` outputs carry a two-line preamble ending in `#line 1 "<neutral file>"`,
-so a diagnostic from nvcc or clang names the neutral file at the neutral line.
+removes a line. Every rewrite is a within-line substitution. Each output
+carries a two-line preamble ending in `#line 1 "<neutral file>"`, so a
+diagnostic from nvcc, clang or the Metal compiler names the neutral file at the
+neutral line. The `metal` preamble spells that file relative to the kernel
+root.
 Columns shift by the length difference of the substituted text, so a caret sits
 on the generated column; the generated file is on disk and is the text the
 compiler read, so it can be opened.
@@ -426,6 +425,7 @@ POINTEE_ALIGN = {
     # 32 so a random tree load is one 32-byte sector rather than straddling two
     # (`data_records.hpp:405`).
     "AABB": 32,
+    "TreeNode": 32,
 }
 
 
@@ -614,9 +614,8 @@ IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 INCLUDE_RE = re.compile(r'^(\s*#\s*include\s+)"([^"]*)"(.*)$')
 DIRECTIVE_RE = re.compile(r"^\s*#\s*(\w*)(.*)$")
 
-# The marker ../metal/shader_compiler.mm writes over a quoted include as it
-# splices a segment. Emitting the identical text here means the two paths agree
-# and the assembler's own pass is a no-op over a generated segment.
+# The marker written over a neutral body's quoted include in the `metal`
+# rendering; ../metal/entry_harness.py includes the named file instead.
 METAL_INCLUDE_MARKER = "// [metal] host-resolved include: "
 
 KERNEL_SUFFIX = ".kernel.cpp"
@@ -629,24 +628,19 @@ GENERATED_SUFFIX = {"cu": ".kernel.cu", "metal": ".kernel.metal",
 # rejected for `--emit body` rather than silently producing nothing.
 EMIT_KINDS = ("body", "entry", "args", "table", "diagfile", "externs", "thunks")
 ENTRY_TARGETS = ("cu", "metal", "cpp", "rust", "hip")
-ENTRY_SUFFIX = {"cu": ".entry.cu", "metal": ".entry.metal",
-               "hip": ".entry.hip",
-                "cpp": ".entry.cpp", "rust": ".entry.rs"}
 
 # `--emit args` renders the half of an entry rendering that a SECOND
 # translation unit may read: the argument records, their layout assertions, the
-# pointee size assertions and the launcher declarations. It exists for exactly
-# one target.
+# pointee size assertions and the launcher declarations. It exists for the
+# targets in ARGS_TARGETS below.
 #
-# WHY ONLY `cu`. An entry rendering carries definitions (the `__global__` and
-# the C-linkage launcher), so exactly one translation unit may include it. That
-# is the whole file on every other target, because every other target has one
-# consumer: the Metal rendering is spliced into one assembled shader, the `cpp`
-# rendering is compiled into one entry translation unit, and the Rust rendering
-# is one module. Only the CUDA rendering is included by a HEADER that several
-# translation units read, and a caller that fills a record needs the record's
-# TYPE, which until now it could not have without also acquiring the two
-# definitions and a duplicate-symbol link error.
+# WHY THOSE. An entry rendering carries definitions (on CUDA and HIP the
+# `__global__` and the C-linkage launcher), so exactly one translation unit may
+# include it, while the records are also read by a header that several
+# translation units include: those need the record's TYPE without the
+# definitions. The `cpp` rendering is compiled into one entry translation unit,
+# the Rust rendering is one module, and Metal copies a record as opaque bytes,
+# so none of those splits.
 #
 # THE HALVES ARE NOT A CHOICE THE CALLER MAKES. `--emit args` is a strict
 # prefix of what `--emit entry` emits, and the entry rendering INCLUDES
@@ -655,13 +649,12 @@ ENTRY_SUFFIX = {"cu": ".entry.cu", "metal": ".entry.metal",
 # generated launcher DECLARATION sits in the args header for the same reason a
 # hand-written one would be wrong: it is the same text the definition is
 # rendered from.
-# The two backends that hash `__FILE__` into a device record and therefore need
-# a table to reverse it. The host backend stores the string itself and Metal
-# registers a path per segment as it assembles the shader.
-DIAGFILE_TARGETS = ("cu", "hip")
+# The device backends hash `__FILE__` into a record and therefore need a table
+# to reverse it. The host backend stores the string itself.
+DIAGFILE_TARGETS = ("cu", "metal", "hip")
 
-ARGS_TARGETS = ("cu", "metal", "hip")
-ARGS_SUFFIX = {"cu": ".args.cuh", "metal": ".args.h", "hip": ".args.hiph"}
+ARGS_TARGETS = ("cu", "hip")
+ARGS_SUFFIX = {"cu": ".args.cuh", "hip": ".args.hiph"}
 
 # WHAT SEPARATES THE TWO DEVICE-C++ TARGETS, AND IT IS THIS TABLE AND NOTHING
 # ELSE.
@@ -716,8 +709,6 @@ DEVICE_CXX = {
 # today, and the host target reaches its entry points by symbol from a
 # hand-written launch table rather than by id.
 TABLE_TARGETS = ("cu", "metal", "rust", "hip")
-TABLE_SUFFIX = {"cu": ".table.inc", "metal": ".table.h",
-                "rust": ".table.rs"}
 
 
 class KernelGenError(Exception):
@@ -862,9 +853,15 @@ def classify(text, path):
     return "".join(mask)
 
 
+@functools.lru_cache(maxsize=None)
 def code_only(line, mask):
     """`line` with every comment and literal character blanked to a space, so a
-    regex sees code positions at their real columns and nothing else."""
+    regex sees code positions at their real columns and nothing else.
+
+    CACHED, because it is pure and the signature scans ask for the same lines
+    over and over: measured on one render, 673,219 calls for a few thousand
+    distinct lines, and three quarters of the run.
+    """
     return "".join(ch if m == "c" else " " for ch, m in zip(line, mask))
 
 
@@ -2482,8 +2479,7 @@ def check_line(path, lineno, line, mask, in_entry=False):
             fail(path, lineno, 1,
                  "an #include in a neutral kernel body must be the quoted "
                  "form. An angle include names a standard header, and the "
-                 "Metal shader compiler is handed one concatenated string with "
-                 "no filesystem behind it, so it can serve none of them")
+                 "Metal shader compiler serves no standard library")
         return
     fail(path, lineno, 1,
          f"'#{directive}': a neutral kernel body carries no preprocessor "
@@ -2549,9 +2545,8 @@ def rewrite_include(path, lineno, line, mask, target, source_dir):
         wherever the generated file is compiled.
       * a target that does not exist is an error.
 
-    On the `metal` target there is no include mechanism at all: the line is
-    commented out with the same marker the shader assembler writes, so the
-    result is identical whether or not the assembler's own pass also runs.
+    On the `metal` target the line is commented out; metal/entry_harness.py
+    includes the named file ahead of the rendering instead.
     """
     code = code_only(line, mask)
     if not code.lstrip().startswith("#"):
@@ -2739,72 +2734,6 @@ def render_args_cu(source_path, entries, target="cu"):
     return "".join(out)
 
 
-def render_args_metal(source_path, entries):
-    """The Metal argument records, for the HOST that fills them.
-
-    THE SECOND TRANSLATION UNIT IS THE HOST, NOT A SECOND SHADER. A Metal entry
-    rendering is spliced into one assembled shader, so for a long time the
-    record looked like it needed only one home. It does not. The shader READS
-    the record; the ObjC++ host WRITES it and hands it to `context_set_bytes`,
-    and those are different translation units compiled by different compilers.
-    Until this rendering existed the host wrote its half by hand, which is a
-    mirror pair: two declarations of one layout with nothing linking them, the
-    exact construct the entry form exists to remove.
-
-    WHY THIS IS NOT THE CUDA RENDERING. That one declares an `extern "C"`
-    launcher taking a `cudaStream_t`, because on CUDA the launch is a function.
-    On Metal it is a pipeline object the host dispatches, so there is no
-    launcher to declare and no CUDA type to name, and the CUDA header cannot
-    stand in for this one.
-
-    THE ASSERTIONS ARE THE LINK. The struct here and the struct in the
-    `.entry.metal` rendering come from one parse of one declaration, and each
-    carries the same size, offset and alignment assertions computed from it. The
-    host's are checked when the backend is compiled and the shader's when the
-    framework compiles the assembled source at `initialize()`, so a neutral
-    declaration that moves under either half is a compile error on that half
-    rather than a wrong number at run time.
-    """
-    body_include = os.path.basename(source_path)[:-len(KERNEL_SUFFIX)] + \
-        GENERATED_SUFFIX["cpp"]
-    out = [_entry_banner("metal", source_path, emit="args"),
-           "//\n"
-           "// THE RECORDS ONLY, for the host side of the Metal seam. This "
-           "file carries\n"
-           "// no definition and no launcher, so any number of translation "
-           "units may\n"
-           "// include it. The shader's copy of these records is in the "
-           ".entry.metal\n"
-           "// rendering, spliced rather than included, and both are rendered "
-           "from the\n"
-           "// same parse of the same declaration.\n"
-           "#pragma once\n\n"
-           "#include <cstddef>\n"
-           f'#include "{_cpp_header("arena_handle.hpp")}"\n'
-           "// The host rendering of the neutral body, for the types a pointee "
-           "names. A\n"
-           "// quoted include resolves against this file's own directory, "
-           "which is where\n"
-           "// that rendering is written, and it carries #pragma once.\n"
-           f'#include "{body_include}"\n']
-    out.extend("\n" + a for a in _pod_asserts(entries))
-    for entry in entries:
-        out.append("\n" + _record_cpp(entry, "ArenaHandle",
-                                       lambda f: SCALAR_TYPES[f.base][0]))
-        out.extend(_sizeof_asserts(
-            entry,
-            lambda n: (f"static_assert(sizeof({entry.record_cpp}) == {n},\n"
-                       f'              "{entry.record_cpp} layout changed")'),
-            lambda f, o: (f"static_assert(offsetof({entry.record_cpp}, {f}) "
-                          f"== {o},\n"
-                          f'              "{entry.record_cpp}.{f} moved")'),
-            ";\n"))
-        out.append(f"static_assert(alignof({entry.record_cpp}) == "
-                   f"{HANDLE_ALIGN},\n"
-                   f'              "{entry.record_cpp} alignment changed");\n')
-    return "".join(out)
-
-
 def render_entry_cu(source_path, entries, target="cu"):
     args_include = os.path.basename(source_path)[:-len(KERNEL_SUFFIX)] + \
         ARGS_SUFFIX[target]
@@ -2980,13 +2909,10 @@ def _launcher_cu(entry, target="cu"):
 def render_entry_metal(source_path, entries):
     out = [_entry_banner("metal", source_path),
            "//\n"
-           "// Spliced into the assembled shader as a segment. It names "
-           "ArenaHandle,\n"
-           "// ARENA_ARGS, ARENA_PTR and the DIAG / DIAG_ASSERT "
-           "channel, so the\n"
-           "// segment carrying those must be spliced first, exactly as every "
-           "hand-written\n"
-           "// argument record in the Metal backend already requires.\n"
+           "// It names ArenaHandle, ARENA_ARGS, ARENA_PTR and the DIAG / "
+           "DIAG_ASSERT\n"
+           "// channel, which the unit including it declares first "
+           "(metal/entry_harness.py).\n"
            "//\n"
            "// The arena-id check is not defensive. ARENA_PTR resolves an "
            "id past the\n"
@@ -3973,9 +3899,9 @@ def render_table_metal(source_path, entries):
     shape, and the scratch a group entry declares statically.
 
     That the size is a LITERAL here rather than a `sizeof` is not a weakening.
-    The same parse emits the `static_assert(sizeof(...) == n)` into the argument
-    header, so a record that disagrees with this number fails to compile
-    wherever that header is read; and `be_open` compares this table against the
+    The same parse emits the `static_assert(sizeof(...) == n)` into the entry
+    rendering, so a record that disagrees with this number fails to compile
+    where `entry-check` reads it; and `be_open` compares this table against the
     driver's row by row, by name and by size, so two trees that disagree are a
     named refusal at open rather than a dispatch of the wrong bytes.
 
@@ -4104,14 +4030,6 @@ ENTRY_RENDERERS = {
     "hip": functools.partial(render_entry_cu, target="hip"),
 }
 
-# One target, and the table exists rather than a branch so that adding a second
-# is adding a row. See ARGS_TARGETS for why there is only one.
-ARGS_RENDERERS = {
-    "cu": render_args_cu,
-    "metal": render_args_metal,
-    "hip": functools.partial(render_args_cu, target="hip"),
-}
-
 # The two sides of one boundary. See TABLE_TARGETS for why there are two and
 # why there are not four.
 TABLE_RENDERERS = {
@@ -4152,6 +4070,23 @@ def file_id(text):
     return h
 
 
+def shown_file_path(source_path):
+    """The kernel-root-relative spelling of a neutral source: the path a
+    diagnostic-file row stores, and what the Metal rendering's `#line` names."""
+    root = KERNEL_ROOT or os.path.dirname(os.path.abspath(source_path))
+    shown = os.path.relpath(os.path.abspath(source_path), root).replace("\\", "/")
+    if shown.startswith("../"):
+        raise KernelGenError(
+            f"{source_path} is outside the kernel root {root}, so the path a "
+            f"report would show for it is not a name in the neutral tree")
+    for bad, name in (('"', "a quote"), ("\\", "a backslash"), ("\n", "a newline")):
+        if bad in shown:
+            raise KernelGenError(
+                f"the path {shown!r} contains {name}, so it cannot be written "
+                f"as the C string literal a diagnostic-file row is")
+    return shown
+
+
 def render_diagfile_cu(source_path, target="cu"):
     """One row of the table that turns a device report's file id into a path.
 
@@ -4164,12 +4099,13 @@ def render_diagfile_cu(source_path, target="cu"):
     point: an assert does not need an entry to exist, and a body reached only by
     inclusion still reports under its own `__FILE__`.
 
-    A ROW CARRIES TWO IDS BECAUSE THE TWO BACKENDS DISAGREE ABOUT `__FILE__`,
+    A ROW CARRIES TWO IDS BECAUSE THE BACKENDS DISAGREE ABOUT `__FILE__`,
     and that disagreement is deliberate on both sides. `preamble` writes
     `#line 1 "<absolute path>"`, so under nvcc `__FILE__` is absolute. The ROCm
     recipe then compiles with `-fmacro-prefix-map=<kernel root>/=`, which
     rewrites it to the path relative to that root. One spelling cannot serve
-    both, and picking either would leave the other backend's reports
+    both (the Metal rendering's `#line` names the relative one too), and picking
+    either would leave the other backend's reports
     unresolvable with nothing to say so, so the row holds the hash of each and a
     lookup matches whichever arrives.
 
@@ -4184,17 +4120,7 @@ def render_diagfile_cu(source_path, target="cu"):
         raise KernelGenError(
             f"{source_path} is not a file, so it can carry no assert and owes "
             f"no diagnostic-file row")
-    root = KERNEL_ROOT or os.path.dirname(os.path.abspath(source_path))
-    shown = os.path.relpath(os.path.abspath(source_path), root).replace("\\", "/")
-    if shown.startswith("../"):
-        raise KernelGenError(
-            f"{source_path} is outside the kernel root {root}, so the path a "
-            f"report would show for it is not a name in the neutral tree")
-    for bad, name in (('"', "a quote"), ("\\", "a backslash"), ("\n", "a newline")):
-        if bad in shown:
-            raise KernelGenError(
-                f"the path {shown!r} contains {name}, so it cannot be written "
-                f"as the C string literal a diagnostic-file row is")
+    shown = shown_file_path(source_path)
     return (f"// Generated by ppf-cts-compute/seam/kernelgen.py --target "
             f"{target} --emit diagfile from\n// {absolute}. Do not edit.\n"
             f"//\n"
@@ -4205,28 +4131,26 @@ def render_diagfile_cu(source_path, target="cu"):
             f"// absolute path this file's rendering names in its `#line` "
             f"directive; the ROCm\n"
             f"// recipe rewrites that to a root-relative one with "
-            f"`-fmacro-prefix-map`. The\n"
-            f"// row carries both hashes so it serves either, and STORES the "
-            f"relative path,\n"
+            f"`-fmacro-prefix-map`, and\n"
+            f"// the Metal rendering's `#line` names it root-relative. The row "
+            f"carries both\n"
+            f"// hashes so it serves all three, and STORES the relative path,\n"
             f"// because gate C refuses the build tree's path in any file a "
             f"release carries.\n"
             f'{{ {file_id(absolute)}u, {file_id(shown)}u, "{shown}" }},\n')
 
 
 def preamble(target, source_path):
-    """The two lines that precede a `cu` or `cpp` body.
+    """The two lines that precede a body.
 
     The second is what makes a diagnostic name the neutral file. `#line 1`
     numbers the NEXT line, so physical line 3 of the generated file is line 1 of
     the neutral source and every line below it matches.
 
-    The `metal` target gets no preamble: ../metal/shader_compiler.mm injects
-    its own `#line` as it splices the segment and maps diagnostics by counting
-    lines from there, so a second directive inside the body would shift that
-    mapping.
+    Metal names the source relative to the kernel root: MSL's `__FILE__` is
+    hashed into a device assert's record the way the CUDA one is, and the
+    relative spelling keeps the build tree's path out of the metallib.
     """
-    if target == "metal":
-        return ""
     # A `#line` PATH IS A STRING LITERAL, so a Windows separator inside it is an
     # ESCAPE. Measured on amdclang 23 building on Windows: a path through
     # `...\\utility\\...` fails with `\\u used with no following hex digits`,
@@ -4239,9 +4163,10 @@ def preamble(target, source_path):
     # rather than the backslash escaped, which `neutral_file_path` does. The
     # banner is normalized with it so the two name the same file.
     absolute = neutral_file_path(source_path)
+    named = shown_file_path(source_path) if target == "metal" else absolute
     return (f"// Generated by ppf-cts-compute/seam/kernelgen.py --target {target} from "
             f"{absolute}. Do not edit.\n"
-            f"#line 1 \"{absolute}\"\n")
+            f"#line 1 \"{named}\"\n")
 
 
 GENERATED_BANNER = "// Generated by ppf-cts-compute/seam/kernelgen.py"
@@ -4568,7 +4493,7 @@ def twin_spans(source_path, lines, masks):
 # element's own slot and stays in device memory, and a `[[seam::scratch]]` array
 # is threadgroup. Writing it again in the body is restating the entry, and
 # getting it wrong compiles clean under nvcc and under a host C++ compiler and
-# fails the Metal shader compile at RUN TIME, which is why it was worth removing
+# fails the Metal shader compile, which is why it was worth removing
 # from the authoring surface rather than only checking.
 #
 # WHAT IS INFERRED IS ONLY WHAT AN ENTRY DECIDES. A body reached from another
@@ -4782,11 +4707,6 @@ def _read_text(path):
         return handle.read()
 
 
-def inferred_body_spaces(lines, masks, entries, source_path=None):
-    """The insertions alone, for callers that do not render."""
-    return inferred_body_plan(lines, masks, entries, source_path)[0]
-
-
 def inferred_body_plan(lines, masks, entries, source_path=None):
     """{lineno: [(column, space)]} for body parameters that wrote none.
 
@@ -4953,7 +4873,7 @@ def inferred_body_plan(lines, masks, entries, source_path=None):
     # no qualifier meaning "either", so the duplication is the only faithful
     # rendering, and it is Metal's alone because CUDA and the host have one
     # address space.
-    renames, extra = _specialize(bodies, source_path)
+    renames, extra = _specialize(bodies)
 
     out = {}
     for name, bodies_named in bodies.items():
@@ -5190,7 +5110,6 @@ def struct_fields(lines, masks):
                     short = attribute.group(1)[len(ATTRIBUTE_PREFIX):]
                     if short in ADDRESS_SPACE:
                         written = short
-                        first = match.end() + 0
                         a = start - len(piece) - 1 + attribute.start()
                         b = start - len(piece) - 1 + attribute.end()
                         while b < len(text) and text[b] == " ":
@@ -5271,7 +5190,7 @@ def _propagate_fields(body, structs):
     return moved
 
 
-def _specialize(bodies, source_path):
+def _specialize(bodies):
     """Plan one function per address-space signature a body is called with.
 
     MSL HAS NO GENERIC ADDRESS SPACE. A helper reached with a device pointer at
@@ -5376,7 +5295,6 @@ def _propagate_from(body, bodies):
                 source = known.get(_leading_ident(argument))
                 if not (source and source["pointer"] and source["space"]):
                     continue
-                calls = body.setdefault("calls", [])
                 proposals = param.setdefault("proposals", {})
                 if source["space"] in proposals:
                     continue
@@ -5403,7 +5321,7 @@ def _propagate_from(body, bodies):
     return moved
 
 
-def check_msl_spaces_complete(source_path, rendered, lines, masks):
+def check_msl_spaces_complete(source_path, rendered):
     """Every pointer and reference in an MSL body must carry an address space.
 
     THIS IS THE CHECK THAT SURVIVES THE ATTRIBUTES BEING INFERRED. While a body
@@ -5415,7 +5333,7 @@ def check_msl_spaces_complete(source_path, rendered, lines, masks):
     MSL requires the qualifier on every pointer and reference type. nvcc and a
     host C++ compiler do not, so an unqualified one reaches the Metal shader
     compiler and no earlier: `pointer type must have explicit address space
-    qualifier`, at run time, on a Mac, after every build leg has gone green.
+    qualifier`, on a Mac only.
 
     A parameter this cannot reach is one whose space its CALLER decides, which
     the author still writes; that is why this reads the rendering rather than
@@ -5509,7 +5427,7 @@ def _render_specializations(plans, lines, masks, target, source_path):
                 renames.setdefault(spot[0], []).append(
                     (spot[1], spot[1] + len(plan["name"]),
                      plan["naming"][signature]))
-            out.append(f'#line {first} "{os.path.basename(source_path)}"\n')
+            out.append(f'#line {first} "{shown_file_path(source_path)}"\n')
             for lineno in range(first, close + 1):
                 out.append(substitute_attributes(
                     lines[lineno - 1], masks[lineno - 1], target,
@@ -5595,7 +5513,7 @@ def convert(source_path, target):
     result = preamble(target, source_path) + body
 
     if target == "metal":
-        check_msl_spaces_complete(source_path, body, lines, masks)
+        check_msl_spaces_complete(source_path, body)
 
     # The one invariant worth asserting rather than trusting: the body carries
     # exactly the neutral file's lines. Address-space specializations are
@@ -5643,7 +5561,7 @@ def convert_entry(source_path, target, emit="entry", migrated=()):
     if emit == "table":
         return TABLE_RENDERERS[target](source_path, entries)
     if emit == "args":
-        return ARGS_RENDERERS[target](source_path, entries)
+        return render_args_cu(source_path, entries, target)
     if target == "rust":
         _check_migrated(source_path, entries, migrated)
         return render_entry_rust(source_path, entries, migrated)
@@ -5698,9 +5616,10 @@ def main(argv):
                              "entry: the entry points declared with "
                              "[[seam::args]]. args: those declarations' "
                              "argument records alone, includable by any "
-                             "number of callers (--target cu only). table: "
+                             "number of callers (--target cu or hip). table: "
                              "one fragment of the kernel table, the rows for "
-                             "this file's entry points (--target cu or rust).")
+                             "this file's entry points (--target cu, metal, rust "
+                             "or hip).")
     parser.add_argument("--out", required=True)
     parser.add_argument("--kernel-root", default=None,
                         help="Root of the neutral kernel tree. Only an entry "
@@ -5747,10 +5666,8 @@ def main(argv):
     if args.emit == "diagfile" and args.target not in DIAGFILE_TARGETS:
         sys.stderr.write(
             f"kernelgen: --emit diagfile has no {args.target} rendering. Only "
-            f"the two backends that hash __FILE__ into a device record need a "
-            f"table to reverse it: the host backend stores the string itself, "
-            f"and the Metal one registers a path per segment as it assembles "
-            f"the shader and resolves it lazily\n")
+            f"the device backends that hash __FILE__ into a record need a "
+            f"table to reverse it: the host backend stores the string itself\n")
         return 2
     if args.handle_field and (args.target != "rust" or args.emit != "entry"):
         sys.stderr.write(
@@ -5764,12 +5681,11 @@ def main(argv):
         sys.stderr.write(
             f"kernelgen: --emit args has no {args.target} rendering. An entry "
             f"rendering has to be split only where the record is needed in "
-            f"more than one translation unit. CUDA and Metal both are: the "
-            f"CUDA record is included by every caller that fills one, and the "
-            f"Metal record is READ by the spliced shader and WRITTEN by the "
-            f"ObjC++ host. The cpp rendering is compiled into one entry "
-            f"translation unit and the Rust rendering is one module, so "
-            f"neither splits. Use --emit entry\n")
+            f"more than one translation unit, which is CUDA and HIP, where "
+            f"every caller that fills a record includes it. The cpp rendering "
+            f"is compiled into one entry translation unit, the Rust rendering "
+            f"is one module and Metal copies a record as opaque bytes, so none "
+            f"of them splits. Use --emit entry\n")
         return 2
     try:
         if args.emit == "diagfile":

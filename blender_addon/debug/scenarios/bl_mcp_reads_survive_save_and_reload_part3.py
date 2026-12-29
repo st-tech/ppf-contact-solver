@@ -15,6 +15,7 @@ from . import bl_mcp_reads_survive_save_and_reload as base
 
 NEEDS_BLENDER = True
 BACKENDS = ("real",)
+ON_DEMAND = True
 PLATFORMS = ("linux", "win32")
 NEEDS_EVENT_LOOP = True
 

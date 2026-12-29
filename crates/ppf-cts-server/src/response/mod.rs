@@ -32,19 +32,24 @@ pub(crate) mod summary;
 ///   * `summary` while the solver is `Running` / `Saving`.
 ///   * `average_summary` in any non-active state (`Idle` or `Failed`)
 ///     when log files exist.
+///   * `rest_easing` while shells of the run, going or ended, have not all
+///     reached their rest shape.
+///   * `stitch_gap` once a run of a scene with stitches, going or ended, has
+///     written a frame.
+///   * `stitch_join` once the run has looked at the stitches that ask to join.
 pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
     let mut m = shape::base_map(state, config);
     shape::insert_progress(&mut m, state);
 
     if !state.root.is_empty() {
+        // A file that is there and unusable is named in the answer as
+        // `scene_info_error`, never reported as no file.
+        let mut unusable = vec![];
         // The file describes the scene the last build made, which is the
         // project's scene only while the state reports that build: an upload
         // that replaces the payload, or a build that begins or fails, leaves
         // the file describing a scene the project no longer has.
         if state.build == Build::Built {
-            // A file that is there and unusable is named in the answer as
-            // `scene_info_error`, never reported as no file.
-            let mut unusable = vec![];
             match scene_info::load_scene_info(&state.root) {
                 Ok(Some(v)) => {
                     m.insert("scene_info".into(), v);
@@ -61,9 +66,30 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
             if let Err(e) = crate::executor::read_build_exemptions(&state.root) {
                 unusable.push(e);
             }
-            if !unusable.is_empty() {
-                m.insert("scene_info_error".into(), Value::String(unusable.join("; ")));
+        }
+        match rest_easing(&state.root) {
+            Ok(Some(easing)) => {
+                m.insert("rest_easing".into(), easing);
             }
+            Ok(None) => {}
+            Err(e) => unusable.push(e),
+        }
+        match stitch_gap(&state.root) {
+            Ok(Some(gap)) => {
+                m.insert("stitch_gap".into(), gap);
+            }
+            Ok(None) => {}
+            Err(e) => unusable.push(e),
+        }
+        match stitch_join(&state.root) {
+            Ok(Some(join)) => {
+                m.insert("stitch_join".into(), join);
+            }
+            Ok(None) => {}
+            Err(e) => unusable.push(e),
+        }
+        if !unusable.is_empty() {
+            m.insert("scene_info_error".into(), Value::String(unusable.join("; ")));
         }
 
         // The full ascending list of resumable checkpoint frames. Always
@@ -98,6 +124,69 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
     }
 
     Value::Object(m)
+}
+
+/// How many shell triangles of the project's last run have not reached their
+/// rest shape, and the largest stretch over it among them (0.05 is 5%). `None`
+/// once all have, and for a run that eased none, which leaves no report. A
+/// report that is there and unusable is an error.
+fn rest_easing(root: &str) -> Result<Option<Value>, String> {
+    let Some((path, report)) = run_report(root, ppf_cts_formats::files::REST_EASING)? else {
+        return Ok(None);
+    };
+    let (Some(waiting), Some(worst)) =
+        (report["waiting"].as_u64(), report["worst_stretch"].as_f64())
+    else {
+        return Err(format!("{} lacks `waiting` or `worst_stretch`", path.display()));
+    };
+    Ok((waiting > 0).then(|| json!({ "waiting": waiting, "worst_stretch": worst })))
+}
+
+/// The widest stitch gap of the run's last frame, past the rest length in the
+/// units of the scene, the vertex there and its object's name, null for a scene
+/// that names none, and the `stitch-closing` it was solved with, 0 once every
+/// stitch should be closed. `None` for a run without stitches, which leaves no report.
+/// A report that is there and unusable is an error.
+fn stitch_gap(root: &str) -> Result<Option<Value>, String> {
+    let Some((path, report)) = run_report(root, ppf_cts_formats::files::STITCH_GAP)? else {
+        return Ok(None);
+    };
+    let (Some(gap), Some(vertex), Some(object), Some(closing)) = (
+        report["gap"].as_f64(),
+        report["vertex"].as_u64(),
+        report.get("object"),
+        report["closing"].as_f64(),
+    ) else {
+        return Err(format!("{} lacks `gap`, `vertex`, `object` or `closing`", path.display()));
+    };
+    Ok(Some(json!({ "gap": gap, "vertex": vertex, "object": object, "closing": closing })))
+}
+
+/// How many stitches of the run became shared vertices, and which have not, by
+/// seam (`files::STITCH_JOIN`). `None` before the run looks at them and for one
+/// in which none ask to. A report that is there and unusable is an error.
+fn stitch_join(root: &str) -> Result<Option<Value>, String> {
+    let Some((path, report)) = run_report(root, ppf_cts_formats::files::STITCH_JOIN)? else {
+        return Ok(None);
+    };
+    if !(report["stitches"].is_u64() && report["joined"].is_u64() && report["left"].is_array()) {
+        return Err(format!("{} lacks `stitches`, `joined` or `left`", path.display()));
+    }
+    Ok(Some(report))
+}
+
+/// The report `name` of the project's last run and its path, `None` when the
+/// run left none.
+fn run_report(root: &str, name: &str) -> Result<Option<(PathBuf, Value)>, String> {
+    let path = ppf_cts_formats::files::session_output_dir(&PathBuf::from(root)).join(name);
+    let body = match ppf_cts_disk::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let report =
+        serde_json::from_str(&body).map_err(|e| format!("malformed {}: {e}", path.display()))?;
+    Ok(Some((path, report)))
 }
 
 #[cfg(test)]
@@ -259,6 +348,98 @@ mod tests {
         let arr = r["violations"].as_array().unwrap();
         assert_eq!(arr[0]["type"], "tri-tri");
         assert_eq!(arr[0]["elem0"], 1);
+    }
+
+    #[test]
+    fn rest_easing_is_reported_until_every_triangle_has_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = ppf_cts_formats::files::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let path = out.join(ppf_cts_formats::files::REST_EASING);
+        let answer = |solver: Solver| {
+            let s = ServerState {
+                root: dir.path().to_string_lossy().into_owned(),
+                data: Data::Uploaded,
+                build: Build::Built,
+                solver,
+                ..Default::default()
+            };
+            let r = build_response(&s, &EngineConfig::default());
+            (r.get("rest_easing").cloned(), r.get("scene_info_error").cloned())
+        };
+        assert_eq!(answer(Solver::Running), (None, None));
+        ppf_cts_disk::write(
+            &path,
+            r#"{"frame":3,"started":9,"waiting":4,"worst_stretch":0.25,"worst":[]}"#,
+        )
+        .unwrap();
+        let left = (Some(json!({ "waiting": 4, "worst_stretch": 0.25 })), None);
+        assert_eq!(answer(Solver::Running), left);
+        assert_eq!(answer(Solver::Idle), left);
+        ppf_cts_disk::write(&path, r#"{"waiting":0,"worst_stretch":0.0}"#).unwrap();
+        assert_eq!(answer(Solver::Idle), (None, None));
+        // One that is there and unusable is named, not read as none easing.
+        for body in ["{oops", r#"{"waiting":4}"#] {
+            ppf_cts_disk::write(&path, body).unwrap();
+            let (easing, error) = answer(Solver::Running);
+            assert_eq!(easing, None);
+            assert!(error.unwrap().as_str().unwrap().contains("rest_easing.json"));
+        }
+    }
+
+    #[test]
+    fn the_widest_stitch_gap_is_reported_with_its_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = ppf_cts_formats::files::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let s = ServerState {
+            root: dir.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let answer = || {
+            let r = build_response(&s, &EngineConfig::default());
+            (r.get("stitch_gap").cloned(), r.get("scene_info_error").cloned())
+        };
+        assert_eq!(answer(), (None, None));
+        let path = out.join(ppf_cts_formats::files::STITCH_GAP);
+        for object in ["\"Sleeve L\"", "null"] {
+            let body = format!(r#"{{"frame":3,"gap":0.003,"vertex":7,"object":{object},"closing":0.5}}"#);
+            ppf_cts_disk::write(&path, &body).unwrap();
+            let (gap, error) = answer();
+            assert_eq!(error, None);
+            let mut expected: Value = serde_json::from_str(&body).unwrap();
+            expected.as_object_mut().unwrap().remove("frame");
+            assert_eq!(gap, Some(expected));
+        }
+        for body in ["{oops", r#"{"gap":0.003,"vertex":7,"object":null}"#] {
+            ppf_cts_disk::write(&path, body).unwrap();
+            let (gap, error) = answer();
+            assert_eq!(gap, None);
+            assert!(error.unwrap().as_str().unwrap().contains("stitch_gap.json"));
+        }
+    }
+
+    #[test]
+    fn the_stitches_that_joined_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = ppf_cts_formats::files::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let s = ServerState { root: dir.path().to_string_lossy().into_owned(), ..Default::default() };
+        let answer = || {
+            let r = build_response(&s, &EngineConfig::default());
+            (r.get("stitch_join").cloned(), r.get("scene_info_error").cloned())
+        };
+        assert_eq!(answer(), (None, None));
+        let path = out.join(ppf_cts_formats::files::STITCH_JOIN);
+        let body = r#"{"time":0.4,"stitches":41,"joined":38,"left":[{"cross_stitch":2,"objects":["Front","Back"],"open":[0,1,7],"unsound":[],"blocked":[]}]}"#;
+        ppf_cts_disk::write(&path, body).unwrap();
+        assert_eq!(answer(), (Some(serde_json::from_str(body).unwrap()), None));
+        for body in ["{oops", r#"{"joined":9}"#] {
+            ppf_cts_disk::write(&path, body).unwrap();
+            let (join, error) = answer();
+            assert_eq!(join, None);
+            assert!(error.unwrap().as_str().unwrap().contains("stitch_join.json"));
+        }
     }
 
     #[test]

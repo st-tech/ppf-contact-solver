@@ -34,6 +34,7 @@ def _next_collider_name(state, collider_type):
     return generate_unique_name(prefix, existing)
 
 
+# [node] wall, sphere
 # [feature] op:scene.add_invisible_collider
 class SCENE_OT_AddInvisibleCollider(Operator):
     """Add an invisible collider"""
@@ -59,6 +60,7 @@ class SCENE_OT_AddInvisibleCollider(Operator):
         return {"FINISHED"}
 
 
+# [node] wall, sphere
 # [feature] op:scene.remove_invisible_collider
 class SCENE_OT_RemoveInvisibleCollider(Operator):
     """Remove the selected invisible collider"""
@@ -79,6 +81,7 @@ class SCENE_OT_RemoveInvisibleCollider(Operator):
         return {"FINISHED"}
 
 
+# [node] wall.position, sphere.position, keyframes
 # [feature] op:scene.add_collider_keyframe
 @refuse_when_unavailable
 class SCENE_OT_AddColliderKeyframe(Operator):
@@ -121,6 +124,7 @@ class SCENE_OT_AddColliderKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [node] wall.position, sphere.position, keyframes
 # [feature] op:scene.remove_collider_keyframe
 class SCENE_OT_RemoveColliderKeyframe(Operator):
     """Remove the selected keyframe (cannot remove the initial keyframe)"""

@@ -3,6 +3,10 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
+// Credit: keqingsdog measured PDRD bodies changing shape in dense contact and
+// supplied the scene that led to the exact best-fit rotation (GitHub issue
+// #170).
+//
 // A NEUTRAL KERNEL SOURCE holding the PDRD exact-rigid arithmetic. This file is
 // plain C++ and belongs to no backend: no preprocessor conditional, no macro of
 // its own, and no spelling that only nvcc or only the Metal shader compiler
@@ -19,11 +23,8 @@
 // because a threadgroup barrier and a shared-memory accumulator have no common
 // spelling and sharing them would buy nothing.
 //
-// The split follows the rest of the port: pdrd_rigid.hpp keeps the CUDA launches
-// and calls these bodies, and the Metal backend's PDRD entry points call the
-// same bytes.
-// A change to the rigid kinematics therefore lands on both backends at once, or
-// on neither.
+// Every backend's PDRD entry points call these same bodies, so a change to the
+// rigid kinematics lands on every backend at once, or on none.
 //
 // Layout conventions carried over unchanged from the CUDA implementation:
 //   - a rotation is 9 floats, COLUMN major, matching Mat3x3f's storage;
@@ -55,8 +56,8 @@
 // `seam/seam.hpp` supplies the `fmath::` arithmetic the bodies call,
 // float_math.hpp the single-precision sine and cosine that fmath::sin_bounded
 // and fmath::cos_bounded resolve to there, and smat.hpp the header-only linear
-// algebra. The Metal backend resolves all three itself, splicing the segments
-// it needs in dependency order.
+// algebra. In a Metal entry compile the prologue supplies `fmath::`, and
+// float_math.hpp and seam.hpp declare nothing there.
 #include "../../float_math.hpp"
 #include "../../linalg/smat.hpp"
 #include "../../seam/seam.hpp"
@@ -68,10 +69,10 @@
 using Vec3f = linalg::SVec<float, 3>;
 using Mat3x3f = linalg::SMat<float, 3, 3>;
 
-// The bodies below are reached from the host as well as from a kernel: the CUDA
-// rigid-fit kernels call them on the device, and pdrd_polar.hpp wraps them for
-// the host, which is how tests/test_pdrd_polar.cpp exercises them. So they take
-// the host-and-device spelling rather than the device-only one.
+// The bodies below are reached from the host as well as from a kernel: the
+// rigid-fit kernels call them on the device, and tests/test_pdrd_polar.cpp calls
+// the rotation ones on the host. So they take the host-and-device spelling
+// rather than the device-only one.
 
 // The reduced solve's per-body DOF count, its 6x6 block size, and the per-vertex
 // body id that means "this vertex belongs to no body". Enumerators rather than
@@ -79,16 +80,14 @@ using Mat3x3f = linalg::SMat<float, 3, 3>;
 // ("program scope variable must reside in constant address space"), and an
 // enumerator carries the same value in both languages.
 //
-// The cloth marker is here rather than beside the reduced map on either backend
-// because both backends fill and test the same array: PDRD::RIGID_UNSET
-// (pdrd_lock_projector.hpp) and the Metal reduced map are both defined from this
-// enumerator, so there is one value to move rather than three to keep in step.
+// The cloth marker is here rather than beside the reduced map because every
+// backend fills and tests the same array from this enumerator
+// (pdrd_lock_projector.kernel.cpp reads it, and the driver's
+// `rigid_map::RIGID_UNSET` mirrors it), so there is one value to move.
 //
 // The per-body joint modes are here for the same reason. PdrdBodyProp::joint_mode
-// is read by the CUDA projector (pdrd_lock_projector.hpp, whose PDRD_JOINT_*
-// names are now defined from these) and by the Metal backend's capability gate,
-// which cannot include that header at all because it declares a __global__
-// kernel.
+// is read by pdrd_lock_projector.kernel.cpp, and the driver's
+// `rigid_map::PDRD_JOINT_*` mirror these values.
 enum : unsigned {
     PDRD_BODY_DOFS = 6u,
     PDRD_BLOCK_FLOATS = 36u,
@@ -301,13 +300,6 @@ pdrd_skew(const Vec3f &v) {
     return S;
 }
 
-// Inverse of skew: the axial vector of the antisymmetric part of A.
-[[seam::host_device_fn]] inline Vec3f
-pdrd_skew_inv(const Mat3x3f &A) {
-    return Vec3f(0.5f * (A(2, 1) - A(1, 2)), 0.5f * (A(0, 2) - A(2, 0)),
-                 0.5f * (A(1, 0) - A(0, 1)));
-}
-
 // Exponential map so(3) -> SO(3) (Rodrigues), numerically safe near zero.
 [[seam::host_device_fn]] inline Mat3x3f
 pdrd_exp_so3(const Vec3f &theta) {
@@ -349,20 +341,6 @@ pdrd_prolong(const Vec3f &body_translation,
 pdrd_restrict_torque(const Vec3f &rotated_rest,
                          const Vec3f &force) {
     return rotated_rest.cross(force);
-}
-
-// The per-body joint projector Pi applied to a reduced rotation triple. For a
-// hinge, Pi = blockdiag(0, a a^T): the caller zeroes the translation and this
-// keeps only the spin about the axle. Restricting the reduced search direction
-// (and the rhs, and the preconditioned residual) this way is what stops the
-// linear solve from ever moving a hinged body off its axle.
-[[seam::host_device_fn]] inline Vec3f
-pdrd_project_hinge(const Vec3f &body_rotation,
-                       const Vec3f &axis) {
-    const float spin = body_rotation[0] * axis[0] +
-                       body_rotation[1] * axis[1] +
-                       body_rotation[2] * axis[2];
-    return Vec3f(spin * axis[0], spin * axis[1], spin * axis[2]);
 }
 
 // The reference inertia I_ref = m (tr(Sbar) I - Sbar), with Sbar the rest Gram
@@ -586,29 +564,15 @@ pdrd_compose_running_rotation_row(float *running,
     compute::atomic_add(reduced + base + 5u, torque[2]);
 }
 
-// The reduced image of an INITIAL GUESS, which is deliberately NOT `P^T`. The
-// force restriction accumulates `sum_v J_v^T y_v` on a body block, which is
-// right for a force and wrong for a guess: a body's six DOFs are seeded by the
-// caller, and only the cloth rows are copied here.
-[[seam::entry(v)]]
-[[seam::device_fn]] inline void pdrd_seed_restrict_row(
-    const unsigned *vertex_body,
-    const unsigned *cloth_offset,
-    const float *full,
-    float *reduced, unsigned v) {
-    if (vertex_body[v] != PDRD_CLOTH_MARKER) {
-        return;
-    }
-    const unsigned o = cloth_offset[v];
-    reduced[o + 0u] = full[3u * v + 0u];
-    reduced[o + 1u] = full[3u * v + 1u];
-    reduced[o + 2u] = full[3u * v + 2u];
-}
-
 // Copy only the cloth coordinates of a full-space vector back into a reduced
 // one. This is the coordinate image of the deformable lock projector: cloth
 // rows are identity-mapped by `P`, while a body's coordinates stay in their
 // six-DOF representation and are handled by the body projector.
+//
+// It is also the reduced image of an INITIAL GUESS, which is deliberately NOT
+// `P^T`. The force restriction accumulates `sum_v J_v^T y_v` on a body block,
+// which is right for a force and wrong for a guess: a body's six DOFs are
+// seeded by the caller, and only the cloth rows are copied here.
 [[seam::entry(v)]]
 [[seam::device_fn]] inline void pdrd_copy_projected_cloth_row(
     const unsigned *vertex_body,
@@ -660,14 +624,6 @@ pdrd_compose_running_rotation_row(float *running,
     rotation_out[3u * b + 0u] = reduced[base + 0u];
     rotation_out[3u * b + 1u] = reduced[base + 1u];
     rotation_out[3u * b + 2u] = reduced[base + 2u];
-}
-
-// The body's anchor position, read from the state the fit stored. Kept beside
-// the state it reads rather than in the shim, so the rows below and the host
-// both spell it once.
-[[seam::host_device_fn]] inline Vec3f
-pdrd_rigid_anchor(const PdrdRigidState &s) {
-    return Vec3f(s.anchor[0], s.anchor[1], s.anchor[2]);
 }
 
 // ------------------------------------------- reconstruction, per PDRD vertex

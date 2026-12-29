@@ -41,6 +41,7 @@ def _holds_only_hair(group) -> bool:
     return bool(objects) and all(is_hair_curves(obj) for obj in objects)
 
 
+# [node] material, vertex_attribute
 # [feature] op:object.ppf_add_material_map
 class OBJECT_OT_AddMaterialMap(Operator):
     """Add a spatial material map to this group"""
@@ -67,7 +68,9 @@ class OBJECT_OT_AddMaterialMap(Operator):
         return {"FINISHED"}
 
 
+# [node] material, vertex_attribute
 # [feature] op:object.ppf_remove_material_map
+@refuse_when_unavailable
 class OBJECT_OT_RemoveMaterialMap(Operator):
     """Remove the selected spatial material map"""
 
@@ -77,6 +80,12 @@ class OBJECT_OT_RemoveMaterialMap(Operator):
 
     # [feature] prop:OBJECT_OT_RemoveMaterialMap.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import material_map_rows, some_row_acts
+
+        return some_row_acts(context.scene, material_map_rows)
 
     def execute(self, context):
         group = _group_from_slot(context, self.slot)
@@ -107,6 +116,7 @@ def _selected_map(context, slot: int):
     return group.material_maps[i]
 
 
+# [node] material.map_samples
 # [feature] op:object.ppf_add_material_map_sample
 @refuse_when_unavailable
 class OBJECT_OT_AddMaterialMapSample(Operator):
@@ -163,7 +173,9 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
         return {"FINISHED"}
 
 
+# [node] material.map_samples
 # [feature] op:object.ppf_remove_material_map_sample
+@refuse_when_unavailable
 class OBJECT_OT_RemoveMaterialMapSample(Operator):
     """Remove the selected weight source from the material map"""
 
@@ -173,6 +185,12 @@ class OBJECT_OT_RemoveMaterialMapSample(Operator):
 
     # [feature] prop:OBJECT_OT_RemoveMaterialMapSample.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import material_map_sample_rows, some_row_acts
+
+        return some_row_acts(context.scene, material_map_sample_rows)
 
     def execute(self, context):
         entry = _selected_map(context, self.slot)

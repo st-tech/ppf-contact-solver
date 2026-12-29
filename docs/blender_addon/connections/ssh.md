@@ -28,8 +28,9 @@ disposable VM or short-lived environment.
 ## When to Use It
 
 - The GPU is on another, disposable machine.
-- You want a remote project that survives Blender restarts. **Disconnect**
-  leaves the server running.
+- You want a remote project that survives Blender restarts. The project stays
+  on the host. The server stays up until its
+  [idle stop](index.md#idle-server-stop).
 
 ## Before You Start
 
@@ -132,8 +133,9 @@ Remote**. To switch, **Stop Server on Remote**, pick, then start. See
 {ref}`Choosing the build <choosing-the-build>` and
 {ref}`Picking a GPU <gpu-picker>`.
 
-**Disconnect** leaves the server running. **Stop Server on Remote** ends only
-the server on this connection's port.
+**Disconnect** leaves the server running until its
+[idle stop](index.md#idle-server-stop). **Stop Server on Remote** ends only the
+server on this connection's port.
 
 ## The Server Port
 
@@ -217,8 +219,10 @@ Every hop accepts unknown host keys silently. See
 
 - Ed25519, ECDSA and RSA keys work.
 - There is no passphrase prompt. Use a key without one, or load it into
-  `ssh-agent`.
+  `ssh-agent` (start Blender with `SSH_AUTH_SOCK` set).
 - Convert PuTTY `.ppk` keys to OpenSSH or PKCS#8.
+- If the named key is refused, the agent's keys and `~/.ssh/id_*` keys are
+  also tried. So a wrong **SSH Key** can still connect.
 
 See [SSH Authentication](../security.md#ssh-authentication).
 
@@ -227,6 +231,10 @@ See [SSH Authentication](../security.md#ssh-authentication).
 Sharing a host is possible but not recommended:
 
 - Users share the GPU.
+- A run is refused while another solver runs on the host: *Another solver is
+  running on this host*.
+- On a shared account, **Stop Other Solvers** can end another user's run. See
+  [Simulating](../workflow/sim/simulating.md).
 - Servers from one **Remote Path** overwrite each other's logs, including
   `server.log`.
 - All default to port `9090`; a second server is refused with *Server port N is
@@ -237,6 +245,8 @@ setup.
 
 ## Troubleshooting
 
+### Connecting
+
 - **`Connection timed out`**: **Connect** exceeded 60 seconds, covering jump
   hosts, handshake, and GPU and build listing. **Cancel** ends it sooner.
 - **An SSH error message instead of `Connection timed out`**: a handshake phase
@@ -244,8 +254,21 @@ setup.
   host is running.
 - **`Jump host <host>:<port> failed: ...`**: the reason follows the colon. See
   [Jump Hosts](#jump-hosts).
-- **`not a valid ... key`**: unreadable key format, typically `.ppk`. See
-  [SSH Keys](#ssh-keys).
+
+### Keys and Authentication
+
+- **`not a valid ... key`**: unreadable key format, typically `.ppk` or a
+  public key (`.pub`). See [SSH Keys](#ssh-keys).
+- **`Private key file is encrypted`**: the key has a passphrase. Load it into
+  `ssh-agent`.
+- **`Authentication failed.`**: the host accepted no key. Check **User**, **SSH
+  Key** and the host's `authorized_keys`.
+- **`No authentication methods available`**: no key was found. Set **SSH Key**.
+- **`[Errno 2] No such file or directory: '...'`**: the **SSH Key** path is
+  wrong. `~` is not expanded.
+
+### Remote Path and Builds
+
 - **`The connection names no directory on the solver host, so its solver
   builds could not be listed.`**: enter **Remote Path**.
 - **`Listing the solver builds on the solver host failed: ...`**: the host's
@@ -258,6 +281,9 @@ setup.
   builds under <root>: cuda, and no rocm build`**: at **Start Server on
   Remote**. Fix the **GPU** / **CPU** toggle, or set **GPU Backend** to a
   listed build or **Automatic**.
+
+### Server Start
+
 - **`Server port N is already in use on the remote host`**: click **Force
   Terminate Process** to end a leftover `ppf-cts-server`. For another program,
   stop it or change `docker_port`.

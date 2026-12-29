@@ -28,6 +28,12 @@
 //! uncacheable rendering is produced by the generator on every build. Slower,
 //! never stale.
 //!
+//! The facts name absolute paths, and an invocation may name its source relative
+//! to the directory the build runs in. So a cache belongs to one TREE: another
+//! clone building into the same target directory would ask for the same key, and
+//! facts about the first clone hold for as long as that clone is on disk. `claim`
+//! empties a cache another tree filled.
+//!
 //! # What a caller gets
 //!
 //! One outcome per job, IN JOB ORDER, whatever order the work finished in. A
@@ -88,6 +94,37 @@ fn recorder() -> PathBuf {
 /// the caller's decision, because one caller treats its renderings as optional.
 #[must_use]
 pub fn render(jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
+    match std::env::current_dir() {
+        Ok(tree) => render_in(&tree, jobs, cache_dir),
+        Err(e) => refuse(jobs, &e),
+    }
+}
+
+fn refuse(jobs: &[Job], e: &io::Error) -> Vec<io::Result<Rendered>> {
+    jobs.iter().map(|_| Err(io::Error::new(e.kind(), e.to_string()))).collect()
+}
+
+/// Makes `cache_dir` the cache of `tree`, emptied unless it already was. The
+/// name is written last, so an interrupted claim is made again.
+fn claim(cache_dir: &Path, tree: &Path) -> io::Result<()> {
+    let owner = cache_dir.join("tree");
+    let name = tree.as_os_str().as_encoded_bytes();
+    if file_bytes(&owner).as_deref() == Some(name) {
+        return Ok(());
+    }
+    match std::fs::remove_dir_all(cache_dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::create_dir_all(cache_dir)?;
+    std::fs::write(owner, name)
+}
+
+/// `render`, with the paths of `jobs` relative to `tree`.
+fn render_in(tree: &Path, jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
+    if let Err(e) = claim(cache_dir, tree) {
+        return refuse(jobs, &e);
+    }
     let generator = transcompiler();
     let recorder = recorder();
     println!("cargo:rerun-if-changed={}", generator.display());
@@ -107,7 +144,7 @@ pub fn render(jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
     {
         Ok(out) if out.status.success() => out.stdout,
         Ok(_) => b"unknown".to_vec(),
-        Err(e) => return jobs.iter().map(|_| Err(io::Error::new(e.kind(), e.to_string()))).collect(),
+        Err(e) => return refuse(jobs, &e),
     };
     let mut base = Sha256::new();
     for part in [file_bytes(&generator), file_bytes(&recorder), Some(version)] {
@@ -123,7 +160,7 @@ pub fn render(jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
             for arg in invocation(job) {
                 key.field(arg.to_string_lossy().as_bytes());
             }
-            key.field(file_bytes(&job.source).as_deref().unwrap_or(b"<missing>"));
+            key.field(file_bytes(&tree.join(&job.source)).as_deref().unwrap_or(b"<missing>"));
             key.finish()
         })
         .collect();
@@ -146,7 +183,7 @@ pub fn render(jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
             scope.spawn(|| loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
                 let Some(&i) = misses.get(at) else { break };
-                let outcome = run_and_store(&jobs[i], &keys[i], cache_dir, &recorder);
+                let outcome = run_and_store(tree, &jobs[i], &keys[i], cache_dir, &recorder);
                 *slots[i].lock().unwrap() = Some(outcome);
             });
         }
@@ -158,7 +195,7 @@ pub fn render(jobs: &[Job], cache_dir: &Path) -> Vec<io::Result<Rendered>> {
         .zip(jobs)
         .map(|((slot, hit), job)| match hit {
             Some(text) => {
-                write_if_changed(&job.out, &text)?;
+                write_if_changed(&tree.join(&job.out), &text)?;
                 Ok(Rendered { success: true, stdout: Vec::new(), stderr: Vec::new() })
             }
             None => slot.into_inner().unwrap().expect("every miss was run"),
@@ -177,7 +214,13 @@ fn invocation(job: &Job) -> Vec<OsString> {
 
 /// Runs one job through the recorder and keeps what it produced when the
 /// record is complete.
-fn run_and_store(job: &Job, key: &str, cache_dir: &Path, recorder: &Path) -> io::Result<Rendered> {
+fn run_and_store(
+    tree: &Path,
+    job: &Job,
+    key: &str,
+    cache_dir: &Path,
+    recorder: &Path,
+) -> io::Result<Rendered> {
     let entry = cache_dir.join(key);
     let manifest = entry.join("manifest");
     let pending = entry.join("manifest.new");
@@ -193,10 +236,11 @@ fn run_and_store(job: &Job, key: &str, cache_dir: &Path, recorder: &Path) -> io:
         .arg("run")
         .arg(&pending)
         .args(invocation(job))
+        .current_dir(tree)
         .output()?;
     let success = out.status.success();
     if success && pending.is_file() {
-        let text = std::fs::read(&job.out)?;
+        let text = std::fs::read(tree.join(&job.out))?;
         let staged = entry.join("output.new");
         std::fs::write(&staged, &text)?;
         std::fs::rename(&staged, entry.join("output"))?;
@@ -466,7 +510,54 @@ impl Sha256 {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_hex;
+    use super::{render_in, sha256_hex, Job};
+    use std::path::Path;
+
+    /// Two clones of one tree build into one target directory. The second holds
+    /// a longer record and the same kernel source, and the first is still there.
+    #[test]
+    fn a_clone_does_not_take_the_renderings_of_another() {
+        let base = std::env::temp_dir().join(format!("kernelgen-clones-{}", std::process::id()));
+        let out = base.join("target");
+        let clone = |name: &str, fields: &str| {
+            let tree = base.join(name);
+            let kernels = tree.join("src/kernels");
+            std::fs::create_dir_all(kernels.join("linalg")).unwrap();
+            std::fs::write(kernels.join("arena_handle.hpp"), "").unwrap();
+            std::fs::write(kernels.join("linalg/type_aliases.hpp"), "").unwrap();
+            std::fs::write(kernels.join("records.hpp"), format!("struct Pair {{\n{fields}\n}};\n")).unwrap();
+            std::fs::write(
+                kernels.join("sum.kernel.cpp"),
+                "[[seam::entry(element)]]\n[[seam::device_fn]] inline void sum(\n    \
+                 const Pair &pair,\n    float *total, unsigned element) {\n    \
+                 total[element] = pair.a + pair.b;\n}\n",
+            )
+            .unwrap();
+            tree
+        };
+        let short = clone("short", "    float a;\n    float b;");
+        let long = clone("long", "    float a;\n    float b;\n    float c;");
+        let render = |tree: &Path| {
+            let job = Job {
+                args: ["--target", "cpp", "--emit", "entry", "--kernel-root", "src/kernels"].map(Into::into).to_vec(),
+                out: out.join("sum.entry.cpp"),
+                source: "src/kernels/sum.kernel.cpp".into(),
+            };
+            let done = render_in(tree, &[job], &out.join("cache")).remove(0).unwrap();
+            assert!(done.success, "{}", String::from_utf8_lossy(&done.stderr));
+            std::fs::read_to_string(out.join("sum.entry.cpp")).unwrap()
+        };
+        std::fs::create_dir_all(&out).unwrap();
+        let first = render(&short);
+        assert!(first.contains("sizeof(Pair) == 8"), "{first}");
+        let entries = || std::fs::read_dir(out.join("cache")).unwrap().count();
+        let filled = entries();
+        assert_eq!(render(&short), first);
+        assert_eq!((filled, entries()), (2, 2), "the rendering is kept beside the tree's name");
+        let second = render(&long);
+        assert!(second.contains("sizeof(Pair) == 12"), "{second}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn sha256_matches_the_standard_vectors() {

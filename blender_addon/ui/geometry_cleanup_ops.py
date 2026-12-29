@@ -14,56 +14,77 @@ import textwrap
 
 import bmesh
 import bpy  # pyright: ignore
+from ..core.op_reports import told
+from ..core.pin_keys import renumbering_refusal
 from ..core.selection import mode as context_mode, set_mode
-from ..i18n.text import iface_, join
+from ..i18n.text import english, iface_, join
 from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 
 from ..core.availability import refuse_when_unavailable
 from ..core.deferred import once
 from ..core.client import communicator as com
-from ..core.edit_modes import keep_mode
+from ..core.edit_modes import objects_sharing_mode, reenter_mode
+from ..core import stepped
+from ..core.stepped_op import SteppedOperator
 from ..core.utils import (
     DegenerateTessellationError,
-    find_degenerate_tessellation,
+    degenerate_tessellation_steps,
     redraw_all_areas,
     triangulate_degenerate_faces,
+    free_staged_meshes,
+    write_staged_meshes,
+    stage_or_write,
 )
 from ..mesh_ops.cleaning_ops import edit_mode_refusal, poll_mesh_edit
 
 
-def _static_isolated_offenders(context):
+def _static_isolated_offenders_steps(context, job):
     """Map ``{object: [isolated vertex indices]}`` for active STATIC colliders,
-    one object per mesh datablock.
+    one object per mesh datablock, yielding between objects.
 
     Mirrors the encoder's STATIC isolated-vertex check
     (``encoder.mesh.detect_isolated_vertices``) so the button removes exactly
     the vertices that fail Transfer.
     """
     from ..core.encoder.mesh import detect_isolated_vertices
-    from ..core.uuid_registry import resolve_assigned
+    from ..core.uuid_registry import object_index, resolve_assigned
     from ..models.groups import iterate_object_groups
 
     offenders = {}
-    for group in iterate_object_groups(context.scene):
-        if not group.active or group.object_type != "STATIC":
-            continue
-        for assigned in group.assigned_objects:
-            if not assigned.included:
+    members = []
+    # One walk of the file for every member: a lookup by UUID scans it, so
+    # thousands of colliders made the scan grow with their square.
+    with object_index():
+        for group in iterate_object_groups(context.scene):
+            if not group.active or group.object_type != "STATIC":
                 continue
-            obj = resolve_assigned(assigned)
-            if obj is None or obj.type != "MESH":
-                continue
-            isolated = detect_isolated_vertices(obj.data)
-            if isolated:
-                # By DATABLOCK: two colliders sharing one mesh would otherwise
-                # be cleaned twice, the second time through indices read
-                # before the first deletion renumbered the vertices, which
-                # deletes face vertices, and counted twice in the report.
-                offenders.setdefault(obj.data, (obj, isolated))
+            for assigned in group.assigned_objects:
+                if not assigned.included:
+                    continue
+                obj = resolve_assigned(assigned)
+                if obj is None or obj.type != "MESH":
+                    continue
+                members.append(obj)
+    for index, obj in enumerate(members):
+        job.progress = 0.5 * index / len(members)
+        isolated = detect_isolated_vertices(obj.data)
+        if isolated:
+            # By DATABLOCK: two colliders sharing one mesh would otherwise
+            # be cleaned twice, the second time through indices read
+            # before the first deletion renumbered the vertices, which
+            # deletes face vertices, and counted twice in the report.
+            offenders.setdefault(obj.data, (obj, isolated))
+        yield
     return dict(offenders.values())
 
 
-def _delete_vertices(obj, indices):
+def _static_isolated_offenders(context):
+    """:func:`_static_isolated_offenders_steps` in one call, for a script, an
+    MCP tool and the scene's own checks."""
+    return stepped.drain(_static_isolated_offenders_steps(context, stepped.Job("")))
+
+
+def _delete_vertices(obj, indices, staged=None):
     """Delete the given vertex indices (and their incident loose edges).
 
     Operates on the object's mesh datablock via bmesh; faces are untouched
@@ -77,16 +98,50 @@ def _delete_vertices(obj, indices):
     to_del = [bm.verts[i] for i in indices if 0 <= i < n]
     if to_del:
         bmesh.ops.delete(bm, geom=to_del, context="VERTS")
-    bm.to_mesh(me)
-    bm.free()
-    me.update()
+    stage_or_write(me, bm, staged)
     return len(to_del)
 
 
+class _LeavesObjectMode:
+    """What a repair that rewrites a mesh datablock does with the artist's Edit
+    Mode session: leave it, and put every object that shared it back on every
+    way out of the run (done, refused, failed or canceled).
+
+    The run is in slices, so this is a pair of calls around the steps rather
+    than a ``with``. A run an undo or a file load has made stale touches no
+    scene data on the way out.
+    """
+
+    def __init__(self):
+        import bpy  # pyright: ignore
+
+        active = bpy.context.view_layer.objects.active
+        self.mode = active.mode if active is not None else "OBJECT"
+        self.sharing = objects_sharing_mode(active) if self.mode != "OBJECT" else []
+
+    def restore(self, job):
+        if self.mode == "OBJECT" or job.stale:
+            return
+        import contextlib
+
+        with contextlib.suppress(RuntimeError, ReferenceError):
+            reenter_mode(self.sharing, self.mode)
+
+
+def _clear_refusal(marker: str) -> None:
+    """Take down the standing Transfer refusal a repair answers, once the
+    repair finds nothing left to do: a run canceled after its last write
+    leaves the refusal and its button up over a repaired scene. *marker* is
+    what the panel draws that button from, so no other error is touched."""
+    if marker in english(com.error).lower():
+        com.set_error("")
+
+
 # Credit: Added for heyitsmeniraj's report (GitHub issue #69).
+# [node] action.remove_isolated_static_vertices
 # [feature] op:ssh.remove_isolated_vertices
 @refuse_when_unavailable
-class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
+class MESH_OT_RemoveIsolatedVertices(SteppedOperator, bpy.types.Operator):
     """Remove stray vertices that belong to no face from the assigned STATIC
     collider meshes, so the scene can be transferred. Only vertices in no
     triangle are deleted (with their loose edges); faces are untouched."""
@@ -101,14 +156,17 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
         # capture reads the meshes across timer ticks.
         return poll_mesh_edit(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         # The repair leaves Edit Mode to rewrite the mesh datablock; the
         # artist's Edit Mode session (every object of it) is put back, as
         # the tool of the same name does.
-        with keep_mode():
-            return self._repair(context)
+        mode = _LeavesObjectMode()
+        try:
+            return (yield from self._repair(context, job))
+        finally:
+            mode.restore(job)
 
-    def _repair(self, context):
+    def _repair(self, context, job):
         # bmesh from_mesh/to_mesh read/write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
         if context_mode(context) != "OBJECT":
@@ -116,25 +174,37 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
                 set_mode(mode="OBJECT")
             except RuntimeError:
                 pass
+        yield
 
-        offenders = _static_isolated_offenders(context)
+        offenders = yield from _static_isolated_offenders_steps(context, job)
         if not offenders:
+            _clear_refusal("isolated vert")
             # [feature] msg:MESH_OT_RemoveIsolatedVertices.no_isolated_vertices_found_on_static
             self.report(
                 {"INFO"}, iface_("No isolated vertices found on STATIC colliders.")
             )
             return {"CANCELLED"}
-        refusal = edit_mode_refusal(offenders)
+        refusal = edit_mode_refusal(offenders) or renumbering_refusal(offenders)
         if refusal:
-            self.report({"ERROR"}, refusal)
+            told(self).report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         total = 0
         parts = []
-        for obj, indices in offenders.items():
-            removed = _delete_vertices(obj, indices)
-            total += removed
-            parts.append(f"{obj.name} ({removed})")
+        # Every mesh is prepared before any is written: one that fails, or a
+        # canceled run, leaves them all as they were.
+        staged: list = []
+        try:
+            for index, (obj, indices) in enumerate(offenders.items()):
+                job.progress = 0.5 + 0.5 * index / len(offenders)
+                removed = _delete_vertices(obj, indices, staged=staged)
+                total += removed
+                parts.append(f"{obj.name} ({removed})")
+                yield
+            job.wrote = True
+            write_staged_meshes(staged)
+        finally:
+            free_staged_meshes(staged)
 
         com.set_error("")
         redraw_all_areas(context)
@@ -148,41 +218,59 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _degenerate_tessellation_offenders(context):
+def _degenerate_tessellation_offenders_steps(context, job, share=(0.0, 1.0)):
     """``[(object, found)]`` for every assigned object whose tessellation has
-    triangles with no usable rest shape.
+    triangles with no usable rest shape, yielding between objects and inside
+    each scan.
 
     Mirrors the encoder's gate in ``_build_obj_data`` exactly, SAND exemption
     included, so the button repairs precisely what fails Transfer. Scanning the
     whole scene rather than only the object the error named means one click
     clears the scene instead of one object per Transfer attempt.
+
+    ``share`` is the part of the job's progress the scan covers.
     """
-    from ..core.uuid_registry import resolve_assigned
+    from ..core.uuid_registry import object_index, resolve_assigned
     from ..models.groups import iterate_object_groups
 
+    members = []
+    # One walk of the file for every member, not one per object.
+    with object_index():
+        for group in iterate_object_groups(context.scene):
+            if not group.active or group.object_type == "SAND":
+                continue
+            for assigned in group.assigned_objects:
+                if not assigned.included:
+                    continue
+                obj = resolve_assigned(assigned)
+                if obj is None or obj.type != "MESH":
+                    continue
+                members.append(obj)
     offenders = {}
-    for group in iterate_object_groups(context.scene):
-        if not group.active or group.object_type == "SAND":
-            continue
-        for assigned in group.assigned_objects:
-            if not assigned.included:
-                continue
-            obj = resolve_assigned(assigned)
-            if obj is None or obj.type != "MESH":
-                continue
-            found = find_degenerate_tessellation(obj)
-            if found["count"]:
-                # By DATABLOCK: an object in two active groups, and two objects
-                # sharing one mesh, would otherwise be repaired twice, the
-                # second time through stale pre-repair polygon indices, and
-                # counted twice in the report.
-                offenders[obj.data] = (obj, found)
+    low, high = share
+    for index, obj in enumerate(members):
+        job.progress = low + (high - low) * index / len(members)
+        found = yield from degenerate_tessellation_steps(obj)
+        if found["count"]:
+            # By DATABLOCK: an object in two active groups, and two objects
+            # sharing one mesh, would otherwise be repaired twice, the
+            # second time through stale pre-repair polygon indices, and
+            # counted twice in the report.
+            offenders[obj.data] = (obj, found)
+        yield
     return list(offenders.values())
 
 
+def _degenerate_tessellation_offenders(context):
+    """:func:`_degenerate_tessellation_offenders_steps` in one call."""
+    return stepped.drain(
+        _degenerate_tessellation_offenders_steps(context, stepped.Job("")))
+
+
+# [node] action.triangulate_degenerate_faces
 # [feature] op:ssh.triangulate_degenerate_faces
 @refuse_when_unavailable
-class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
+class MESH_OT_TriangulateDegenerateFaces(SteppedOperator, bpy.types.Operator):
     """Triangulate only the faces whose tessellation leaves the solver no
     usable rest shape, so the scene can be transferred. Every other face keeps
     its shape: Blender splits a quad along the diagonal that puts three nearly
@@ -196,14 +284,17 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
     def poll(cls, context):
         return poll_mesh_edit(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         # The repair leaves Edit Mode to rewrite the mesh datablock; the
         # artist's Edit Mode session (every object of it) is put back, as
         # the tool of the same name does.
-        with keep_mode():
-            return self._repair(context)
+        mode = _LeavesObjectMode()
+        try:
+            return (yield from self._repair(context, job))
+        finally:
+            mode.restore(job)
 
-    def _repair(self, context):
+    def _repair(self, context, job):
         # bmesh from_mesh/to_mesh read and write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
         if context_mode(context) != "OBJECT":
@@ -214,16 +305,19 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
                 # leaving Edit Mode, so a repair applied from there is lost
                 # and reported as done. Refuse instead.
                 # [feature] msg:MESH_OT_TriangulateDegenerateFaces.switch_to_object_mode_before_repairing
-                self.report(
+                told(self).report(
                     {"ERROR"},
                     iface_(
                         "Switch to Object Mode before repairing: {error}"
                     ).format(error=str(exc)),
                 )
                 return {"CANCELLED"}
+        yield
 
-        offenders = _degenerate_tessellation_offenders(context)
+        offenders = yield from _degenerate_tessellation_offenders_steps(
+            context, job, (0.0, 0.4))
         if not offenders:
+            _clear_refusal("no usable rest shape")
             # [feature] msg:MESH_OT_TriangulateDegenerateFaces.no_degenerate_tessellation_found_on_the
             self.report(
                 {"INFO"},
@@ -232,24 +326,37 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
             return {"CANCELLED"}
         refusal = edit_mode_refusal([obj for obj, _ in offenders])
         if refusal:
-            self.report({"ERROR"}, refusal)
+            told(self).report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         total = 0
         stuck = []
         parts = []
-        for obj, found in offenders:
-            split, unrepairable = triangulate_degenerate_faces(obj, found=found)
-            total += split
-            if split:
-                parts.append(f"{obj.name} ({split})")
-            if unrepairable:
-                stuck.append(f"{obj.name} ({unrepairable})")
+        # Every mesh is split before any is written: one that fails, or a
+        # canceled run, leaves them all as they were.
+        staged: list = []
+        try:
+            for index, (obj, found) in enumerate(offenders):
+                job.progress = 0.4 + 0.3 * index / len(offenders)
+                split, unrepairable = triangulate_degenerate_faces(
+                    obj, found=found, staged=staged)
+                total += split
+                if split:
+                    parts.append(f"{obj.name} ({split})")
+                if unrepairable:
+                    stuck.append(f"{obj.name} ({unrepairable})")
+                yield
+            if total:
+                job.wrote = True
+                write_staged_meshes(staged)
+        finally:
+            free_staged_meshes(staged)
 
         # Clear the standing refusal on the RESULT, not on the intent. A
         # partially repaired scene still refuses the Transfer, and the panel's
         # whole error block, repair row included, draws off `com.error`.
-        remaining = _degenerate_tessellation_offenders(context)
+        remaining = yield from _degenerate_tessellation_offenders_steps(
+            context, job, (0.7, 1.0))
         if total:
             redraw_all_areas(context)
         if remaining:
@@ -308,6 +415,7 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# [node] none: the dialog of a refused Transfer; its repair is an action
 # [feature] op:ssh.degenerate_tessellation_dialog
 class SOLVER_OT_DegenerateTessellationDialog(bpy.types.Operator):
     """Report, in a dialog, that an object tessellates into triangles the

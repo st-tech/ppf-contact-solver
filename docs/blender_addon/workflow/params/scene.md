@@ -10,7 +10,7 @@ Configuration** is the third panel, below **Backend Communicator** and
 **Solver**.
 
 ```{figure} ../../images/scene_params/panel_overview.png
-:alt: Scene Configuration panel in its default state, top to bottom. An Open Profile row with a Save icon; a Take FPS from Scene box holding FPS and Time Scale; a Take Starting Frame from Scene box holding Starting Frame; Frame Count, Step Size, Min Newton Steps, Air Density and Air Friction; a Take Unit Scale from Scene box holding World Scaling; a Take Gravity from Scene box holding Gravity; Preview Direction and Inactive Momentum Frames; then the collapsed box headers Save and Checkpoints, Wind, Force Fields, Invisible Colliders, Linear System Solver and Advanced Params
+:alt: Scene Configuration panel in its default state, top to bottom. An Open Profile row with a Save icon; a Take FPS from Scene box holding FPS and Time Scale; a Take Starting Frame from Scene box holding Starting Frame; Frame Count, Step Size, and Min Newton Steps; a Real Air box holding Air Drag and Air Friction; a Take Unit Scale from Scene box holding World Scaling; a Take Gravity from Scene box holding Gravity; Preview Direction and Inactive Momentum Frames; then the collapsed box headers Save and Checkpoints, Wind, Force Fields, Invisible Colliders, Linear System Solver and Advanced Params
 :width: 500px
 
 Default layout of the **Scene Configuration** panel. Top-down: the
@@ -36,8 +36,8 @@ From top to bottom:
 | **Linear System Solver** | [PCG solve settings](#linear-system-solver). |
 | **Advanced Params** | [Damping, contact, and friction options](#advanced-params). |
 
-**Step Size**, **Air Density**, **Air Friction**, **Gravity**, wind, and **Vertex
-Air Damping** can be [keyframed](dynamic.md) on their sliders.
+**Step Size**, **Air Drag**, **Air Friction**, **Gravity**, wind, and **Vertex
+Air Damping** can be [keyframed](dynamic.md) on their sliders. <!-- [feature] prop:DynParamKeyframe.scalar_value -->
 
 ## Scene Profiles
 
@@ -89,7 +89,8 @@ A profile stores, under property names (**Gravity** as `gravity`):
   [Advanced Params](#advanced-params) settings;
 - **Auto Save**, **Auto Save Interval**, **Keep Saved States**, **Save State on
   Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly); <!-- [feature] prop:State.show_auto_save --> <!-- [feature] prop:State.auto_save --> <!-- [feature] prop:State.auto_save_interval --> <!-- [feature] prop:State.keep_states -->
-- invisible colliders.
+- invisible colliders;
+- [fluid simulators](fluid_simulator.md) and their settings, without the emitters.
 
 It does not store:
 
@@ -105,6 +106,8 @@ It does not store:
 Applying an entry changes only the settings it names. Its colliders replace the
 scene's; an entry with none keeps the current ones. See
 [stored collider properties](../constraints/colliders.md#saving-with-a-scene-profile).
+The same goes for its fluid simulators. One that the scene has under the same name
+keeps its emitters and its groups.
 
 An entry looks like this. Edit settings in the panel rather than the file:
 
@@ -113,6 +116,11 @@ An entry looks like this. Edit settings in the panel rather than the file:
 step_size = 0.01
 min_newton_steps = 1
 air_density = 0.001
+real_air = false
+real_air_density = 1.2
+real_air_drag = 1.2
+real_air_low_speed = 0.65
+real_air_friction = 0.03
 air_friction = 0.2
 gravity = [0.0, 0.0, -9.8]
 use_scene_gravity = false
@@ -169,8 +177,13 @@ frame = 1
 | **Starting Frame**                 | `frame_start`               | 1             | Blender frame of the first output; simulated time zero. Minimum 0.                                                              |
 | **Frame Count**                    | `frame_count`               | 180           | Simulation length in frames. Minimum 10.                                                                                        |
 | **Step Size**                      | `step_size`                 | 0.01          | Sub-step Δt in seconds, range 0.001 – 0.02. **Transfer** refuses a keyframed value above 0.02.                                  |
-| **Min Newton Steps**               | `min_newton_steps`          | 1             | Minimum Newton iterations per step. Range 1 – 64.                                                                               |
-| **Air Density (kg/m³)**            | `air_density`               | 0.001         | Range 0 – 0.01.                                                                                                                 |
+| **Min Newton Steps**               | `min_newton_steps`          | 1             | Minimum Newton iterations per step. A step whose pose has settled may end sooner. Range 1 – 64.                                 |
+| **Air Drag**                       | `air_density`               | 0.001         | Range 0 – 0.01. See [Air Friction](#air-friction).                                                                              |
+| **Real Air**                       | `real_air`                  | `False`       | Drag with the square of the speed. The next four stand in for **Air Drag** and its **Air Friction**. See [Real Air](#real-air). <!-- [feature] prop:State.real_air --> |
+| **Air Density (kg/m³)**            | `real_air_density`          | 1.2           | With **Real Air**: how heavy the air is. Range 0.01 – 100. <!-- [feature] prop:State.real_air_density -->                       |
+| **Drag Coefficient**               | `real_air_drag`             | 1.2           | With **Real Air**: 1.1 to 1.3 is a flat sheet. Range 0.1 – 3. <!-- [feature] prop:State.real_air_drag -->                       |
+| **Low Speed Drag**                 | `real_air_low_speed`        | 0.65          | With **Real Air**: more drag for slow cloth. Range 0 – 10. <!-- [feature] prop:State.real_air_low_speed -->                     |
+| **Air Friction**, **Real Air** on  | `real_air_friction`         | 0.03          | Takes the place of the next one with **Real Air**. Range 0 – 1. <!-- [feature] prop:State.real_air_friction -->                 |
 | **Air Friction**                   | `air_friction`              | 0.2           | Sideways to head-on drag ratio, 0 – 1. See [Air Friction](#air-friction).                                                       |
 | **Take Unit Scale from Scene**     | `use_scene_unit_scale`      | `False`       | Use Blender's **Unit Scale** as **World Scaling**. Shows **World Scaling (from Scene)**.                                        |
 | **World Scaling**                  | `world_scaling`             | 1.0           | Uniform simulated size; results scale back. Range 0.001 – 1000. See [World Scaling](#world-scaling).                            |
@@ -179,16 +192,26 @@ frame = 1
 | **Preview Direction** (gravity)    | `preview_gravity_direction` | `False`       | Viewport arrow only. See [Previewing Direction](#previewing-direction).                                                         |
 | **Inactive Momentum Frames**       | `inactive_momentum_frames`  | 0             | Initial frames without velocity, gravity, wind, or force fields. Range 0 – 600.                                                 |
 
+### Frame Rate and Playback Speed
+
 - **Take FPS from Scene** reads the integer **FPS** of **Frame Rate** (Output
   properties, Format), ignoring **Base**. 24 with **Base** 1.001 (23.98 fps) runs
   at 24.
 - **Time Scale** other than `1.0` shows **Animation at N% speed**.
+- **Plays 2.5x slower** (or faster) shows when **FPS** is not the scene's frame rate:
+  60 solved, 24 played. The factor includes **Time Scale**. For real speed, turn on
+  **Take FPS from Scene**, or click the line, which is the same setting.
+
+### Values Taken From the Scene
+
 - **Take Unit Scale from Scene** reads **Unit Scale** (meters per unit). `1000`
   reads *1000 (1 unit = 1 km)*. The **Length** display unit is ignored.
 - **Take Gravity from Scene**: add-on **Gravity** keyframes are unused. With the
   scene's **Gravity** off, `(0, 0, 0)` is used. The panel says *Gravity is
   turned off in the Scene Settings*.
 - While a "from Scene" toggle is on, the replaced field keeps its value.
+
+### Scene End
 
 Editing **Frame Count**, **Starting Frame**, or **Take Starting Frame from
 Scene** can raise the scene's **End**. It rises to the last solve frame (start +
@@ -197,10 +220,41 @@ shorten the timeline yourself.
 Python and [MCP](../../integrations/mcp.md) edits of `frame_count`,
 `frame_start`, or `use_scene_frame_start` do the same.
 
-**Inactive Momentum Frames** needs at least one **Shell** group; otherwise it is
-gray and not sent. Objects hold position during those frames, while pins act as
-usual. It takes no keyframe; an existing one stops **Transfer**, naming it, so
-delete it.
+### Inactive Momentum Frames
+
+- It needs at least one **Shell** group; otherwise it is gray and not sent.
+- Objects hold position during those frames, while pins act as usual.
+- It takes no keyframe. An existing one stops **Transfer**, which names it, so delete it.
+- [Sew First](../tailor_fitting.md#sew-first) of the **Tailor** panel
+  (`sew_first_frames`) holds the cloth the same way while its seams draw together. With
+  both set, the longer one counts.
+
+### Real Air
+
+Turn on **Real Air** for cloth that moves: a light cloth floats and trails behind,
+a heavy one falls and swings less. The defaults are the air of a room, so the switch is
+all it takes. The arrow beside it, **Show Values**, unfolds them. <!-- [feature] prop:State.show_real_air -->
+
+- A surface facing the flow feels ½ × **Air Density** × **Drag Coefficient** × speed²,
+  in newtons per square meter. Twice as fast is braked four times as hard.
+- That is next to nothing for slow cloth, and a hem would go on trembling. **Low Speed Drag**
+  brings it to rest: this value × speed, on top.
+- It has an **Air Friction** of its own, `0.03`. Cloth is near 0.02 to 0.05: from experience,
+  no measured source.
+- **Air Drag**, its **Air Friction** and their keyframes wait, unused, until **Real Air**
+  is off again.
+- Give the cloth its real weight and size, or the air does not fit it.
+
+```{figure} ../../images/scene_params/real_air.png
+:alt: Scene Configuration panel with Real Air on and its values unfolded: Air Density 1.20, Drag Coefficient 1.20, Low Speed Drag 0.65 and Air Friction 0.03
+:width: 500px
+
+**Real Air** on: its own values stand in.
+```
+
+```python
+solver.param.real_air = True
+```
 
 ### Air Friction
 
@@ -210,12 +264,19 @@ delete it.
 - `1`: sideways equals head-on.
 - Default `0.2`.
 
-Drag scales with vertex area and **Air Density**. At density `0` there is no
-drag, so scene **Wind** has no effect.
+Drag scales with vertex area and **Air Drag**:
 
-**Vertex Air Damping** (**Advanced Params**) damps every vertex, without area,
-density, or sideways weighting. **Air Friction** skips vertices in no face (such
-as rod vertices); damping does not.
+- A surface facing the flow feels 100 × **Air Drag** × relative speed (m/s), in
+  newtons per square meter.
+- About `0.007` is like real air for cloth that moves at 1 m/s. The value is no
+  density, though scripts and files call it `air_density`.
+- **Step Size** and slow motion do not change it.
+- At `0` there is no drag, so scene **Wind** has no effect.
+
+**Vertex Air Damping** (**Advanced Params**) is separate. It damps every vertex,
+without area, **Air Drag**, or sideways weighting: 100 × its value × speed (m/s),
+in newtons. **Air Friction** skips vertices in no face (such as rod vertices);
+damping does not.
 
 ### World Scaling
 
@@ -226,10 +287,10 @@ gravity.
 | Scales with World Scaling | Does not change |
 |---|---|
 | Meshes, walls, spheres (radii, thicknesses) | **Gravity**, **Wind** |
-| Pin moves and centers | Material parameters, **Air Density** |
+| Pin moves and centers | Material parameters, **Air Drag** |
 | Velocities (initial and keyframed) | A pin's **Torque** |
 | **Contact Gap**, **Contact Offset** (absolute or ratio, keyframed too) | Angular velocity, **Friction**, time |
-| Wall and sphere **Contact Gap**, **Constraint Gap** | | <!-- [feature] prop:State.constraint_ghat -->
+| Wall and sphere **Contact Gap**, **Constraint Gap**, **Fold Radius** | **Bend Friction** | <!-- [feature] prop:State.constraint_ghat -->
 
 A contact that just touches at `1.0` does so at any setting.
 
@@ -278,9 +339,9 @@ All saved states appear under [Resume](../sim/simulating.md#resuming-a-run).
 - **Strength** `0` means no wind. A zero **Direction** with nonzero **Strength**
   is refused by **Transfer**, for every keyframe too.
 - Speed varies between 75% and 100% of **Strength** in gusts (period about
-  0.21 s).
+  0.21 s of video, whatever the **Playback Speed**).
 - No wind during **Inactive Momentum Frames**.
-- It acts through [air drag](#air-friction), so needs **Air Density** above zero.
+- It acts through [air drag](#air-friction), so needs **Air Drag** above zero.
   Below **Air Friction** `1`, faces toward the flow get more.
 - A [Wind force field](force_fields.md) adds airflow without gusts.
 
@@ -346,7 +407,7 @@ Jacobi** or **Schwarz**, delete the group, or uncheck **Include**.
 
 | UI label               | Python property     | Default     | Description                                                                                             |
 | ---------------------- | ------------------- | ----------- | ------------------------------------------------------------------------------------------------------- |
-| **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Per-vertex isotropic damping, 0 – 1.                                                                    |
+| **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Damping of every vertex, 0 – 1. See [Air Friction](#air-friction).                                      |
 | **Line Search Max T**  | `line_search_max_t` | 1.25        | Extends the collision time of impact, to avoid possible divergence. 0.1 – 10.                           |
 | **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap where boundary-condition barriers activate; scene units, scaled by **World Scaling**. 0.0001 – 0.1. |
 | **Include Face Mass**  | `include_face_mass` | `False`     | Include shell surface mass of **Solid** groups.                                                         | <!-- [feature] prop:State.include_face_mass -->
@@ -369,7 +430,7 @@ Checkpoints** are separate boxes.
 `solver.param.fix_xz` or MCP `set_scene_parameters`.
 
 It is a height on Blender's Z axis, in scene units (scaled by **World Scaling**).
-Above it, vertices are held in X and Y. The hold ramps in over the first meter,
+Above it, a force holds vertices back in X and Y. The hold ramps in over the first meter,
 measured after scaling. Fixed-pinned vertices are unaffected. Use it for cloth
 or rods hanging without a pin.
 
@@ -405,19 +466,29 @@ solver.param.step_size = 0.001
 solver.update_params()
 ```
 
-[MCP](../../integrations/mcp.md):
+### MCP
+
+The [MCP](../../integrations/mcp.md) tools for these settings:
+
+#### Reading and setting
 
 - `set_scene_parameters` and `get_scene_parameters` cover the settings above and
   [`fix_xz`](#fix-xz-above-height), but not **Preview Direction** or **Save
   Checkpoints**.
 - They also carry [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)
   and the **Backend Communicator**'s **Project Name**.
+- One call may set a switch and its field together.
+
+#### What is refused
+
 - `set_scene_parameters` refuses grayed or replaced fields:
   - scene-supplied values (**Take Gravity from Scene** and siblings);
   - **Auto Save** interval and retention while **Auto Save** is off;
   - **Inactive Momentum Frames** without a **Shell** group;
   - a new **Project Name** while work is in progress.
-- One call may set a switch and its field together.
+
+#### Checkpoints and values
+
 - Checkpoints use `set_save_checkpoint_frames`, `list_save_checkpoint_frames`,
   and `clear_save_checkpoint_frames`; `solver.param` cannot set them. <!-- [feature] tool:set_save_checkpoint_frames --> <!-- [feature] tool:clear_save_checkpoint_frames --> <!-- [feature] tool:list_save_checkpoint_frames -->
 - `precond` is `BLOCK_JACOBI`, `SCHWARZ`, or `MULTIGRID` (either case); others
@@ -449,16 +520,19 @@ $$
 E_\text{air} = \tfrac{1}{2}\,\bigl(v_n^{\,2} + \texttt{air\_friction}\,\lVert v_t \rVert^{2}\bigr)
 $$
 
-scaled by the vertex's area and by **Air Density**.
+scaled by the vertex's area, by **Air Drag** and by Δt / (0.01 s). The force is
+then the velocity over a fixed 0.01 s, whatever the step size. With **Real Air**,
+½ × **Air Density** × **Drag Coefficient** × the speed at the step's start × 0.01 s
+stands in for **Air Drag**. **Low Speed Drag** × 0.01 s is added to it.
 
 **Scene profile shape**
 
 - An entry is a flat block of setting keys, then one `[[<Entry>.colliders]]`
   table per collider.
-- It can hold `[[<Entry>.dyn_params]]` keyframe tables. They are saved only for
-  scenes with entries in the add-on's [keyframe-list format](dynamic.md).
-  Applying them replaces the scene's entries.
-- Slider keyframes are never written.
+- It can hold `[[<Entry>.dyn_params]]` keyframe tables, written from the
+  keyframes of gravity, wind and air settings (see [Dynamic Parameters](dynamic.md)).
+  Applying them replaces those settings' keyframes. **Step Size** keys are not
+  written.
 
 **Solver payload keys**
 

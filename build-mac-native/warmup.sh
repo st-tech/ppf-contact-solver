@@ -26,12 +26,10 @@
 #     target use.
 #
 # WHAT IT DELIBERATELY DOES NOT PROVISION
-#   - The Metal Toolchain component, which supplies `xcrun metal`. build.sh
-#     pre-compiles the shader libraries with it when a machine has it and
-#     continues without them when it does not, so it is an optional speed-up
-#     rather than a build requirement, and downloading it here would make it
-#     one for everybody. The Xcode command line tools carry the macOS SDK,
-#     whose Metal.framework is the only thing the backend links.
+#   - The Metal Toolchain component, which supplies `xcrun metal`. The build
+#     needs it, and `xcodebuild -downloadComponent MetalToolchain` installs
+#     it. The Xcode command line tools carry the macOS SDK, whose
+#     Metal.framework is the only framework the backend links.
 #   - A C++ toolchain, git or curl. The command line tools carry all three.
 #   - ffmpeg, which no distribution ships; see scripts/downloads.txt.
 
@@ -128,14 +126,14 @@ printf 'macOS %s on %s\n' "$(sw_vers -productVersion)" "$(uname -m)"
 printf 'SDK: %s\n' "$SDK_PATH"
 printf 'Metal.framework: present\n'
 
-# Report the shader toolchain question rather than leaving a reader to wonder
-# whether its absence is a problem. It is not: the backend never invokes it.
-if xcrun --find metal >/dev/null 2>&1; then
-    printf 'xcrun metal: present, and unused. Shaders compile at run time.\n'
+# Report the shader toolchain here rather than leaving build.sh to fail on it.
+# It is tested by RUNNING it: `xcrun --find metal` resolves whether or not the
+# component is installed.
+if xcrun metal --version >/dev/null 2>&1; then
+    printf 'xcrun metal: present.\n'
 else
-    printf 'xcrun metal: absent, which is expected. Shaders compile at run time\n'
-    printf '             through newLibraryWithSource, so no Metal Toolchain\n'
-    printf '             component is provisioned or needed.\n'
+    printf 'xcrun metal: absent, and build.sh needs it. Install it with:\n'
+    printf '             xcodebuild -downloadComponent MetalToolchain\n'
 fi
 
 # ---------------------------------------------------------------------------

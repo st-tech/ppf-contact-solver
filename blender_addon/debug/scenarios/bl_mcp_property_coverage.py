@@ -110,10 +110,12 @@ _EXCLUDED = {
     ("EXAMPLES_PG_Param", "*"): ("panel", "a field of the Examples browser's form"),
     # SceneRoot holds the containers every other struct here hangs from.
     ("SceneRoot", "*"): ("internal", "the containers of the scene state and groups"),
+    ("RefinedMesh", "*"): ("internal", "the coarse mesh restore_original_meshes puts back"),
     ("FetchedFrameItem", "*"): ("internal", "a fetched frame; get_fetch_status reports them"),
 
     # ----- State: disclosure triangles of the scene panels
     ("State", "show_wind"): ("panel", "disclosure of the wind rows"),
+    ("State", "show_real_air"): ("panel", "disclosure of the values of Real Air"),
     ("State", "show_force_field"): ("panel", "disclosure of the force field box"),
     ("State", "show_save_and_checkpoints"): ("panel", "disclosure"),
     ("State", "show_auto_save"): ("panel", "disclosure"),
@@ -126,15 +128,29 @@ _EXCLUDED = {
     ("State", "show_connection_advanced"): ("panel", "disclosure"),
     ("State", "show_mcp"): ("panel", "disclosure"),
     ("State", "show_jupyter"): ("panel", "disclosure"),
+    ("State", "show_passes"): ("panel", "disclosure"),
     ("State", "show_dyn_params"): ("panel", "disclosure"),
     ("State", "show_invisible_colliders"): ("panel", "disclosure"),
     ("State", "show_linear_system_solver"): ("panel", "disclosure"),
+    ("State", "show_fluid_grid_expert"): ("panel", "disclosure"),
+    ("State", "show_fluid_pressure"): ("panel", "disclosure"),
+    ("State", "show_fluid_work"): ("panel", "disclosure"),
     ("State", "debug_mode"): ("panel", "reveals the Debug panel"),
     # ----- State: selected rows and pickers
     ("State", "force_field_script_groups_index"): ("panel", "selected row"),
     ("State", "save_checkpoint_frames_index"): ("panel", "selected row"),
     ("State", "checkpoint_frames_index"): ("panel", "selected row"),
     ("State", "merge_pairs_index"): ("panel", "selected row"),
+    ("State", "tacks_index"): ("panel", "selected row"),
+    ("State", "refine_objects_index"): ("panel", "selected row"),
+    ("State", "fluid_sims_index"): ("panel", "selected row"),
+    ("FluidSimItem", "uuid"): ("internal", "identity of the simulator, which its name stands for"),
+    ("FluidSimItem", "emitters_index"): ("panel", "selected row"),
+    ("FluidEmitterItem", "uuid"): ("internal", "identity of the object"),
+    ("ObjectGroup", "fluid_sim_uuid"): ("internal", "identity of the simulator fluid_sim names"),
+    ("ObjectGroup", "fluid_sim_name"): ("internal", "the name fluid_sim had, for a simulator that is gone"),
+    ("TackItem", "object_a_uuid"): ("internal", "identity of object_a"),
+    ("TackItem", "object_b_uuid"): ("internal", "identity of object_b"),
     ("State", "dyn_params_index"): ("panel", "selected row"),
     ("State", "invisible_colliders_index"): ("panel", "selected row"),
     ("State", "statistics_object_uuid"): (
@@ -148,6 +164,7 @@ _EXCLUDED = {
     # ----- State: internal records
     ("State", "name"): ("internal", "PropertyGroup's built-in name, unused"),
     ("State", "current_group_uuid"): ("internal", "the panel's current group"),
+    ("State", "tailor_picks"): ("internal", "the picks of the running Tailor Mode, for undo"),
     ("State", "uuid_migration_result"): ("internal", "record of a one-time migration"),
     ("State", "jupyter_last_export"): ("internal", "path of the last notebook export; get_connection_info reports it"),
     ("State", "jupyter_last_export_server"): ("internal", "the server the last notebook was written through; get_connection_info reports it"),
@@ -156,8 +173,11 @@ _EXCLUDED = {
     ("State", "last_session_id"): ("internal", "session the last transfer built"),
     ("State", "dropped_caches"): ("internal", "objects whose animation cache was removed"),
     ("State", "mesh_hash_json"): ("internal", "topology hashes of the last transfer"),
+    ("State", "start_not_sent"): ("internal", "cloth moved to another start since the last transfer"),
     ("State", "transfer_world_json"): ("internal", "world matrices at the last transfer"),
     ("State", "pending_transfer_world_json"): ("internal", "world matrices of a transfer in flight"),
+    ("State", "transfer_edits_json"): ("internal", "edit digests at the last transfer"),
+    ("State", "pending_transfer_edits_json"): ("internal", "edit digests of a transfer in flight"),
     ("State", "pending_mesh_hash_json"): ("internal", "hashes of a transfer in flight"),
 
     # ----- ObjectGroup
@@ -212,6 +232,21 @@ _EXCLUDED = {
     ("MergePairItem", "object_b_uuid"): ("internal", "identity of object_b"),
     ("MergePairItem", "cross_stitch_json"): (
         "internal", "stitch rows snap_to_vertices and resnap_merge_pair record"),
+    ("MergePairItem", "seams_json"): (
+        "internal", "the seams sew_seam and update_seam write; list_seams reports them"),
+    ("MergePairItem", "seam_fold"): (
+        "panel", "the fold of the selected seam; update_seam's fold_angle sets it by number"),
+    ("State", "fold_line_angle"): (
+        "panel", "the angle the Fold button gives the selected edges; set_fold_lines takes it as angle"),
+    ("MergePairItem", "seam_allowance"): ("panel", "of the selected seam; update_seam sets it as allowance"),
+    ("MergePairItem", "seam_allowance_width"): ("panel", "of the selected seam; update_seam sets it as allowance_width"),
+    ("MergePairItem", "seam_allowance_on"): ("panel", "of the selected seam; update_seam sets it as allowance_on"),
+    ("MergePairItem", "seams_index"): ("panel", "selected row; bring_pieces_together index -1 takes it"),
+    ("StitchLineItem", "line_id"): ("internal", "the number the mesh's edges carry"),
+    ("StitchLineItem", "drawn_along"): ("internal", "the path the line was cut along"),
+    ("StitchLineItem", "path_length"): ("internal", "the length the line had when it was made"),
+    ("TailorPiece", "name"): ("internal", "built-in name, unused"),
+    ("FinishedLook", "name"): ("internal", "built-in name, unused"),
     ("MaterialMapItem", "name"): ("internal", "built-in name, unused"),
     ("MaterialMapItem", "samples_index"): ("panel", "selected row"),
     ("MaterialMapSample", "name"): ("internal", "built-in name, unused"),
@@ -224,6 +259,21 @@ _EXCLUDED = {
     ("SaveCheckpointFrameItem", "name"): ("internal", "built-in name, unused"),
     ("CheckpointFrameItem", "name"): ("internal", "built-in name, unused"),
     ("SSHState", "name"): ("internal", "built-in name, unused"),
+
+    # ----- rows a node draws; each is a view of a text input of the graph
+    ("ObjectRow", "name"): ("internal", "built-in name, unused"),
+    ("ObjectRow", "object"): ("internal", "edit_node_graph sets the node's list of names"),
+    ("ObjectRow", "stored"): ("internal", "the name kept for a row whose object is gone"),
+    ("SolverKeyRow", "name"): ("internal", "built-in name, unused"),
+    ("SolverKeyRow", "frame"): ("internal", "edit_node_graph sets the node's keys"),
+    ("SolverKeyRow", "value"): ("internal", "edit_node_graph sets the node's keys"),
+    ("SolverKeyRow", "vector"): ("internal", "edit_node_graph sets the node's keys"),
+
+    # ----- SceneNodes: the graph that manages the scene
+    ("SceneNodes", "name"): ("internal", "built-in name, unused"),
+    ("SceneNodes", "record"): ("internal", "what the last apply_node_graph wrote"),
+    ("SceneNodes", "tree"): (
+        "panel", "set by apply_node_graph and node_graph_from_scene; list_node_graphs reports it"),
 }
 
 # The ObjectGroup properties the group panel draws that are not material
@@ -262,6 +312,7 @@ _READERS = {
     "set_scene_parameters": "get_scene_parameters",
     "set_force_field_settings": "get_force_field_settings",
     "set_visualization_settings": "get_visualization_settings",
+    "set_flow_view_settings": "get_flow_view_settings",
     "set_pin_settings": "list_pins",
     "add_pin_operation": "list_pin_operations",
     "set_pin_operation": "list_pin_operations",
@@ -278,13 +329,21 @@ _READERS = {
     "set_collision_window": "list_collision_windows",
     "set_object_locks": "get_group_objects",
     "set_object_included": "get_group_objects",
+    "set_object_refine_in_passes": "get_group_objects",
     "set_pdrd_hinge": "get_group_objects",
     "set_object_tet_settings": "get_group_objects",
+    "set_rest_shape_source": "get_group_objects",
+    "set_grain_angle": "get_group_objects",
     "set_merge_pair_properties": "list_merge_pairs",
     "add_merge_pair": "list_merge_pairs",
+    "set_fluid_sim": "list_fluid_sims",
+    "set_fluid_emitter": "list_fluid_sims",
     "add_material_map": "list_material_maps",
     "set_material_map": "list_material_maps",
     "add_material_map_sample": "list_material_maps",
+    "add_rest_angle_map": "list_rest_angle_maps",
+    "set_rest_angle_map": "list_rest_angle_maps",
+    "key_rest_angle_map": "list_rest_angle_maps",
     "set_group_overlay_color": "get_active_groups",
     "rename_group": "get_active_groups",
     "create_group": "get_active_groups",
@@ -313,11 +372,13 @@ _READ_AS = {
 # reader reports: the intersection tools take the panel's settings as
 # arguments, and the debug tools take the Debug panel's fields.
 _NOT_STORED = {
-    "resolve_intersections", "resolve_all_intersections",
+    "resolve_intersections", "resolve_all_intersections", "arrange_on",
     "execute_server_command", "execute_shell_command", "debug_data_send",
     "remove_dynamic_param",
     # A filter on the bundled presets: the group type it names is not stored.
     "list_material_presets",
+    # Settings of one refinement: the panel's own stay as they are.
+    "refine_shells", "run_simulation",
 }
 
 try:
@@ -449,6 +510,7 @@ try:
         "group_uuid": shell_uuid, "parameter": "friction",
         "source_type": "VERTEX_GROUP", "source_name": "Hem", "target_value": 0.2,
     })
+    expect("add_rest_angle_map", {"object_name": shell_obj, "name": "Soft"})
     expect("add_material_map_sample", {
         "group_uuid": shell_uuid, "index": 0, "frame": 10, "source_name": "Hem",
     })
@@ -497,6 +559,11 @@ try:
     bpy.ops.object.effector_add(type="WIND", location=(0.0, 0.0, 3.0))
     bpy.context.active_object.name = "Wind"
     expect("set_force_field_targets", {"source": "Wind", "group_uuids": [shell_uuid]})
+
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 6.0, 0.0))
+    bpy.context.active_object.name = "Chimney"
+    expect("add_fluid_sim", {"name": "Air"})
+    expect("set_fluid_emitter", {"fluid_sim": "Air", "object_name": "Chimney"})
 
     root = groups_mod.get_addon_data(bpy.context.scene)
     state = root.state
@@ -646,14 +713,25 @@ try:
             snapshot.append((struct, prop.identifier, getattr(struct, prop.identifier)))
 
     visit(root, remember, set())
+    # The cloth to refine is listed for more than one pass.
+    passes_before, root.state.run_passes = root.state.run_passes, 2
+    # The strand diameter is drawn once the group names a fluid simulator.
+    hair = group_rna(made["ROD"][0])
+    sim_before, hair.fluid_sim = hair.fluid_sim, "Air"
     for value in (False, True):
         set_switches(value)
         open_groups()
         draw_all()
+    # Keeps Folds stands in for the Bend Plasticity rows, which show without it.
+    for group in groups_mod.iterate_active_object_groups(bpy.context.scene):
+        group.keep_folds = False
+    draw_all()
     for position in range(8):
         set_enums(position)
         open_groups()
         draw_all()
+    root.state.run_passes = passes_before
+    hair.fluid_sim = sim_before
     for struct, name, value in reversed(snapshot):
         try:
             setattr(struct, name, value)
@@ -880,6 +958,7 @@ try:
         "get_scene_parameters": {},
         "get_force_field_settings": {},
         "get_visualization_settings": {},
+        "get_flow_view_settings": {},
         "list_pins": {"group_uuid": shell_uuid},
         "list_pin_operations": [
             {"group_uuid": shell_uuid, "vertex_group_identifier": pin_id},
@@ -894,7 +973,9 @@ try:
         "list_collision_windows": {"group_uuid": solid_uuid, "object_name": solid_obj},
         "get_group_objects": {"group_uuid": solid_uuid},
         "list_merge_pairs": {},
+        "list_fluid_sims": {},
         "list_material_maps": {"group_uuid": shell_uuid},
+        "list_rest_angle_maps": {"object_name": shell_obj},
         "get_active_groups": {},
         "get_group": {"group_uuid": solid_uuid},
         "get_connection_settings": {},

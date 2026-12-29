@@ -111,6 +111,7 @@ def _resolve_object(object_name: str, manifest: dict) -> tuple[str, dict]:
     return object_uuid, entry
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_statistics_objects
 @mcp_handler
 def list_statistics_objects():
@@ -212,6 +213,7 @@ def get_object_statistics(object_name: str, frame: int):
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_object_statistics_series
 @mcp_handler
 def get_object_statistics_series(
@@ -231,8 +233,8 @@ def get_object_statistics_series(
     nothing recorded in the window.
 
     At most 10000 samples per call. ``matching_count`` counts the window's
-    recorded frames, ``offset`` is the first listed, and ``next_offset`` starts
-    the next page (null at the end).
+    recorded frames and ``offset`` is the first listed. ``next_offset`` starts
+    the next page. It is null at the end, and when ``limit`` is 0.
 
     Args:
         object_name: Blender object name, or the object_uuid from
@@ -313,7 +315,9 @@ def get_object_statistics_series(
         "sample_count": len(samples),
         "matching_count": matching,
         "offset": offset,
-        "next_offset": offset + len(samples) if offset + len(samples) < matching else None,
+        # A call that listed nothing has no next page: offset again would loop.
+        "next_offset": (offset + len(samples)
+                        if samples and offset + len(samples) < matching else None),
     }
 
 

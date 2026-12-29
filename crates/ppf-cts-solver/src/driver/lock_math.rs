@@ -20,8 +20,10 @@
 //! the rounding, so shortening it is a numerical change and has to be argued
 //! as one rather than taken as tidying.
 
+#[cfg(test)]
+use crate::data::Vec3f;
 use crate::data::{
-    Mat3x3f, TranslationLock, Vec3f, ROTATION_LOCK_ALL, ROTATION_LOCK_ALLOW_ONLY,
+    Mat3x3f, TranslationLock, ROTATION_LOCK_ALL, ROTATION_LOCK_ALLOW_ONLY,
     ROTATION_LOCK_PROHIBIT_AXIS, TRANSLATION_LOCK_ALL, TRANSLATION_LOCK_AXIS,
 };
 use super::scene::{Fatal, FatalResult};
@@ -92,7 +94,7 @@ impl Mat6x6f {
     /// `the_combined_projector_annihilates_its_residual_and_is_idempotent` and
     /// `six_saturating_rows_still_annihilate_and_stay_idempotent`, which form
     /// the Gram of their own row set entry by entry.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[inline]
     pub fn set(&mut self, row: usize, col: usize, value: f32) {
         self.0[MAX_ROWS * col + row] = value;
@@ -174,7 +176,7 @@ pub fn rotation_lock_enabled(lock: &TranslationLock) -> bool {
 /// `an_axis_mode_leaves_its_own_axis_free_and_all_axes_leaves_nothing` in this
 /// file, which checks that the axis mode leaves the component along its own
 /// axis free and that the all-axes mode forbids the whole vector.
-#[allow(dead_code)]
+#[cfg(test)]
 #[inline]
 pub fn constrained_translation(lock: &TranslationLock, delta: &Vec3f) -> Vec3f {
     if lock.translation_mode == TRANSLATION_LOCK_ALL {
@@ -445,10 +447,9 @@ mod tests {
     ///
     /// IT IS HERE RATHER THAN IN C++ BECAUSE THE IMPLEMENTATION IS. It was the
     /// combined-projector case of a CUDA regression binary, which assembled its
-    /// rows from `invert_inertia_host` and `pseudoinverse_gram_host` in
-    /// `src/kernels/solver/translation_lock.hpp`. That header was the deleted
-    /// orchestrator's, and the live transcriptions of both routines are the two
-    /// functions this module exports.
+    /// rows from `invert_inertia_host` and `pseudoinverse_gram_host` in the
+    /// since-deleted orchestrator's header. The live transcriptions of both
+    /// routines are the two functions this module exports.
     #[test]
     fn the_combined_projector_annihilates_its_residual_and_is_idempotent() {
         let position = [
@@ -977,9 +978,8 @@ mod tests {
 /// `factor^T factor`. Both are 36 floats, ROW major, which is the layout the
 /// preconditioner's rows read.
 ///
-/// A transcription of `pdrd_factor_reduced_block` in
-/// `src/kernels/energy/model/pdrd_precond_factor.hpp`, and that header's own
-/// reason for existing applies here twice over: a preconditioner difference
+/// A transcription of the reference's `pdrd_factor_reduced_block`, and that
+/// header's own reason for existing applies here twice over: a preconditioner difference
 /// changes iteration counts and never the answer, so two copies of this
 /// arithmetic would drift apart with nothing to report it. This one is a THIRD
 /// copy and is written line for line against that file for exactly that reason.

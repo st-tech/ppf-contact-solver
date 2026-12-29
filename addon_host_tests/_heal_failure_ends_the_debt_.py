@@ -35,6 +35,7 @@ def test_a_failing_heal_does_not_pin_the_pump(monkeypatch):
     # The pump imports its work from .client when it ticks.
     client = types.ModuleType("blender_addon.core.client")
     client.PUMP_BUDGET_S = 0.0
+    client.take_live_refusal = lambda: ""
     client.heal_mesh_caches_if_stale = failing_heal
     client.apply_animation = lambda budget_s=0: None
     monkeypatch.setitem(sys.modules, "blender_addon.core.client", client)
@@ -72,6 +73,7 @@ def test_a_failing_heal_does_not_stop_the_frames_being_applied(monkeypatch):
 
     client = types.ModuleType("blender_addon.core.client")
     client.PUMP_BUDGET_S = 0.0
+    client.take_live_refusal = lambda: ""
     client.heal_mesh_caches_if_stale = failing_heal
     client.apply_animation = lambda budget_s=0: applied.append(1)
     monkeypatch.setitem(sys.modules, "blender_addon.core.client", client)

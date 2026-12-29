@@ -141,52 +141,6 @@ pub fn barycentric_project_anchors<'py>(
     Ok((tri_arr.into_pyarray(py), bary_arr.into_pyarray(py)))
 }
 
-/// Compute the per-Blender-vertex closest simulation surface vertex
-/// from a frame mapping. Mirrors the loop at lines 1349-1372 of
-/// `_decoder_.py`.
-///
-/// Inputs:
-/// - `tri_indices`: `(M,)` int64 triangle id per Blender vertex.
-/// - `coefs`: `(M, 3)` float64 frame coefficients.
-/// - `faces`: `(NF, 3)` int64 simulation surface triangles.
-/// - `verts`: `(NV, 3)` float64 simulation surface positions.
-///
-/// Returns a Python list of int (length `M`).
-#[pyfunction]
-#[pyo3(signature = (tri_indices, coefs, faces, verts))]
-pub fn solid_orig_to_sim<'py>(
-    py: Python<'py>,
-    tri_indices: PyReadonlyArray1<'py, i64>,
-    coefs: PyReadonlyArray2<'py, f64>,
-    faces: PyReadonlyArray2<'py, i64>,
-    verts: PyReadonlyArray2<'py, f64>,
-) -> PyResult<Vec<i64>> {
-    let m = tri_indices.shape()[0];
-    let cs = coefs.shape();
-    if cs.len() != 2 || cs[0] != m || cs[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "coefs must have shape (M, 3) matching tri_indices length {m}, got {cs:?}"
-        )));
-    }
-    let _ = require_n_by_k::<_, 3>(&faces, "faces")?;
-    let _ = require_n_by_k::<_, 3>(&verts, "verts")?;
-
-    let ti = tri_indices
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("tri_indices must be C-contiguous"))?;
-    let cf = coefs
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("coefs must be C-contiguous"))?;
-    let fc = faces
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("faces must be C-contiguous"))?;
-    let vt = verts
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("verts must be C-contiguous"))?;
-
-    Ok(py.detach(|| dec::solid_orig_to_sim(ti, cf, fc, vt)))
-}
-
 // ---------------------------------------------------------------------
 // `BlenderApp` path resolution + validation wrappers.
 // ---------------------------------------------------------------------
@@ -372,41 +326,6 @@ pub fn closest_vertex_index<'py>(
         .as_slice()
         .map_err(|_| PyTypeError::new_err("target must be C-contiguous"))?;
     Ok(py.detach(|| dec::closest_vertex_index(v, t)))
-}
-
-/// Compute per-segment `(t_start, t_end, dx, dy, dz)` triples for a
-/// keyframe-driven pin animation. Mirrors the embedded-move
-/// derivation in `apply_pin_config`. `positions` is `(K, 3)`.
-///
-/// Returns a Python list of `(float, float, [float, float, float])`
-/// tuples, one per consecutive pair; an input shorter than two
-/// keyframes yields an empty list.
-#[pyfunction]
-#[pyo3(signature = (times, positions))]
-pub fn keyframe_translation_segments<'py>(
-    py: Python<'py>,
-    times: PyReadonlyArray1<'py, f64>,
-    positions: PyReadonlyArray2<'py, f64>,
-) -> PyResult<Bound<'py, PyList>> {
-    let n = times.shape()[0];
-    let pshape = positions.shape();
-    if pshape.len() != 2 || pshape[0] != n || pshape[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "positions must have shape (K, 3) matching times length {n}, got {pshape:?}"
-        )));
-    }
-    let t = times
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("times must be C-contiguous"))?;
-    let p = positions
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("positions must be C-contiguous"))?;
-    let segs = py.detach(|| dec::keyframe_translation_segments(t, p));
-    let out = PyList::empty(py);
-    for (t_start, t_end, d) in segs {
-        out.append((t_start, t_end, (d[0], d[1], d[2])))?;
-    }
-    Ok(out)
 }
 
 /// Run the dedup pass over the object plan entries `SceneDecoder`
@@ -816,12 +735,44 @@ pub fn cross_stitch_apply_batch<'py>(
             })?,
             None => 1.0f64,
         };
+        let weld: bool = match entry.get_item("weld")? {
+            Some(v) => v.extract().map_err(|_| {
+                PyValueError::new_err(format!("{pair} carries a weld that is not a boolean"))
+            })?,
+            None => false,
+        };
+        let bend: bool = match entry.get_item("bend")? {
+            Some(v) => v.extract().map_err(|_| {
+                PyValueError::new_err(format!("{pair} carries a bend that is not a boolean"))
+            })?,
+            None => false,
+        };
+        // One number for the whole seam, or one per row of `ind`; the scene
+        // checks their count and range.
+        let bend_angle = match entry.get_item("bend_angle")? {
+            Some(v) => match v.extract::<f64>() {
+                Ok(angle) => angle.into_pyobject(py)?.into_any(),
+                Err(_) => v
+                    .extract::<Vec<f64>>()
+                    .map_err(|_| {
+                        PyValueError::new_err(format!(
+                            "{pair} carries a bend_angle that is not a number, nor a list of numbers"
+                        ))
+                    })?
+                    .into_pyobject(py)?
+                    .into_any(),
+            },
+            None => 0.0f64.into_pyobject(py)?.into_any(),
+        };
         let row = PyDict::new(py);
         row.set_item("source_name", &source_name)?;
         row.set_item("target_name", &target_name)?;
         row.set_item("ind", &ind_arr)?;
         row.set_item("w", &w_arr)?;
         row.set_item("stitch_stiffness", stitch_stiffness)?;
+        row.set_item("weld", weld)?;
+        row.set_item("bend", bend)?;
+        row.set_item("bend_angle", bend_angle)?;
         scene_cross_stitch.append(row)?;
         appended += 1;
         if verbose {
@@ -838,7 +789,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apply_transform_4x4, m)?)?;
     m.add_function(wrap_pyfunction!(summarize_tetra_jobs, m)?)?;
     m.add_function(wrap_pyfunction!(barycentric_project_anchors, m)?)?;
-    m.add_function(wrap_pyfunction!(solid_orig_to_sim, m)?)?;
     m.add_function(wrap_pyfunction!(blender_app_paths, m)?)?;
     m.add_function(wrap_pyfunction!(app_state_persist_paths, m)?)?;
     m.add_function(wrap_pyfunction!(validate_pickle_extension, m)?)?;
@@ -849,7 +799,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(validate_param_object_uuid, m)?)?;
     m.add_function(wrap_pyfunction!(validate_scene_object_identity, m)?)?;
     m.add_function(wrap_pyfunction!(closest_vertex_index, m)?)?;
-    m.add_function(wrap_pyfunction!(keyframe_translation_segments, m)?)?;
     m.add_function(wrap_pyfunction!(validate_static_anim_xor_ops, m)?)?;
     m.add_function(wrap_pyfunction!(validate_static_op_type, m)?)?;
     m.add_function(wrap_pyfunction!(validate_rod_has_edges, m)?)?;

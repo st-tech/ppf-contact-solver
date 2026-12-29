@@ -109,6 +109,7 @@ from .task_system import (
     cancel_mcp_task,
     orphan_mcp_task,
     post_mcp_task,
+    preparing_step,
     try_get_mcp_result,
 )
 
@@ -193,7 +194,8 @@ _INSTRUCTIONS = (
     "tool's description and input schema state what it needs and what it "
     "refuses; read them before calling it. Scene construction has a required "
     "order: connect, group, assign objects, constrain, set parameters, "
-    "build, solve, fetch."
+    "build, solve, fetch. A whole setup can also be written as a node graph "
+    "in one call: see list_node_types."
 )
 
 
@@ -281,15 +283,6 @@ def host_field_problem(version: str, target: str, hosts: list[str]) -> str | Non
     if target.startswith("/") and any(not host.strip() for host in hosts):
         return "Empty Host header: it names the host the request is for (RFC 9112 3.2)"
     return None
-
-
-def _is_local_origin(origin: str) -> bool:
-    if not origin:
-        # No Origin header: non-browser clients (rmcp, curl).
-        return True
-    # Only explicit loopback hostnames count as local. An empty/unparseable
-    # host (e.g. Origin: null, file://) is rejected.
-    return is_loopback_origin(origin)
 
 
 def _is_local_host(host: str) -> bool:
@@ -695,7 +688,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             (
                 f"{name} not allowed: {value}"
                 for name, allowed, values in (
-                    ("Origin", _is_local_origin, self.headers.get_all("Origin", [])),
+                    # Asked of each Origin line present: a non-browser client
+                    # sends none, and an empty one is not an origin.
+                    ("Origin", is_loopback_origin, self.headers.get_all("Origin", [])),
                     ("Host", _is_local_host, self.headers.get_all("Host", [])),
                     ("Request target", _is_local_host, [authority] if authority else []),
                 )
@@ -1163,8 +1158,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return era, None
 
         if method == "initialize":
-            # The handshake is what fixes the version, so a version header
-            # sent with it has nothing yet to agree with.
+            # The header is not required here, the handshake being what fixes
+            # the version, but an unserved one is 400 on any request.
+            validate_legacy_version_header(headers)
             return era, None
         validate_legacy_version_header(headers)
         if method == "server/discover":
@@ -1437,8 +1433,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 else:
                     fate = (
                         "The call was abandoned and its result will be "
-                        "discarded; the handler itself may still be running "
-                        "on Blender's main thread, which this server cannot "
+                        "discarded. A scene it was still preparing is not "
+                        "sent; any other handler may still be running on "
+                        "Blender's main thread, which this server cannot "
                         "interrupt"
                     )
                 return {
@@ -1462,6 +1459,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 if progress_token is None:
                     written = self._write_keepalive()
                 else:
+                    step = preparing_step(task_id)
                     written = self._write_event(
                         {
                             "jsonrpc": "2.0",
@@ -1469,7 +1467,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                             "params": {
                                 "progressToken": progress_token,
                                 "progress": round(elapsed, 1),
-                                "message": f"{tool_name} still running",
+                                "message": f"{tool_name} still running"
+                                + (f": {step}" if step else ""),
                             },
                         }
                     )

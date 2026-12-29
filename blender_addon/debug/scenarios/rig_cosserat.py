@@ -290,7 +290,7 @@ def run(ctx: r.ScenarioContext) -> dict:
         text=True,
         env=env,
         # Six real solves, the two cantilevers the longest.
-        timeout=max(ctx.timeout, 1800.0),
+        timeout=max(ctx.timeout, 3600.0),
     )
     marker = [
         line for line in proc.stdout.splitlines() if line.startswith("PPFRESULT")

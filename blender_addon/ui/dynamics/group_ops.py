@@ -7,7 +7,7 @@ import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from ...i18n.text import iface_
 
-from ...models.collection_utils import safe_update_index
+from ...models.collection_utils import index_after_removal
 from ...models.groups import get_addon_data
 from ..state import (
     N_MAX_GROUPS,
@@ -17,6 +17,8 @@ from ..state import (
     iterate_active_object_groups,
 )
 from .utils import (
+    dialog_target_changed,
+    group_key_refusal,
     cleanup_unmigrated_references,
     assigned_resolver,
     cleanup_group_references_for_object,
@@ -25,12 +27,14 @@ from .utils import (
     reset_object_display,
     unregister_classes,
 )
+from ...core.op_reports import told
 from ...core.availability import refuse_when_unavailable
-from ...core.deferred import once
+from ...core.deferred import is_pending, once
 from ...core.selection import selected_objects
 from ...core.stepped_op import SteppedOperator
 
 
+# [node] group
 # [feature] op:object.create_group
 class OBJECT_OT_CreateGroup(Operator):
     """Create a new dynamics group"""
@@ -49,6 +53,10 @@ class OBJECT_OT_CreateGroup(Operator):
 
         prop_name = f"object_group_{slot_index}"
         group: ObjectGroup = getattr(get_addon_data(scene), prop_name)
+        refusal = group_key_refusal(scene, [group])
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         group.reset_to_defaults()
         group.active = True
         group.ensure_uuid()
@@ -70,6 +78,7 @@ class OBJECT_OT_CreateGroup(Operator):
         return {"FINISHED"}
 
 
+# [node] group
 # [feature] op:object.delete_group
 class OBJECT_OT_DeleteGroup(Operator):
     """Delete the active group"""
@@ -78,17 +87,20 @@ class OBJECT_OT_DeleteGroup(Operator):
     bl_label = "Delete Group"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_DeleteGroup.opened_for
+    opened_for: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_DeleteGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def invoke(self, context, event):
         group = get_group_from_index(context.scene, self.group_index)
         if group and len(group.assigned_objects) > 0:
+            self.opened_for = group.uuid
             return context.window_manager.invoke_confirm(self, event)
         return self.execute(context)
 
     def execute(self, context):
-        from .overlay import apply_object_overlays
+        from .overlay import apply_object_overlays, batched_overlays
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
@@ -96,27 +108,39 @@ class OBJECT_OT_DeleteGroup(Operator):
             # [feature] msg:OBJECT_OT_DeleteGroup.group_not_found_or_not_active
             self.report({"ERROR"}, iface_("Group not found or not active"))
             return {"CANCELLED"}
+        if dialog_target_changed(self, group.uuid):
+            return {"CANCELLED"}
+        refusal = group_key_refusal(scene, [group])
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
 
         # Reset object display properties, except an object another group
         # (of another scene) still holds
         from ...core.pc2 import group_pointers, held_outside, uuids_held_outside
-        from ...core.uuid_registry import resolve_assigned
+        from ...core.uuid_registry import object_index, resolve_assigned
         mine = group_pointers([group])
         held = uuids_held_outside(mine)
-        for obj_ref in group.assigned_objects:
-            # A record with no UUID names nothing that can be looked up.
-            obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
-            if obj and not held_outside(obj_ref.uuid, mine, held):
-                reset_object_display(obj)
+        # One walk of the file for every member: a lookup by UUID scans it, so
+        # 3000 members took 320 ms, and 5 s when the groups held records of
+        # objects since deleted. Only a color is written here.
+        with object_index():
+            for obj_ref in group.assigned_objects:
+                # A record with no UUID names nothing that can be looked up.
+                obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
+                if obj and not held_outside(obj_ref.uuid, mine, held):
+                    reset_object_display(obj)
 
         # Delete the group by resetting to defaults (which now sets active=False)
-        group.reset_to_defaults()
-        assign_display_indices(scene)
-        apply_object_overlays()
+        with batched_overlays():
+            group.reset_to_defaults()
+            assign_display_indices(scene)
+            apply_object_overlays()
 
         return {"FINISHED"}
 
 
+# [node] group
 # [feature] op:object.duplicate_group
 class OBJECT_OT_DuplicateGroup(Operator):
     """Duplicate a dynamics group (material params only, no objects or pins)"""
@@ -140,7 +164,7 @@ class OBJECT_OT_DuplicateGroup(Operator):
 
     def execute(self, context):
         from ...core.profile import apply_material_profile, read_material_profile
-        from .overlay import apply_object_overlays
+        from .overlay import apply_object_overlays, batched_overlays
 
         scene = context.scene
         src = get_group_from_index(scene, self.group_index)
@@ -157,20 +181,27 @@ class OBJECT_OT_DuplicateGroup(Operator):
 
         addon_data = get_addon_data(scene)
         dst = getattr(addon_data, f"object_group_{slot_index}")
-        dst.reset_to_defaults()
-        dst.active = True
-        dst.ensure_uuid()
-        dst.name = self._next_name(src.name)
+        refusal = group_key_refusal(scene, [dst])
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
+        # The overlays the writes ask for are applied once, at the end.
+        with batched_overlays():
+            dst.reset_to_defaults()
+            dst.active = True
+            dst.ensure_uuid()
+            dst.name = self._next_name(src.name)
 
-        # Copy material params only
-        mat_data = read_material_profile(src)
-        apply_material_profile(mat_data, dst)
+            # Copy material params only
+            mat_data = read_material_profile(src)
+            apply_material_profile(mat_data, dst)
 
-        assign_display_indices(scene)
-        apply_object_overlays()
+            assign_display_indices(scene)
+            apply_object_overlays()
         return {"FINISHED"}
 
 
+# [node] group
 # [feature] op:object.delete_all_groups
 @refuse_when_unavailable
 class OBJECT_OT_DeleteAllGroups(Operator):
@@ -190,29 +221,40 @@ class OBJECT_OT_DeleteAllGroups(Operator):
         return context.window_manager.invoke_confirm(self, event)
 
     def execute(self, context):
-        from .overlay import apply_object_overlays
+        from .overlay import apply_object_overlays, batched_overlays
 
         scene = context.scene
 
         from ...core.pc2 import group_pointers, held_outside, uuids_held_outside
-        from ...core.uuid_registry import resolve_assigned
+        from ...core.uuid_registry import object_index, resolve_assigned
         from ...models.groups import iterate_object_groups
+        refusal = group_key_refusal(
+            scene, list(iterate_active_object_groups(scene)))
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         mine = group_pointers(iterate_object_groups(scene))
         held = uuids_held_outside(mine)
-        for i in range(N_MAX_GROUPS):
-            prop_name = f"object_group_{i}"
-            group: ObjectGroup | None = getattr(get_addon_data(scene), prop_name, None)
-            if group and group.active:
-                for obj_ref in group.assigned_objects:
-                    obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
-                    # Not an object a group of another scene still holds
-                    if obj and not held_outside(obj_ref.uuid, mine, held):
-                        reset_object_display(obj)
+        # The overlays the resets ask for are applied once, at the end.
+        with batched_overlays():
+            for i in range(N_MAX_GROUPS):
+                prop_name = f"object_group_{i}"
+                group: ObjectGroup | None = getattr(get_addon_data(scene), prop_name, None)
+                if group and group.active:
+                    # One walk of the file for the group's members, as in
+                    # Delete Group. The index is closed before the reset, which
+                    # may touch objects.
+                    with object_index():
+                        for obj_ref in group.assigned_objects:
+                            obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
+                            # Not an object a group of another scene still holds
+                            if obj and not held_outside(obj_ref.uuid, mine, held):
+                                reset_object_display(obj)
 
-                group.reset_to_defaults()
+                    group.reset_to_defaults()
 
-        get_addon_data(scene).state.current_group_uuid = ""
-        apply_object_overlays()
+            get_addon_data(scene).state.current_group_uuid = ""
+            apply_object_overlays()
 
         return {"FINISHED"}
 
@@ -282,6 +324,21 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
     return made
 
 
+def assignment_refusal_text(obj, refusal) -> str:
+    """What the panel says of a refusal of ``core.utils.assignment_refusal``."""
+    kind, value = refusal
+    if kind == "finished_view":
+        return iface_("Object '{name}' is the finished view of sewn pieces, not cloth. Add the pieces instead.").format(name=obj.name)
+    if kind == "fastened":
+        return iface_("Object '{name}' is fastened to a piece and is never simulated. Unfasten it first.").format(name=obj.name)
+    if kind == "not_particle_mesh":
+        return iface_("Object '{name}' is not a particle mesh. Convert to particle mesh first.").format(name=obj.name)
+    if kind == "linked_duplicate":
+        return iface_("Object '{name}' is a Linked Duplicate (shares mesh data with {sibling!r}). Make it single-user (Object > Relations > Make Single User > Object & Data) before assigning.").format(name=obj.name, sibling=value)
+    return iface_("Object '{name}' has {count} duplicate face(s) (two triangles sharing the same three vertices), usually from doubled geometry. Select the mesh in Edit Mode and run Mesh > Merge > By Distance (or delete the duplicate faces) before assigning.").format(name=obj.name, count=value)
+
+
+# [node] group.objects
 # [feature] op:object.add_objects_to_group
 @refuse_when_unavailable
 class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
@@ -329,7 +386,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                 # cache modifier included), whatever identifier it came with.
                 if obj.library is not None or not obj_uid:
                     # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_library_linked_and_cannot
-                    self.report(
+                    told(self).report(
                         {"WARNING"},
                         iface_("Object '{name}' is library-linked and cannot be assigned").format(name=obj.name),
                     )
@@ -348,14 +405,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                 # user merges it rather than having faces silently dropped.
                 refusal = yield from assignment_refusal_steps(obj, group.object_type)
                 if refusal is not None:
-                    kind, value = refusal
-                    if kind == "not_particle_mesh":
-                        msg = iface_("Object '{name}' is not a particle mesh. Convert to particle mesh first.").format(name=obj.name)
-                    elif kind == "linked_duplicate":
-                        msg = iface_("Object '{name}' is a Linked Duplicate (shares mesh data with {sibling!r}). Make it single-user (Object > Relations > Make Single User > Object & Data) before assigning.").format(name=obj.name, sibling=value)
-                    else:
-                        msg = iface_("Object '{name}' has {count} duplicate face(s) (two triangles sharing the same three vertices), usually from doubled geometry. Select the mesh in Edit Mode and run Mesh > Merge > By Distance (or delete the duplicate faces) before assigning.").format(name=obj.name, count=value)
-                    self.report({"ERROR"}, msg)
+                    self.report({"ERROR"}, assignment_refusal_text(obj, refusal))
                     continue
 
                 if other_members is None:
@@ -368,7 +418,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                     }
                 if obj_uid in other_members:
                     # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_already_in_another_group
-                    self.report(
+                    told(self).report(
                         {"WARNING"},
                         iface_("Object '{name}' is already in another group").format(name=obj.name),
                     )
@@ -382,7 +432,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                     for line in _apply_hair_curves_defaults(
                         group, obj, item.uuid, is_first_object,
                     ):
-                        self.report({"INFO"}, line)
+                        told(self).report({"INFO"}, line)
                 # The Wireframe and All Edges viewport overlays belong to
                 # the user: assignment and removal leave them as they are.
                 if obj.type == "MESH" and group.object_type == "ROD":
@@ -493,11 +543,12 @@ def remove_assigned_object(group, index: int, held=None) -> None:
         cleanup_group_references_for_object(group, obj_uuid)
     else:
         cleanup_unmigrated_references(group, obj_name)
-    group.assigned_objects_index = safe_update_index(
-        index, len(group.assigned_objects)
+    group.assigned_objects_index = index_after_removal(
+        group.assigned_objects_index, [index], len(group.assigned_objects)
     )
 
 
+# [node] group.objects
 # [feature] op:object.remove_object_from_group
 @refuse_when_unavailable
 class OBJECT_OT_RemoveObjectFromGroup(Operator):
@@ -537,6 +588,13 @@ class OBJECT_OT_RemoveObjectFromGroup(Operator):
 
 
 _cleanup_scheduled = False
+# The pass that waits for a job to end, when there is one.
+_cleanup_retry = None
+
+
+def _scene_objects() -> set:
+    """``session_uid`` of every object some scene of the file shows."""
+    return {obj.session_uid for scene in bpy.data.scenes for obj in scene.objects}
 
 
 def _apply_cleanup():
@@ -545,10 +603,17 @@ def _apply_cleanup():
     Blender 5.x forbids ID writes (collection mutation, obj.color) from
     depsgraph_update_post. This timer tick fires after the depsgraph
     evaluation completes, so the writes are allowed.
+
+    An object deleted from the scene stays in the file while something else
+    names it (the finished view of sewn pieces, a modifier, a constraint). It
+    leaves its group too, once no scene has it, but not under a job, which
+    reads the groups: the pass then comes back when the job has ended. Undoing
+    the deletion brings back the row and the seams with the object.
     """
-    global _cleanup_scheduled
+    global _cleanup_scheduled, _cleanup_retry
     _cleanup_scheduled = False
 
+    from ...mesh_ops.cleaning_ops import mesh_edit_refusal
     from .overlay import apply_object_overlays
 
     scene = bpy.context.scene
@@ -556,6 +621,7 @@ def _apply_cleanup():
         return None
     changed = False
     resolve = assigned_resolver()
+    shown = busy = None
 
     for group in iterate_active_object_groups(scene):
         indices_to_remove = []
@@ -566,8 +632,17 @@ def _apply_cleanup():
             # reference (pin_items, merge_pairs, saved keyframes) is kept
             # coherent through the single reconciler in core/uuid_registry.
             # Do NOT write assigned.name directly here: it would skip siblings.
-            if resolve(assigned) is None:
+            obj = resolve(assigned)
+            if obj is None:
                 indices_to_remove.append(i)
+                continue
+            if shown is None:
+                shown = _scene_objects()
+            if obj.session_uid not in shown:
+                if busy is None:
+                    busy = bool(mesh_edit_refusal())
+                if not busy:
+                    indices_to_remove.append(i)
         removed = set()
         for i in reversed(indices_to_remove):
             removed.add(group.assigned_objects[i].uuid)
@@ -575,8 +650,9 @@ def _apply_cleanup():
             changed = True
         cleanup_group_references_for_objects(group, removed)
         if indices_to_remove:
-            group.assigned_objects_index = safe_update_index(
-                group.assigned_objects_index, len(group.assigned_objects)
+            group.assigned_objects_index = index_after_removal(
+                group.assigned_objects_index, indices_to_remove,
+                len(group.assigned_objects),
             )
 
     # ``obj.color`` is NOT touched here. The add-on writes a display color
@@ -603,6 +679,8 @@ def _apply_cleanup():
     # the group is switched back on, and Transfer refuses it by name meanwhile
     # (``merge_pair_problem``).
 
+    if busy and not is_pending(_cleanup_retry):
+        _cleanup_retry = once(_apply_cleanup, 1.0)
     if changed:
         apply_object_overlays()
     return None

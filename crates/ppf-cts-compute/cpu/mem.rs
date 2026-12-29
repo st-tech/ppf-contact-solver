@@ -26,14 +26,6 @@
 //! which is what Schwarz issues, and that exhausts device memory rather than
 //! merely slowing the run down.
 
-// These are P1 components, landed ahead of the Newton driver that will call
-// them. Until `advance()` is built they have no caller outside their own tests,
-// which is dead code by the compiler's reckoning and deliberate by the plan's:
-// each slice lands with its own gates rather than waiting for a driver that
-// would then arrive untested. The allow is removed in the change that wires the
-// driver up, and it is scoped per module so a genuinely unused item elsewhere
-// still surfaces.
-#![allow(dead_code)]
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::RefCell;
@@ -84,6 +76,7 @@ impl Pool {
     ///
     /// Exposed so a test can assert the pool stops growing, which is the whole
     /// claim above.
+    #[cfg(test)]
     pub fn block_count(&self) -> usize {
         self.blocks.borrow().len()
     }
@@ -93,6 +86,7 @@ impl Pool {
     /// # Panics
     /// If `T`'s alignment cannot be satisfied, which is asserted here rather
     /// than discovered as a misaligned read later.
+    #[cfg(test)]
     pub fn get<T: Copy + Default>(&self, count: usize) -> PooledSlice<'_, T> {
         let align = std::mem::align_of::<T>();
         let bytes = std::mem::size_of::<T>().max(1) * count.max(1);
@@ -184,11 +178,6 @@ impl Pool {
         ptr
     }
 
-    /// Return a block taken by [`Pool::take_block`].
-    pub fn release_block(&self, index: usize) {
-        self.release(index);
-    }
-
     /// Bytes the pool holds, checked out or free.
     ///
     /// The high-water mark a scene reaches, which is the number that says the
@@ -227,6 +216,7 @@ impl Pool {
         blocks[index].bytes = 0;
     }
 
+    #[cfg(test)]
     fn release(&self, index: usize) {
         self.blocks.borrow_mut()[index].in_use = false;
     }
@@ -244,12 +234,17 @@ impl Drop for Pool {
 }
 
 /// A checked-out block, released back to the pool when dropped.
+///
+/// Only the tests check out through [`Pool::get`]: the host device takes whole
+/// arenas through [`Pool::take_block`] and never hands one back.
+#[cfg(test)]
 pub struct PooledSlice<'a, T> {
     slice: &'a mut [T],
     index: usize,
     pool: &'a Pool,
 }
 
+#[cfg(test)]
 impl<T> std::ops::Deref for PooledSlice<'_, T> {
     type Target = [T];
     fn deref(&self) -> &[T] {
@@ -257,12 +252,14 @@ impl<T> std::ops::Deref for PooledSlice<'_, T> {
     }
 }
 
+#[cfg(test)]
 impl<T> std::ops::DerefMut for PooledSlice<'_, T> {
     fn deref_mut(&mut self) -> &mut [T] {
         self.slice
     }
 }
 
+#[cfg(test)]
 impl<T> Drop for PooledSlice<'_, T> {
     fn drop(&mut self) {
         self.pool.release(self.index);

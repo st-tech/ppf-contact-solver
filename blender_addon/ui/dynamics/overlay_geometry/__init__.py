@@ -8,6 +8,7 @@ from .colliders import (
 )
 from .operations import _build_operation_batches, _build_pdrd_hinge_batches
 from .pins import (
+    _build_hold_batches,
     _build_pin_data,
     _build_rod_batches,
     _build_snap_batches,
@@ -25,6 +26,7 @@ __all__ = [
     "_build_collider_batches",
     "_build_operation_batches",
     "_build_pdrd_hinge_batches",
+    "_build_hold_batches",
     "_build_pin_data",
     "_build_rod_batches",
     "_build_rotation_lock_batches",

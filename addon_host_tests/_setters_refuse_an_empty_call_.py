@@ -37,6 +37,8 @@ EXEMPT = {
     "set_group_material_keyframe": "the group, slider, frame and value are "
                                    "required; the optional interpolation and "
                                    "easing only shape the key",
+    "set_rest_shape_source": "the source is required; the UV map and scale of "
+                             "a flat pattern only go with it",
 }
 
 

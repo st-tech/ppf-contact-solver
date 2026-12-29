@@ -69,6 +69,16 @@ on:
         required: true
         type: boolean
         default: true
+      shards:
+        description: 'Blender CI: rig instances per platform (each runs 1/N of the scenarios)'
+        required: true
+        default: '8'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '4'
+          - '8'
       instance_type:
         description: 'EC2 instance type for the GPU stages'
         required: true
@@ -199,7 +209,7 @@ jobs:
       region: ${{ inputs.region }}
       extra_regions: ${{ inputs.arm64_region }}
       # Each stage's plan, evaluated with its defaults and the inputs this
-      # workflow passes on under the same names (instance_type, region).
+      # workflow passes on under the same names (instance_type, region, shards).
       # Stages 3 and 4 only when the solver is released, as they run only then.
       workflows: ${{ format('blender.yml getting-started.yml{0}', inputs.release_solver && ' release.yml build-docker.yml' || '') }}
       inputs: ${{ toJSON(inputs) }}
@@ -230,6 +240,7 @@ jobs:
       capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['blender.yml']) }}
       instance_type: ${{ inputs.instance_type }}
       region: ${{ inputs.region }}
+      shards: ${{ inputs.shards }}
     secrets: inherit
 
   getting-started:

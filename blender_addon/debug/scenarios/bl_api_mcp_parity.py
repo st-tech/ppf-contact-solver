@@ -230,24 +230,26 @@ def e():
 
 def f():
     api.clear()
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["keyframes"])
     builder = api.param.dyn("gravity")
-    item = state.dyn_params[0]
-    base = len(item.keyframes)
+
+    def rows():
+        return schedule.keyframes(scene, scene.zozo_contact_solver.state, "GRAVITY")
+
     out = {}
     out["two_numbers"] = attempt(lambda: builder.time(5).change((1, 2)))
     out["missing"] = attempt(lambda: builder.time(6).change(None))
-    out["count_after_bad"] = len(item.keyframes)
+    out["count_after_bad"] = len(rows())
     out["scalar_strength"] = attempt(lambda: api.param.dyn("air_density").time(5).change(1.0, strength=2.0))
     ok = (out["two_numbers"] is not None and out["missing"] is not None
-          and out["count_after_bad"] == base and out["scalar_strength"] is not None)
+          and out["count_after_bad"] == 0 and out["scalar_strength"] is not None)
     good = attempt(lambda: builder.time(7).change((0, 0, 3)))
-    ok = ok and good is None and len(item.keyframes) == base + 1
-    kf = [k for k in item.keyframes if k.frame == 7][0]
-    ok = ok and abs(kf.gravity_value[2] - 3.0) < 1e-6
+    ok = ok and good is None and [k["frame"] for k in rows()] == [1, 7]
+    ok = ok and abs(rows()[-1]["gravity"][2] - 3.0) < 1e-6
     out["hold"] = attempt(lambda: builder.time(9).hold())
-    held = [k for k in item.keyframes if k.frame == 9]
-    ok = ok and out["hold"] is None and len(held) == 1 and held[0].use_hold \
-        and abs(held[0].gravity_value[2] - state.gravity_3d[2]) < 1e-6
+    held = [k for k in rows() if k["frame"] == 9]
+    ok = ok and out["hold"] is None and len(held) == 1 and held[0]["use_hold"] \
+        and abs(held[0]["gravity"][2] - 3.0) < 1e-6
     return ok, out
 
 

@@ -98,6 +98,7 @@ def _pin_identifier(item) -> str:
     return pin_identifier(obj.name if obj else obj_name, vg_name)
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_viewport_previews
 @mcp_handler
 def get_viewport_previews():
@@ -113,11 +114,17 @@ def get_viewport_previews():
     - `static_ops`: a Static group's eyes.
 
     `colliders` lists each invisible collider's eye.
+    `fluid_grid` tells whether Show Grid is on and which fluid simulator is picked in the panel's list, the one it draws.
     set_viewport_preview writes these; get_visualization_settings has the master switches.
     """
     scene = bpy.context.scene
     state = get_addon_data(scene).state
+    from ...models.fluid_sims import active_sim
+
+    picked = active_sim(state)
     return {
+        "fluid_grid": {"show": bool(state.fluid_grid_show),
+                       "fluid_sim": None if picked is None else picked.name},
         "groups": [_group_report(g) for g in iterate_active_object_groups(scene)],
         "colliders": [
             {"collider_index": index, "name": item.name, "show": bool(item.show_preview)}
@@ -148,6 +155,7 @@ def set_viewport_preview(
     object_name: Optional[str] = None,
     static_op_index: Optional[int] = None,
     collider_index: Optional[int] = None,
+    fluid_sim: Optional[str] = None,
     show: Optional[bool] = None,
     show_center: Optional[bool] = None,
 ):
@@ -161,6 +169,7 @@ def set_viewport_preview(
     - A pin operation: add `operation_index`, with `show` and `show_center`.
     - A Static group's operation: `group_uuid`, `object_name` and `static_op_index`, with `show`.
     - An invisible collider: `collider_index`, with `show`.
+    - A fluid simulator: `fluid_sim`, with `show`. Picks it in the Fluid Simulator panel's list and sets Show Grid, which draws the picked one.
 
     Only passed toggles are written.
     get_viewport_previews reports what there is.
@@ -176,7 +185,8 @@ def set_viewport_preview(
         object_name: Object of a Static group.
         static_op_index: Operation of that object, as list_static_ops numbers.
         collider_index: Invisible collider, as list_invisible_colliders numbers.
-        show: Eye of the pin, operation, static operation or collider.
+        fluid_sim: Name of a fluid simulator, as list_fluid_sims gives it.
+        show: The eye icon of a pin, operation, static operation or collider. For a fluid simulator, its Show Grid switch.
         show_center: Show Vertex or Show Max Towards of a spin or scale.
     """
     group_wide = {
@@ -198,11 +208,13 @@ def set_viewport_preview(
         "object_name": object_name,
         "static_op_index": static_op_index,
         "collider_index": collider_index,
+        "fluid_sim": fluid_sim,
     }
     given = frozenset(k for k, v in addressed.items() if v is not None)
     # Each address, and the toggles drawn there.
     targets = {
         frozenset({"collider_index"}): {"show"},
+        frozenset({"fluid_sim"}): {"show"},
         frozenset({"group_uuid"}): {"velocity", "lock_translation", "pdrd_hinge", "pin_size"},
         frozenset({"group_uuid", "vertex_group_identifier"}): {"show"},
         frozenset({"group_uuid", "vertex_group_identifier", "operation_index"}):
@@ -223,7 +235,15 @@ def set_viewport_preview(
 
     # (owner, property, value), all resolved before the first write.
     writes = []
-    if collider_index is not None:
+    if fluid_sim is not None:
+        state = get_addon_data(bpy.context.scene).state
+        names = [sim.name for sim in state.fluid_sims]
+        if fluid_sim not in names:
+            raise MCPError(f"There is no fluid simulator '{fluid_sim}'. The scene has: "
+                           f"{', '.join(map(repr, names)) or 'none'}.")
+        writes.append((state, "fluid_sims_index", names.index(fluid_sim)))
+        writes.append((state, "fluid_grid_show", show))
+    elif collider_index is not None:
         state = get_addon_data(bpy.context.scene).state
         item = _entry(state.invisible_colliders, collider_index, "collider_index")
         writes.append((item, "show_preview", show))

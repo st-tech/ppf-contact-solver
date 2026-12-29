@@ -12,11 +12,8 @@
 //   * mesh_normalize_verts: center on origin and scale to fit
 //     `[-0.5, 0.5]` along the longest axis.
 //   * mesh_scale_per_axis: in-place per-axis scale around the centroid.
-//   * mesh_generate_rect_faces: alternating-diagonal rect grid faces.
-//   * mesh_generate_grid_faces: wrapped grid faces (Mobius).
 //   * mesh_generate_cylinder_verts: cylinder vertices around the x-axis.
 //   * mesh_generate_cylinder_faces: cylinder faces around the x-axis.
-//   * mesh_transform_verts_2d: apply 3D basis to 2D grid vertices.
 //   * mesh_mobius: full Mobius strip generator.
 //   * mesh_icosphere: icosphere with subdivision.
 //   * mesh_fix_skinny_triangles: union-find merge of skinny edges.
@@ -111,8 +108,8 @@ pub fn mesh_normalize_verts<'py>(
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let mut v = read_verts_array2_f64(&verts)?;
     py.detach(|| {
-        // The Python helper divides by `max(bbox(vert))` after centering;
-        // mesh_core::normalize matches that exactly (longest axis -> 1.0).
+        // The Python helper divides by `max(bbox(vert))` after centering on
+        // the mean (longest axis -> 1.0).
         if v.nrows() > 0 {
             let mean = {
                 let mut m = [0.0_f64; 3];
@@ -165,48 +162,6 @@ pub fn mesh_scale_per_axis<'py>(
     Ok(v.into_pyarray(py))
 }
 
-/// Alternating-diagonal grid faces, returned as int32 (N, 3).
-#[pyfunction]
-#[pyo3(signature = (res_x, res_y))]
-pub fn mesh_generate_rect_faces<'py>(
-    py: Python<'py>,
-    res_x: usize,
-    res_y: usize,
-) -> PyResult<Bound<'py, PyArray2<i32>>> {
-    if res_x < 2 || res_y < 2 {
-        return Err(PyValueError::new_err(format!(
-            "res_x and res_y must be >= 2, got ({res_x}, {res_y})"
-        )));
-    }
-    let f = py.detach(|| mesh_core::generate_rect_faces(res_x, res_y));
-    let n = f.nrows();
-    let buf: Vec<i32> = f.iter().map(|&v| v as i32).collect();
-    let arr = ndarray::Array2::from_shape_vec((n, 3), buf)
-        .map_err(|e| PyValueError::new_err(format!("reshape failed: {e}")))?;
-    Ok(arr.into_pyarray(py))
-}
-
-/// Wrapped grid faces (Mobius), returned as int32 (N, 3).
-#[pyfunction]
-#[pyo3(signature = (length_split, width_split))]
-pub fn mesh_generate_grid_faces<'py>(
-    py: Python<'py>,
-    length_split: usize,
-    width_split: usize,
-) -> PyResult<Bound<'py, PyArray2<i32>>> {
-    if length_split < 2 || width_split < 2 {
-        return Err(PyValueError::new_err(format!(
-            "length_split and width_split must be >= 2, got ({length_split}, {width_split})"
-        )));
-    }
-    let f = py.detach(|| mesh_core::generate_grid_faces(length_split, width_split));
-    let n = f.nrows();
-    let buf: Vec<i32> = f.iter().map(|&v| v as i32).collect();
-    let arr = ndarray::Array2::from_shape_vec((n, 3), buf)
-        .map_err(|e| PyValueError::new_err(format!("reshape failed: {e}")))?;
-    Ok(arr.into_pyarray(py))
-}
-
 /// Cylinder vertex array, shape `((n + 1) * ny, 3)`.
 #[pyfunction]
 #[pyo3(signature = (n, ny, min_x, dx, dy, r))]
@@ -237,48 +192,6 @@ pub fn mesh_generate_cylinder_faces<'py>(
     let arr = ndarray::Array2::from_shape_vec((nrows, 3), buf)
         .map_err(|e| PyValueError::new_err(format!("reshape failed: {e}")))?;
     Ok(arr.into_pyarray(py))
-}
-
-/// Apply 3D basis vectors `ex`, `ey` to 2D grid vertices. Output
-/// shape `(N, 3)`.
-#[pyfunction]
-#[pyo3(signature = (verts, ex, ey))]
-pub fn mesh_transform_verts_2d<'py>(
-    py: Python<'py>,
-    verts: PyReadonlyArray2<'py, f64>,
-    ex: numpy::PyReadonlyArray1<'py, f64>,
-    ey: numpy::PyReadonlyArray1<'py, f64>,
-) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    // Accept (N, 2) or (N, 3) input; both forms appear in callers.
-    let v_shape = verts.shape();
-    if v_shape.len() != 2 || (v_shape[1] != 2 && v_shape[1] != 3) {
-        return Err(PyValueError::new_err(format!(
-            "verts must have shape (N, 2) or (N, 3), got {v_shape:?}"
-        )));
-    }
-    let s = verts
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("verts must be C-contiguous"))?;
-    // Reshape into a `(N, 3)` array zero-padding the third column when
-    // the input is 2D.
-    let n = v_shape[0];
-    let mut v = ndarray::Array2::<f64>::zeros((n, 3));
-    if v_shape[1] == 2 {
-        for i in 0..n {
-            v[[i, 0]] = s[2 * i];
-            v[[i, 1]] = s[2 * i + 1];
-        }
-    } else {
-        for i in 0..n {
-            v[[i, 0]] = s[3 * i];
-            v[[i, 1]] = s[3 * i + 1];
-            v[[i, 2]] = s[3 * i + 2];
-        }
-    }
-    let ex_v = crate::utils_py::vec3(&ex, "ex")?;
-    let ey_v = crate::utils_py::vec3(&ey, "ey")?;
-    let out = py.detach(|| mesh_core::transform_verts_2d(&v, ex_v, ey_v));
-    Ok(out.into_pyarray(py))
 }
 
 /// Mobius strip generator. Returns `(verts (N, 3), faces (M, 3) int32)`.
@@ -536,11 +449,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mesh_bbox, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_normalize_verts, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_scale_per_axis, m)?)?;
-    m.add_function(wrap_pyfunction!(mesh_generate_rect_faces, m)?)?;
-    m.add_function(wrap_pyfunction!(mesh_generate_grid_faces, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_generate_cylinder_verts, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_generate_cylinder_faces, m)?)?;
-    m.add_function(wrap_pyfunction!(mesh_transform_verts_2d, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_mobius, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_icosphere, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_fix_skinny_triangles, m)?)?;

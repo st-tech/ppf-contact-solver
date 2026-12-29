@@ -373,8 +373,11 @@ schwarz_fine_graph_fill(const unsigned *dynamic_index,
 // fallback. Storing `A^{-1}` and applying it symmetrically does not have that
 // property.
 
-// A member's local slot, or the sentinel when the column is outside this
-// aggregate. `find_local` in the reference: a linear scan, because an aggregate
+// What `schwarz_find_local` returns for a column outside the aggregate.
+enum : unsigned { SCHWARZ_NOT_MEMBER = 0xffffffffu };
+
+// A member's local slot, or `SCHWARZ_NOT_MEMBER` when the column is outside
+// this aggregate. `find_local` in the reference: a linear scan, because an aggregate
 // is bounded by the dense-block cap and a search structure would cost more than
 // it saves.
 [[seam::device_fn]] inline unsigned
@@ -385,7 +388,7 @@ schwarz_find_local(const unsigned *members, unsigned base,
             return slot;
         }
     }
-    return 0xffffffffu;
+    return SCHWARZ_NOT_MEMBER;
 }
 
 // Accumulate one operator block into the dense local matrix.
@@ -461,7 +464,7 @@ schwarz_accumulate_block(float *dense, unsigned dimension,
          ++slot) {
         const unsigned column =
             schwarz_find_local(members, base, count, dynamic_index[slot]);
-        if (column != 0xffffffffu) {
+        if (column != SCHWARZ_NOT_MEMBER) {
             schwarz_accumulate_block(block, dimension, local, column,
                                          dynamic_value + 9u * slot, false);
         }
@@ -470,7 +473,7 @@ schwarz_accumulate_block(float *dense, unsigned dimension,
          slot < reference_offset[row + 1u]; ++slot) {
         const unsigned column =
             schwarz_find_local(members, base, count, reference_index[slot]);
-        if (column != 0xffffffffu) {
+        if (column != SCHWARZ_NOT_MEMBER) {
             schwarz_accumulate_block(
                 block, dimension, local, column,
                 global_value + 9u * reference_value[slot], true);
@@ -480,7 +483,7 @@ schwarz_accumulate_block(float *dense, unsigned dimension,
          ++slot) {
         const unsigned column =
             schwarz_find_local(members, base, count, fixed_index[slot]);
-        if (column != 0xffffffffu) {
+        if (column != SCHWARZ_NOT_MEMBER) {
             schwarz_accumulate_block(block, dimension, local, column,
                                          fixed_value + 9u * slot, false);
         }
@@ -489,7 +492,7 @@ schwarz_accumulate_block(float *dense, unsigned dimension,
          slot < transpose_offset[row + 1u]; ++slot) {
         const unsigned column = schwarz_find_local(
             members, base, count, transpose_pair[2u * slot + 0u]);
-        if (column != 0xffffffffu) {
+        if (column != SCHWARZ_NOT_MEMBER) {
             schwarz_accumulate_block(
                 block, dimension, local, column,
                 fixed_value + 9u * transpose_pair[2u * slot + 1u], true);
@@ -933,7 +936,7 @@ schwarz_coarse_gather(const unsigned *aggregate_offset,
          ++slot) {
         const unsigned column =
             schwarz_find_local(members, base, count, matrix_column[slot]);
-        if (column != 0xffffffffu) {
+        if (column != SCHWARZ_NOT_MEMBER) {
             schwarz_accumulate_block(block, dimension, local, column,
                                          matrix_value + 9u * slot, false);
         }

@@ -12,21 +12,15 @@
 //
 // WHY IT IS A FILE RATHER THAN PART OF data.hpp.
 // data.hpp is what a CUDA or host translation unit includes to get the whole
-// shared vocabulary, and it reaches `vec/vec.hpp` for the array views the
-// dataset is built out of. Those views spell a raw `T *`, and MSL has no
-// default address space, so every pointer and every reference in a declaration
-// must carry one: the Metal shader compiler refuses that header outright, and
-// with it everything declared beside it. `linalg/type_aliases.hpp` was
-// split out of the same file for the same reason and states the same argument;
-// this is the second half of that boundary, the records rather than the
+// shared vocabulary, and the Metal shader compiler cannot read it: `ParamSet`
+// holds a `double`, which MSL does not have. A record declared there would be
+// unreachable from a shader. `linalg/type_aliases.hpp` is split out on the same
+// boundary; this is the second half of it, the records rather than the
 // spellings.
 //
-// WHO NEEDS IT SEPARATELY. Two consumers, and they must read the same bytes.
-// The shipped Metal shader splices this file as a segment, so a kernel body
-// that names `Barrier` or `FixPair` finds it declared. A GENERATED ENTRY POINT
-// compiled on its own (ppf-cts-compute/metal/Makefile's `entry-check`) is one
-// neutral body plus the argument record around it, and both may name any type
-// here. A type declared only in data.hpp cannot appear in a generated entry
+// WHO NEEDS IT SEPARATELY. A GENERATED ENTRY POINT compiled for Metal
+// (ppf-cts-compute/metal/Makefile's `entry-check`) is one neutral body plus the
+// argument record around it, and both may name any type here. A type declared only in data.hpp cannot appear in a generated entry
 // point at all: the rendering compiles on CUDA and on the host, and the shader
 // compiler has never been given a declaration for it, so the MSL rendering
 // fails with `unknown type name` pointing at a line that is correct.
@@ -39,10 +33,9 @@
 #define DATA_RECORDS_HPP
 
 // The `linalg::SMat` spellings these records are built out of (`Vec3f`,
-// `Vec3f`, `Mat3x3f`, `SVecu`), and the intersection-policy constants
-// `VertexProp` documents its own fields against. Both quoted, so the run-time
-// assembler neutralizes them as it splices and the shipped shader keeps taking
-// them from its segment order.
+// `Vec3f`, `Mat3x3f`), and the intersection-policy constants
+// `VertexProp` documents its own fields against. Both quoted, and live under
+// MSL too.
 #include "contact/intersect_policy.hpp"
 #include "linalg/type_aliases.hpp"
 
@@ -122,6 +115,29 @@ struct FaceParam {
     // mirror the Rust FaceParam (repr(C) ABI).
     float bend_warp;
     float bend_weft;
+    // Factors on the membrane's stretch stiffness along warp (UV X) and weft
+    // (UV Y) and on its shear, BaraffWitkin only; 1.0 each is the plain
+    // material. MUST mirror the Rust FaceParam (repr(C) ABI).
+    float warp_scale;
+    float weft_scale;
+    float shear_scale;
+    // The sine of the largest angle warp and weft may close by. Positive, the
+    // strain limit holds along warp and along weft and this between them; 0.0,
+    // the strain limit holds in every direction.
+    float shear_limit;
+    // The friction of the bending beside its stiffness, both curvatures (1/m)
+    // carried to the hinges as `bend` is: the most the cloth keeps once let go
+    // (HB/B of a KES-B test) and the change over which the friction builds up.
+    // MUST mirror the Rust FaceParam (repr(C) ABI).
+    float bend_friction;
+    float bend_friction_range;
+    // The creep's dead zone given as a curvature (1/m), beside the angle
+    // `bend_plasticity_threshold`; carried to the hinges as it is. MUST mirror
+    // the Rust FaceParam (repr(C) ABI).
+    float bend_plasticity_curvature;
+    // The share of what bends past the dead zone that stays; carried to the
+    // hinges as it is. MUST mirror the Rust FaceParam (repr(C) ABI).
+    float bend_plasticity_share;
     // The rate (1/s) the bend rest angle returns to its built value at, and
     // the reciprocal (s/rad) of the hinge speed above which bend creep stops,
     // 0.0 for no such limit. Tail-appended; MUST mirror the Rust FaceParam
@@ -145,6 +161,17 @@ struct HingeParam {
     // mirror the Rust HingeParam (repr(C)).
     float bend_warp;
     float bend_weft;
+    // Bending friction, area-averaged from the adjacent faces. MUST mirror the
+    // Rust HingeParam (repr(C)).
+    float bend_friction;
+    float bend_friction_range;
+    // The creep's dead zone as a curvature, added to `plasticity_threshold`
+    // once the hinge's own width has made it an angle. MUST mirror the Rust
+    // HingeParam (repr(C)).
+    float plasticity_curvature;
+    // The share of a yield the rest angle takes. MUST mirror the Rust
+    // HingeParam (repr(C)).
+    float plasticity_share;
     // Area-averaged from the adjacent faces' bend_recovery and
     // bend_creep_slowness. MUST mirror the Rust HingeParam (repr(C)).
     float recovery;
@@ -266,7 +293,7 @@ struct HingeProp {
     float length;
     // Combined rest area of the two triangles incident to the hinge edge
     // (A1 + A2); paired with `length` for the resolution-independent bending
-    // coefficient |e|^2 / area (see embed_hinge_force_hessian).
+    // coefficient |e|^2 / area (see energy/model/shell_bend_stiffness.kernel.cpp).
     float area;
     float rest_angle;
     // sin^2(psi) for psi the angle between this hinge's shared edge and the
@@ -320,7 +347,7 @@ struct PdrdBodyProp {
     // Joint / DOF-filtering: 0 = free (full 6-DOF rigid body), 1 = hinge
     // (reduced DOF filtered to lock translation and restrict rotation to
     // the single world axle `joint_axis` through the body centroid; see
-    // project_body_dofs_kernel in pdrd_lock_projector.hpp). `joint_pin`
+    // energy/model/pdrd_lock_projector.kernel.cpp). `joint_pin`
     // records the axle anchor (initial centroid). Field order must mirror Rust
     // `PdrdBodyProp` in data.rs (repr(C) ABI).
     unsigned joint_mode;
@@ -330,15 +357,6 @@ struct PdrdBodyProp {
     // which turns it into each vertex's restitution weight.
     float restitution;
 };
-
-template <unsigned R, unsigned C> struct Svd {
-    SMatf<R, C> U;
-    SVecf<C> S;
-    SMatf<C, C> Vt;
-};
-
-using Svd3x2 = Svd<3, 2>;
-using Svd3x3 = Svd<3, 3>;
 
 struct FixPair {
     // Where the pin's prescribed path puts this vertex at the END of the
@@ -398,16 +416,6 @@ struct TorqueGroupResult {
     Vec3f center;
     Vec3f axis;
     float inv_r_perp_sq_sum;
-};
-
-struct Stitch {
-    Vec6u index;
-    Vec6f weight;
-    float stiffness;
-    // The authored rest length, read only when `has_rest_length` is nonzero;
-    // otherwise the spring derives one from the six slots' contact gaps.
-    float rest_length;
-    unsigned has_rest_length;
 };
 
 struct Sphere {
@@ -485,19 +493,30 @@ static_assert(sizeof(TranslationLock) == 56,
 /********** CUSTOM TYPES **********/
 
 struct alignas(32) AABB {
-    // alignas(32) pads the 28-byte payload to a 32-byte stride so every
-    // random aabb[index] load in BVH traversal is exactly one 32-byte sector
-    // (at 28 bytes, ~75% of loads straddled two sectors). Device-only struct
-    // (not part of the Rust wire ABI).
+    // A QUERY'S box, and any box formed in a kernel; the tree itself stores
+    // `TreeNode`. Device-only struct (not part of the Rust wire ABI).
     Vec3f min;
     Vec3f max;
     bool active;
 };
 
-template <unsigned N> struct Proximity {
-    SVecu<N> index;
-    SVecf<N> value;
+// ONE NODE OF A TREE AS THE WALK READS IT: its box, where to go when a query
+// touches the box, and where to go when it does not. The nodes lie in preorder,
+// so a subtree is a run of consecutive nodes and a walk reads mostly forward.
+//
+// THIRTY-TWO BYTES, ONE LOAD A VISIT. The two links fill the padding a box
+// alone would carry, so a walk needs no second array and no stack.
+struct alignas(32) TreeNode {
+    float lower[3];
+    // A leaf: `TREE_LEAF | primitive`. Otherwise the index of the first child.
+    unsigned child;
+    float upper[3];
+    // The node after this one's whole subtree, or `TREE_END`. A node's children
+    // are chained by it: first child, its `next`, and so on up to the parent's.
+    unsigned next;
 };
+
+enum : unsigned { TREE_LEAF = 0x80000000u, TREE_END = 0xffffffffu };
 
 // WHAT A CCD SWEEP LEAVES BEHIND WHEN A PAIR BEGAN THE STEP ALREADY INSIDE ITS
 // CONTACT OFFSET, one record per QUERY primitive.
@@ -515,6 +534,8 @@ template <unsigned N> struct Proximity {
 // It lives here rather than in data.hpp because the Metal shader compiler
 // cannot read that header in any position, and a generated entry point resolves
 // this pointee's size at compile time in every rendering.
+// The line search also keeps here, under `flagged` 2, the pair that set a
+// query's time of impact (`ccd_record_limit`, which states its fields).
 struct CcdOverlapRecord {
     // Whether this slot was written at all. NOT inferable from a returned time
     // of zero: ACCD's probe cap returns `lower_t`, which is zero when the very

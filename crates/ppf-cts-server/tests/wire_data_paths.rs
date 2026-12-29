@@ -18,14 +18,12 @@
 // An integration test writes its own scratch directories (clippy.toml).
 #![allow(clippy::disallowed_methods)]
 
-use std::time::Duration;
-
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod common;
-use common::{read_to_eof, spawn_server, spawn_server_with_data_root};
+use common::{read_to_eof, spawn_server, spawn_server_with_data_root, REPLY_WAIT};
 
 // BDAT is a vestigial path: the addon defines the constant in
 // `core/protocol.py` but never sends the header, and `handle_bdat`
@@ -115,7 +113,7 @@ async fn data_send_then_receive_roundtrips_payload() {
     s.write_all(&payload).await.unwrap();
     s.flush().await.unwrap();
     let mut ack = [0u8; 8];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut ack))
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut ack))
         .await
         .unwrap()
         .unwrap();

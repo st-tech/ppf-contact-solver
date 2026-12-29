@@ -26,10 +26,11 @@
 #                                     last frame, the held stretch dropped,
 #                                     and the frame half way up the ramp at
 #                                     the half-folded mix.
-#   D. bend_plasticity_not_shipped  - Bend Plasticity left on in the group
-#                                     (the panel hides it under From
-#                                     Reference Geometry) reaches the solver
-#                                     as zero.
+#   D. refuses_a_changing_angle     - with Bend Plasticity or Keeps Folds on
+#                                     the upload is refused, naming the object
+#                                     and the setting, and the note of the
+#                                     object says so before; without the
+#                                     animated sheet the setting is shipped.
 #   E. build_and_run                - the solver builds and runs every frame
 #                                     with the schedule in play.
 #   F. rest_angle_follows_the_mix   - THE RESULT IS ADMITTED, not just
@@ -226,12 +227,25 @@ try:
         )
     dh.record("C_animated_mix_ships_schedule", ok_c, detail)
 
-    # --- D: Bend Plasticity a From Reference Geometry group still holds
-    # (the panel hides it) reaches the solver as zero ---
-    grp.enable_bend_plasticity = True
+    # --- D: both settings change the angles the animated mix sets ---
+    notes_pkg = __import__(pkg + ".ui.dynamics.status_notes", fromlist=["bend_reference_note"])
+    row_a, row_b = (next(a for a in grp.assigned_objects if a.uuid == u) for u in (a_uuid, b_uuid))
     grp.bend_plasticity = 0.5
-    _d3, param_d, _d4, _h4 = encoder_pkg.prepare_upload(bpy.context)
-    grp.enable_bend_plasticity = False
+    said = {}
+    for prop, label in (("enable_bend_plasticity", "Bend Plasticity"), ("keep_folds", "Keeps Folds")):
+        setattr(grp, prop, True)
+        try:
+            encoder_pkg.prepare_upload(bpy.context)
+            message = ""
+        except ValueError as exc:
+            message = str(exc)
+        note_a, note_b = (notes_pkg.bend_reference_note(grp, row) for row in (row_a, row_b))
+        said[label] = {"refused": message, "note": note_a[1], "still": note_b[0]}
+        if prop == "keep_folds":
+            row_a.included = False
+            _d3, param_d, _d4, _h4 = encoder_pkg.prepare_upload(bpy.context)
+            row_a.included = True
+        setattr(grp, prop, False)
 
     def collect(node, key, out):
         if isinstance(node, dict):
@@ -245,9 +259,12 @@ try:
         return out
 
     shipped = collect(DriverHelpers.decode_addon_blob(param_d), "bend-plasticity", [])
-    dh.record("D_bend_plasticity_not_shipped",
-              len(shipped) > 0 and all(float(v) == 0.0 for v in shipped),
-              {"shipped": [float(v) for v in shipped][:8]})
+    dh.record("D_refuses_a_changing_angle",
+              all(sheet_a.name in s["refused"] and f"{label} is on" in s["refused"]
+                  and f"{label} is on" in s["note"] and s["still"] == "SHAPEKEY_DATA"
+                  for label, s in said.items())
+              and any(float(v) == 1000.0 for v in shipped),
+              {"said": said, "shipped": [float(v) for v in shipped][:8]})
 
     # --- E/F: run it, and read what the solver did ---
     data_bytes, param_bytes, _d2, _h2 = encoder_pkg.prepare_upload(bpy.context)

@@ -67,6 +67,8 @@ try:
 
         def receive_data(self, path, project, chunk_size=None,
                          progress_cb=None, interrupt_cb=None):
+            if path.endswith("fluid_sim.toml"):  # the scene has no Fluid Simulator
+                raise Exception("Server error: File not found")
             return numpy.zeros(9, numpy.float32).tobytes()
 
     def scenario(request):

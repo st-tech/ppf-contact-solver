@@ -51,15 +51,20 @@ try:
     deferred = importlib.import_module(pkg + ".core.deferred")
     group_ops = importlib.import_module(pkg + ".ui.dynamics.group_ops")
     ran = []
+    # Enabling the add-on queues timers of its own, still pending when the
+    # event loop has not ticked since. The disable has to take those too.
+    before = [h for h in deferred._pending if deferred.is_pending(h)]
     plain = deferred.once(lambda: ran.append(1))
     group_ops._cleanup_scheduled = False
     group_ops._cleanup_deleted_objects(bpy.context.scene, None)
     handles = list(deferred._pending)
+    mine = [h for h in handles if h not in before]
     record("A_pending_before",
-           len(handles) == 2 and plain in handles
+           len(mine) == 2 and plain in mine
            and all(deferred.is_pending(h) for h in handles)
            and group_ops._cleanup_scheduled,
-           {"pending": len(handles), "flag": group_ops._cleanup_scheduled})
+           {"pending": len(mine), "queued_by_enable": len(before),
+            "flag": group_ops._cleanup_scheduled})
 
     bpy.ops.preferences.addon_disable(module=pkg)
     left = [h for h in handles if bpy.app.timers.is_registered(h)]

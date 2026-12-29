@@ -32,11 +32,6 @@ struct PcgScalar {
     int cause;
 };
 
-struct PcgUpdate3 {
-    float rz;
-    float error;
-};
-
 // The three-way verdict on a curvature reading, as an enumerator rather than a
 // program-scope constant: MSL rejects a variable outside the constant address
 // space, and an enum with a fixed base carries an integer in a form all three

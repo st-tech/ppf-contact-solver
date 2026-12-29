@@ -30,7 +30,8 @@
 #   * a body far below a cubic millimeter builds, with the mass its density
 #     and size give;
 #   * an open body is refused, and the refusal names the Blender object when
-#     the scene was keyed by UUID.
+#     the scene was keyed by UUID;
+#   * the 'pdrd' model set by hand on a shell or a solid is refused.
 
 from __future__ import annotations
 
@@ -271,4 +272,20 @@ def test_an_open_body_is_refused_by_its_blender_name(asset):
     bowl = scene.add("bowl", "5f0c1d0e-uuid").as_pdrd()
     bowl._statistics_name = "Bowl"
     with pytest.raises(ValueError, match="PDRD body 'Bowl': its surface is open"):
+        scene.build(quiet=True)
+
+
+@pytest.mark.parametrize("kind", ["tri", "tet"])
+def test_the_pdrd_model_set_by_hand_is_refused(asset, kind):
+    if kind == "tri":
+        add_tri(asset, "body", cube(0.4))
+    else:
+        vert = np.array(
+            [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float32
+        )
+        tri = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.uint32)
+        asset.add.tet("body", vert, tri, np.array([[0, 1, 2, 3]], dtype=np.uint32))
+    scene = Scene(f"pdrd_model_{kind}", PlotManager(), asset)
+    scene.add("body").param.set("model", "pdrd")
+    with pytest.raises(ValueError, match="'body': its 'model' is 'pdrd'"):
         scene.build(quiet=True)

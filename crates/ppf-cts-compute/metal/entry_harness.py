@@ -18,19 +18,8 @@
 #
 # WHAT THIS UNIT IS, AND WHAT IT IS NOT. It is the backend's own MSL prologue,
 # the neutral type vocabulary, the neutral body, and the entry rendering under
-# test, in that order. It is NOT the assembled shader: the shipped libraries are
-# spliced by the backend in an order this script does not know and must not
-# reproduce, and their `#line` and `DIAG_FILE_ID` directives belong to that
-# assembly. So this proves that the ENTRY POINT is valid MSL against the real
-# prologue and the real body; it proves nothing about segment order, and the
-# fixture suite is what proves that.
-#
-# WHY IT USES `#include` WHEN THE RUN-TIME SHADER CANNOT. `newLibraryWithSource`
-# is handed one string with no filesystem behind it, which is why the assembler
-# neutralizes every quoted include as it splices. `xcrun metal` is clang and has
-# a filesystem, so here the includes are live and the compiler resolves what the
-# splice order resolves at run time. That is the whole reason an offline check
-# is possible at all without a second copy of the segment list.
+# test, in that order. `xcrun metal` is clang and has a filesystem, so the
+# includes are live and the compiler resolves them.
 #
 # THE INCLUDE WALK. A neutral body names its dependencies with quoted includes
 # and the rule for a body is that they are unconditional, so this follows them:

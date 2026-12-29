@@ -60,8 +60,8 @@ def test_a_slow_scenario_names_a_wait_with_margin():
 
 
 def test_the_examples_scenario_is_weighed():
-    # The scenario is registered as three shares, which together hold its cost.
-    weights = _weights()
-    total = sum(weights.get(name, 0) for name in (
-        "bl_mcp_examples_bounded", "bl_mcp_examples_bounded_part2", "bl_mcp_examples_bounded_part3"))
+    # The scenario is registered as several shares, which together hold its cost.
+    total = sum(seconds for name, seconds in _weights().items()
+                if name == "bl_mcp_examples_bounded"
+                or name.startswith("bl_mcp_examples_bounded_"))
     assert total >= SLOW_S

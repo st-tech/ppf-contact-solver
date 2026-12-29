@@ -17,8 +17,8 @@
 # Subtests:
 #   A. no_effect_on_cloth_refused: a Charge field fails the encode, naming it
 #      and saying it has no effect on cloth.
-#   B. wind_needs_air_density: a Wind field in a scene with Air Density 0 fails
-#      the encode, naming Air Density.
+#   B. wind_needs_air_density: a Wind field in a scene with Air Drag 0 fails
+#      the encode, naming Air Drag.
 #   C. payload_records: a Turbulence and a Wind that nothing moves travel as
 #      one sample each, with their settings in the frontend's names and a
 #      track step of one solver frame.
@@ -137,7 +137,7 @@ try:
     wind = field("WIND", "FFWind", (0.0, 0.0, -1.0))
     wind.rotation_euler = (0.4, 0.0, 0.3)
     wind.field.strength = 3.0
-    ok, msg = refused("Air Density")
+    ok, msg = refused("Air Drag")
     dh.record("B_wind_needs_air_density", ok, {"error": msg})
     state.air_density = 1.0
 

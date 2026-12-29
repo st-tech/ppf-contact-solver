@@ -6,7 +6,7 @@
 #
 # Checks that the SHARED device sources under crates/ppf-cts-solver/src/kernels are
 # wired into BOTH real backends, and that they still obey the one contract the
-# Metal side imposes on them that no compiler sees until run time.
+# Metal side imposes on them that neither nvcc nor a host compiler sees.
 #
 # WHY THIS EXISTS. A physics kernel body is written once and compiled from
 # identical bytes by nvcc, by the Metal shader compiler and by a host C++
@@ -15,42 +15,21 @@
 # backends catches a header that fails to COMPILE on one side. It cannot catch a
 # header that one side never compiles at all, which is what this checks.
 #
-# TEN RULES. All fail the build except the eighth, which is a census and
-# reports. The first seven read the SHARED sources; rules 9 and 10 read the two
+# THE RULES. All fail the build except the eighth, which is a census and
+# reports. Rules 4 to 8 read the SHARED sources; rules 9 and 10 read the two
 # sides of the CPU seam, which is where a shared body is wrapped and called.
 #
-#   1. A header under src/kernels that carries the seam macros (SM_*) and is
-#      reachable from a CUDA translation unit must appear in the Metal embed
-#      list. Otherwise nvcc compiles it and the Metal shader never sees it.
-#      The prologue directory cpp/seam is exempt, and rule 4 is what stands in
-#      for it there; see SEAM_PROLOGUE_DIR below. Entries in CUDA_ONLY are the
-#      recorded exceptions, the mirror image of ONE_SIDED and held to the same
-#      staleness rule.
-#
-#   2. A header under src/kernels that the Metal build embeds must be reachable from
-#      a CUDA translation unit. Otherwise it is device code nvcc never
-#      compiles, so nothing checks it against the CUDA oracle. Entries in
-#      ONE_SIDED below are the recorded exceptions.
-#
-#   3. Nothing an embedded header includes may reach the MSL compiler. The Metal
-#      driver hands newLibraryWithSource one concatenated string and there is no
-#      filesystem behind it, so an #include that reaches the shader compiler is a
-#      compile error. That failure happens at RUN TIME, after every build has
-#      gone green, which is exactly why it is worth a static check.
-#
-#      A QUOTED include is answered by the assembler: append_segment runs
-#      neutralize_quoted_includes over every segment it splices, so the line
-#      never reaches the compiler and a kernel body can name its dependency
-#      unconditionally. This check therefore verifies that the transform is
-#      still wired in, and reports the includes it does NOT cover: an angle
-#      include other than <metal_*>, which the assembler deliberately leaves
-#      alone because <metal_stdlib> and its siblings are the one form the shader
-#      compiler can serve.
+#   1-3. RETIRED. They compared what nvcc compiles against what the Metal build
+#      EMBEDDED as hand-written shader segments, and checked what an embedded
+#      header included. The Metal library is now linked from the same generated
+#      entry renderings nvcc compiles, so there is no second statement of a
+#      kernel to drift and no embedded header; rules 4 and 6 keep the prologue
+#      tables in step and rule 15 catches a body no compiler reads.
 #
 #   4. Every SM_ name the nvcc prologue defines must also be defined by the
 #      Metal prologue. The two tables are separate files by necessity, so a
 #      kernel body that names a spelling only one of them carries compiles on
-#      CUDA and fails when the shader is built, which is again at run time.
+#      CUDA and fails only in the Metal build.
 #
 #   5. Every neutral kernel source renders, for all three targets. The kernel
 #      bodies carry no SM_ macro and no conditional at all: address and
@@ -76,9 +55,8 @@
 #      kernel text itself and shares no code with kernelgen.py, so the two fail
 #      independently. It also masks differently on purpose, see kernel_code().
 #
-#   8. The per-backend reachability census over the neutral bodies. Rules 1 and
-#      2 compare sets of FILE PATHS, so a body can be compiled into the CUDA
-#      image and into the Metal shader, carry a passing per-kernel parity
+#   8. The per-backend reachability census over the neutral bodies. A body
+#      can be compiled into the CUDA image and into the Metal shader, carry a passing per-kernel parity
 #      self-test, and be called in production by nothing: a self-test builds
 #      its own fixture, so it certifies the body whether or not any production
 #      kernel binds it. This rule walks each backend's own entry points and
@@ -113,74 +91,16 @@
 #      reason at every declaration a driver keeps, since an exception nobody
 #      can tell from an oversight is not an exception.
 #
-# WHAT IT DOES NOT COVER. Rule 1 keys on the seam macros, so a shared header
-# that uses none of them is invisible to it; linalg/la_traits.hpp is the one
-# such header today, and it resolves its backend split with __METAL_VERSION__
-# rather than with an SM_ macro. That gap is backstopped rather than open: a
-# header the Metal side needs and does not embed fails the shader compile, and a
-# header CUDA needs and does not include fails the nvcc build. This check is for
-# the case both builds are happy about.
-#
 # Run it anywhere: python3 .github/workflows/scripts/check-shared-wiring.py
 
+import collections
 import os
 import re
 import sys
 from pathlib import Path
 
-# Headers the Metal build embeds that no CUDA translation unit includes, with
-# the reason each one is that way. The list is meant to shrink, never to grow to
-# quiet a failure: an entry records a site to argue about, it does not bless it.
-# A stale entry is itself a failure (see check_two), so the list cannot rot into
-# a set of names nobody has re-read.
-ONE_SIDED = {
-    "contact/accd.hpp": (
-        "the ACCD sweeps. CUDA RUNS them, which is why this is not a parity "
-        "hole: the neutral driver reaches them on the HOST through the "
-        "`*_abi` functions entrypoints/shim_contact.cpp exports, and that "
-        "shim includes this header on every driver build, CUDA included. nvcc "
-        "reads it as HOST code there today, and gets a DEVICE rendering of it "
-        "when a [[seam::entry]] over a PAIR LIST replaces the host sweep, "
-        "which is one of the hand-written launchers rule 9 ratchets down"
-    ),
-    "contact/intersect_core.hpp": (
-        "the intersection scan, in exactly the position accd.hpp is in and "
-        "reached the same way: entrypoints/shim_contact.cpp includes it, so "
-        "the host build compiles it on every driver build"
-    ),
-    "primitives/reduce.kernel.cpp": (
-        "the CUDA side reduces through src/driver/reduce.rs, on the same "
-        "terms as radix"
-    ),
-    "primitives/scan.kernel.cpp": (
-        "the CUDA side scans through src/driver/reduce.rs, on the same terms "
-        "as radix"
-    ),
-}
-
-# The mirror image of ONE_SIDED: bodies nvcc compiles that the Metal shader
-# does not yet see, with the reason each one is that way. Same discipline as
-# ONE_SIDED, and the same self-invalidation below: an entry the Metal build DOES
-# embed, or that no CUDA translation unit reaches, is itself a failure, so this
-# cannot rot into a set of names nobody re-reads.
-#
-# WHY AN ENTRY CAN BE HONEST HERE. Rule 1 keys on the FILE, not on whether a
-# fork exists, so it fires the moment an orchestration step forked between a
-# CUDA copy and a hand-written MSL string in the Metal backend moves its CUDA
-# half into a shared body. That move deletes one of the two copies and
-# leaves the other exactly as it was: the fork shrinks, it does not appear. The
-# alarm is a true statement about the half that is still owed.
-#
-# What is owed is one change, not two, and that is why it is not in this one:
-# splicing these segments into the shader while `metal/face_math.mm` still
-# defines `position_step`, `position_accept` and the `kDirichletEntry`
-# lift in its own MSL would be a duplicate definition, which the Metal driver
-# reports at RUN time. So the embed rules and the deletion of the forked MSL
-# land together, and these entries come off in that change.
-# NEUTRAL BODIES NO COMPILER READS, WHICH IS A THIRD STATE AND NOT A VARIANT OF
-# THE TWO ABOVE. CUDA_ONLY says nvcc compiles it and Metal does not; ONE_SIDED
-# says the reverse. These are read by NEITHER, and not by the host build that
-# compiles entrypoints/ either: they are neutral bodies written ahead of the
+# NEUTRAL BODIES NO COMPILER READS. These are read by neither nvcc nor the
+# Metal build, and not by the host build that compiles entrypoints/ either: they are neutral bodies written ahead of the
 # consumers that will dispatch them, and no translation unit includes them
 # today.
 #
@@ -193,37 +113,10 @@ ONE_SIDED = {
 # embed rule, which is the same change that gives it a caller.
 #
 # Do NOT retire an entry by deleting the body. The transcription is the work;
-# what is missing is its consumer.
-UNCOMPILED = {
-    "energy/hinge_force.kernel.cpp":
-        "the shell bending force and Hessian. Metal states the same "
-        "arithmetic inline in its own entry points, so neither compiler reads "
-        "this body",
-    "energy/rod_bend_force.kernel.cpp":
-        "the rod bending force and Hessian, in the same position as "
-        "hinge_force",
-    "energy/vertex_force.kernel.cpp":
-        "the per-vertex force accumulation, in the same position as "
-        "hinge_force",
-    # THE THREE PRIMITIVES THE SHADER ASSEMBLY WAS THE ONLY COMPILER OF. They
-    # were embedded verbatim as shader text by `shader_segments.mk`, which the
-    # Metal orchestrator carried; that backend's library is now linked from the
-    # generated entry renderings, and these three declare no entry, so nothing
-    # compiles them. They are NOT dead on either backend: the driver reduces,
-    # scans and sorts through `src/driver/reduce.rs` and `src/driver/sort.rs` on
-    # the host, which is where that split is recorded.
-    # `compute::simd_width` has no host rendering, so the three implementations
-    # cannot become one body, and that is why these carry no entry to give.
-    "primitives/reduce.kernel.cpp":
-        "the device reduction, on the same terms as radix: the driver reduces "
-        "through src/driver/reduce.rs",
-    "primitives/scan.kernel.cpp":
-        "the device scan, on the same terms as radix",
-    "main/collision_window.kernel.cpp":
-        "the per-object collision-window predicate. The other orchestration "
-        "bodies under main/ carry entry declarations and are compiled; this "
-        "one does not",
-}
+# what is missing is its consumer. The one exception is a body whose consumer
+# was written as a SEPARATE compiled body: that body is then a second copy of
+# live arithmetic, and it is deleted with its entry.
+UNCOMPILED = {}
 
 # AN END-OF-CHANGE MEASUREMENT AND A RATCHET. A conversion that gives one of
 # these a caller lowers it, and nothing may raise it.
@@ -243,219 +136,20 @@ UNCOMPILED = {
 # `energy/face_force` gained `face_elastic_embed`, a composition over the
 # membrane body and the pressure body that folds through
 # `face_atomic_embed_force` and `fixed_csr_atomic_push`, and an entry over it.
-UNCOMPILED_CEILING = 6
-
-CUDA_ONLY_REASON = (
-    "orchestration steps as neutral bodies. The Metal shader still runs its "
-    "own hand-written MSL for these "
-    "steps (metal/face_math.mm), so embedding the renderings beside it "
-    "would define the same functions twice, which the Metal driver reports at "
-    "RUN time. The embed rules and the deletion of the forked MSL are one "
-    "change; delete these entries there"
-)
-CUDA_ONLY = {
-    rel: CUDA_ONLY_REASON
-    for rel in (
-        "main/velocity.kernel.cpp",
-        "main/rewind_fix.kernel.cpp",
-        "main/dx_seed.kernel.cpp",
-        "main/dirichlet.kernel.cpp",
-        "main/dx_norm.kernel.cpp",
-        "main/position_step.kernel.cpp",
-        "main/position_accept.kernel.cpp",
-    )
-}
-
-# The intersection scan's four bodies. Same situation as the block above and
-# the same instruction: these come off the
-# list in the change that deletes the forked MSL, not before. What is different
-# is that two of them cannot be embedded at all until the shader declares three
-# types, which is a checkable precondition rather than a preference.
 #
-# The Metal intersection visitors still carry their own hand-written pair
-# filter, their own `edge_triangle_intersect` (a third copy of the same
-# differencing wrapper, beside the CPU shim's `edge_triangle_intersect_fp` and
-# the Rust mirror in ppf-cts-core), and no intersection RECORD at all: that backend
-# reports a bare status rather than naming the elements.
-# `energy/model/fix.hpp` carries the seam only because MSL demands an address
-# space on a reference type, and it is recorded rather than embedded because the
-# Metal shader HAS NO CALLER FOR IT: `face_math.mm` names `fix::` zero times,
-# running its own hand-written vertex constraint instead. The only includer of
-# this header is `contact/vertex_constraint.kernel.cpp`, whose MSL rendering the
-# entry check now compiles, so the header IS exercised by that compiler; what is
-# missing is a production call, and embedding it today would put a definition in
-# the shader that nothing reaches. It comes off this list in the change that
-# replaces the forked vertex-constraint MSL with the generated rendering, which
-# is the same instruction the block above carries.
-_FIX_CUDA_ONLY = {
-    "energy/model/fix.hpp": (
-        "the Metal shader names `fix::` nowhere, running its own hand-written "
-        "vertex constraint, so embedding this header would define a function no "
-        "dispatch reaches. It lands with the change that replaces that MSL with "
-        "the generated rendering of contact/vertex_constraint"
-    ),
-}
-
-CUDA_ONLY.update(_FIX_CUDA_ONLY)
-
-_LOCK_CUDA_ONLY_REASON = (
-    "Metal REFUSES projected translation and rotation locks BY NAME at "
-    "initialize(), so the run-time shader dispatches no lock kernel and "
-    "embedding this would splice code nothing reaches. It is not unread on "
-    "that backend either, which is the distinction this exception turns on: "
-    "the generated MSL rendering of `translation_lock_drift_row` IS compiled, "
-    "by `entry-check`, which walks a body's own includes and so reads both "
-    "files. They join the segment list in the change that lifts the refusal"
-)
-
-_LOCK_CUDA_ONLY = {
-    "solver/translation_lock_check.kernel.cpp": _LOCK_CUDA_ONLY_REASON,
-    "solver/translation_lock_frames.kernel.cpp": _LOCK_CUDA_ONLY_REASON,
-    "solver/translation_lock_rows.kernel.cpp": _LOCK_CUDA_ONLY_REASON,
-    "solver/translation_lock_math.hpp": _LOCK_CUDA_ONLY_REASON,
-}
-
-CUDA_ONLY.update(_LOCK_CUDA_ONLY)
-
-# The offline linear-system dumper's row pass, in the same situation as the
-# statistics recorder above and recorded for the same kind of reason: the thing
-# that would call it does not exist on the other backend.
+# LOWERED 5 to 2 BY DELETING `energy/hinge_force`, `energy/rod_bend_force` and
+# `energy/vertex_force`. Their consumers had been written as compiled bodies of
+# their own (`energy/model/shell_bend`, `energy/model/rod_bend` and
+# `main/momentum`), so the three were second copies of live arithmetic with no
+# caller left to give them, not transcriptions awaiting one.
 #
-# WHAT IS DIFFERENT, AND IT IS WHY THE REASON IS NOT THE FORK REASON. The other
-# entries here name a Metal fork that still states the same arithmetic inline,
-# so embedding would add a second statement of it. There is no fork of this
-# body: the Metal backend has no linear-system dumper at all, so the shader
-# would gain a row walk that no dispatch names and no `kernel void` reaches.
-# The MSL RENDERING is still compiled, by the entry harness the Metal recipe
-# builds for every declaration carrying [[seam::args]], so this entry costs the
-# body no checking; what it withholds is a segment of the production shader.
-CUDA_ONLY["main/dump_linsys.kernel.cpp"] = (
-    "the Metal backend has no linear-system dumper, so embedding this body "
-    "would put a row walk in the production shader that no dispatch names. "
-    "The entry harness compiles its MSL rendering either way. It lands with "
-    "the change that gives that backend a dumper"
-)
-
-# The element energies and the remaining orchestration steps. Same situation as
-# the two blocks above and the same instruction: an entry comes off in the
-# change that rewrites
-# the Metal fork to CALL the body, not before, because embedding a body beside a
-# fork that still inlines the same arithmetic adds a second statement of it
-# rather than replacing one.
+# LOWERED 2 to 1 BY DELETING `primitives/scan`, on the same terms: the driver's
+# scan is `primitives/scan_levels`, which every backend compiles.
 #
-# The element bodies are the ones worth reading the Metal side against. Every
-# dependency each of them names IS already embedded (the model headers, the
-# spectral analyses, the converters, the SVDs, the scatters, the damping
-# bodies), so the blocker is not a missing type: it is that
-# `metal/face_math.mm` hand-writes the same dispatch, damping and scaling
-# inside its own `kernel void` entry points. Rewriting those to call these
-# bodies is one change per element type and needs a Metal host to verify.
-_ENERGY_CUDA_ONLY_REASON = (
-    "the Metal shader still inlines the same arithmetic inside its own kernel "
-    "entry points "
-    "(metal/face_math.mm), so embedding this body would define a second "
-    "statement of it beside the fork. Every dependency it names is already "
-    "embedded, so the change that removes this entry is rewriting that entry "
-    "point to call the body"
-)
-_STEP_CUDA_ONLY_REASON = (
-    "the Metal shader still runs its own hand-written MSL for this step, so "
-    "the embed rule and the deletion of the forked MSL are one change; delete "
-    "this entry there"
-)
-CUDA_ONLY.update({
-    rel: _ENERGY_CUDA_ONLY_REASON
-    for rel in (
-        "energy/elastic_model.kernel.cpp",
-        "energy/rod_force.kernel.cpp",
-    )
-})
-CUDA_ONLY.update({
-    rel: _STEP_CUDA_ONLY_REASON
-    for rel in (
-        "main/fix_xz_drag.kernel.cpp",
-        "main/stretch.kernel.cpp",
-    )
-})
-
-# `main/override_seed.kernel.cpp` is a DIFFERENT case and is recorded
-# separately, because until this change it was in NEITHER set: no CUDA
-# translation unit included it and the Metal build did not embed it, and rule 1
-# takes `(seam | kernels) & closure` while rule 2 takes `embedded - closure`, so
-# a body in neither was invisible to both and got no recorded exception. The
-# CUDA closure reaches it now, through entrypoints/shim_override_seed.cpp,
-# which puts it under rule 1, where an entry has to be argued for. That is the
-# improvement; the Metal half is the same instruction as the block above.
-# A SEAM-CARRYING HEADER THAT IS HOST CODE ON EVERY BACKEND, which is a
-# different case from every entry above: those are kernel BODIES the Metal
-# shader does not yet run. `vec/vec.hpp` is not a body at all. It declares the
-# two array VIEWS the solver reads through, a base pointer plus its counts, and
-# it carries the seam because `operator[]` is reached from both execution spaces
-# and the annotation for that has one spelling per compiler. The Metal shader
-# never sees it: that backend binds arena handles and raw device pointers, and
-# `metal/Makefile` embeds no header that names `Vec<T>`. What Metal DOES
-# compile is this header's host image, through `data.hpp` in `face_math.mm` and
-# `main.mm`, so both backends do read one definition and the fork rule 1 exists
-# to prevent is not open here. The entry comes off if the shader ever takes a
-# body that indexes a `Vec<T>`.
-# SEVEN BODIES THIS GATE SEES ONLY BECAUSE IT READS WHAT nvcc ACTUALLY
-# COMPILES. The CUDA closure is walked from the GENERATED ENTRY POINTS, which is
-# where every neutral body reaches nvcc. So a body carrying the seam, holding an
-# entry declaration and embedded nowhere in the Metal shader is visible as what
-# it is: a fork.
-#
-# Each was checked rather than assumed. The Metal shader reaches the same work
-# under ITS OWN kernel names (`face_math.mm` carries `collision_point_face_m2c`,
-# `point_face`, `embed_force`, `BaraffWitkin`, `diff_table` and a hand-written
-# vertex constraint), so embedding the neutral body beside that MSL would define
-# the work twice, which the Metal driver reports at RUN time. The embed rule and
-# the deletion of the forked MSL are ONE change, and that change is what takes
-# an entry off this list; adding the embed alone would break the shader.
-_FORK_CUDA_ONLY_REASON = (
-    "nvcc compiles this body through its generated entry point, and the Metal "
-    "shader reaches the same work through its own hand-written MSL under its "
-    "own kernel names. Embedding the body beside that MSL would define the "
-    "work twice, so the embed rule and the deletion of the fork are one change"
-)
-CUDA_ONLY.update({
-    rel: _FORK_CUDA_ONLY_REASON
-    for rel in (
-        "contact/collision_narrow.kernel.cpp",
-        "contact/contact_narrow.kernel.cpp",
-        "contact/vertex_constraint.kernel.cpp",
-        "energy/model/material_diff_table.kernel.cpp",
-        "main/momentum.kernel.cpp",
-        "utility/vertex_scatter.kernel.cpp",
-    )
-})
-
-CUDA_ONLY["vec/vec.hpp"] = (
-    "an array VIEW rather than a kernel body: the Metal SHADER binds arena "
-    "handles and never names Vec<T>, while the Metal HOST compiles this exact "
-    "header through data.hpp, so the single definition is already shared"
-)
-
-CUDA_ONLY["main/override_seed.kernel.cpp"] = (
-    "the Metal backend writes the same seed in its own host C++ loop "
-    "(metal/main.mm), which already spells the exact `float` form this "
-    "body does, so the change that removes this entry is rewriting that loop to "
-    "call the body rather than restating it"
-)
-
-# The prologue directory, exempt from rule 1 and the only exemption to it.
-#
-# Rule 1 asks that a body nvcc compiles also reach the shader. These files hold
-# no body: they DEFINE the SM_ names, and the Metal side of the same table is
-# kMslMacroSeam in metal/shader_compiler.mm, because the Metal driver is
-# handed one concatenated string and can resolve no include. Embedding them
-# would put `__device__ inline`, `atomicAdd` and `__clz` into a shader, and
-# seam.hpp's own `#include` would then trip rule 3.
-#
-# The exemption is not a hole, because it is paired with rules 4 and 6: what
-# rule 1 would be protecting here is that the tables carry the same names, and
-# check_four and check_six measure exactly that, for the macro table and for
-# the seam table respectively.
-SEAM_PROLOGUE_DIR = "seam/"
+# LOWERED 1 to 0 BY DELETING `primitives/reduce`, on the same terms: the
+# driver's reductions are `primitives/reduce_scalar`,
+# `primitives/reduce_bounds` and `vec_block_sum`.
+UNCOMPILED_CEILING = 0
 
 
 def fail(msgs, path, title, message):
@@ -482,13 +176,7 @@ def metal_embed_list(cpp_dir):
     predicate both recipes use. A hand-kept list naming solver headers one by one
     and pairing each with the C identifier a `shader_add_segment` call expects is
     what a shader ASSEMBLED at run time from spliced segments needs, and this
-    build assembles none.
-
-    THE FORK RULES 1 AND 2 GUARD AGAINST IS THEREFORE ABSENT, not merely
-    unobserved: there is no second statement of a kernel for a first to drift
-    from. They still run, and what they compare is two derivations of one list,
-    which is weaker than a comparison against hand-written MSL and is said here
-    rather than implied.
+    build assembles none, which is why the retired rules 1 to 3 had no subject.
     """
     # `[[seam::entry]]` may name the count parameter, so the argument form is
     # admitted here too; a literal `]]` matches none of the 284 declarations.
@@ -498,30 +186,6 @@ def metal_embed_list(cpp_dir):
         for f in cpp_dir.rglob("*.kernel.cpp")
         if entry_decl.search(read(f))
     }
-
-def spliced_entry_names(cpp_dir, sources):
-    """`<name>_entry` for every [[seam::entry]] in a spliced entry rendering.
-
-    The generator names an entry point after its neutral declaration with an
-    `_entry` suffix, so the names are derivable from the declaration and no
-    generated file has to exist for this gate to run.
-    """
-    names = set()
-    for rel in sorted(sources):
-        path = cpp_dir / rel
-        if not path.exists():
-            sys.exit(
-                f"check-shared-wiring: shader_segments.mk splices the entry "
-                f"rendering of {rel}, which does not exist. A segment naming a "
-                f"source that is not there embeds nothing and the shader loses "
-                f"every entry point it carried.")
-        text = read(path)
-        for m in re.finditer(r"\[\[seam::entry[^\]]*\]\]", text):
-            decl = re.search(r"\bvoid\s+(\w+)\s*\(", text[m.end():m.end() + 400])
-            if decl:
-                names.add(decl.group(1) + "_entry")
-    return names
-
 
 def transcompiler(cpp_dir):
     """The transcompiler, which lives in `ppf-cts-compute`, not the kernel tree.
@@ -552,29 +216,18 @@ def cuda_translation_units(cuda_dir, cpp_dir):
     entry. That set is DERIVED by the same predicate the recipe uses, never
     listed, so the two cannot disagree about which sources nvcc reads.
 
-    LOGIC_DIRS and LOGIC_KERNEL_FILES named the orchestrator's translation
-    units and are empty; they are still read because a caller that passes
-    BACKEND_LOGIC_ROOT still gets that recipe, and because reading a set
-    smaller than what nvcc reads while every rule below reported clean over the
-    smaller set is the failure this whole file is written to avoid.
-
     Returns (where, rel) pairs, `where` naming which root resolves the path.
     """
     text = read(cuda_dir / "Makefile")
     # `[ \t]*`, NOT `\s*`: `\s` matches a newline, so on an EMPTY assignment the
-    # pattern ran past the line end and captured the NEXT line as the value.
-    # LOGIC_DIRS is empty now that the CUDA orchestrator is deleted, which is
-    # exactly when that bug bites, and it reported the following variable's
-    # name as a missing translation unit.
+    # pattern would run past the line end and capture the NEXT line as the
+    # value, reporting that variable's name as a missing translation unit.
     mech = re.search(r"^MECHANISM_DIRS[ \t]*=[ \t]*(.*)$", text, re.M)
-    logic = re.search(r"^LOGIC_DIRS[ \t]*=[ \t]*(.*)$", text, re.M)
-    kern = re.search(r"^LOGIC_KERNEL_FILES[ \t]*=[ \t]*(.*)$", text, re.M)
-    if not mech or not logic or not kern:
+    if not mech:
         sys.exit(
             "check-shared-wiring: the CUDA Makefile no longer declares "
-            "MECHANISM_DIRS, LOGIC_DIRS and LOGIC_KERNEL_FILES; this check "
-            "cannot enumerate the CUDA translation units and refuses to report "
-            "a pass it did not earn."
+            "MECHANISM_DIRS; this check cannot enumerate the CUDA translation "
+            "units and refuses to report a pass it did not earn."
         )
     abi = re.search(r"^ABI_FILES[ \t]*=[ \t]*(.*)$", text, re.M)
     if not abi:
@@ -585,8 +238,6 @@ def cuda_translation_units(cuda_dir, cpp_dir):
         )
     tus = [("cuda", f"{d}/{d}.cu") for d in mech.group(1).split()]
     tus += [("cuda", f) for f in abi.group(1).split()]
-    tus += [("logic", f"{d}/{d}.cu") for d in logic.group(1).split()]
-    tus += [("logic", f) for f in kern.group(1).split()]
     # ONE OBJECT PER GENERATED ENTRY POINT, derived by the recipe's own
     # predicate: a `[[seam::args]]` or `[[seam::entry]]` declaration opening a
     # line. The rendering nvcc compiles lives in OUT_DIR, so what is named here
@@ -665,7 +316,7 @@ def cuda_include_closure(cuda_dir, cpp_dir, tus):
     translation units live in `ppf-cts-compute/cuda` and the headers they
     compile live in `ppf-cts-solver/src/kernels`, so a resolver that only
     followed includes inside one directory would silently shrink the closure
-    while rules 1, 2 and 8 went on reporting clean over a smaller set. That is a
+    while the rules that read it went on reporting clean over a smaller set. That is a
     gate that has stopped measuring, which is worse than one that fails, so the
     resolver mirrors the include path the CUDA Makefile actually passes:
 
@@ -684,17 +335,12 @@ def cuda_include_closure(cuda_dir, cpp_dir, tus):
     from.
 
     A reached file is keyed by its path relative to the NEUTRAL tree when it
-    lives there, because that is the namespace the embedded-header, seam-header
-    and neutral-kernel sets are expressed in. A file in either CUDA tree is
+    lives there, because that is the namespace the entry-source and
+    neutral-kernel sets are expressed in. A file in either CUDA tree is
     keyed by its repo-relative path instead, which can never collide with the
     first form and keeps it countable.
 
-    Returns the key set AND the key-to-path map. The map is not a convenience:
-    rule 8 reads every file in the closure to find the neutral bodies CUDA
-    calls, and a key alone no longer says which of the two trees to open it
-    from. Without it that rule silently censused only the files it could still
-    find, which took "reached by CUDA" from 235 bodies to 36 while every check
-    reported clean.
+    Returns the key set.
     """
     # The ROCm prologue is reached exactly as the CUDA one is: seam.hpp names
     # `seam_hip.hiph` with no path, and that backend's build puts its own
@@ -705,7 +351,6 @@ def cuda_include_closure(cuda_dir, cpp_dir, tus):
              "rocm": cuda_dir.parent / "rocm"}
     repo = cuda_dir.parents[2]
     seen = set()
-    paths = {}
     stack = list(tus)
     while stack:
         where, rel = stack.pop()
@@ -715,7 +360,6 @@ def cuda_include_closure(cuda_dir, cpp_dir, tus):
             continue
         seen.add(key)
         path = roots[where] / rel
-        paths[key] = path
         if not path.exists():
             continue
         here = os.path.dirname(rel)
@@ -766,14 +410,14 @@ def cuda_include_closure(cuda_dir, cpp_dir, tus):
                         f"the neutral kernel tree. The closure would be smaller "
                         f"than what nvcc reads, so this check refuses to report "
                         f"a pass it did not earn.")
-    return seen, paths
+    return seen
 
 
 def neutral_kernels(cpp_dir):
     """Every neutral kernel source under cpp/.
 
-    These carry no SM_ name, so seam_headers() cannot see them, and they are
-    exactly as much a shared body as a header that does: nvcc compiles one
+    These carry no SM_ name, and they are exactly as much a shared body as a
+    header that does: nvcc compiles one
     rendering and the shader compiler another, and a source only one side reads
     is the fork the single-source rule forbids.
     """
@@ -793,267 +437,38 @@ def check_five(cpp_dir, kernels, msgs):
     """
     import subprocess
     import tempfile
+    from concurrent.futures import ThreadPoolExecutor
 
     script = transcompiler(cpp_dir)
     offenders = []
-    with tempfile.TemporaryDirectory() as tmp:
-        for rel in sorted(kernels):
+    jobs = [(rel, target, ext) for rel in sorted(kernels)
             for target, ext in (("cu", ".cu"), ("metal", ".metal"),
-                                ("cpp", ".cpp")):
-                out = os.path.join(tmp, target, rel[: -len(KERNEL_SUFFIX)] + ext)
-                result = subprocess.run(
-                    [sys.executable, str(script), "--target", target,
-                     "--out", out, str(cpp_dir / rel)],
-                    capture_output=True, text=True)
-                if result.returncode != 0:
-                    offenders.append(rel)
-                    fail(
-                        msgs,
-                        f"crates/ppf-cts-solver/src/kernels/{rel}",
-                        "Neutral kernel does not render",
-                        f"ppf-cts-compute/seam/kernelgen.py --target {target} rejected it: "
-                        + " ".join(result.stderr.split()),
-                    )
-    return offenders
+                                ("cpp", ".cpp"))]
+    with tempfile.TemporaryDirectory() as tmp:
+        def render(job):
+            rel, target, ext = job
+            out = os.path.join(tmp, target, rel[: -len(KERNEL_SUFFIX)] + ext)
+            return subprocess.run(
+                [sys.executable, str(script), "--target", target,
+                 "--out", out, str(cpp_dir / rel)],
+                capture_output=True, text=True)
 
-
-SEAM_RE = re.compile(r"\bSM_[A-Z][A-Z0-9_]*\b")
-
-# THE ROLE MARKER IS NOT A SEAM SPELLING, and a header whose only SM_ name is
-# this one is saying the OPPOSITE of what rule 1 looks for.
-#
-# Every other SM_ name is a spelling the shader compiler has to be given: an
-# address space, an inline annotation, an intrinsic. A header carrying one has
-# code meant to be compiled by more than one backend, so a Metal build that does
-# not embed it has a fork. SM_MSL_CONCAT names no spelling at all. It means "the
-# Metal shader compiler is reading this", and a header only ever tests it to
-# guard something AWAY from that compiler, which is a statement that the guarded
-# part is host-only rather than a claim on the shader.
-#
-# Counting it would make the guard its own violation: `common.hpp` and
-# `float_math.hpp` each put their standard-library includes behind it so that an
-# offline entry translation unit can read the rest, and would then be reported as
-# shared headers the Metal build fails to embed, which they are not. A header
-# that tests the marker AND carries a real seam name is still a seam header, so
-# nothing rule 1 was catching stops being caught.
-SEAM_ROLE_MARKER = "SM_MSL_CONCAT"
-
-
-def seam_headers(cpp_dir):
-    """Headers carrying the backend macro seam, which is what makes a body
-    compilable by more than one backend."""
-    out = set()
-    for path in sorted(cpp_dir.rglob("*")):
-        if path.suffix not in (".hpp", ".h", ".cuh") or not path.is_file():
-            continue
-        names = set(SEAM_RE.findall(read(path)))
-        names.discard(SEAM_ROLE_MARKER)
-        if names:
-            out.add(str(path.relative_to(cpp_dir)))
-    return out
-
-
-# Preprocessor names this check knows the answer to when the Metal shader
-# compiler reads a shared header. Everything else is treated as unknown, and an
-# unknown condition is assumed TAKEN, so an include hiding behind one is
-# reported rather than missed.
-MSL_DEFINED = {"SM_MSL_CONCAT": True, "__METAL_VERSION__": True,
-               "__NVCC__": False, "__CUDACC__": False, "__CUDA_ARCH__": False}
-
-COND_RE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)$")
-
-
-def _value(kind, expr):
-    """The truth of one conditional under MSL, or None when unknown."""
-    expr = expr.strip()
-    if kind == "ifdef":
-        return MSL_DEFINED.get(expr.split()[0] if expr.split() else "")
-    if kind == "ifndef":
-        v = MSL_DEFINED.get(expr.split()[0] if expr.split() else "")
-        return None if v is None else not v
-    # #if / #elif: only the defined() forms are evaluated, which covers every
-    # guard in this tree. Anything else stays unknown.
-    m = re.fullmatch(r"(!?)\s*defined\s*\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)?", expr)
-    if not m:
-        return None
-    v = MSL_DEFINED.get(m.group(2))
-    if v is None:
-        return None
-    return (not v) if m.group(1) == "!" else v
-
-
-def includes_visible_to_msl(text):
-    """The #include lines that survive when the shader compiler reads this file.
-
-    A conditional whose truth is not known is assumed taken, so this over-reports
-    rather than under-reports.
-    """
-    survivors = []
-    stack = []  # one entry per open conditional: True while the branch is live
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        m = COND_RE.match(line)
-        if m:
-            kind, expr = m.group(1), m.group(2)
-            if kind in ("ifdef", "ifndef", "if"):
-                v = _value(kind, expr)
-                stack.append(True if v is None else v)
-            elif kind == "elif":
-                if stack:
-                    v = _value("elif", expr)
-                    stack[-1] = True if v is None else v
-            elif kind == "else":
-                if stack:
-                    stack[-1] = not stack[-1]
-            elif kind == "endif":
-                if stack:
-                    stack.pop()
-            continue
-        if all(stack) and re.match(r"^\s*#\s*include\b", line):
-            survivors.append((lineno, line.strip()))
-    return survivors
-
-
-def check_one(cpp_dir, embedded, closure, seam, msgs):
-    """Rule 1: a seam header nvcc compiles must be embedded by Metal."""
-    candidates = {
-        rel for rel in (seam & closure)
-        if not rel.startswith(SEAM_PROLOGUE_DIR)
-    }
-    offenders = sorted(candidates - embedded - set(CUDA_ONLY))
-    # A recorded exception that has stopped being true is itself a failure, for
-    # the reason check_two gives: an allowlist nobody re-reads is a silencer.
-    recorded = []
-    for rel in sorted(CUDA_ONLY):
-        if rel in embedded:
-            msgs.append(
-                f"CUDA_ONLY names {rel}, which the Metal build now embeds. "
-                f"The exception is stale: delete the entry."
-            )
-        elif rel not in candidates:
-            msgs.append(
-                f"CUDA_ONLY names {rel}, which no CUDA translation unit "
-                f"reaches. The exception is stale: delete the entry."
-            )
-        else:
-            recorded.append(rel)
-    if recorded:
-        # Grouped by REASON, because the entries no longer share one: printing a
-        # single reason under a list that has several attributes each name to an
-        # argument that may not be its own.
-        by_reason = {}
-        for rel in recorded:
-            by_reason.setdefault(CUDA_ONLY[rel], []).append(rel)
-        for reason, rels in by_reason.items():
-            print(f"  recorded CUDA-only: {', '.join(rels)}")
-            print(f"      {reason}")
-    for rel in offenders:
-        fail(
-            msgs,
-            f"crates/ppf-cts-solver/src/kernels/{rel}",
-            "Shared header not wired into Metal",
-            "carries the SM_* backend seam and is reachable from a CUDA "
-            "translation unit, but metal/Makefile does not embed it. nvcc "
-            "compiles this body and the Metal shader never sees it, which is "
-            "the fork the single-source rule forbids. Add an embed rule in "
-            "crates/ppf-cts-compute/metal/Makefile and a "
-            "shader_add_segment call for it.",
-        )
-    return offenders
-
-
-def check_two(embedded, closure, msgs):
-    """Rule 2: a header Metal embeds must be compiled by nvcc too."""
-    offenders = sorted(embedded - closure)
-    unexpected = [rel for rel in offenders if rel not in ONE_SIDED]
-    for rel in unexpected:
-        fail(
-            msgs,
-            f"crates/ppf-cts-solver/src/kernels/{rel}",
-            "Embedded header no CUDA TU compiles",
-            "is embedded into the Metal shader but no CUDA translation unit "
-            "includes it, so nvcc never compiles it and CUDA, the parity "
-            "oracle, never runs it. Include it from the CUDA side, or record "
-            "it in ONE_SIDED in this script with the reason.",
-        )
-    # A pin that has stopped being true is itself a failure. Without this the
-    # list decays into names nobody re-reads, which is how an allowlist stops
-    # being a record and starts being a silencer.
-    for rel, reason in sorted(ONE_SIDED.items()):
-        if rel not in embedded:
-            msgs.append(
-                f"ONE_SIDED names {rel}, which the Metal build no longer "
-                f"embeds. Delete the entry."
-            )
-        elif rel in closure:
-            msgs.append(
-                f"ONE_SIDED names {rel}, which IS now reachable from a CUDA "
-                f"translation unit. The exception is stale: delete the entry."
-            )
-        else:
-            print(f"  recorded one-sided: {rel}\n      {reason}")
-    return unexpected
-
-
-def assembler_neutralizes_quoted_includes(metal_dir):
-    """Whether the assembler still strips quoted includes as it splices.
-
-    Rule 3 stops reporting a quoted include because this transform answers it.
-    If the transform goes away, the rule has to start reporting them again, so
-    the mechanism is checked rather than assumed. Both halves are required: the
-    function has to exist AND append_segment has to call it, because either one
-    alone leaves the shader compiler reading the include.
-    """
-    text = read(metal_dir / "shader_compiler.mm")
-    defined = "std::string neutralize_quoted_includes(" in text
-    called = "neutralize_quoted_includes(raw_body)" in text
-    return defined and called
-
-
-def check_three(cpp_dir, metal_dir, embedded, msgs):
-    """Rule 3: nothing an embedded header includes may reach the MSL compiler."""
-    quoted_handled = assembler_neutralizes_quoted_includes(metal_dir)
-    if not quoted_handled:
-        fail(
-            msgs,
-            "crates/ppf-cts-compute/metal/shader_compiler.mm",
-            "Quoted-include transform is gone",
-            "append_segment no longer runs neutralize_quoted_includes over the "
-            "segment it splices, so every quoted #include in a shared kernel "
-            "body now reaches the Metal shader compiler, which has no "
-            "filesystem to resolve it against. Restore the transform, or put "
-            "the include blocks back behind #ifndef SM_MSL_CONCAT in all of "
-            "them.",
-        )
-    offenders = []
-    for rel in sorted(embedded):
-        path = cpp_dir / rel
-        if not path.exists():
-            msgs.append(
-                f"metal/Makefile embeds $(KERNEL_ROOT)/{rel}, which does not "
-                f"exist under the neutral kernel tree."
-            )
-            continue
-        for lineno, line in includes_visible_to_msl(read(path)):
-            # <metal_*> is the one include the shader compiler can serve.
-            if re.search(r"#\s*include\s*<metal_[a-z_]+>", line):
-                continue
-            # A quoted include is neutralized by the assembler as it splices the
-            # segment, so it never reaches the compiler.
-            if quoted_handled and re.search(r'#\s*include\s*"', line):
-                continue
-            offenders.append((rel, lineno, line))
-            fail(
-                msgs,
-                f"crates/ppf-cts-solver/src/kernels/{rel}",
-                "Include reaches the MSL compiler",
-                f"line {lineno}: {line} is visible to the Metal shader "
-                "compiler, which is handed one concatenated string and has no "
-                "filesystem to resolve it against. The assembler neutralizes a "
-                "QUOTED include; this form it does not. Wrap it in "
-                "#ifndef SM_MSL_CONCAT, and add the file to the shader's "
-                "segment list if the shader needs its contents. This fails at "
-                "run time, not at build time, so no build leg can catch it.",
-            )
+        # ONE PROCESS PER RENDERING, RUN SIDE BY SIDE. Each is independent
+        # and writes its own file, and the renderings are this script's whole
+        # cost; `map` keeps the results in job order, so the report reads the
+        # same however the processes finish.
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+            results = list(pool.map(render, jobs))
+        for (rel, target, _), result in zip(jobs, results):
+            if result.returncode != 0:
+                offenders.append(rel)
+                fail(
+                    msgs,
+                    f"crates/ppf-cts-solver/src/kernels/{rel}",
+                    "Neutral kernel does not render",
+                    f"ppf-cts-compute/seam/kernelgen.py --target {target} rejected it: "
+                    + " ".join(result.stderr.split()),
+                )
     return offenders
 
 
@@ -1104,8 +519,8 @@ def check_four(cuda_dir, metal_dir, msgs, rocm_dir=None):
             "Seam name missing from the Metal prologue",
             f"the nvcc prologue defines {name} and kMslMacroSeam here "
             "does not. A kernel body naming it compiles under nvcc and leaves "
-            "the shader compile to fail at run time, after every build leg has "
-            "gone green. Add it here in the same change.",
+            "the Metal build to fail its shader compile. "
+            "Add it here in the same change.",
         )
     if hip_names is not None:
         for name in sorted(cuda_names - hip_names):
@@ -1153,14 +568,14 @@ SEAM_CONST_RE = re.compile(
 # namespace is on a target that runs one thread through a body.
 SEAM_NAMESPACES = ("fmath", "bits", "compute")
 
-# The six the HOST prologue omits on purpose, each a warp or threadgroup
+# The five the HOST prologue omits on purpose, each a warp or threadgroup
 # operation, or the lane count one is written against, that has no single-thread
 # meaning. the host prologue states the reasoning; this pins it, so the
 # omission stays a recorded decision rather than becoming an oversight nobody
-# can tell from one. Keyed by NAME rather than by namespace, so the five that
+# can tell from one. Keyed by NAME rather than by namespace, so the four that
 # are per-backend and the one that is not stay one recorded exception.
 SEAM_HOST_ABSENT = {
-    "popcount", "simd_ballot", "simd_width", "shuffle_down", "shuffle_up",
+    "popcount", "simd_ballot", "simd_width", "shuffle_down",
     "threadgroup_barrier",
     # The ballot's TYPE, absent for the same reason the ballot itself is: it is
     # one bit per lane of a subgroup, and a target running one thread through a
@@ -1221,9 +636,8 @@ def check_six(cpp_dir, cuda_dir, metal_dir, msgs):
 
     Same failure and the same reason: the three tables cannot be one file, and a
     name only some of them carry is a body that compiles on one backend and
-    breaks another. The CUDA-to-Metal direction fails the check, because that
-    one breaks at RUN TIME when the shader is built, after every build leg has
-    gone green. A name the host omits is reported and allowed only when
+    breaks another. The CUDA-to-Metal direction fails the check, because only
+    the Metal build would see that one. A name the host omits is reported and allowed only when
     SEAM_HOST_ABSENT records it; an unrecorded omission fails, since a host
     oracle silently missing a name would otherwise surface as an ordinary
     compile error somewhere unrelated.
@@ -1276,9 +690,8 @@ def check_six(cpp_dir, cuda_dir, metal_dir, msgs):
             "Seam name missing from the Metal prologue",
             f"the nvcc prologue declares {cuda_ns[name]}::{name} and "
             "kMslMacroSeam here does not. A neutral kernel naming it compiles "
-            "under nvcc and leaves the shader compile to fail at run time, "
-            "after every build leg has gone green. Add it here in the same "
-            "change.",
+            "under nvcc and leaves the Metal build to fail its shader "
+            "compile. Add it here in the same change.",
         )
     unexplained = sorted((cuda_names - host_names) - SEAM_HOST_ABSENT)
     for name in unexplained:
@@ -1426,43 +839,36 @@ def check_seven(cpp_dir, kernels, msgs):
 # ---------------------------------------------------------------------------
 # Rule 8: the neutral-body reachability census, per backend.
 #
-# Rules 1 and 2 compare sets of FILE PATHS, so they answer "is this body
-# compiled by both backends" and never "does either backend call it". A body
-# can therefore be compiled into the CUDA image and into the Metal shader,
+# Asking whether a body is COMPILED never answers "does either backend call
+# it". A body can be compiled into the CUDA image and into the Metal shader,
 # carry a passing per-kernel parity self-test, and be reached in production by
 # nothing. A self-test builds its own fixture, so it certifies the body whether
 # or not any production kernel binds it.
 #
-# This rule computes, per backend, the transitive closure of the neutral bodies
-# that backend reaches from its own entry points, and reports:
+# This rule computes the transitive closure of the neutral bodies reached from
+# the generated entry points, which is what the GPU backends dispatch (one
+# neutral driver, by kernel id, out of one generated table), and reports:
 #
-#   * a body CUDA reaches that another backend does not reach at all, and
-#   * a body a backend reaches only from a parity self-test entry point.
+#   * a body that closure reaches and the CPU kernel shim does not wire, and
+#   * a body neither of them reaches.
 #
-# THE CENSUS IS A REPORT AND NOT A FAILURE, and that is deliberate. Several
-# entries are design differences rather than defects: Metal applies the contact
-# system matrix-free from compact per-pair arrays and so binds none of the
-# dynamic-CSR bodies, and three bodies are dead on both GPU backends because
-# their only CUDA caller is itself uncalled. Turning those into a build failure
-# would make the rule something a contributor disables. REACHABILITY_EXCEPTIONS
-# records each with a date and a reason; an entry NOT recorded there is printed
-# as unrecorded, which is the line to act on.
+# THE CENSUS IS A REPORT AND NOT A FAILURE, and that is deliberate: an unreached
+# body can be a design difference rather than a defect, and failing the build on
+# one would make the rule something a contributor disables.
+# REACHABILITY_EXCEPTIONS records each accepted case with a date and a reason;
+# an entry NOT recorded there is printed as unrecorded.
 #
-# What DOES fail the build is the rule losing the ability to measure: a shader
-# segment the parse did not find, or an entry point the census cannot name.
-# Either turns the census into a shorter list that looks like progress, so each
-# exits instead.
+# What DOES fail the build is the rule losing the ability to measure: an entry
+# point the census cannot name, or a missing CPU shim directory. Either turns the
+# census into a shorter list that looks like progress.
 #
 # TWO CONSTRUCTION PROPERTIES, each of which the census is worthless without.
 #
-#   The neutral call graph comes from ppf-cts-compute/seam/kernelgen.py's own lexical
-#   classifier, imported rather than reimplemented. That script already reads
-#   every body to render three targets, and its mask is what keeps a call
-#   inside a comment or a string literal out of the graph. A separate regex
-#   pass over the same files was measured missing the shell_bend_stiffness
-#   to shell_bend_directional edge, which put a body Metal does reach on
-#   the orphan list. A census with false entries is read once and then ignored,
-#   which is worse than no census.
+#   The neutral call graph comes from ppf-cts-compute/seam/kernelgen.py's own
+#   lexical classifier, imported rather than reimplemented. That script already
+#   reads every body to render each target, and its mask is what keeps a call
+#   inside a comment or a string literal out of the graph. A census with false
+#   entries is read once and then ignored, which is worse than no census.
 #
 #   A call is attributed to the body it sits in, by BRACE-DEPTH block
 #   extraction, so a name that appears inside one body is never credited to
@@ -1475,59 +881,17 @@ def check_seven(cpp_dir, kernels, msgs):
 #   an entry point whose dispatch is itself conditional counts as reached.
 #
 #   It UNDER-approximates through indirection: a lexical walk cannot see a call
-#   made through a functor's operator() at the call site, and Metal's
-#   traversals pass visitors that way. So a struct in the shader is a node here
-#   and any function naming that type gets an edge to it. That edge is
-#   load-bearing rather than decorative: with it removed, pair_cache_record
-#   and aabb_overlap are both reported as reached only from a self-test,
-#   and both are reached by the production traversals. An indirection this does
-#   not model, a function pointer or a callback resolved at run time, would
-#   leave a reached body on a list above.
+#   made through a functor's operator() at the call site, a function pointer or
+#   a callback resolved at run time, so such a body can be listed as unreached.
 # ---------------------------------------------------------------------------
 
-# Bodies a backend does not reach, with the date the entry was last verified
-# against the tree and the reason it is not a defect. Keyed by (backend, body).
+# Bodies the CPU shim does not wire, with the date the entry was last verified
+# against the tree and the reason it is not a defect. Keyed by ("cpu", body).
 #
-# Same discipline as ONE_SIDED and CUDA_ONLY: an entry records a site to argue
-# about and does not bless it. An entry whose body the backend now reaches is
-# printed as stale, so the list cannot rot into names nobody re-reads.
-# THIRTEEN ENTRIES CAME OUT WHEN THE CUDA COLUMN STARTED MEASURING AGAIN, and
-# what removed them is the staleness rule below rather than a judgement here.
-# Twelve recorded the dynamic and fixed CSR bodies as unreached on Metal because
-# "Metal builds no dynamic CSR ... (metal/main.mm)", and that orchestrator is
-# deleted: Metal dispatches the same generated entry table CUDA does. The
-# thirteenth, `push_energy`, was recorded on the ground that "this census walks
-# no CUDA-side call graph", which the re-seeding made false.
-#
-# Both reasons were TRUE when written and both were premised on a two-backend
-# world. They stood for three weeks after that world went, and could not be
-# detected while the column they were checked against read zero.
+# An entry records a site to argue about and does not bless it. An entry whose
+# body the shim now wires is printed as stale, so the list cannot rot into names
+# nobody re-reads.
 REACHABILITY_EXCEPTIONS = {}
-REACHABILITY_EXCEPTIONS.update({
-    # THE THREE THAT SURVIVED, restated for the tree they are checked against
-    # now. Both backends dispatch one generated entry table, so "unreached" is
-    # one fact rather than a per-backend one, and the `metal` key is kept only
-    # because that is what the staleness loop reads.
-    ("metal", "aabb_join"): (
-        "2026-09-08",
-        "No entry and no reachable body joins two boxes: every box is built "
-        "with aabb_make_swept_edge, aabb_make_swept_point or "
-        "aabb_make_swept_triangle. Reachable again the day a traversal merges "
-        "two boxes rather than growing one",
-    ),
-    ("metal", "barrier_energy"): (
-        "2026-09-08",
-        "The ENERGY of the contact barrier, which the solve never needs: the "
-        "Newton loop reads the gradient and the Hessian, and its siblings are "
-        "reached. Kept because an energy is what a line search would want",
-    ),
-    ("metal", "shell_strain_energy"): (
-        "2026-09-08",
-        "The strain limiter's energy, unreached for the same reason as "
-        "barrier_energy: the solve reads the gradient and the Hessian",
-    ),
-})
-
 # A neutral body's definition and the calls inside it. A template argument list
 # is part of the call spelling (compute_target<FixPair>(...) in
 # main/target.kernel.cpp is one such site), so it is matched here; without it
@@ -1549,25 +913,6 @@ BODY_ATTR_RE = re.compile(r"\[\[seam::(?:device_fn|host_device_fn)\]\]")
 # distinguishes the two.
 BODY_CALL_RE = re.compile(r"\b([a-z_][a-z0-9_]*)\s*(?:<[^;{}()]*>\s*)?\(")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-MSL_SEGMENT_RE = re.compile(r'R"MSL\((.*?)\)MSL"', re.S)
-MSL_ENTRY_RE = re.compile(r"\bkernel\s+void\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-MSL_STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
-MSL_TYPE_RE = re.compile(r"\b(Ppf[A-Za-z0-9_]+)\b")
-MAKE_PIPELINE_RE = re.compile(r"\bcontext_make_pipeline\s*\(")
-MAKE_PIPELINE_ARG_RE = re.compile(
-    r'context_make_pipeline\s*\(\s*[^,]+,\s*[^,]+,\s*"([A-Za-z_][A-Za-z0-9_]*)"')
-DISPATCH_RE = re.compile(
-    r"\bcontext_dispatch(?:_threadgroups)?\s*\(\s*[^,]+,\s*[^,]+,\s*([^,]+),")
-DLL_EXPORT_RE = re.compile(r"\bDLL_EXPORT\b")
-
-# Statement keywords that take a parenthesized head and an ordinary block, so
-# they match the shape of a function definition and are not one.
-BLOCK_KEYWORDS = {"if", "for", "while", "switch", "catch", "do", "else",
-                  "return", "sizeof"}
-# Leading tokens of a parameter DECLARATION, which is how the dispatch pattern
-# above matches the definition of context_dispatch itself rather than a call.
-DECL_LEADERS = {"unsigned", "int", "const", "float", "uint", "bool",
-                "void", "char", "auto", "size_t", "std"}
 
 
 def load_kernelgen(cpp_dir):
@@ -1666,9 +1011,54 @@ def enclosing_struct(spans, position):
     return None if best is None else best[0]
 
 
+def paren_end(code, start):
+    """The index just past the ')' matching the '(' at `start`, or None."""
+    depth = 0
+    for i in range(start, len(code)):
+        if code[i] == "(":
+            depth += 1
+        elif code[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
+
+
+def parameter_types(params):
+    """A parameter list reduced to its types: names and defaults dropped.
+
+    WHAT TELLS AN OVERLOAD FROM A REDEFINITION. C++ distinguishes two
+    definitions of one name by their parameter types, so `abs(const Vec3f &v)`
+    and `abs(const Mat3x3f &m)` are two functions and `abs(const Vec3f &a)`
+    after `abs(const Vec3f &v)` is the same one twice. Each parameter keeps its
+    tokens up to a default value, minus a trailing identifier when one follows
+    a type (a parameter of one token is unnamed); spacing is normalized.
+    """
+    out, depth, cur = [], 0, ""
+    for c in params + ",":
+        if c in "<([":
+            depth += 1
+        elif c in ">)]":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+    types = []
+    for param in out:
+        param = param.split("=")[0]
+        tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|::|[^\sA-Za-z0-9_]", param)
+        if len(tokens) > 1 and IDENT_RE.fullmatch(tokens[-1]) and tokens[-2] != "::":
+            tokens = tokens[:-1]
+        if tokens:
+            types.append(" ".join(tokens))
+    return () if types == ["void"] else tuple(types)
+
+
 def neutral_call_graph(cpp_dir, kernels, kernelgen):
     """{body: set(callees)} and {body: (file, line)} over every neutral body."""
-    graph, where = {}, {}
+    graph, where, signatures = {}, {}, {}
     for rel in sorted(kernels):
         code = neutral_code(kernelgen, cpp_dir / rel)
         spans = struct_spans(code)
@@ -1709,12 +1099,24 @@ def neutral_call_graph(cpp_dir, kernels, kernelgen):
             # may reach a body the other does not, and a census that took only
             # the first would report the other's callees as unreached.
             twin = TWIN_ATTR_RE.search(code, m.start(), open_paren) is not None
-            if name in graph and not twin:
+            # AN OVERLOAD SET IS ONE NODE TOO, on the twin pair's terms: a
+            # call site spells the bare name and C++ picks the overload by its
+            # argument types, which this census does not model, so the set's
+            # calls are unioned. A second definition with the SAME parameter
+            # types is a redefinition and still fails.
+            close = paren_end(code, open_paren)
+            signature = parameter_types(code[open_paren + 1:close - 1]) \
+                if close is not None else None
+            seen = signatures.setdefault(name, set())
+            if name in graph and not twin and (
+                    signature is None or signature in seen):
                 sys.exit(
                     f"check-shared-wiring: two neutral bodies are both named "
-                    f"{name} ({where[name][0]} and {rel}). The census keys on "
-                    f"the name, so it cannot tell them apart."
+                    f"{name} with the same parameter types ({where[name][0]} "
+                    f"and {rel}). The census keys on the name, so it cannot "
+                    f"tell them apart."
                 )
+            seen.add(signature)
             calls = set(BODY_CALL_RE.findall(code[brace:end])) - {name}
             graph[name] = graph.get(name, set()) | calls
             where[name] = (rel, code.count("\n", 0, m.start()) + 1)
@@ -1750,201 +1152,6 @@ def reached(seeds, graph):
     return out
 
 
-def cuda_body_seeds(closure, closure_paths, kernels):
-    """Bodies named by CUDA code that is not itself a neutral body.
-
-    The closure is the set of files nvcc reaches from the translation units the
-    CUDA recipe declares, so the regression binaries under its tests directory
-    are outside it by construction and their calls are not seeds.
-
-    Each file is opened through `closure_paths`, not by joining the key onto one
-    root: the closure spans two crates, and a resolver that assumed one of them
-    would skip the translation units in the other, which are where nearly every
-    seed is.
-    """
-    seeds = {}
-    for rel in sorted(closure - kernels):
-        path = closure_paths[rel]
-        if not path.exists():
-            continue
-        code = kernel_code(read(path))
-        for m in BODY_CALL_RE.finditer(code):
-            seeds.setdefault(m.group(1), []).append(
-                (rel, code.count("\n", 0, m.start()) + 1))
-    return seeds
-
-
-# `ppf_`-prefixed names that are deliberately NOT neutral bodies, so a CUDA call
-# to one is not a seed and not a defect. Recorded rather than pattern-matched,
-# for the reason every other exception here is: an unrecorded name has to fail,
-# or the rule stops measuring the moment someone adds a helper with this prefix.
-#
-#   the fatal channel  src/kernels/main/fatal.hpp defines fatal,
-#                      fatal_set_detail and the fatal_code / fatal_detail
-#                      readers as header-only host helpers over the
-#                      g_ppf_fatal_* storage a driver owns. They report a failure; they compute nothing,
-#                      so they have no place in a neutral body.
-#   the PDRD factor    pdrd_factor_reduced_block is an inline helper in a
-#                      SHARED HEADER rather than a *.kernel.cpp body. It is
-#                      shared by the mechanism of section 2.2, headers embedded
-#                      verbatim, not by the transcompiler.
-NON_BODY_PPF_NAMES = {
-    "fatal",
-    "fatal_code",
-    "fatal_detail",
-    "fatal_set_detail",
-    "pdrd_factor_reduced_block",
-}
-
-
-def backend_abi_names(cpp_dir):
-    """Every `be_*` function the C ABI header declares.
-
-    THE FAMILY IS RECOGNIZED FROM THE HEADER AND NEVER BY ITS PREFIX. A bare
-    "starts with be_" would let a typo through as a non-body name, and a
-    seed the census cannot resolve silently shrinks the reached-by-CUDA set,
-    which is the failure this whole resolution exists to prevent. Reading the
-    declarations means a name outside them still stops the run.
-
-    These are not kernel bodies and do not wrap one: they are the boundary a
-    DRIVER calls a backend library across, so a CUDA source naming one is
-    implementing that boundary rather than dispatching a kernel through it.
-    """
-    header = cpp_dir / "seam/backend_abi.h"
-    if not header.is_file():
-        sys.exit(f"check-shared-wiring: no such file: {header}")
-    names = set(re.findall(r"\b(be_[A-Za-z0-9_]+)\s*\(",
-                           header.read_text(encoding="utf-8")))
-    if not names:
-        sys.exit("check-shared-wiring: seam/backend_abi.h declared no "
-                 "be_* function, so this parser is broken; an empty set "
-                 "would turn every ABI implementation into an unresolvable "
-                 "seed")
-    return names
-
-
-def resolve_entry_seeds(seeds, graph, abi_names=frozenset()):
-    """Map a generated entry point back to the body it wraps.
-
-    A `[[seam::entry]]` declaration renders a `<body>_entry` wrapper into the
-    build directory, deliberately outside `src/`, so the walk over `src/` never
-    sees it and the launcher's only surviving text names a symbol no neutral
-    body defines. Left alone that SEVERS the CUDA edge: converting
-    `vec_combine_indirect` moved it from reached-by-CUDA to unreached, and
-    the run stayed green, because rule 8's failing categories key on "CUDA
-    reaches and X does not" and a lost seed can only make those lists SHORTER.
-
-    An entry wrapper is an argument record, a thread-index guard and a call into
-    exactly one body, so `<body>_entry` naming a known `<body>` is not a guess.
-
-    `<body>_entry_launch` is the same edge one level out: the generator emits a
-    C-linkage launcher beside every `__global__`, because a `__global__` is a
-    symbol with a launch syntax rather than one whose address can be taken. A
-    caller reaching the launcher is reaching the body through it, so the two
-    suffixes resolve the same way. The longer one is tried FIRST: `_entry` is a
-    suffix of `_entry_launch`, so stripping the short one from
-    `x_entry_launch` would leave `x_entry_launch` unchanged and the
-    seed would go on being unresolvable.
-
-    THE UNRESOLVABLE CASE FAILS, matching `neutral_call_graph`, which already
-    exits when a body calls a `ppf_` name no body defines. The two scans were
-    asymmetric: one refused an unknown call, the other silently kept an
-    unresolvable seed, and that asymmetry is what let the coverage go quiet.
-    """
-    resolved, unknown = {}, []
-    for name, sites in seeds.items():
-        if name in graph:
-            resolved.setdefault(name, []).extend(sites)
-        elif (name.endswith("_entry_launch")
-              and name[: -len("_entry_launch")] in graph):
-            resolved.setdefault(name[: -len("_entry_launch")],
-                                []).extend(sites)
-        elif name.endswith("_entry") and name[: -len("_entry")] in graph:
-            resolved.setdefault(name[: -len("_entry")], []).extend(sites)
-        elif name in NON_BODY_PPF_NAMES or name in abi_names:
-            continue
-        else:
-            # NOT a body, and with no project prefix left there is nothing in
-            # the spelling to say whether it should have been one: this is where
-            # `sqrtf`, `__syncthreads` and every namespaced helper land. The
-            # scan takes the calls it CAN resolve and says nothing about the
-            # rest, which is the same trade `BODY_CALL_RE` describes.
-            continue
-    if unknown:
-        sys.exit(
-            "check-shared-wiring: CUDA code calls a ppf_ name that no neutral "
-            "body defines and that is not a generated <body>_entry wrapper "
-            "or its <body>_entry_launch launcher, and is not one of the "
-            "be_* functions seam/backend_abi.h declares: "
-            + ", ".join(sorted(unknown)) + ". A seed the census cannot resolve "
-            "would silently shrink the reached-by-CUDA set, so it stops the "
-            "run rather than shortening a list nobody diffs.")
-    return resolved
-
-
-def named_blocks(code):
-    """Every `name(...) {` block in `code`, outermost only.
-
-    Used for two things that must not be resolved by name: which body a call
-    sits in on the shader side, and which host function a dispatch sits in.
-    """
-    found = []
-    for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", code):
-        if m.group(1) in BLOCK_KEYWORDS:
-            continue
-        i = m.end() - 1
-        depth = 0
-        while i < len(code):
-            if code[i] == "(":
-                depth += 1
-            elif code[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        if i >= len(code):
-            continue
-        j = i + 1
-        while j < len(code):
-            if code[j] in " \t\n":
-                j += 1
-            elif code.startswith("const", j):
-                j += 5
-            elif code.startswith("noexcept", j):
-                j += 8
-            else:
-                break
-        if j >= len(code) or code[j] != "{":
-            continue
-        end = block_end(code, j)
-        if end is None:
-            continue
-        found.append((m.group(1), m.start(), end))
-    found.sort(key=lambda t: (t[1], -t[2]))
-    out, last_end = [], -1
-    for name, start, end in found:
-        if start < last_end:
-            continue
-        out.append((name, start, end))
-        last_end = end
-    return out
-
-
-def blank_msl(text):
-    """`text` with the shader segments blanked, offsets and lines preserved.
-
-    The .mm files carry the hand-written MSL as raw string literals, so the
-    host code and the shader code share a file. They are separate programs and
-    are parsed separately: this is the host half.
-    """
-    out = list(text)
-    for m in MSL_SEGMENT_RE.finditer(text):
-        for i in range(m.start(1), m.end(1)):
-            if out[i] != "\n":
-                out[i] = " "
-    return "".join(out)
-
-
 def cpu_body_seeds(cpu_dir):
     """Bodies the CPU backend's kernel shim names.
 
@@ -1969,9 +1176,8 @@ def _wrapped(names, indent):
                          initial_indent=indent, subsequent_indent=indent)
 
 
-def check_eight(root, cpp_dir, kernels, closure, closure_paths,
-                embedded, msgs):
-    """Rule 8: the neutral-body reachability census, per backend."""
+def check_eight(root, cpp_dir, kernels, msgs):
+    """Rule 8: the neutral-body reachability census."""
     kernelgen = load_kernelgen(cpp_dir)
     graph, where = neutral_call_graph(cpp_dir, kernels, kernelgen)
     if not graph:
@@ -2024,53 +1230,6 @@ def check_eight(root, cpp_dir, kernels, closure, closure_paths,
             f"from it would report a clean tree it did not measure.")
     cuda = reached(cuda_seeds, graph)
 
-    # THE METAL HOST CENSUS IS GONE, AND ITS QUESTION IS ANSWERED ELSEWHERE.
-    # It walked `metal/main.mm`'s exported call graph to ask which neutral
-    # bodies that backend REACHED in production, because a hand-written
-    # orchestrator can compile a kernel, self-test it, and be called by nothing:
-    # `pcg_update3` was exactly that for the backend's whole life while the
-    # default preconditioner was a label over unpreconditioned CG.
-    #
-    # That orchestrator is deleted. Both backends are driven by the neutral
-    # driver, which dispatches by KERNEL ID out of a generated table, so what
-    # either reaches is what the generated entries reach, which is `cuda` above.
-    # Rule 11 checks that every table row names the entry point its thunk
-    # dispatches and rule 9 holds down the hand-written launchers that would sit
-    # outside the table, so the compiled-and-called-by-nothing question is
-    # answered by construction rather than by a walk.
-    #
-    # A REAL REDUCTION, recorded rather than left to be noticed: what made the
-    # walk strong was a second, hand-written call graph, and that is what was
-    # removed.
-    known_entries = set(spliced_entry_names(cpp_dir, metal_embed_list(cpp_dir)))
-    production, selftest, widened = set(known_entries), set(), []
-    metal_production = set(cuda)
-    metal_any = set(cuda)
-    reached_from = {}
-
-    missing_entries = sorted((production | selftest) - known_entries)
-    if missing_entries:
-        sys.exit(
-            "check-shared-wiring: the Metal host creates a pipeline for a "
-            "shader entry point this parse did not find: "
-            + ", ".join(missing_entries)
-            + ". A segment of the shader is being missed, so every body only "
-            "that segment reaches would be reported as an orphan."
-        )
-    # THE DUPLICATE-DEFINITION GUARD AND THE SHADER CALL GRAPH BOTH HAD THE
-    # HAND-WRITTEN MSL AS THEIR SUBJECT. One asked whether that MSL defined a
-    # name the build also embedded a neutral rendering of, which is a duplicate
-    # definition the Metal driver reports at run time; the other walked the
-    # shader's own calls so a body could be credited to the backend that
-    # reached it. Neither has a subject now: the shader is linked from the
-    # generated renderings and defines each name exactly once, by construction.
-    # Which self-test entry point reaches a body, so a report line names the
-    # fixture that certifies it as well as the body nothing else calls.
-    reached_from = {}
-    for entry in sorted(selftest):
-        for body in bodies_from({entry}):
-            reached_from.setdefault(body, set()).add(entry)
-
     cpu_dir = root / "crates/ppf-cts-solver/entrypoints"
     cpu_present = cpu_dir.is_dir()
     # LOSING THE ABILITY TO MEASURE FAILS, which is this rule's own stated
@@ -2087,73 +1246,28 @@ def check_eight(root, cpp_dir, kernels, closure, closure_paths,
 
     print("\nneutral-body reachability census (rule 8, report only)")
     print(f"  neutral bodies                  : {len(graph)}")
-    print(f"  reached by CUDA                 : {len(cuda)}")
-    print(f"  reached by Metal in production  : {len(metal_production)}")
-    print(f"  reached by Metal only in a test : "
-          f"{len(metal_any - metal_production)}")
-    print(f"  Metal shader entry points       : {len(known_entries)} "
-          f"({len(production)} production, {len(selftest)} self-test)")
+    print(f"  reached from the entry points   : {len(cuda)}")
     if cpu_present:
         print(f"  wired into the CPU kernel shim  : {len(cpu)}")
     else:
         print("  wired into the CPU kernel shim  : not computed, "
               "crates/ppf-cts-solver/entrypoints is absent")
 
-    # The one place a NAME is consulted, and it feeds nothing: the split above
-    # is already decided, and this reports where the naming contradicts it.
-    lying = sorted(n for n in production if "selftest" in n)
-    if lying:
-        print("\n  entry points a production host function dispatches whose "
-              "name says self-test.")
-        print("  The split above is derived from the dispatch, so the census "
-              "is right and the")
-        print("  name is not. Rename them.")
-        for name in lying:
-            print(f"    {name}")
-
-    # A body whose own file is recorded in CUDA_ONLY is unreachable on Metal
-    # by construction: rule 1 already records that the Metal build does not
-    # embed that file, with the reason. Deriving the exception from that entry
-    # rather than repeating the body names keeps one record for one decision.
-    cuda_only_bodies = {b for b in graph if where[b][0] in CUDA_ONLY}
-
-    def excused(backend, name):
-        if (backend, name) in REACHABILITY_EXCEPTIONS:
-            return REACHABILITY_EXCEPTIONS[(backend, name)][1]
-        if backend == "metal" and name in cuda_only_bodies:
-            return (f"defined in {where[name][0]}, which CUDA_ONLY records as "
-                    f"not embedded by the Metal build")
-        return None
-
-    selftest_only = sorted(metal_any - metal_production)
-    unreached = sorted(cuda - metal_any)
-    for title, backend, names, detailed in (
-            ("reachable on Metal only through a self-test entry point",
-             "metal", selftest_only, True),
-            ("reachable on CUDA and unreachable on Metal",
-             "metal", unreached, True),
-            ("reachable on CUDA and not wired into the CPU kernel shim",
-             "cpu", sorted(cuda - cpu) if cpu_present else [], False)):
-        if backend == "cpu" and not cpu_present:
-            continue
-        fresh = [n for n in names if not excused(backend, n)]
-        recorded = [n for n in names if excused(backend, n)]
-        print(f"\n  {title}: {len(names)}")
-        if backend == "cpu":
-            print("    This column is WIRING, not production reach: a body "
-                  "the shim wires can")
-            print("    still have no Rust caller in src/driver, which is the "
-                  "one driver every")
-            print("    backend runs. A wired body with no caller is a "
-                  "divergence to record.")
-        if fresh and detailed:
-            print("    UNRECORDED:")
-            for name in fresh:
-                origin = where[name]
-                via = sorted(reached_from.get(name, ()))
-                trailer = f"  via {', '.join(via)}" if via else ""
-                print(f"      {name}  ({origin[0]}:{origin[1]}){trailer}")
-        elif fresh:
+    if cpu_present:
+        unwired = sorted(cuda - cpu)
+        fresh = [n for n in unwired
+                 if ("cpu", n) not in REACHABILITY_EXCEPTIONS]
+        recorded = [n for n in unwired
+                    if ("cpu", n) in REACHABILITY_EXCEPTIONS]
+        print("\n  reached from the entry points and not wired into the CPU "
+              f"kernel shim: {len(unwired)}")
+        print("    This column is WIRING, not production reach: a body the "
+              "shim wires can")
+        print("    still have no Rust caller in src/driver, which is the one "
+              "driver every")
+        print("    backend runs. A wired body with no caller is a divergence "
+              "to record.")
+        if fresh:
             print("    UNRECORDED:")
             print(_wrapped(fresh, "      "))
         if recorded:
@@ -2173,11 +1287,6 @@ def check_eight(root, cpp_dir, kernels, closure, closure_paths,
             stale_exceptions.append(
                 f"REACHABILITY_EXCEPTIONS names {name}, which is not a "
                 f"neutral body. Delete the entry.")
-        elif backend == "metal" and name in metal_production:
-            stale_exceptions.append(
-                f"REACHABILITY_EXCEPTIONS names {name} as unreached on Metal "
-                f"({date}), which Metal now reaches in production. Delete the "
-                f"entry.")
         elif backend == "cpu" and cpu_present and name in cpu:
             stale_exceptions.append(
                 f"REACHABILITY_EXCEPTIONS names {name} as unwired on the CPU "
@@ -2188,22 +1297,27 @@ def check_eight(root, cpp_dir, kernels, closure, closure_paths,
         fail(msgs, ".github/workflows/scripts/check-shared-wiring.py",
              "stale rule 8 exception", line)
 
-    orphans = sorted(set(graph) - cuda - metal_any - cpu)
+    orphans = sorted(set(graph) - cuda - cpu)
     if orphans:
         print(f"\n  reached by no backend at all: {len(orphans)}")
         print(_wrapped(orphans, "      "))
 
-    if widened:
-        print(f"\n  dispatch sites whose pipeline expression named no single "
-              f"entry: {len(widened)}")
-        print("  Each counts every entry its host function creates or names "
-              "through a file-scope")
-        print("  handle, which can move an entry to the production side and "
-              "cannot invent one.")
-        for file_name, fn, expression, line, count in widened:
-            print(f"    {file_name}:{line} in {fn}: {expression} "
-                  f"({count} entries)")
-    return selftest_only, unreached
+    # THE ONE PART OF THE CENSUS THAT FAILS. The list above holds false
+    # positives (a functor's operator() is called through its object), but a
+    # free function whose name appears nowhere except at its own definition has
+    # no caller by any route. A merge that keeps a removed body lands here.
+    named = collections.Counter()
+    sources = [cpp_dir, cpu_dir, root / "crates/ppf-cts-solver/tests"]
+    for top in sources:
+        for path in sorted(top.rglob("*")):
+            if path.suffix in (".cpp", ".hpp", ".h"):
+                named.update(IDENT_RE.findall(neutral_code(kernelgen, path)))
+    for name in orphans:
+        if "::" not in name and named[name] < 2:
+            rel = where[name][0]
+            fail(msgs, (cpp_dir / rel).as_posix(), "dead neutral body",
+                 f"{name} is a neutral body that no entry reaches and no code "
+                 f"names. Delete it.")
 
 
 # ---------------------------------------------------------------------------
@@ -2235,7 +1349,7 @@ HAND_WRITTEN_CPU_ENTRY_POINTS = 5
 # comes from one sorted walk of the neutral tree; the driver's `TABLE` in
 # `src/driver/kernels.rs` is hand-ordered by subject, and the two agree at
 # exactly one position out of 154. `AbiDevice::open` refuses the pair, which is
-# why `--features cuda-driver` starts and stops at open.
+# why a build driving that library stops at open.
 #
 # THE POINT OF MEASURING IT HERE IS NOT THE NUMBER, IT IS THE DIRECTION. Adding
 # a neutral entry point with no driver row widens the gap silently today, and a
@@ -2410,9 +1524,9 @@ def driver_table_order(root):
 # ===========================================================================
 
 # The device-side macros that dereference the channel before they know one is
-# attached. Both spell the write through `(diag).header`, so both need the same
+# attached. Each spells the write through `(diag).header`, so each needs the
 # guard, and a new macro that touches the header belongs in this tuple.
-DIAG_GUARDED_MACROS = ("DIAG_ASSERT4", "DIAG_TRACE")
+DIAG_GUARDED_MACROS = ("DIAG_ASSERT4",)
 
 
 def _define_body(text, name):
@@ -2519,8 +1633,7 @@ def check_sixteen(root, msgs):
                 f"global channel, so a backend that drains any other object "
                 f"reads a channel no kernel ever writes and reports nothing, "
                 f"with every build and every gate green")
-        if re.search(r"diagnostics::create\(\s*config->diag_ring_slots\s*,\s*"
-                     r"&be->diag", code):
+        if re.search(r"diagnostics::create\(\s*&be->diag", code):
             msgs.append(
                 f"{backend.relative_to(root)}: `be_create` creates a PRIVATE "
                 f"diagnostic channel. That is the object the host drains while "
@@ -2761,11 +1874,11 @@ DRIVER_ADDRESS_FIELDS_HAND_WRITTEN = 0
 # three call sites is three fields that have to move.
 RECORD_LITERAL_RE = re.compile(r"\b([A-Z]\w*Args)\s*\{\s*$")
 RECORD_FIELD_RE = re.compile(
-    r"^\s*(\w+):\s*(?:unsafe\s*\{\s*)?HostRef::(?:of|of_mut|at|at_mut)\(")
+    r"^\s*(\w+):\s*(?:unsafe\s*\{\s*)?HostRef::(?:of|of_mut|at)\(")
 # The same match, keeping what the field is filled FROM, which is what the
 # closure diagnostic below needs to tell two fields naming one buffer apart.
 RECORD_FIELD_ARG_RE = re.compile(
-    r"^\s*(\w+):\s*(?:unsafe\s*\{\s*)?HostRef::(?:of|of_mut|at|at_mut)\((.*)$")
+    r"^\s*(\w+):\s*(?:unsafe\s*\{\s*)?HostRef::(?:of|of_mut|at)\((.*)$")
 
 # A `HostRef` BOUND TO A LOCAL, AND THE FIELD SHORTHAND THAT SPENDS IT. A record
 # filled `index,` from `let index = HostRef::of(...)` above the literal is the
@@ -2783,7 +1896,7 @@ RECORD_FIELD_ARG_RE = re.compile(
 # local of the same name as a field, which no driver file does today.
 HOSTREF_LOCAL_RE = re.compile(
     r"^\s*let\s+(\w+)\s*=\s*(?:unsafe\s*\{\s*)?"
-    r"HostRef::(?:of|of_mut|at|at_mut)\(")
+    r"HostRef::(?:of|of_mut|at)\(")
 RECORD_SHORTHAND_RE = re.compile(r"^\s*(\w+),\s*$")
 
 
@@ -2959,8 +2072,8 @@ def driver_movable_fields(root):
             m = RECORD_FIELD_ARG_RE.match(line)
             if m:
                 # THE `.as_ptr()` STRIP RUNS BEFORE THE PAREN STRIP, and the
-                # order is what makes it fire at all. `HostRef::at_mut(x
-                # .as_mut_ptr(), n)` leaves `x.as_mut_ptr()` after the split, and
+                # order is what makes it fire at all. `HostRef::at(x
+                # .as_ptr(), n)` leaves `x.as_ptr()` after the split, and
                 # `rstrip(")")` takes BOTH parens off it, so a suffix pattern
                 # anchored on `()` never matched and `state.eval_x.as_mut_ptr(`
                 # read as a buffer of its own. Measured: that split
@@ -3572,7 +2685,7 @@ def host_include_closure(root, cpp_dir):
     return out
 
 
-def check_fifteen(cpp_dir, kernels, closure, embedded, host, msgs):
+def check_fifteen(kernels, closure, embedded, host, msgs):
     """Rule 15: a neutral body no compiler reads must be recorded, and counted.
 
     THE HAZARD IS THAT NOTHING CONTRADICTS IT. A body nvcc does not compile,
@@ -3586,10 +2699,9 @@ def check_fifteen(cpp_dir, kernels, closure, embedded, host, msgs):
     failure rather than a silent addition, and a body that climbs out of it
     leaves a stale entry that is equally a failure.
     """
-    # `embedded` IS EMPTY NOW and is kept in the signature because the union is
-    # the statement: a body is compiled when nvcc reaches it, when the Metal
-    # library carries it, or when the host build includes it. The middle term
-    # collapsed into the first when that library became the generated entries.
+    # A body is compiled when nvcc reaches it, when the Metal library carries
+    # its entry rendering (`embedded`, the sources declaring an entry), or when
+    # the host build includes it.
     compiled = closure | embedded | host
     uncompiled = sorted(rel for rel in kernels if rel not in compiled)
     for rel in uncompiled:
@@ -3704,56 +2816,23 @@ def main():
 
     embedded = metal_embed_list(cpp_dir)
     tus = cuda_translation_units(cuda_dir, cpp_dir)
-    closure, closure_paths = cuda_include_closure(cuda_dir, cpp_dir, tus)
-    seam = seam_headers(cpp_dir)
+    closure = cuda_include_closure(cuda_dir, cpp_dir, tus)
     kernels = neutral_kernels(cpp_dir)
-
-    # An empty input set means the check learned nothing, and reporting that as
-    # a pass is the failure mode this whole workflow exists to prevent.
-    if False:
-        sys.exit(
-            "check-shared-wiring: metal/Makefile and its shader_segments.mk list "
-            "no embedded $(KERNEL_ROOT) headers between them. Either the embed "
-            "rules moved again or this parser is broken; either way the check "
-            "cannot pass."
-        )
-    if not seam:
-        sys.exit(
-            "check-shared-wiring: no header under src/kernels carries an SM_* seam "
-            "macro. The seam is how a shared body compiles on two backends, so "
-            "an empty set means this parser is broken."
-        )
 
     print("shared-surface wiring")
     print(f"  CUDA translation units      : {len(tus)}")
     print(f"  files nvcc reaches          : {len(closure)}")
-    print(f"  headers carrying the seam   : {len(seam)}")
     print(f"  neutral sources with an entry: {len(embedded)}")
     print(f"  neutral kernel sources      : {len(kernels)}")
 
     msgs = []
-    # RULES 1 AND 2 ARE RETIRED, and this is the change that retires them
-    # rather than a place they are skipped. Both compared what nvcc compiles
-    # against what the Metal build EMBEDDED, because that backend assembled its
-    # shader from hand-written segments and could therefore hold a second
-    # statement of a kernel for the first to drift from. Its library is now
-    # linked from the generated entry renderings, so both backends compile the
-    # same sources by the same predicate and the fork they guarded cannot
-    # exist. `CUDA_ONLY` and `ONE_SIDED` recorded which bodies sat on one side
-    # of it and are empty for the same reason.
-    a, b = [], []
     host = host_include_closure(root, cpp_dir)
-    o = check_fifteen(cpp_dir, kernels, closure, embedded, host, msgs)
-    # Rule 3 asked what an EMBEDDED HEADER includes, and no header is embedded
-    # now: a generated entry rendering includes what it needs and the shader
-    # compiler reads it offline, with a filesystem.
-    c = []
+    o = check_fifteen(kernels, closure, embedded, host, msgs)
     d = check_four(cuda_dir, metal_dir, msgs, cuda_dir.parent / "rocm")
     e = check_five(cpp_dir, kernels, msgs)
     f = check_six(cpp_dir, cuda_dir, metal_dir, msgs)
     g = check_seven(cpp_dir, kernels, msgs)
-    h = check_eight(root, cpp_dir, kernels,
-                    closure, closure_paths, set(), msgs)
+    check_eight(root, cpp_dir, kernels, msgs)
     i = check_nine(root, msgs)
     table_missing, table_misplaced = check_thirteen(root, msgs)
     unrendered = check_fourteen(root, msgs)
@@ -3761,18 +2840,11 @@ def main():
     j = check_ten(root, msgs)
     k = check_eleven(root, msgs)
     m = check_twelve(root, msgs)
-    print(f"  seam headers Metal misses   : {len(a)} "
-          f"(plus {len(CUDA_ONLY)} recorded)")
-    print(f"  embedded headers nvcc misses: {len(b)} "
-          f"(plus {len(ONE_SIDED)} recorded)")
-    print(f"  includes reaching MSL       : {len(c)}")
     print(f"  SM_ names Metal prologue misses: {len(d)}")
     print(f"  neutral kernels that do not render: {len(e)}")
     print(f"  seam names a prologue misses: {len(f)} "
           f"(plus {len(SEAM_HOST_ABSENT)} recorded host-absent)")
     print(f"  kernels carrying SM_ or a conditional: {len(g)}")
-    print(f"  neutral bodies Metal reaches only in a self-test: {len(h[0])}")
-    print(f"  neutral bodies CUDA reaches and Metal does not : {len(h[1])}")
     print(f"  neutral bodies NO compiler reads              : {len(o)} (ceiling {UNCOMPILED_CEILING})")
     print(f"  entry sources build.rs does not render: {unrendered} (ceiling 0)")
     print(f"  device diagnostic channels misrouted or unguarded: {diag_wiring} (ceiling 0)")

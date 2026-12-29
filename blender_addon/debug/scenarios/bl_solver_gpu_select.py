@@ -462,6 +462,7 @@ try:
 
     class _FakeBackend:
         backend_type = "ssh"
+        container = ""
         server_port = 9090
         current_directory = "/home/u/ppf-contact-solver"
 

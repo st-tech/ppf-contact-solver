@@ -12,19 +12,7 @@
 // second arm inside it, because rule (1b) admits no backend file that another
 // backend also compiles, and because the two runtimes' error enumerations are
 // different types that happen to spell some members alike.
-//
-// It carries `pinned_scratch` for the same reason its CUDA sibling does: the
-// backend stages a host-side transfer through one pinned buffer and grows it
-// rather than allocating per call, which is what keeps the steady-state step
-// free of device allocation.
 #include "main/fatal.hpp"
-
-// Counted by the ROCm arena for the same reason the CUDA one counts: advance()
-// logs the per-step delta to show the solve loop reaches a steady state with no
-// dynamic device allocation. Plain host globals, which is what lets a backend
-// link them; defined once in the ROCm backend's own translation unit.
-extern unsigned long long g_device_alloc_count;
-extern unsigned long long g_device_free_count;
 
 // THE RUNTIME HEADER IS INCLUDED UNCONDITIONALLY, and that is not the shape its
 // CUDA sibling has. `cuda_utils.hpp` guards on `__CUDACC__` because a host-only
@@ -77,24 +65,6 @@ static void HandleHipError(hipError_t err, const char *file, int line) {
 }
 
 #define HIP_HANDLE_ERROR(err) (HandleHipError((err), __FILE__, __LINE__))
-
-// One process-wide pinned staging buffer, grown and never shrunk. Pinned memory
-// is what lets a transfer overlap, and reallocating per call would put an
-// allocation back in the per-step path that the counters above exist to show is
-// empty.
-inline void *pinned_scratch(size_t bytes) {
-    static void *ptr = nullptr;
-    static size_t cap = 0;
-    if (cap < bytes) {
-        if (ptr) {
-            HIP_HANDLE_ERROR(hipHostFree(ptr));
-        }
-        size_t want = bytes < 256 ? 256 : bytes;
-        HIP_HANDLE_ERROR(hipHostMalloc(&ptr, want));
-        cap = want;
-    }
-    return ptr;
-}
 
 #else
 

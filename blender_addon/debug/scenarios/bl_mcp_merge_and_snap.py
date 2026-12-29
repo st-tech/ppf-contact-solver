@@ -16,10 +16,15 @@
 #      the scene is refused, naming that object.
 #   D. ``stitch_stiffness_round_trips`` -- set_merge_pair_properties writes
 #      the pair's own stiffness and the listing reports it.
+#   D2. ``weld_round_trips`` -- weld is written and listed, and a welded pair
+#      refuses a stitch stiffness.
 #   E. ``negative_stiffness_is_refused`` -- a value below the property's own
 #      floor is refused and the stored value does not change.
 #   F. ``resnap_reports_the_rows_it_made`` -- resnap_merge_pair stitches and
 #      reports how many rows resulted, and snap_to_vertices succeeds.
+#   H. ``snap_in_the_other_order_stands`` -- a snap over a pair held in the
+#      other order leaves a pair with no problem, between sheets of different
+#      vertex counts.
 #   G. ``remove_and_clear`` -- removing the pair succeeds, removing it again
 #      is refused by name, and clear empties the list.
 
@@ -113,6 +118,20 @@ try:
               and abs(after.get("stitch_stiffness", 0) - 0.5) < 1e-6,
               {"update": upd, "after": after})
 
+    # ----- D2: a welded pair has no spring to set
+    weld = call("set_merge_pair_properties",
+                {"object_a": "Upper", "object_b": "Lower", "weld": True})
+    stiff = call("set_merge_pair_properties",
+                 {"object_a": "Upper", "object_b": "Lower", "stitch_stiffness": 0.7})
+    listed = (call("list_merge_pairs").get("pairs") or [{}])[0]
+    off = call("set_merge_pair_properties",
+               {"object_a": "Upper", "object_b": "Lower", "weld": False})
+    mcp_check(result, "D2_weld_round_trips",
+              weld.get("status") == "success" and listed.get("weld") is True
+              and stiff.get("status") == "error" and "weld" in stiff.get("message", "")
+              and off.get("status") == "success",
+              {"weld": weld, "stiffness": stiff, "listed": listed, "off": off})
+
     # ----- E --------------------------------------------------------
     negative = call("set_merge_pair_properties",
                     {"object_a": "Upper", "object_b": "Lower", "stitch_stiffness": -5.0})
@@ -135,6 +154,21 @@ try:
               and resnap.get("stitch_row_count") > 0
               and snap.get("status") == "success",
               {"resnap": resnap, "snap": snap})
+
+    # ----- H --------------------------------------------------------
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=6, y_subdivisions=6, size=2,
+                                    location=(0, 0, -2))
+    bpy.context.object.name = "Fine"
+    call("add_objects_to_group", {"group_uuid": group, "object_names": ["Fine"]})
+    one = call("snap_to_vertices", {"object_a": "Fine", "object_b": "Lower"})
+    other = call("snap_to_vertices", {"object_a": "Lower", "object_b": "Fine"})
+    held = [q for q in (call("list_merge_pairs").get("pairs") or [])
+            if "Fine" in (q.get("object_a"), q.get("object_b"))]
+    mcp_check(result, "H_snap_in_the_other_order_stands",
+              one.get("status") == "success" and other.get("status") == "success"
+              and len(held) == 1 and held[0].get("object_a") == "Lower"
+              and not held[0].get("problem"),
+              {"first": one, "second": other, "pairs": held})
 
     # ----- G --------------------------------------------------------
     rm = call("remove_merge_pair", {"object_a": "Upper", "object_b": "Lower"})

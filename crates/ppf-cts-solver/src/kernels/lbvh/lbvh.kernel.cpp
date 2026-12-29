@@ -25,39 +25,39 @@
 // float forms rather than the promoting overload set, and `bits::clz` is the
 // count of leading zeros the radix split is built on.
 
-[[seam::device_fn]] inline unsigned lbvh_expand_bits(unsigned value) {
-    value = (value | (value << 16)) & 0x030000FFu;
-    value = (value | (value << 8)) & 0x0300F00Fu;
-    value = (value | (value << 4)) & 0x030C30C3u;
-    value = (value | (value << 2)) & 0x09249249u;
-    return value;
-}
-
-[[seam::device_fn]] inline unsigned
-lbvh_morton_code_3d(unsigned x, unsigned y, unsigned z) {
-    return lbvh_expand_bits(x) | (lbvh_expand_bits(y) << 1) |
-           (lbvh_expand_bits(z) << 2);
-}
-
-[[seam::device_fn]] inline unsigned
-lbvh_quantize(float value, float minimum, float maximum) {
-    const float extent = maximum - minimum;
-    const float scale = extent > 1.0e-10f ? 1023.0f / extent : 0.0f;
-    return static_cast<unsigned>(
-        fmath::min(1023.0f, fmath::max(0.0f, (value - minimum) * scale)));
-}
-
+// THE CODE HALVES THE LONGEST SIDE, THIRTY TIMES. Each bit cuts the cell the
+// point lies in across its longest side and says which half holds the point, so
+// cells stay close to cubes whatever the scene's proportions. Ten bits for each
+// axis would instead cut a sheet's thickness as finely as its width, and the
+// tree over such an order groups primitives that are far apart.
+//
+// Every thread halves the same sides in the same order, because the order
+// depends on the bounds alone; that is what makes the codes comparable.
+//
 // THE BOUNDS ARRIVE AS AN ARRAY, six floats in the order the reduction writes
-// them: three minima then three maxima. `compute_morton_codes_kernel` reads
-// `bounds[0..5]` the same way, and for the same reason: the pass that produces
-// them runs on the device, so a caller that had to name them as scalars would
-// owe a download between the two dispatches.
+// them: three minima then three maxima. The pass that produces them runs on the
+// device, so naming them as scalars would owe a download.
 [[seam::device_fn]] inline unsigned lbvh_morton_from_bounds(
     float x, float y, float z, const float *bounds) {
-    return lbvh_morton_code_3d(
-        lbvh_quantize(x, bounds[0], bounds[3]),
-        lbvh_quantize(y, bounds[1], bounds[4]),
-        lbvh_quantize(z, bounds[2], bounds[5]));
+    float at[3] = {x, y, z};
+    float low[3];
+    float side[3];
+    for (unsigned d = 0; d < 3; ++d) {
+        low[d] = bounds[d];
+        side[d] = bounds[3 + d] - bounds[d];
+    }
+    unsigned code = 0;
+    for (unsigned bit = 0; bit < 30u; ++bit) {
+        const unsigned d = side[0] >= side[1] ? (side[0] >= side[2] ? 0u : 2u)
+                                              : (side[1] >= side[2] ? 1u : 2u);
+        side[d] *= 0.5f;
+        code <<= 1;
+        if (at[d] >= low[d] + side[d]) {
+            low[d] += side[d];
+            code |= 1u;
+        }
+    }
+    return code;
 }
 
 // The entry point, declared once and rendered for four targets: the
@@ -167,23 +167,8 @@ lbvh_leaf_node(unsigned primitive_index) {
     return LbvhNode{primitive_index + 1u, 0u};
 }
 
-// The inverse of lbvh_leaf_node's encoding: the primitive a leaf stands
-// for, read back out of the node's first child slot.
-//
-// A node stores its children BIASED BY ONE so that zero can mean "no child",
-// which is what makes a leaf recognizable at all (its second slot is 0). The
-// bias is therefore part of the node format rather than an implementation
-// detail, and reading it back by hand at a call site is a second statement of
-// the format that can drift from this one.
-[[seam::device_fn]] inline unsigned
-lbvh_leaf_primitive(unsigned first_child) {
-    return first_child - 1u;
-}
-
 [[seam::device_fn]] inline LbvhNode lbvh_internal_node(
-    const unsigned *morton_codes, unsigned count, unsigned i) {
-    const LbvhSplit range = lbvh_find_split(
-        morton_codes, static_cast<int>(count), static_cast<int>(i));
+    const LbvhSplit &range, unsigned count) {
     const unsigned left =
         range.left == range.split ? static_cast<unsigned>(range.left)
                                   : count + static_cast<unsigned>(range.split);
@@ -205,6 +190,9 @@ lbvh_leaf_primitive(unsigned first_child) {
 // dispatch's: the extent is `n` while the leaf class covers `[0, n)` and the
 // internal class `[0, n - 1)`, so the last thread writes a leaf and no internal
 // node.
+// `extent` RECORDS THE LEAVES UNDER EACH NODE, the first and how many, which is
+// what places the node in the preorder layout (`lbvh_layout`).
+//
 // `primitive_count` is the tree's own `n`, which the body needs to place an
 // internal node at `n + i` and to bound the split search. The dispatch extent is
 // also `n`, and the two are separate because the body reads `n` as the tree's
@@ -213,47 +201,101 @@ lbvh_leaf_primitive(unsigned first_child) {
 [[seam::device_fn]] inline void lbvh_nodes(
     const unsigned *morton,
     const unsigned *sorted, unsigned primitive_count,
-    unsigned *nodes, unsigned i) {
+    unsigned *nodes, unsigned *extent, unsigned i) {
     if (i < primitive_count) {
         const LbvhNode leaf = lbvh_leaf_node(sorted[i]);
         nodes[2 * i] = leaf.first;
         nodes[2 * i + 1] = leaf.second;
+        extent[2 * i] = i;
+        extent[2 * i + 1] = 1u;
     }
     if (i + 1 < primitive_count) {
-        const LbvhNode internal =
-            lbvh_internal_node(morton, primitive_count, i);
-        nodes[2 * (primitive_count + i)] = internal.first;
-        nodes[2 * (primitive_count + i) + 1] = internal.second;
+        const LbvhSplit range = lbvh_find_split(
+            morton, static_cast<int>(primitive_count), static_cast<int>(i));
+        const LbvhNode internal = lbvh_internal_node(range, primitive_count);
+        const unsigned at = primitive_count + i;
+        nodes[2 * at] = internal.first;
+        nodes[2 * at + 1] = internal.second;
+        extent[2 * at] = static_cast<unsigned>(range.left);
+        extent[2 * at + 1] =
+            static_cast<unsigned>(range.right - range.left + 1);
     }
 }
 
-// THE DEPTH PASS'S ENTRY POINT, and the shape it takes is the one a walk needs.
-// `parent` stays a BASE pointer because the body climbs it from an arbitrary
-// node rather than reading a fixed run: a gather would hand the body one link
-// and the walk needs the whole array, so the addressing is the body's business
-// and the thread index is forwarded instead of spent on it.
+// ---------------------------------------------------------------------------
+// THE LAYOUT PASS: each node finds its place in the tree the walk reads, and
+// writes its two links there.
 //
-// THE ROOT IS A SCALAR because it is the tree's, one value every thread
-// compares against, and the depth it yields is one word per node, which is
-// exactly `[[seam::scatter]]` over a value-returning body.
+// PREORDER PLACE WITHOUT A SCAN. The nodes before `v` in preorder are the
+// leaves before its first leaf, one internal node for each gap between those
+// leaves and the next one, and the ancestors that hold `v` on their left. The
+// first two are `2 * first`, and the climb to the root counts the third.
 //
-// NO BOUND IS DECLARABLE HERE and that is a property of the walk rather than an
-// omission: `[[seam::bound]]` checks the slots of an index LIST, and this body
-// holds no list. It reads `parent[node]` for a node it computed itself, so the
-// index space it walks is the one the caller allocated `parent` over. A tree
-// whose parent links do not reach the root does not fail a bound, it fails to
-// terminate, which is the invariant `lbvh.rs` establishes when it builds them.
-[[seam::entry(node, depth)]]
-[[seam::device_fn]] inline unsigned lbvh_node_depth(
-    const unsigned *parent,
-    const unsigned *root, unsigned node) {
-    const unsigned target = root[0];
-    unsigned depth = 0;
-    while (node != target) {
-        node = parent[node];
-        ++depth;
+// SMALL NODES ARE LEFT OUT OF THE WALK. A box around two to four leaves saves
+// few leaf tests and costs one, so an internal node with at most
+// `LBVH_SMALL_NODE` leaves is linked past: a link that would name it names the
+// first leaf under it instead. Its slot stays, unused, so no place moves.
+//
+// `depth` GROUPS THE MERGE PASSES and holds internal nodes the walk uses. Every
+// other node carries `LBVH_NO_MERGE`.
+// ---------------------------------------------------------------------------
+
+enum : unsigned { LBVH_SMALL_NODE = 4u, LBVH_NO_MERGE = 0xffffffffu };
+
+// How far the first node the walk uses lies past the place of `node`: each step
+// down to a left child is one place further.
+[[seam::device_fn]] inline unsigned lbvh_skip_small(
+    const unsigned *nodes, const unsigned *extent, unsigned node) {
+    unsigned steps = 0;
+    while (nodes[2 * node + 1] != 0u && extent[2 * node + 1] <= LBVH_SMALL_NODE) {
+        node = nodes[2 * node] - 1u;
+        ++steps;
     }
-    return depth;
+    return steps;
+}
+
+[[seam::entry(node)]]
+[[seam::device_fn]] inline void lbvh_layout(
+    const unsigned *nodes, const unsigned *extent,
+    const unsigned *parent, const unsigned *root,
+    unsigned *depth, unsigned *place, TreeNode *tree, unsigned node) {
+    const unsigned target = root[0];
+    unsigned levels = 0;
+    unsigned lefts = 0;
+    // The right sibling at the lowest ancestor that holds this node on its
+    // left: the subtree that follows this node's.
+    unsigned following = LBVH_NO_MERGE;
+    unsigned at = node;
+    while (at != target) {
+        const unsigned up = parent[at];
+        if (nodes[2 * up] - 1u == at) {
+            if (lefts == 0u) {
+                following = nodes[2 * up + 1] - 1u;
+            }
+            ++lefts;
+        }
+        at = up;
+        ++levels;
+    }
+    const unsigned slot = 2u * extent[2 * node] + lefts;
+    const unsigned leaves = extent[2 * node + 1];
+    const bool interior = nodes[2 * node + 1] != 0u;
+    const bool used = node == target || leaves > LBVH_SMALL_NODE;
+    place[node] = slot;
+    depth[node] = interior && used ? levels : LBVH_NO_MERGE;
+    TreeNode entry;
+    for (unsigned d = 0; d < 3; ++d) {
+        entry.lower[d] = 1.0e8f;
+        entry.upper[d] = -1.0e8f;
+    }
+    entry.child =
+        interior
+            ? slot + 1u + lbvh_skip_small(nodes, extent, nodes[2 * node] - 1u)
+            : TREE_LEAF | (nodes[2 * node] - 1u);
+    entry.next = lefts == 0u ? static_cast<unsigned>(TREE_END)
+                             : slot + 2u * leaves - 1u +
+                                   lbvh_skip_small(nodes, extent, following);
+    tree[slot] = entry;
 }
 
 // ---------------------------------------------------------------------------
@@ -386,7 +428,7 @@ lbvh_leaf_primitive(unsigned first_child) {
     if (parent[node] != 0xffffffffu) {
         return;
     }
-    // The root's parent is ITSELF, which is what makes `lbvh_node_depth`'s walk
+    // The root's parent is ITSELF, which is what makes `lbvh_layout`'s climb
     // terminate rather than reading the sentinel as a node index.
     parent[node] = node;
     root[0] = node;
@@ -405,6 +447,9 @@ template <typename D>
     compute::atomic_uint_t *counts, unsigned capacity,
     unsigned node, D diag) {
     const unsigned d = depth[node];
+    if (d == LBVH_NO_MERGE) {
+        return;
+    }
     DIAG_ASSERT4(diag, d < capacity, static_cast<float>(d),
                 static_cast<float>(capacity), static_cast<float>(node), 0.0f);
     if (d >= capacity) {
@@ -413,7 +458,7 @@ template <typename D>
     compute::atomic_add(counts + d, 1u);
 }
 
-// One node into its level's run.
+// One node into its level's run, named by its place in the tree the merge reads.
 //
 // THE ORDER WITHIN A LEVEL IS NOT FIXED, and it does not need to be: a level's
 // nodes are independent, each box depending only on children a level deeper, so
@@ -421,12 +466,16 @@ template <typename D>
 // Each node claims its slot with one atomic increment of its level's cursor.
 [[seam::device_fn]] inline void lbvh_scatter_levels(
     const unsigned *depth,
+    const unsigned *place,
     const unsigned *level_offset,
     compute::atomic_uint_t *cursor,
     unsigned *level_data, unsigned node) {
     const unsigned d = depth[node];
+    if (d == LBVH_NO_MERGE) {
+        return;
+    }
     const unsigned slot = compute::atomic_add(cursor + d, 1u);
-    level_data[level_offset[d] + slot] = node;
+    level_data[level_offset[d] + slot] = place[node];
 }
 
 [[seam::entry(count, node)]] void lbvh_count_levels(
@@ -439,6 +488,7 @@ template <typename D>
 
 [[seam::entry(count, node)]] void lbvh_scatter_levels(
     const unsigned *depth,
+    const unsigned *place,
     const unsigned *level_offset,
     compute::atomic_uint_t *cursor,
     unsigned *level_data,

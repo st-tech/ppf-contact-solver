@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 580 212" width="580" role="img" aria-label="A pleated seam ties each vertex where the pressed pleats put it" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+<title>A pleated seam ties each vertex where the pressed pleats put it</title>
+<rect width="580" height="212" rx="10" fill="#fff"/>
+<text x="330" y="26" font-size="13" font-weight="400" fill="#777" text-anchor="middle">Seen from above the cloth edge</text>
+<polyline points="40,70 130,70 85,88 130,106 180,70 270,70 225,88 270,106 320,70 410,70 365,88 410,106 460,70 520,70" fill="none" stroke="#e8862b" stroke-width="4" stroke-linejoin="round"/>
+<line x1="40.0" y1="165.0" x2="520.0" y2="165.0" stroke="#2f6fc4" stroke-width="4" stroke-linecap="round"/>
+<line x1="40.0" y1="70.0" x2="40.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="40.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="40.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="130.0" y1="70.0" x2="130.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="130.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="130.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="85.0" y1="88.0" x2="85.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="85.0" cy="88.0" r="3.5" fill="#e8862b"/>
+<circle cx="85.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="130.0" y1="106.0" x2="130.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="130.0" cy="106.0" r="3.5" fill="#e8862b"/>
+<circle cx="130.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="180.0" y1="70.0" x2="180.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="180.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="180.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="270.0" y1="70.0" x2="270.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="270.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="270.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="225.0" y1="88.0" x2="225.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="225.0" cy="88.0" r="3.5" fill="#e8862b"/>
+<circle cx="225.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="270.0" y1="106.0" x2="270.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="270.0" cy="106.0" r="3.5" fill="#e8862b"/>
+<circle cx="270.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="320.0" y1="70.0" x2="320.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="320.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="320.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="410.0" y1="70.0" x2="410.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="410.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="410.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="365.0" y1="88.0" x2="365.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="365.0" cy="88.0" r="3.5" fill="#e8862b"/>
+<circle cx="365.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="410.0" y1="106.0" x2="410.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="410.0" cy="106.0" r="3.5" fill="#e8862b"/>
+<circle cx="410.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="460.0" y1="70.0" x2="460.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="460.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="460.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<line x1="520.0" y1="70.0" x2="520.0" y2="165.0" stroke="#2f9e52" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 4"/>
+<circle cx="520.0" cy="70.0" r="3.5" fill="#e8862b"/>
+<circle cx="520.0" cy="165.0" r="3.5" fill="#2f6fc4"/>
+<text x="542" y="75" font-size="15" font-weight="700" fill="#e8862b" text-anchor="middle">A</text>
+<text x="542" y="170" font-size="15" font-weight="700" fill="#2f6fc4" text-anchor="middle">B</text>
+<text x="280.0" y="195" font-size="13" font-weight="400" fill="#222" text-anchor="middle">Each vertex is tied where the pressed pleat puts it.</text>
+</svg>

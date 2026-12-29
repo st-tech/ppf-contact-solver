@@ -12,8 +12,12 @@ holds:
     A wall and a sphere in the Invisible Colliders list.
 ``keyframes``
     One sphere collider with keyframes at frames 60 and 120.
+``real_air``
+    Real Air on, with its own values.
 ``force_fields``
     A turbulence field, a wind field and a force field script.
+``fluid_simulator``
+    A fluid simulator that influences the sheet, with a cone as its emitter.
 
 The sections a figure is about stay closed here; an action script opens
 them, so that the capture can crop to what opened.
@@ -47,6 +51,11 @@ def _profile() -> None:
     state.scene_profile_selection = "Default"
 
 
+def _real_air() -> None:
+    state.real_air = True
+    state.show_real_air = True
+
+
 def _colliders() -> None:
     bpy.ops.scene.add_invisible_collider(collider_type="WALL")
     bpy.ops.scene.add_invisible_collider(collider_type="SPHERE")
@@ -78,12 +87,23 @@ def _force_fields() -> None:
     state.force_field_visualize = True
 
 
+def _fluid_simulator() -> None:
+    bpy.ops.mesh.primitive_cone_add(radius1=0.2, depth=0.4, location=(0.0, 0.0, -1.0))
+    bpy.context.active_object.name = "Vent"
+    solver.add_fluid_sim("Air", cell_size=0.03, wind=(0.0, 1.0, 0.0))
+    solver.set_fluid_emitter("Air", "Vent", velocity=(0.0, 0.0, 2.0))
+    next(g for g in groups_mod.iterate_active_object_groups(bpy.context.scene)
+         if g.object_type == "SHELL").fluid_sim = "Air"
+
+
 {
     "scene": lambda: None,
     "profile": _profile,
+    "real_air": _real_air,
     "colliders": _colliders,
     "keyframes": _keyframes,
     "force_fields": _force_fields,
+    "fluid_simulator": _fluid_simulator,
 }[VIEW]()
 if os.environ.get("PPF_CAPTURE_ONLY"):
     runpy.run_path(os.path.join(_HERE, "capture_only.py"),

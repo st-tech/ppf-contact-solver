@@ -53,6 +53,9 @@ _PLATFORM_NATIVE = {
 }
 _DEFAULT_NATIVE = ("LINUX_NATIVE", "linux_native_path")
 
+# The `flow_view_quantity` item numbers of the retired Smoke and Heat.
+_RETIRED_QUANTITIES = {2: "Smoke", 3: "Heat"}
+
 
 def migrate_renamed_state_props(scene=None) -> str:
     """Move any legacy state keys in `scene` onto their current fields.
@@ -142,6 +145,24 @@ def migrate_retired_connection(scene=None) -> str:
     # the migration runs again on the next open rather than stranding the path.
     props.server_type = native
     return "; ".join(moved)
+
+
+def migrate_retired_quantity(scene) -> str:
+    """Turn a Flow View slice of the retired Smoke or Heat to Speed.
+
+    The largest value typed for the color scale was in the old unit, so it goes
+    back to Automatic. Returns what moved, or an empty string.
+    """
+    state = get_addon_data(scene).state
+    # The raw number, since the field reads its default for a retired item.
+    if "flow_view_quantity" not in state.keys():
+        return ""
+    name = _RETIRED_QUANTITIES.get(state["flow_view_quantity"])
+    if name is None:
+        return ""
+    state.flow_view_quantity = "SPEED"
+    state.flow_view_auto_range = True
+    return f"flow_view_quantity={name} -> Speed"
 
 
 def migrate_bend_rest_reference(scene=None) -> str:

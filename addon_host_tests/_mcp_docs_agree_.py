@@ -194,7 +194,7 @@ def test_the_interaction_paragraph_names_the_tools_that_wait():
     )
     page = (DOCS / "integrations" / "mcp.md").read_text(encoding="utf-8")
     paragraph = page[page.index("While the user is in the middle"):]
-    paragraph = paragraph[: paragraph.index("Reads, the abort")]
+    paragraph = paragraph[: paragraph.index("| Waits |")]
     named = {n for n in re.findall(r"`([a-z_0-9]+)`", paragraph) if n in TOOLS}
     assert named == set(waits)
 
@@ -286,16 +286,26 @@ def _errors_section() -> str:
     return page[page.index("**Errors**"):page.index("**Thread model**")]
 
 
+def _rows(text: str) -> list[tuple[str, str]]:
+    """The two cells of every two-column table row in *text*."""
+    return re.findall(r"^\| ([^|\n]+?) \| ([^|\n]+?) \|$", text, flags=re.M)
+
+
 def test_the_framing_limits_the_page_states_are_the_ones_the_transport_enforces():
     const = _module_constants(MCP / "http_handler.py")
-    text = " ".join(_errors_section().split())
-    assert const["_MAX_POST_BYTES"] == 10 * 1024 * 1024 and "a body over 10 MB" in text
-    assert const["_MAX_HEADER_BYTES"] == 64 * 1024 and "header section over 64 KiB" in text
-    assert const["_MAX_TRAILER_BYTES"] == 8 * 1024 and "chunked trailer over 8 KiB" in text
-    assert const["_MAX_CHUNK_LINE_BYTES"] == 4 * 1024 and "chunk-size line over 4 KiB" in text
-    assert const["_MAX_CHUNK_FRAMING_BYTES"] == 1024 * 1024 and "chunk framing over 1 MiB" in text
-    assert const["_REQUEST_READ_SECONDS"] == 60 and "within 60 seconds of the connection is answered `408`" in text
-    assert const["_HEADER_READ_SECONDS"] == 5 and "header section do not arrive within 5 seconds is dropped" in text
+    text = _errors_section()
+    rows = _rows(text)
+
+    def says(condition: str, answer: str) -> bool:
+        return any(condition in c and a.startswith(answer) for c, a in rows)
+
+    assert const["_MAX_POST_BYTES"] == 10 * 1024 * 1024 and "a body over 10 MB" in " ".join(text.split())
+    assert const["_MAX_HEADER_BYTES"] == 64 * 1024 and says("header section over 64 KiB", "`431`")
+    assert const["_MAX_TRAILER_BYTES"] == 8 * 1024 and says("chunked trailer over 8 KiB", "`431`")
+    assert const["_MAX_CHUNK_LINE_BYTES"] == 4 * 1024 and says("chunk-size line over 4 KiB", "`400`")
+    assert const["_MAX_CHUNK_FRAMING_BYTES"] == 1024 * 1024 and says("chunk framing over 1 MiB", "`400`")
+    assert const["_REQUEST_READ_SECONDS"] == 60 and says("within 60 seconds of the connection", "`408`")
+    assert const["_HEADER_READ_SECONDS"] == 5 and says("header section do not arrive within 5 seconds", "dropped")
     page = " ".join(MCP_PAGE.read_text(encoding="utf-8").split())
     assert const["_TOOL_CALL_MAX_SECONDS"] == 900 and "after 900 seconds" in page
     assert const["_TOOL_CALL_INLINE_SECONDS"] == 1.0 and "within about a second" in page
@@ -304,9 +314,9 @@ def test_the_framing_limits_the_page_states_are_the_ones_the_transport_enforces(
 def test_the_statuses_the_page_states_are_the_ones_the_transport_sends():
     source = (MCP / "http_handler.py").read_text(encoding="utf-8")
     text = " ".join(_errors_section().split())
-    for status, phrase in ((431, "is answered `431`"), (408, "`408`"), (417, "`417`"),
-                           (501, "`501`"), (505, "`505`")):
-        assert phrase in text, status
+    answers = [a for _, a in _rows(_errors_section())]
+    for status in (431, 408, 417, 501, 505):
+        assert any(a.startswith(f"`{status}`") for a in answers), status
         assert re.search(rf"\b{status}\b|HTTPStatus\.\w+\b", source), status
     assert "HTTP_VERSION_NOT_SUPPORTED" in source and "REQUEST_HEADER_FIELDS_TOO_LARGE" in source
     assert "_send_status(417" in source and "http_status=501" in source
@@ -322,7 +332,7 @@ def test_the_page_names_the_hints_the_code_gives():
     read_only = sorted(consts["_READ_ONLY_PREFIXES"])
     destructive = sorted(consts["_DESTRUCTIVE_PREFIXES"])
     page = MCP_PAGE.read_text(encoding="utf-8")
-    para = " ".join(page[page.index("`tools/list` also carries behavior annotations"):].split("\n\n")[0].split())
+    para = " ".join(page[page.index("`tools/list` also carries behavior annotations"):].split("\n### ")[0].split())
     for prefix in read_only + destructive:
         assert f"`{prefix}*`" in para, prefix
     # The tools the rig proved read-only are named; nothing says a tool outside
@@ -335,7 +345,7 @@ def test_the_page_names_the_hints_the_code_gives():
     assert read_only_tools
     for name in read_only_tools:
         assert f"`{name}`" in para, name
-    assert len(proven.value.keys) > 0 and "Every other tool carries no annotation" in para
+    assert len(proven.value.keys) > 0 and "| Every other tool | no annotation" in para
     # And the explicit hints on handlers (run_python_script, execute_shell_command,
     # resolve_all_intersections) are the ones the page names.
     explicit = set()

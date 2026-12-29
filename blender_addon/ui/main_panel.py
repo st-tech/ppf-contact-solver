@@ -17,6 +17,7 @@ from ..i18n.text import english, iface_, shown
 
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
+from ..core.protocol import STATUS_READY, STATUS_RESUMABLE
 from ..core.status import crash_cause_summary
 from ..core.derived import (
     is_server_busy_from_response as is_running,
@@ -53,6 +54,7 @@ from .connection_ops import (
     connection_settings_open,
     is_local_server_type,
     force_terminate_status,
+    CONTAINER_PATH_NOT_ABSOLUTE,
     NATIVE_PATH_FIELDS,
     REMOTE_SERVER_TYPES,
     SERVER_TYPE_BACKENDS,
@@ -163,6 +165,39 @@ def displayed_statistics(response, state) -> tuple[str, dict] | None:
         rows["frame"] = remote_frame_to_blender(
             rows["frame"], start=resolve_start_frame(state))
     return ("Realtime Statistics" if simulating else "Average Statistics"), rows
+
+
+def rest_easing(response) -> dict | None:
+    """The triangles that Ease In has not brought onto their pattern:
+    ``waiting``, how many, and ``worst_stretch``, the largest stretch over the
+    pattern (0.05 is 5 percent). None once all have arrived, or none ease."""
+    easing = response.get("rest_easing")
+    if not easing or not easing["waiting"]:
+        return None
+    return {"waiting": easing["waiting"], "worst_stretch": easing["worst_stretch"]}
+
+
+def ran_to_its_end(response) -> bool:
+    """Whether the run the server last answered of solved its last frame. One
+    that failed or was stopped before keeps what was true of it then."""
+    if response.get("status") not in (STATUS_READY, STATUS_RESUMABLE):
+        return False
+    total = str(response.get("scene_info", {}).get("Total Frames", "")).replace(",", "")
+    return total.isdecimal() and int(response.get("frame", 0)) + 1 >= int(total)
+
+
+def easing_line(response) -> tuple[str, str] | None:
+    """The panel's line about Ease In, ``(icon, text)``: a count while the run
+    goes on, a warning once it has solved its last frame with triangles still
+    waiting."""
+    easing = rest_easing(response)
+    if easing is None or not (is_simulating(response) or ran_to_its_end(response)):
+        return None
+    count = f"{easing['waiting']:,}"
+    if is_simulating(response):
+        return "INFO", iface_("Easing in: {count} left").format(count=count)
+    return "ERROR", iface_("Ease In unfinished: {count} left, up to {percent:.1f}% stretched").format(
+        count=count, percent=100.0 * easing["worst_stretch"])
 
 
 def displayed_scene_info(response, state) -> dict:
@@ -880,6 +915,7 @@ def _draw_install_prompt(layout, *, operator_idname, module_label) -> None:
             layout.label(text=iface_("{module_label} needs to be installed.").format(module_label=module_label), icon="ERROR")
 
 
+# [node] scene_settings.project_name
 # [feature] op:main.project_name_from_file
 class MAIN_OT_ProjectNameFromFile(bpy.types.Operator):
     """Copy the .blend filename into the Project Name field"""
@@ -914,6 +950,9 @@ class MAIN_PT_RemotePanel(Panel):
         root = get_addon_data(context.scene)
         state = root.state
         props = root.ssh_state
+        from ..nodes.editor import draw_connection_notice
+
+        draw_connection_notice(layout, context)
 
         # cbor2 encodes every Transfer regardless of backend, so prompt
         # for it up front whenever the bundled wheel is missing.
@@ -1037,7 +1076,9 @@ class MAIN_PT_RemotePanel(Panel):
                 _draw_path_warning(col, props.ssh_remote_path, windows=False)
             else:
                 col.prop(props, "docker_path")
-                _draw_path_warning(col, props.docker_path, windows=False)
+                if (not _draw_path_warning(col, props.docker_path, windows=False)
+                        and not props.docker_path.startswith("/")):
+                    col.label(text=iface_(CONTAINER_PATH_NOT_ABSOLUTE), icon="ERROR")
 
             # Drawn on the box rather than inside col, which is disabled while
             # connected: these are reachable exactly then, since both the
@@ -1103,6 +1144,12 @@ class MAIN_PT_RemotePanel(Panel):
         if status == RemoteStatus.SIMULATION_FAILED and len(com.saved_state_frames()) > 0:
             status_text = iface_("{status} (Resumable)").format(status=iface_(status.value))
         message = com.message or iface_("Status: {status}").format(status=status_text)
+        # Between the runs of several passes the solver itself is only ready.
+        from ..nodes import passes
+        in_passes = passes.running()
+        if in_passes and not status.in_progress():
+            message = iface_("Refining the mesh" if passes.status()["doing"] == "refine_shells"
+                             else "Preparing the next step")
         if com.is_connecting():
             layout.label(text=message, icon=status.icon)
             layout.operator(REMOTE_OT_CancelConnect.bl_idname, text="Cancel", icon="X")
@@ -1299,6 +1346,13 @@ class MAIN_PT_RemotePanel(Panel):
         # labeled bar from the moment of the click that flows straight into the
         # server's build/sim bar below.
         from ..core import encode_progress
+        response = com.response
+        if in_passes:
+            now = passes.status()
+            layout.label(text=iface_("Pass {number} of {count}").format(
+                number=now["pass"], count=now["passes"]), icon="PLAY")
+            if not (encode_progress.is_active() or com.info.status.in_progress() or is_running(response)):
+                layout.operator(REMOTE_OT_Abort.bl_idname, icon="CANCEL", text="Abort")
         if encode_progress.is_active():
             label = encode_progress.snapshot()[2]
             layout.progress(
@@ -1307,7 +1361,6 @@ class MAIN_PT_RemotePanel(Panel):
             )
             layout.operator("solver.encode_cancel", icon="CANCEL", text="Cancel")
 
-        response = com.response
         if com.info.status.in_progress() or is_running(response):
             progress_text = com.message or com.info.status.value
             layout.progress(
@@ -1319,6 +1372,9 @@ class MAIN_PT_RemotePanel(Panel):
             if is_simulating(response):
                 row.operator(SOLVER_OT_SaveAndQuit.bl_idname, icon="FILE_TICK")
                 row.operator(SOLVER_OT_Terminate.bl_idname, icon="CANCEL")
+        easing = easing_line(response)
+        if easing is not None:
+            layout.label(text=easing[1], icon=easing[0])
         statistics = displayed_statistics(response, state)
         if statistics is not None:
             stats_label, rows = statistics
@@ -1477,6 +1533,7 @@ class GlobalStateWatcher:
     last_is_server_launching: bool | None = None
     last_message: str | None = None
     last_traffic: str | None = None
+    last_frames_arriving: bool = False
 
     def has_changed(self):
         return (
@@ -1490,6 +1547,8 @@ class GlobalStateWatcher:
             or self.last_is_server_launching != com.is_server_launching()
             or self.last_message != com.message
             or self.last_traffic != com.info.traffic
+            # The last frames arrive after the run has ended.
+            or self.last_frames_arriving != com.frames_arriving()
         )
 
     def reset(self):
@@ -1503,6 +1562,7 @@ class GlobalStateWatcher:
         self.last_is_server_launching = com.is_server_launching()
         self.last_message = com.message
         self.last_traffic = com.info.traffic
+        self.last_frames_arriving = com.frames_arriving()
 
 
 global_state = GlobalStateWatcher()

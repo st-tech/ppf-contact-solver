@@ -203,6 +203,24 @@ def _rehydrate_scene_object(obj: dict) -> None:
         obj["vert"] = np.asarray(obj["vert"], dtype=np.float32)
     if obj.get("bend_rest_vert") is not None:
         obj["bend_rest_vert"] = np.asarray(obj["bend_rest_vert"], dtype=np.float32)
+    if obj.get("fold_edge") is not None:
+        obj["fold_edge"] = np.asarray(obj["fold_edge"], dtype=np.uint32).reshape(-1, 2)
+    if obj.get("fold_angle") is not None:
+        obj["fold_angle"] = np.asarray(obj["fold_angle"], dtype=np.float32)
+    if obj.get("angle_edge") is not None:
+        obj["angle_edge"] = np.asarray(obj["angle_edge"], dtype=np.uint32).reshape(-1, 2)
+    for key in ("angle_time", "angle_value"):
+        if obj.get(key) is not None:
+            obj[key] = np.asarray(obj[key], dtype=np.float32)
+    if obj.get("line_edge") is not None:
+        obj["line_edge"] = np.asarray(obj["line_edge"], dtype=np.uint32).reshape(-1, 2)
+    if obj.get("line_id") is not None:
+        obj["line_id"] = np.asarray(obj["line_id"], dtype=np.uint32)
+    for key in ("line_stretch", "line_bend", "line_shorten"):
+        if obj.get(key) is not None:
+            obj[key] = np.asarray(obj[key], dtype=np.float32)
+    if obj.get("rest_vert") is not None:
+        obj["rest_vert"] = np.asarray(obj["rest_vert"], dtype=np.float32)
     for key in ("bend_rest_vert_anim", "rest_vert_anim"):
         if obj.get(key) is not None:
             anim = obj[key]

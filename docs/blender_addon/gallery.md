@@ -82,6 +82,10 @@ More scripts are in
 [`examples/blender`](https://github.com/st-tech/ppf-contact-solver/tree/main/examples/blender).
 The add-on's **Examples** panel builds all but `character-anim.py` (it needs
 files the add-on does not ship), with editable parameters and no download (see [Examples](getting_started/tour.md#examples)).
+Three use the [Fluid Simulator](workflow/params/fluid_simulator.md):
+[fluid-flag.py](https://github.com/st-tech/ppf-contact-solver/blob/main/examples/blender/fluid-flag.py),
+[fluid-fan.py](https://github.com/st-tech/ppf-contact-solver/blob/main/examples/blender/fluid-fan.py) and
+[fluid-papers.py](https://github.com/st-tech/ppf-contact-solver/blob/main/examples/blender/fluid-papers.py).
 
 <div class="gallery-grid">
   <figure class="gallery-card">

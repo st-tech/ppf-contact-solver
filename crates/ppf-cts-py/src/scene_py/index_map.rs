@@ -7,7 +7,9 @@
 // loop). Assigns rod/shell/finalize global indices for every object in
 // the scene.
 
-use numpy::PyArray1;
+use std::collections::BTreeMap;
+
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -22,6 +24,8 @@ use crate::errors::into_py_err;
 /// Args:
 ///   * `objects`: list of dicts with keys `name: str`, `n_verts: int`,
 ///     and optional `edges`, `faces`, `tets` numpy arrays.
+///   * `kept`: the order frames already on disk are written in, `{name:
+///     ndarray int64}`, returned as it is where the scene allows it.
 ///
 /// Returns a dict:
 ///   * `map_by_name`: `{name: ndarray int64 (n_verts,)}`
@@ -29,10 +33,11 @@ use crate::errors::into_py_err;
 ///   * `shell_vert_range`: `(int, int)`
 ///   * `concat_count`: int
 #[pyfunction]
-#[pyo3(signature = (objects))]
+#[pyo3(signature = (objects, kept=None))]
 pub(super) fn scene_build_index_map<'py>(
     py: Python<'py>,
     objects: &Bound<'py, PyList>,
+    kept: Option<BTreeMap<String, PyReadonlyArray1<'py, i64>>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     // Decode objects. We hold owned Vec<[u32; N]> per object so the
     // borrows we hand to the kernel outlive the call.
@@ -83,8 +88,12 @@ pub(super) fn scene_build_index_map<'py>(
         })
         .collect();
 
+    let kept: Option<BTreeMap<String, Vec<i64>>> = kept
+        .map(|kept| kept.iter().map(|(name, m)| Ok((name.clone(), m.as_slice()?.to_vec()))).collect())
+        .transpose()
+        .map_err(|e: numpy::AsSliceError| PyValueError::new_err(e.to_string()))?;
     let result = py
-        .detach(|| sb::build_index_map(&view))
+        .detach(|| sb::build_index_map(&view, kept.as_ref()))
         .map_err(into_py_err)?;
 
     // Pack output dict.

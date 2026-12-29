@@ -8,10 +8,6 @@
 #include "../cuda_utils.hpp"
 
 #include <cassert>
-#include <cstdio>
-#include <cstdlib>
-#include <cstdint>
-#include <cstring>
 #include <map>
 #include <utility>
 #include <vector>
@@ -24,8 +20,6 @@ namespace compute::arena {
 // unchanged.
 __constant__ unsigned char *g_bases[kMaxArenas];
 __constant__ unsigned g_arena_count;
-unsigned char *g_host_bases[kMaxArenas];
-unsigned g_host_arena_count;
 
 namespace {
 
@@ -152,7 +146,6 @@ struct Allocator {
     Config config;
     std::vector<Arena> arenas;
     std::map<u64, Block> live;
-    u64 used = 0;
     u64 reserved = 0;
     u64 next_reserve = 0;
 };
@@ -186,8 +179,6 @@ bool open_arena(Allocator *allocator, u64 need, std::string *error) {
         cudaMemcpyHostToDevice));
     allocator->arenas.push_back(std::move(arena));
     const unsigned count = static_cast<unsigned>(allocator->arenas.size());
-    g_host_bases[index] = allocator->arenas.back().base;
-    g_host_arena_count = count;
     CUDA_HANDLE_ERROR(
         cudaMemcpyToSymbol(g_arena_count, &count, sizeof(count)));
     allocator->reserved += reserve;
@@ -259,36 +250,12 @@ void destroy(Allocator *allocator) {
     const unsigned zero = 0;
     CUDA_HANDLE_ERROR(
         cudaMemcpyToSymbol(g_arena_count, &zero, sizeof(zero)));
-    std::memset(g_host_bases, 0, sizeof(g_host_bases));
-    g_host_arena_count = 0;
     delete allocator;
     allocator_active = false;
     active_allocator = nullptr;
 }
 
 Allocator *active() { return active_allocator; }
-
-Handle alloc_or_exit(size_t count, size_t elem_size, size_t align) {
-    Handle handle{};
-    std::string error;
-    if (!active_allocator ||
-        !alloc(active_allocator, count, elem_size, align, &handle, &error)) {
-        std::fprintf(stderr, "### cuda arena allocation failed: %s\n",
-                     error.c_str());
-        g_ppf_fatal_code = 2;
-        std::exit(1);
-    }
-    return handle;
-}
-
-void free_or_exit(Handle *handle) {
-    std::string error;
-    if (!active_allocator || !free(active_allocator, handle, &error)) {
-        std::fprintf(stderr, "### cuda arena free failed: %s\n", error.c_str());
-        g_ppf_fatal_code = 2;
-        std::exit(1);
-    }
-}
 
 bool alloc(Allocator *allocator, size_t count, size_t elem_size, size_t align,
            Handle *out, std::string *error) {
@@ -314,7 +281,6 @@ bool alloc(Allocator *allocator, size_t count, size_t elem_size, size_t align,
     }
     allocator->live[key(arena_id, off)] =
         Block{arena_id, off, bytes, elem_size, align};
-    allocator->used += bytes;
     *out = Handle{arena_id, static_cast<unsigned>(off),
                   static_cast<unsigned>(count), static_cast<unsigned>(count)};
     return true;
@@ -361,7 +327,6 @@ bool grow(Allocator *allocator, Handle *handle, size_t new_count,
     allocator->live.erase(key(previous.arena, previous.off));
     release_span(allocator->arenas[previous.arena], previous.off,
                  previous.bytes);
-    allocator->used -= previous.bytes;
     replacement.size = handle->size;
     *handle = replacement;
     return true;
@@ -383,7 +348,6 @@ bool free(Allocator *allocator, Handle *handle, std::string *error) {
     allocator->live.erase(key(released.arena, released.off));
     release_span(allocator->arenas[released.arena], released.off,
                  released.bytes);
-    allocator->used -= released.bytes;
     *handle = Handle{0, 0, 0, 0};
     return true;
 }
@@ -444,10 +408,6 @@ bool read(Allocator *allocator, const Handle &handle, void *destination,
 
 unsigned arena_count(const Allocator *allocator) {
     return allocator ? static_cast<unsigned>(allocator->arenas.size()) : 0;
-}
-
-unsigned long long bytes_used(const Allocator *allocator) {
-    return allocator ? allocator->used : 0;
 }
 
 unsigned long long bytes_reserved(const Allocator *allocator) {

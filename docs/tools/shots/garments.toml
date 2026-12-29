@@ -1,0 +1,47 @@
+[[shot]]
+image = "tailor/garment_dress.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-dress.py", PPF_CAPTURE_STAGE = "finished", PPF_CAPTURE_ANGLE = "24,8,1.55", PPF_CAPTURE_TARGET = "0,0,0.88", PPF_BLENDER_WINDOW = "640x1000" }
+
+[[shot]]
+image = "tailor/garment_trousers.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-trousers.py", PPF_CAPTURE_STAGE = "finished", PPF_CAPTURE_ANGLE = "24,8,1.55", PPF_CAPTURE_TARGET = "0,0,0.88", PPF_BLENDER_WINDOW = "640x1000" }
+
+[[shot]]
+image = "tailor/garment_apron.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-apron.py", PPF_CAPTURE_STAGE = "finished", PPF_CAPTURE_ANGLE = "24,8,1.55", PPF_CAPTURE_TARGET = "0,0,0.88", PPF_BLENDER_WINDOW = "640x1000" }
+
+[[shot]]
+image = "tailor/garment_tote.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-tote.py", PPF_CAPTURE_STAGE = "finished", PPF_CAPTURE_ANGLE = "24,8,1.55", PPF_CAPTURE_TARGET = "0,0,0.88", PPF_BLENDER_WINDOW = "640x1000" }
+
+[[shot]]
+image = "tailor/garment_umbrella.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-umbrella.py", PPF_CAPTURE_STAGE = "finished", PPF_CAPTURE_ANGLE = "24,8,1.8", PPF_CAPTURE_TARGET = "0,0,0.88", PPF_BLENDER_WINDOW = "640x1000" }
+
+[[shot]]
+image = "tailor/pieces.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_garment.py"
+env = { PPF_CAPTURE_GARMENT = "tailor-skirt.py", PPF_CAPTURE_STAGE = "pieces", PPF_CAPTURE_ANGLE = "32,10,1.35", PPF_CAPTURE_TARGET = "0,0,0.9", PPF_BLENDER_WINDOW = "1100x1000" }

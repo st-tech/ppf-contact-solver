@@ -45,8 +45,7 @@ impl Refusal {
 
 /// Enumerate every reason this scene cannot be solved by the CPU backend.
 ///
-/// An empty result means the scene is accepted, which today happens only for a
-/// scene with no elements at all. The list is deliberately exhaustive rather
+/// An empty result means the scene is accepted. The list is deliberately exhaustive rather
 /// than short-circuiting on the first hit: a user retargeting a scene wants to
 /// know everything that would have to change, not the first thing.
 // `param` IS READ FOR COMBINATIONS, never for a capability: the multigrid
@@ -82,66 +81,6 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
         });
     }
 
-    // `mesh.face` is NOT the shell count. A solid's surface triangles live in
-    // that same array, with the shell faces occupying its HEAD, so
-    // `shell_face_count` is a PREFIX length and `face.size` is the whole thing.
-    // The two are equal exactly when the scene carries no solid, which is what
-    // makes confusing them invisible: every shell-only scene agrees.
-    //
-    // This is not a hypothetical tidy-up. The Metal backend refused EVERY
-    // tetrahedralized scene at `initialize()` because a preflight compared a
-    // per-face slot table against `shell_face_count`, and the suite had no
-    // solid-plus-shell scene to catch it. Refusing by CAPABILITY rather than by
-    // container size is what keeps that class of mistake out of this backend:
-    // "shell strain limiting" is about shells, and asking `face.size` answers a
-    // different question.
-    let total_faces = data.mesh.mesh.face.size as u64;
-    let shell_faces = u64::from(data.shell_face_count);
-    let solid_surface_faces = total_faces.saturating_sub(shell_faces);
-    let edges = data.mesh.mesh.edge.size as u64;
-
-    let hinges = data.mesh.mesh.hinge.size as u64;
-
-
-    // A SHELL FACE IS SEVERAL CAPABILITIES AND NOT ONE. Four terms are
-    // dispatched off the same faces, and each is refused or accepted on its own:
-    // the membrane, bending (through the hinges, below), STRAIN LIMITING, which
-    // has no element class of its own at all, and the per-face pressure (below).
-    // Only the last is still refused.
-    //
-    // STRAIN LIMITING IS ASSEMBLED, both halves of it: the force and Hessian
-    // contribution and the `SL_toi` line search. They share one per-face gate
-    // (`!fixed && !rest_excluded && strainlimit > 0`, which
-    // `kernels/strainlimiting/shell_strain.kernel.cpp` states once in
-    // `shell_strain_diff_table_from_records` and writes out as `live`), so the
-    // assembly and the line search read the same verdict and the pair cannot
-    // come apart.
-    let _ = shell_faces;
-    // A solid's surface triangles are a SEPARATE capability from its tets: they
-    // reach contact, collision and the per-face pressure term without carrying
-    // membrane elasticity. They are refused only where they are USED, which is
-    // contact, so a contact-disabled solid run is accepted while a
-    // contact-enabled one is refused by the contact entry below. The area-
-    // weighted vertex normal the momentum layer reads is the one thing that
-    // walks them here, and it is ported.
-    let _ = solid_surface_faces;
-    // BENDING IS ASSEMBLED, so a hinge is not a reason to stop. What
-    // separates a shell's bending hinge from a solid's surface hinge is bit 0
-    // of `mesh.type.hinge`, and the assembly reads it: a hinge with no type
-    // byte has no known element class and stops the run there rather than being
-    // guessed at here.
-    let _ = hinges;
-    // A ROD IS SEVERAL CAPABILITIES AND NOT ONE, exactly as a shell face is.
-    // Its Hookean stretch, its turning-angle bending and its STRAIN LIMIT are
-    // all assembled, the last over the ROD PREFIX and with the same paired gate
-    // the shell half has.
-    //
-    // Mesh edges carry no energy of their own on a solid: they exist for
-    // edge-edge contact and for the rod stencils. Contact is refused on its own
-    // entry and the rod stencils walk the ROD PREFIX rather than this array, so
-    // an edge count alone is not a reason to stop.
-    let _ = edges;
-
     // CONTACT IS NO LONGER REFUSED, and what removed the entry was not the
     // barrier: it was the two structural halves of the penetration guarantee
     // arriving with it. `src/driver/contact.rs` runs the broad phase, the four
@@ -160,20 +99,6 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
     // is `assemble.face.pressure`, one dispatch per shell face after the mass
     // scale and before the damping.
 
-    // Solve paths that are refused on their own merits rather than because the
-    // driver is unbuilt, so they keep their entries after the element classes
-    // above come off. None of the three can be approximated by a path this
-    // backend already has; the same three are live on Metal today.
-    // A PDRD BODY TOGETHER WITH ANY LOCK IS ITS OWN CAPABILITY, and refusing
-    // the combination is not a gap in either half. A scene carrying a lock
-    // record AT ALL, PDRD-attached or purely deformable, solves a DIFFERENT
-    // system: the reduced unknown splits affinely into a known feasible
-    // correction plus a tangent Krylov unknown, and the operator becomes the
-    // deformable projector composed with the per-body one. It is not the plain
-    // reduced solve with projections added, so implementing it is its own
-    // change and this says so rather than running the wrong solve.
-    let _pdrd_bodies = data.prop.pdrd_body.size as u64;
-    let lock_groups = data.translation_lock.size as u64;
     // PDRD TOGETHER WITH A PROJECTED LOCK IS IMPLEMENTED, and it is one loop
     // rather than two: `solve_rigid` takes the locked path on the option being
     // `Some`, where the reduced operator projects the FULL-SPACE product before
@@ -182,7 +107,6 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
     // THE ORDER IS NOT INTERCHANGEABLE. Projecting the reduced vector instead
     // would apply the lock in a basis it was not built in, which is why the
     // lock's projection sits inside the reduced apply rather than around it.
-    let _ = lock_groups;
 
     // THE PROJECTED LOCKS ARE NO LONGER REFUSED. `src/driver/lock.rs` builds
     // the per-group projector and `pcg::solve_locked` runs the projected solve,
@@ -193,9 +117,9 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
     // silently wrong rather than unimplemented, and `check_tangent` is what
     // says so when it happens.
     //
-    // A PDRD group keeps its own refusal below and is not this projector's:
-    // its rows live in the reduced body vector, the two have disjoint supports,
-    // and `builder.rs` rejects every grouping that would break that.
+    // A PDRD group is not this projector's: its rows live in the reduced body
+    // vector, the two have disjoint supports, and `builder.rs` rejects every
+    // grouping that would break that.
 
     // MULTILEVEL ADDITIVE SCHWARZ IS IMPLEMENTED. The driver materializes the
     // fine operator as a block-CSR level 0, coarsens it with a Galerkin triple
@@ -219,11 +143,11 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
     // THE TORQUE GROUPS ARE NO LONGER REFUSED. `energy/model/torque.kernel.cpp`
     // carries the frame pre-pass, one thread per group over the walks
     // `torque_group_frame` performs, and `main/momentum.kernel.cpp`
-    // carries the per-vertex term between the pin scan and the momentum row,
-    // which is where `energy/vertex_force.kernel.cpp` sums it. The entry could
-    // not come off for either half alone: the frame is a property of the whole
-    // group and no member can reach it, so a per-vertex term with no pre-pass
-    // would scale by an uninitialized frame rather than fail.
+    // carries the per-vertex term between the pull pin and the momentum row.
+    // The entry could not come off for either half alone: the frame is a
+    // property of the whole group and no member can reach it, so a per-vertex
+    // term with no pre-pass would scale by an uninitialized frame rather than
+    // fail.
     // THE STATIC COLLISION MESH IS NO LONGER REFUSED. `src/driver/contact.rs`
     // builds the collider's two trees once, assembles the three pair types
     // (mesh vertex against collider face, collider vertex against mesh face,
@@ -280,6 +204,7 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
     // multigrid's each define their own operator over the vertex rows alone,
     // so taking any of them would drop the frames, and taking the augmented
     // solve would drop them.
+    let lock_groups = data.translation_lock.size as u64;
     let frames = data.cosserat_edge.size as u64;
     if frames > 0 {
         if bodies > 0 {
@@ -318,7 +243,7 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
         }
     }
 
-    // TIES COMPOSE WITH THE PLAIN BLOCK-JACOBI SOLVE AND THE COSSERAT SOLVE
+    // Ties compose with the plain block-Jacobi solve and the Cosserat solve
     // ONLY, and every other combination is refused by name rather than run
     // through an operator that does not carry the wrap. The PDRD reduced solve
     // and the projected lock define their own operator over the vertex rows,
@@ -369,17 +294,11 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
 /// top of this file would not hold for them either: nothing implements a solid
 /// form of a membrane model, so such an entry would never be removed.
 ///
-/// IT IS ALSO WHY NEITHER VERDICT IS DOWNLOADED.
-/// `tet_material_diff_table` and `face_material_diff_table` each return
-/// a code on the element's model id, and the alternative to this gate is
-/// reading both back inside every Newton iteration to decide whether to stop.
-/// THE VERDICT IS A PURE FUNCTION OF `model`: it is the only value either
-/// branch tests, the singular values and the two Lame constants reaching the
-/// table and never the code. `model` is built on the host out of the scene's
-/// material table, so the answer is available before a frame is written and
-/// cannot change during the run. On a queued backend a download is a wait for
-/// the queue to drain, which is what makes the COUNT of them, rather than the
-/// nanoseconds one costs on a host backend, the figure that decides this.
+/// THE ANSWER IS SETTLED HERE, BEFORE A FRAME IS WRITTEN, because whether a
+/// dispatch has an arm for an element is a function of its `model` alone, and
+/// `model` is built on the host out of the scene's material table. It cannot
+/// change during the run, and asking the element passes instead would mean
+/// reading a verdict back inside every Newton iteration.
 ///
 /// THE GATE IS THE MATERIAL, NOT THE ACTIVE SET, and that is a requirement
 /// rather than a shortcut. An element takes the elastic pass when its material
@@ -392,11 +311,11 @@ pub fn scene_refusals(data: &DataSet, param: &ParamSet) -> Vec<Refusal> {
 pub fn material_defects(data: &DataSet) -> Vec<Refusal> {
     let mut out = Vec::new();
 
-    let tets = solid_elements_naming_a_membrane_model(data);
+    let tets = solid_elements_naming_a_model_with_no_solid_form(data);
     if tets > 0 {
         out.push(Refusal {
-            feature: "solid elements naming the BaraffWitkin membrane model, which has no solid \
-                      form",
+            feature: "solid elements naming a model with no solid form (the BaraffWitkin \
+                      membrane model, or the PDRD rigid body, which is a surface body)",
             count: tets,
             unit: "tets",
         });
@@ -416,19 +335,17 @@ pub fn material_defects(data: &DataSet) -> Vec<Refusal> {
     out
 }
 
-/// How many tets name a model the solid diff table has no arm for.
+/// How many tets name a model the solid dispatch has no arm for.
 ///
 /// THE MATCH IS EXHAUSTIVE ON PURPOSE, and it is the guard against this gate
 /// drifting away from the kernel it mirrors: `Model` is the host's whole
 /// vocabulary, so a variant added to it stops compiling here until someone
-/// states which side of the solid dispatch it falls on. The other direction, a
-/// kernel arm removed without touching this file, is covered by the tests in
-/// `super::assemble` that read each verdict straight off the kernel.
+/// states which side of the solid dispatch it falls on.
 ///
-/// BARAFFWITKIN IS THE ONLY ONE, and PDRD is deliberately not beside it: the
-/// solid table admits `Model::Pdrd` and writes it a zero table, which is the
-/// correct energy for an element that has none.
-fn solid_elements_naming_a_membrane_model(data: &DataSet) -> u64 {
+/// PDRD IS ONE OF THE TWO. A PDRD body is a surface mesh and carries no tet, so
+/// a tet naming it is a solid given the model by hand; the solid decoder gives
+/// it a positive `mu` like any other, and the dispatch has no arm for it.
+fn solid_elements_naming_a_model_with_no_solid_form(data: &DataSet) -> u64 {
     // Safety: both containers are read as slices of their declared length, and
     // this runs with the `DataSet` live, as `grain_count` does.
     let params: &[TetParam] = unsafe { super::scene::slice(&data.param_arrays.tet) };
@@ -441,8 +358,8 @@ fn solid_elements_naming_a_membrane_model(data: &DataSet) -> u64 {
                 .is_some_and(|material| {
                     material.mu > 0.0
                         && match material.model {
-                            Model::Arap | Model::StVK | Model::SNHk | Model::Pdrd => false,
-                            Model::BaraffWitkin => true,
+                            Model::Arap | Model::StVK | Model::SNHk => false,
+                            Model::BaraffWitkin | Model::Pdrd => true,
                         }
                 })
         })
@@ -454,7 +371,7 @@ fn solid_elements_naming_a_membrane_model(data: &DataSet) -> u64 {
 /// `Model::Pdrd` names a face whose shape is held by the reduced rigid solve
 /// rather than by a membrane, so it carries `mu == 0` and leaves the elastic
 /// pass at that gate. A face that names it WITH a positive shear modulus is
-/// asking for both, which is the face verdict `FACE_TABLE_NO_ENERGY` and
+/// asking for both, which is
 /// the case the membrane assembly answers with a live device assert.
 ///
 /// THE RANGE IS THE SHELL PREFIX, NOT `mesh.face`. A solid's surface triangles
@@ -654,8 +571,7 @@ mod tests {
     fn a_solid_naming_the_membrane_model_is_named_and_counted() {
         // BaraffWitkin maps two material directions into space, so there is no
         // solid form of it to dispatch: the fused CUDA body answers this tet
-        // with a live device assert and the staged one returns
-        // `TET_TABLE_UNKNOWN`. Naming it here stops the run before a frame
+        // with a live device assert. Naming it here stops the run before a frame
         // rather than on the first Newton iteration that assembles a tet.
         let (mut data, _) = empty_contactless_scene();
         with_tet_material(&mut data, 7, solid_material(Model::BaraffWitkin, 100.0));
@@ -673,12 +589,7 @@ mod tests {
 
     #[test]
     fn the_solid_models_the_table_carries_are_accepted() {
-        // PDRD IS IN THIS LIST ON PURPOSE. A rigid body's tets carry model id 4
-        // because their shape is held by the reduced rigid solve, and the solid
-        // table admits it and writes a zero table, which is the correct energy
-        // for an element that has none. A gate that refused every id it did not
-        // recognize would take this scene class down with it.
-        for model in [Model::Arap, Model::StVK, Model::SNHk, Model::Pdrd] {
+        for model in [Model::Arap, Model::StVK, Model::SNHk] {
             let (mut data, _) = empty_contactless_scene();
             with_tet_material(&mut data, 3, solid_material(model, 100.0));
             assert!(
@@ -687,6 +598,21 @@ mod tests {
                 material_defects(&data)
             );
         }
+    }
+
+    #[test]
+    fn a_solid_naming_the_rigid_model_is_named_and_counted() {
+        let (mut data, _) = empty_contactless_scene();
+        with_tet_material(&mut data, 5, solid_material(Model::Pdrd, 100.0));
+
+        let defects = material_defects(&data);
+        assert_eq!(defects.len(), 1, "got {defects:?}");
+        assert_eq!((defects[0].count, defects[0].unit), (5, "tets"));
+        assert!(
+            defects[0].feature.contains("PDRD"),
+            "the message must name the model, got {}",
+            defects[0].feature
+        );
     }
 
     #[test]
@@ -710,7 +636,7 @@ mod tests {
     fn a_pdrd_shell_face_asking_for_stiffness_is_named_and_counted() {
         // The other half of the same pair: a face declaring that its shape is
         // held by the rigid solve AND asking for a membrane energy is asking
-        // for both, which is the verdict `FACE_TABLE_NO_ENERGY` and the
+        // for both, which is the
         // case the membrane assembly answers with a live device assert.
         let (mut data, _) = empty_contactless_scene();
         with_face_material(&mut data, 5, 5, shell_material(Model::Pdrd, 100.0));
@@ -921,16 +847,9 @@ mod tests {
     }
 
     /// Setting the fix-xz threshold must add no refusal.
-    ///
-    /// The drag is a momentum term AND a position clamp, and a backend carrying
-    /// one alone would solve a system that does not describe the step it then
-    /// takes. Both are assembled, so the parameter adds nothing here.
     #[test]
-    fn the_fix_xz_drag_is_accepted_now_that_both_halves_exist() {
-        // The drag is a momentum term AND a position clamp, and the reason this
-        // test exists at all is that a backend carrying one alone would solve a
-        // system that does not describe the step it then takes. Both are now
-        // assembled, so setting the threshold must ADD NO REFUSAL. The test is
+    fn the_fix_xz_hold_is_accepted() {
+        // Every backend assembles the hold in its momentum row. The test is
         // written as a difference against the same scene with the threshold off,
         // so it fails if the parameter reintroduces a refusal under any name
         // rather than only under the one this test could have hardcoded.
@@ -941,7 +860,7 @@ mod tests {
         assert_eq!(
             with.len(),
             without,
-            "setting fix-xz must add no refusal now that both halves ship, got {with:?}"
+            "setting fix-xz must add no refusal, got {with:?}"
         );
         assert!(
             !with.iter().any(|r| r.feature.contains("fix-xz")),

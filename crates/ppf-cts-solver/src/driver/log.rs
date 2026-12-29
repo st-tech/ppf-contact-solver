@@ -17,10 +17,9 @@
 //! as they are recorded, which is the running commentary the frontend tails into
 //! `>>> Log:` and the addon shows in its log panel.
 //!
-//! WHY THE TWO JOBS ARE ONE MODULE. The C++ `SimpleLog`
-//! (`src/kernels/simplelog/SimpleLog.cpp`) does both from one call: `mark`
-//! appends to a per-channel vector AND prints `* <name>: <value>`, `pop` writes
-//! the elapsed milliseconds AND prints `> <name>...<elapsed>`. Splitting them
+//! WHY THE TWO JOBS ARE ONE MODULE. One call does both: a mark appends to a
+//! per-channel stream AND prints `* <name>: <value>`, a pop writes the elapsed
+//! milliseconds AND prints `> <name>...<elapsed>`. Splitting them
 //! here would give a caller two ways to disagree about a number, and it would
 //! give the docstring harvester nothing to key on (below). One call, one
 //! number, both destinations.
@@ -75,6 +74,7 @@
 //! `STATE.lock()` result may be alive across a `println!` or a file write.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -84,7 +84,7 @@ use std::time::{Duration, Instant};
 
 /// The directory the streams are written into, the clock they are stamped with,
 /// and how deeply nested the section printing them is. All three are
-/// process-global for the same reason `SimpleLog`'s are: they describe one run
+/// process-global: they describe one run
 /// and one stdout stream.
 ///
 /// `depth` is deliberately NOT thread-local. It describes a position in ONE
@@ -158,6 +158,12 @@ impl Marked {
     /// A value recorded in the stream file and shown to nobody.
     pub fn quiet(value: f64) -> Self {
         Marked::Quiet(value)
+    }
+
+    /// This phase time with that of an earlier pass over the same work added.
+    fn after(self, earlier: Marked) -> Self {
+        let recorded_millis = self.recorded() + earlier.recorded();
+        Marked::Elapsed { shown_millis: recorded_millis as u64, recorded_millis }
     }
 
     /// The number that reaches `<scope>.<channel>.out`.
@@ -284,18 +290,90 @@ pub fn set_time(time: f64) {
 /// of this source. No channel in the tree carries a space today; keeping the
 /// rule means a future one cannot name a file and a registry entry differently.
 pub fn mark(scope: &str, channel: &str, value: impl Into<Marked>) {
-    let marked = value.into();
+    let mut marked = value.into();
     let channel = if channel.contains(' ') {
         Cow::Owned(channel.replace(' ', "_"))
     } else {
         Cow::Borrowed(channel)
     };
+    let kept = PASSES.with_borrow_mut(|passes| {
+        if let Marked::Elapsed { .. } = marked {
+            if let Some(at) =
+                passes.spent.iter().position(|(s, c, _)| s == scope && *c == *channel)
+            {
+                marked = marked.after(passes.spent.swap_remove(at).2);
+            }
+        }
+        match passes.held.as_mut() {
+            Some(held) => {
+                held.push((scope.to_owned(), channel.to_string(), marked));
+                None
+            }
+            None => Some(marked),
+        }
+    });
+    if let Some(marked) = kept {
+        write_mark(scope, &channel, marked);
+    }
+}
+
+fn write_mark(scope: &str, channel: &str, marked: Marked) {
     if let Some((directory, time)) = sink() {
         let path = directory.join(format!("{scope}.{channel}.out"));
         append(&path, &format_line(time, marked.recorded()));
     }
-    if let Some(text) = marked.printed(&channel) {
+    if let Some(text) = marked.printed(channel) {
         message_text(&text);
+    }
+}
+
+thread_local! {
+    /// Per thread, since it is one thread that runs a step twice over.
+    static PASSES: RefCell<Passes> = RefCell::default();
+}
+
+/// What [`Hold`] keeps back.
+#[derive(Default)]
+struct Passes {
+    /// The marks made since the hold began, while there is one.
+    held: Option<Vec<(String, String, Marked)>>,
+    /// Phase times of a discarded pass, due to the next mark of the channel.
+    spent: Vec<(String, String, Marked)>,
+}
+
+/// Keeps back this thread's marks while it is not known whether the work they
+/// describe will be done over, so that a channel with one entry per Newton
+/// iteration keeps one. The drop writes them, on an early return too.
+/// [`Hold::discard`] drops them, and adds their phase times to the pass that
+/// replaces them.
+#[must_use]
+pub struct Hold(());
+
+pub fn hold() -> Hold {
+    PASSES.with_borrow_mut(|passes| {
+        debug_assert!(passes.held.is_none(), "a hold inside a hold");
+        passes.held = Some(Vec::new());
+    });
+    Hold(())
+}
+
+impl Hold {
+    /// The work is done over: its marks are replaced by the next pass's.
+    pub fn discard(self) {
+        PASSES.with_borrow_mut(|passes| {
+            let held = passes.held.replace(Vec::new()).expect("a live Hold keeps marks back");
+            passes.spent.extend(
+                held.into_iter().filter(|(_, _, m)| matches!(m, Marked::Elapsed { .. })));
+        });
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let held = PASSES.with_borrow_mut(|passes| passes.held.take());
+        for (scope, channel, marked) in held.into_iter().flatten() {
+            write_mark(&scope, &channel, marked);
+        }
     }
 }
 
@@ -428,10 +506,9 @@ fn format_line(time: f64, value: f64) -> String {
     line
 }
 
-/// An elapsed duration in words, the bounds `tstr` in
-/// `src/kernels/simplelog/SimpleLog.cpp` prints with.
+/// An elapsed duration in words.
 ///
-/// The bounds are transcribed rather than tidied. The fourth one is
+/// The bounds are kept rather than tidied. The fourth one is
 /// `1000 * 60 * 60 * 60 * 3`, which is 648,000,000 msec, or 7.5 days, and not
 /// the 3 days that the pattern of its neighbors suggests it was meant to be. It
 /// decides which word a duration is printed with, so correcting it here would
@@ -684,6 +761,32 @@ mod tests {
             Some("> linsolve...3 msec")
         );
         assert_eq!(format_line(0.5, marked.recorded()), "0.500000 3\n");
+    }
+
+    #[test]
+    fn a_discarded_pass_leaves_its_times_to_the_next_and_nothing_else() {
+        let held = || {
+            PASSES.with_borrow(|p| {
+                let held = p.held.as_ref().expect("a hold");
+                held.iter().map(|(_, c, m)| (c.clone(), m.recorded())).collect::<Vec<_>>()
+            })
+        };
+        let first = hold();
+        mark("hold_test", "iter", 9.0);
+        mark("hold_test", "linsolve", Duration::from_micros(1_500));
+        assert_eq!(held(), [("iter".to_owned(), 9.0), ("linsolve".to_owned(), 1.5)]);
+        first.discard();
+        assert!(PASSES.with_borrow(|p| p.held.is_none()), "the hold ended");
+        let second = hold();
+        mark("hold_test", "iter", 200.0);
+        mark("hold_test", "linsolve", Duration::from_micros(2_250));
+        mark("hold_test", "linsolve", Duration::from_micros(1_000));
+        assert_eq!(
+            held(),
+            [("iter".to_owned(), 200.0), ("linsolve".to_owned(), 3.75), ("linsolve".to_owned(), 1.0)]
+        );
+        drop(second);
+        assert!(PASSES.with_borrow(|p| p.held.is_none() && p.spent.is_empty()));
     }
 
     #[test]

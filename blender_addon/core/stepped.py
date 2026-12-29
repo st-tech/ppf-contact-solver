@@ -27,6 +27,7 @@
 # or CANCELLED.
 #
 
+import contextlib
 import threading
 import time
 
@@ -123,6 +124,26 @@ def drain(steps):
             return stop.value
 
 
+def sliced(inner, context, seconds: "float | None" = BUDGET):
+    """Run the generator *inner*, which yields wherever it may be left, yielding
+    once per *seconds* of it, or never when None, and return what it returns.
+
+    ``context()`` is open only while *inner* runs, so nothing that must not
+    outlive a slice is held while the event loop turns."""
+    while True:
+        with context():
+            until = None if seconds is None else time.monotonic() + seconds
+            # At least one step, however short the slice.
+            while True:
+                try:
+                    next(inner)
+                except StopIteration as stop:
+                    return stop.value
+                if until is not None and time.monotonic() >= until:
+                    break
+        yield
+
+
 #: Elements below which numpy work takes milliseconds: less than the start of a
 #: thread and the loop turn spent waiting for it, which a selection of thousands
 #: of small meshes would pay for each of them.
@@ -159,6 +180,49 @@ def in_thread(work, size: int):
     return value
 
 
+def steps_in_thread(steps, report):
+    """Run the generator *steps* on a worker thread, yielding WAIT until it ends,
+    and return what it returns. ``report(value)`` is called here with the last
+    value it yielded.
+
+    For long steps that must not touch ``bpy``: one of them may be longer than
+    the interface can wait. A canceled run stops the thread at the next step of
+    *steps* and drops its result.
+    """
+    stop = threading.Event()
+    box: list = []
+    latest: list = []
+
+    def run():
+        try:
+            while not stop.is_set():
+                try:
+                    latest[:] = [next(steps)]
+                except StopIteration as end:
+                    box.append((True, end.value))
+                    return
+            steps.close()
+        except BaseException as error:  # noqa: BLE001 - raised by the caller
+            box.append((False, error))
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        while True:
+            thread.join(0.002)
+            if not thread.is_alive():
+                break
+            if latest:
+                report(latest[0])
+            yield WAIT
+    finally:
+        stop.set()
+    ok, value = box[0]
+    if not ok:
+        raise value
+    return value
+
+
 #: The job of the run a modal is driving, or None.
 _running_job: Job | None = None
 
@@ -175,6 +239,18 @@ def refusal() -> str:
     return iface_(
         "{operation} is running; wait for it to finish or press Esc"
     ).format(operation=_running_job.label)
+
+
+@contextlib.contextmanager
+def lent():
+    """For the steps of the running job that call the add-on's own tools and
+    operators, which would otherwise refuse them for the run they are part of."""
+    global _running_job
+    held, _running_job = _running_job, None
+    try:
+        yield
+    finally:
+        _running_job = held
 
 
 def claim(job: Job) -> None:

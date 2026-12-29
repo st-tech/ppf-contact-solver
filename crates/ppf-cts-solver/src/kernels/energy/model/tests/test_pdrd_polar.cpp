@@ -4,7 +4,7 @@
 // License: Apache v2.0
 //
 // Host (no-CUDA) regression test for the PDRD exact-rigid polar fit. It runs on
-// plain clang++/g++ (e.g. macOS, no nvcc) because pdrd_polar.hpp is free of
+// plain clang++/g++ (e.g. macOS, no nvcc) because the kernel bodies are free of
 // CUDA/Eigen deps. It guards the rigid-body collapse bug (wreck scene,
 // Box_4_0_5): a cube that settled exactly 180 degrees from its rest pose lost
 // half its volume in one frame because the identity-warm-started polar fit
@@ -19,7 +19,7 @@
 // body toward. The fit is now exact (Horn's quaternion eigenproblem).
 //
 // What is asserted:
-//   1. rigid_polar_quat recovers the true rotation for the exact wreck M and for
+//   1. pdrd_polar_quat recovers the true rotation for the exact wreck M and for
 //      exact 180-degree rotations about X/Y/Z and a tilted axis (the bug case).
 //   2. It recovers random rotations (isotropic + anisotropic stretch) to <0.5deg
 //      and always returns a proper rotation (R^T R = I, det = +1).
@@ -28,11 +28,11 @@
 //      collapse). With the old identity seed this det dropped to ~0.49; the test
 //      shows the old path failing and the fixed path passing.
 
-// The rotation bodies the wrappers below call, as a plain host compiler reads
-// them: the `cpp` rendering of the neutral kernel, produced by
-// ppf-cts-compute/seam/kernelgen.py and named from the generated root that -I supplies.
-// pdrd_polar.hpp names no rendering itself, because nvcc compiles it too and
-// reads a differently named one, so the includer supplies the body.
+// The rotation bodies under test, `pdrd_quat_to_mat` and `pdrd_polar_quat`,
+// as a plain host compiler reads them: the `cpp` rendering of the neutral
+// kernel, produced by ppf-cts-compute/seam/kernelgen.py and named from the
+// generated root that -I supplies.
+//
 // THE VOCABULARY FIRST, because a kernel body carries none. `pdrd_rigid`
 // names `VertexProp` and `compute::atomic_float_t` and includes
 // `csrmat/fixed_csr.kernel.cpp`, and all of them reach their spellings from
@@ -50,22 +50,12 @@
 
 #include "energy/model/pdrd_rigid.kernel.cpp"
 
-#include "../pdrd_polar.hpp"
-
 #include <cmath>
 #include <cstdio>
-
-using PDRD::rigid_polar_quat;
-using PDRD::rigid_quat_to_mat;
 
 namespace {
 
 int g_failures = 0;
-// `PI` IS A MACRO IN `common.hpp`, which the vocabulary include above now
-// brings in, so a local constant of that name is a redefinition rather
-// than a shadow. The test keeps its own spelling instead of undefining
-// the project one, which would leave the next includer of this file
-// without it.
 constexpr float TEST_PI = 3.14159265358979323846f;
 
 // ---- tiny column-major 3x3 helpers (M[i + 3*j] = row i, col j) -------------
@@ -162,11 +152,11 @@ void cube_M(const float R[9], float M[9]) {
 
 // Old buggy fit: identity-warm-started Mueller, no Gram-Schmidt seed. Kept local
 // so the test can show the regression it guards against.
-void rigid_polar_quat_idseed(const float M[9], float Rout[9]) {
+void pdrd_polar_quat_idseed(const float M[9], float Rout[9]) {
     float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     for (int it = 0; it < 20; ++it) {
         float R[9];
-        rigid_quat_to_mat(q, R);
+        pdrd_quat_to_mat(q, R);
         float on0 = 0, on1 = 0, on2 = 0, od = 0;
         for (int c = 0; c < 3; ++c) {
             float r0 = R[3 * c], r1 = R[3 * c + 1], r2 = R[3 * c + 2];
@@ -187,13 +177,13 @@ void rigid_polar_quat_idseed(const float M[9], float Rout[9]) {
         float inv = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
         q[0] = nx * inv; q[1] = ny * inv; q[2] = nz * inv; q[3] = nw * inv;
     }
-    rigid_quat_to_mat(q, Rout);
+    pdrd_quat_to_mat(q, Rout);
 }
 
 // The Mueller fixed-point iteration that the exact fit replaced: Gram-Schmidt
 // seed, then 20 fixed steps. Kept local so test [5] can show the regression it
 // guards against.
-void rigid_polar_quat_mueller(const float M[9], float Rout[9]) {
+void pdrd_polar_quat_mueller(const float M[9], float Rout[9]) {
     float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     {
         float m0[3] = {M[0], M[1], M[2]}, m1[3] = {M[3], M[4], M[5]};
@@ -210,7 +200,7 @@ void rigid_polar_quat_mueller(const float M[9], float Rout[9]) {
     }
     for (int it = 0; it < 20; ++it) {
         float R[9];
-        rigid_quat_to_mat(q, R);
+        pdrd_quat_to_mat(q, R);
         float on0 = 0, on1 = 0, on2 = 0, od = 0;
         for (int c = 0; c < 3; ++c) {
             float r0 = R[3 * c], r1 = R[3 * c + 1], r2 = R[3 * c + 2];
@@ -231,7 +221,7 @@ void rigid_polar_quat_mueller(const float M[9], float Rout[9]) {
         float inv = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
         q[0] = nx * inv; q[1] = ny * inv; q[2] = nz * inv; q[3] = nw * inv;
     }
-    rigid_quat_to_mat(q, Rout);
+    pdrd_quat_to_mat(q, Rout);
 }
 
 // Deformation gradient det of a cube whose vertices are `pts` (rest-centered map
@@ -290,7 +280,7 @@ int main() {
         float M[9] = {-0.49227f, 0.08758f, 0.00031f, 0.08758f, 0.49227f,
                       -0.00006f, -0.00032f, 0.0f, -0.5f};
         float R[9];
-        rigid_polar_quat(M, R);
+        pdrd_polar_quat(M, R);
         check(std::fabs(angle_deg(R) - 180.0f) < 1.0f, "fit angle ~ 180 deg",
               std::fabs(angle_deg(R) - 180.0f), 1.0f);
         check(orthonormality_err(R) < 1e-4f, "R is orthonormal", orthonormality_err(R), 1e-4f);
@@ -308,7 +298,7 @@ int main() {
             float Rt[9], M[9], R[9];
             axis_angle(axes[a][0], axes[a][1], axes[a][2], TEST_PI, Rt);
             cube_M(Rt, M);
-            rigid_polar_quat(M, R);
+            pdrd_polar_quat(M, R);
             check(rot_err_deg(R, Rt) < 0.5f, names[a], rot_err_deg(R, Rt), 0.5f);
         }
     }
@@ -333,7 +323,7 @@ int main() {
             float M[9] = {Rt[0] * sx, Rt[1] * sx, Rt[2] * sx, Rt[3] * sy, Rt[4] * sy,
                           Rt[5] * sy, Rt[6] * sz, Rt[7] * sz, Rt[8] * sz};
             float R[9];
-            rigid_polar_quat(M, R);
+            pdrd_polar_quat(M, R);
             worst_err = std::fmax(worst_err, rot_err_deg(R, Rt));
             worst_orth = std::fmax(worst_orth, orthonormality_err(R));
         }
@@ -364,10 +354,10 @@ int main() {
             for (int i = 1; i <= 9; ++i) {
                 float t = 0.1f * i; // snap fraction in (0,1]
                 worst_dev_fixed = std::fmax(worst_dev_fixed,
-                                            std::fabs(snap_det(Rt, t, rigid_polar_quat) - 1.0f));
+                                            std::fabs(snap_det(Rt, t, pdrd_polar_quat) - 1.0f));
                 // collapse = volume lost (1 - det); worst over fractions/axes.
                 worst_collapse_old = std::fmax(worst_collapse_old,
-                                               1.0f - snap_det(Rt, t, rigid_polar_quat_idseed));
+                                               1.0f - snap_det(Rt, t, pdrd_polar_quat_idseed));
             }
         }
         check(worst_dev_fixed < 1e-2f, "fixed: |det(F)-1| over snaps/axes",
@@ -414,8 +404,8 @@ int main() {
                 matmul(RD, Rst, S);
                 float M[9], R[9], Ro[9];
                 matmul(Rt, S, M);
-                rigid_polar_quat(M, R);
-                rigid_polar_quat_mueller(M, Ro);
+                pdrd_polar_quat(M, R);
+                pdrd_polar_quat_mueller(M, Ro);
                 worst_exact = std::fmax(worst_exact, rot_err_deg(R, Rt));
                 worst_old = std::fmax(worst_old, rot_err_deg(Ro, Rt));
                 worst_orth = std::fmax(worst_orth, orthonormality_err(R));

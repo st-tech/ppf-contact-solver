@@ -20,11 +20,9 @@
 // THE QUOTED INCLUDE IS UNCONDITIONAL AND THE ANGLE ONE IS NOT, AND THE SPLIT
 // IS THE WHOLE POINT. `la_traits.hpp` resolves its own backend split with
 // `__METAL_VERSION__` and includes `<metal_stdlib>` on that side, so the shader
-// compiler can read it; the run-time assembler neutralizes a quoted include as
-// it splices, so naming it here costs the shipped shader nothing and lets an
-// offline unit that names this header get the traits without being told to. Only
-// `<cmath>` has to stay behind the role marker, because that one the shader
-// compiler genuinely cannot serve.
+// compiler can read it, and a unit that names this header gets the traits
+// without being told to. Only `<cmath>` has to stay behind the role marker,
+// because that one the shader compiler genuinely cannot serve.
 #include "la_traits.hpp"
 #ifndef SM_MSL_CONCAT
 #include <cmath>
@@ -62,7 +60,7 @@ namespace linalg {
 #endif
 // Address space on every pointer/reference this header declares. MSL requires
 // one; CUDA and the host have a single address space and expand it to nothing
-// (the same seam shared_math.h and the two device prologues already use).
+// (the same seam the device prologues already use).
 // SMat, VecRef, MatRef, CommaInit and their operands all live in thread space
 // (they are stack-local views/values, never a kernel-entry device argument),
 // so this one qualifier covers the whole math body. Map is the one exception:
@@ -73,11 +71,9 @@ namespace linalg {
 #define LA_UNDEF_SM_THREAD
 #endif
 
-// The smallest NORMAL float, 2^-126. Spelled as a literal on purpose: this
-// tree's common.hpp #undefs the standard FLT_MIN and redefines it as -1.0e8f,
-// a negative sentinel, so reaching for FLT_MIN here would silently compare
-// against the wrong thing. normalize() uses this to decide whether squaring
-// was safe; see the comment there.
+// The smallest NORMAL float, 2^-126, as a literal so this header needs no
+// <cfloat>. normalize() uses it to decide whether squaring was safe; see the
+// comment there.
 #define LA_MIN_NORMAL_F32 1.17549435e-38f
 
 // ---- per-scalar helpers -----------------------------------------------------
@@ -99,7 +95,7 @@ template <class T, int R, int C> struct MatRef;
 template <class V, class Ptr> struct Map;
 
 // ---------------------------------------------------------------------------
-// Strided vector view (result of .col(), .row(), .head()/.tail()/.segment()).
+// Strided vector view (result of .col(), .row(), .head()/.segment()).
 // Behaves as an lvalue (write-back) AND converts to a materialized vector.
 // stride is a runtime int: 1 for columns/segments, R for rows.
 // ---------------------------------------------------------------------------
@@ -373,7 +369,7 @@ template <class T, int R, int C> struct SMat {
             m[i] = tmp[i];
     }
 
-    // Single-scalar constructor for a 1-element vector: Vec1u(i), Vec1f(x).
+    // Single-scalar constructor for a 1-element vector.
     template <class U,
               class = traits::enable_if_t<
                   R * C == 1 && traits::is_convertible<U, T>::value &&
@@ -402,7 +398,6 @@ template <class T, int R, int C> struct SMat {
     LA_HD SM_THREAD T *data() { return m; }
     LA_HD SM_THREAD const T *data() const { return m; }
     LA_HD constexpr int rows() const { return R; }
-    LA_HD constexpr int cols() const { return C; }
     LA_HD constexpr int size() const { return R * C; }
     LA_HD SMat eval() const { return *this; }
 
@@ -601,12 +596,6 @@ template <class T, int R, int C> struct SMat {
     template <int NN> LA_HD VecRef<T, NN> head() const {
         return VecRef<T, NN>(const_cast<SM_THREAD T *>(&m[0]), 1);
     }
-    template <int NN> LA_HD VecRef<T, NN> tail() {
-        return VecRef<T, NN>(&m[R * C - NN], 1);
-    }
-    template <int NN> LA_HD VecRef<T, NN> tail() const {
-        return VecRef<T, NN>(const_cast<SM_THREAD T *>(&m[R * C - NN]), 1);
-    }
     template <int NN> LA_HD VecRef<T, NN> segment(int i) {
         return VecRef<T, NN>(&m[i], 1);
     }
@@ -700,22 +689,11 @@ template <class T, int R, int C> struct SMat {
             r.m[i] = T(1);
         return r;
     }
-    static LA_HD SMat Constant(T v) {
-        SMat r;
-        for (int i = 0; i < R * C; ++i)
-            r.m[i] = v;
-        return r;
-    }
     static LA_HD SMat Identity() {
         SMat r = Zero();
         int n = R < C ? R : C;
         for (int i = 0; i < n; ++i)
             r.m[i + i * R] = T(1);
-        return r;
-    }
-    static LA_HD SMat Unit(int i) { // basis vector (vector case)
-        SMat r = Zero();
-        r.m[i] = T(1);
         return r;
     }
 };

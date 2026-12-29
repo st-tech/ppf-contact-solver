@@ -57,6 +57,13 @@ def _specific_reasons():
             ),
         ),
         (
+            "zozo_contact_solver.state.sew_first_frames",
+            iface_(
+                "Sew First counts frames from the start of the solve and "
+                "cannot change over it; delete its keyframes"
+            ),
+        ),
+        (
             ".material_maps[",
             iface_(
                 "a material map's own fields are not animated. Key the map's "

@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use numpy::{PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -39,6 +39,35 @@ pub(crate) fn vec3(arr: &numpy::PyReadonlyArray1<'_, f64>, name: &str) -> PyResu
 
 /// Verify that `arr` is a 2-D ndarray of shape `(N, K)` and return `N`.
 /// Emits `PyValueError` on shape mismatch.
+/// The `(N, 3)` vertex buffer and its `N` pin flags, as the collider
+/// violation checks take them.
+pub(crate) fn pinned_vertices<'a>(
+    vertices: &'a PyReadonlyArray2<'_, f64>,
+    is_pinned: &'a PyReadonlyArray1<'_, bool>,
+) -> PyResult<(&'a [f64], &'a [bool])> {
+    let v_shape = vertices.shape();
+    if v_shape.len() != 2 || v_shape[1] != 3 {
+        return Err(PyValueError::new_err(format!(
+            "vertices must have shape (N, 3), got {v_shape:?}"
+        )));
+    }
+    let n_verts = v_shape[0];
+    let v_slice = vertices.as_slice().map_err(|_| {
+        PyTypeError::new_err("vertices must be C-contiguous; pass np.ascontiguousarray(...)")
+    })?;
+    let p_slice = is_pinned
+        .as_slice()
+        .map_err(|_| PyTypeError::new_err("is_pinned must be C-contiguous"))?;
+    if p_slice.len() != n_verts {
+        return Err(PyValueError::new_err(format!(
+            "is_pinned length {} doesn't match vertex count {}",
+            p_slice.len(),
+            n_verts
+        )));
+    }
+    Ok((v_slice, p_slice))
+}
+
 pub(crate) fn require_n_by_k<T: numpy::Element, const K: usize>(
     arr: &PyReadonlyArray2<'_, T>,
     name: &str,
@@ -237,18 +266,14 @@ pub fn check_gpu() -> PyResult<()> {
     utils::check_gpu().map_err(crate::errors::into_py_err)
 }
 
-/// Does this build talk to CUDA? Published so the frontend asks the BACKEND
-/// rather than the platform: gating on `platform.system() != "Darwin"` demands
-/// an NVIDIA driver version from a CPU build on Linux, which has none and needs
-/// none, and the resulting error pre-empts the backend's own precise refusal.
-#[pyfunction]
-pub fn needs_nvidia_driver() -> bool {
-    utils::needs_nvidia_driver()
-}
-
 #[pyfunction]
 pub fn solver_busy() -> bool {
     utils::solver_busy()
+}
+
+#[pyfunction]
+pub fn solver_busy_descendants_only() -> bool {
+    utils::solver_busy_descendants_only()
 }
 
 #[pyfunction]
@@ -263,6 +288,20 @@ pub fn terminate_solver() {
 #[pyfunction]
 pub fn other_solver_pids(output_dir: &str) -> Vec<u32> {
     utils::other_solvers(std::path::Path::new(output_dir)).into_iter().map(|s| s.pid).collect()
+}
+
+/// The live solvers writing into `output_dir`, by pid: the session's own run,
+/// whoever started it.
+#[pyfunction]
+pub fn project_solver_pids(output_dir: &str) -> Vec<u32> {
+    utils::project_solvers(std::path::Path::new(output_dir))
+}
+
+/// Terminate the solvers [`project_solver_pids`] lists, and no other; their
+/// pids.
+#[pyfunction]
+pub fn terminate_project_solvers(output_dir: &str) -> Vec<u32> {
+    utils::terminate_project_solvers(std::path::Path::new(output_dir))
 }
 
 /// Why a build of the session whose output is `output_dir` is refused, or
@@ -377,6 +416,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(get_ci_dir, m)?)?;
     m.add_function(wrap_pyfunction!(has_cli_or_ci_marker, m)?)?;
     m.add_function(wrap_pyfunction!(make_dir, m)?)?;
-    m.add_function(wrap_pyfunction!(needs_nvidia_driver, m)?)?;
     Ok(())
 }

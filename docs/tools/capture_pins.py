@@ -9,6 +9,8 @@ Passed to ``blender_addon/capture.sh --pre-python`` (see
     The banner of the pin tutorial, standing upright, for a viewport shot.
 ``operations``
     The ``section`` scene with a Spin and a Move By operation on the pin.
+``follow``
+    A skirt whose waistband follows the surface of a figure.
 ``armature``
     A banner whose pinned edge follows an animated armature, captured, at
     frame 30, for a viewport shot.
@@ -24,8 +26,11 @@ import bpy
 _HERE = os.path.dirname(os.path.abspath(__file__))
 VIEW = os.environ.get("PPF_CAPTURE_VIEW", "section")
 
-os.environ.setdefault("PPF_CAPTURE_COLLIDER", "0")
-if VIEW not in ("section", "operations"):
+os.environ.setdefault("PPF_CAPTURE_COLLIDER", "1" if VIEW == "follow" else "0")
+if VIEW == "follow":
+    os.environ.setdefault("PPF_CAPTURE_CLOTH", "Skirt")
+    os.environ.setdefault("PPF_CAPTURE_PIN", "Waistband")
+if VIEW not in ("section", "operations", "follow"):
     os.environ.setdefault("PPF_CAPTURE_CLOTH", "ClothBanner")
     os.environ.setdefault("PPF_CAPTURE_PIN", "TopEdge")
 runpy.run_path(os.path.join(_HERE, "capture_scene.py"), run_name="__main__")
@@ -39,6 +44,11 @@ group = groups_mod.get_addon_data(bpy.context.scene).object_group_0
 group.show_pin = True
 
 cloth = bpy.data.objects[os.environ.get("PPF_CAPTURE_CLOTH", "Cloth")]
+
+if VIEW == "follow":
+    bpy.data.objects["Sphere"].name = "Figure"
+    group.pin_vertex_groups[0].follow_surface = "Figure"
+    groups_mod.get_addon_data(bpy.context.scene).object_group_1.name = "Figure"
 
 
 def stand_up() -> None:

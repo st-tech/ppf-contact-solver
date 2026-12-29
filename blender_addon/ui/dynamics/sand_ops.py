@@ -18,6 +18,7 @@ from mathutils import Vector  # pyright: ignore
 from mathutils.bvhtree import BVHTree  # pyright: ignore
 from ...core.availability import refuse_when_unavailable
 from ...core.selection import active_object
+from .utils import dialog_target_changed
 
 
 # Poisson-disk seeding constants. Grains are placed by blue-noise elimination
@@ -269,23 +270,46 @@ def build_and_commit_particle_mesh(obj, radius, extra_spacing=0.0, rng_seed=0):
     nm.update()
     # Built before the object's mesh is replaced: a failure here leaves the
     # object as it was, and one after the swap puts its mesh back.
-    mat = _build_sand_material()
-    ng = _build_particle_mesh_node_group(grain_radius, mat)
+    try:
+        mat = _build_sand_material()
+        ng = _build_particle_mesh_node_group(grain_radius, mat)
+    except BaseException:
+        bpy.data.meshes.remove(nm)
+        raise
     from ...core.pc2 import PARTICLE_MESH_MODIFIER_NAME
     old = obj.data
     obj.data = nm
+    keys = ("particle_mesh", "seed_count", "grain_radius")
+    kept_props = {k: obj[k] for k in keys if k in obj}
+    mod = None
+    added = False
+    previous_group = None
     try:
         mod = obj.modifiers.get(PARTICLE_MESH_MODIFIER_NAME)
         if mod is None or mod.type != "NODES":
             mod = obj.modifiers.new(PARTICLE_MESH_MODIFIER_NAME, "NODES")
+            added = True
         previous_group = mod.node_group
         mod.node_group = ng
         obj["particle_mesh"] = 1
         obj["seed_count"] = n
         obj["grain_radius"] = grain_radius
     except BaseException:
+        # Everything this call wrote is taken back: the mesh, the modifier it
+        # added or the group it set, the properties, the new group.
         obj.data = old
         bpy.data.meshes.remove(nm)
+        if mod is not None and not added:
+            mod.node_group = previous_group
+        if mod is not None and added:
+            obj.modifiers.remove(mod)
+        for k in keys:
+            if k in kept_props:
+                obj[k] = kept_props[k]
+            elif k in obj:
+                del obj[k]
+        if ng.users == 0:
+            bpy.data.node_groups.remove(ng)
         raise
     if old.users == 0:
         bpy.data.meshes.remove(old)
@@ -365,6 +389,7 @@ def particle_mesh_refusal(obj, grain_radius=None, extra_spacing=0.0):
     return None
 
 
+# [node] action.convert_to_particle_mesh
 # [feature] op:ppf.convert_to_particle_mesh
 @refuse_when_unavailable
 class OBJECT_OT_ConvertToParticleMesh(Operator):
@@ -376,6 +401,8 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
     bl_label = "Convert To Solid Particle Mesh"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ConvertToParticleMesh.opened_for
+    opened_for: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_ConvertToParticleMesh.grain_radius
     grain_radius: bpy.props.FloatProperty(
         name="Grain Radius",
@@ -419,6 +446,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         return _is_convertible_solid_mesh(active_object(context)) and poll_mesh_edit(cls)
 
     def invoke(self, context, event):
+        self.opened_for = str(active_object(context).session_uid)
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
@@ -440,6 +468,8 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
 
     def execute(self, context):
         obj = active_object(context)
+        if dialog_target_changed(self, str(obj.session_uid) if obj else "none"):
+            return {"CANCELLED"}
         if not _is_convertible_solid_mesh(obj):
             # [feature] msg:OBJECT_OT_ConvertToParticleMesh.active_object_must_be_a_solid
             self.report({"ERROR"}, iface_("Active object must be a solid mesh with faces"))

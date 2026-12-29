@@ -121,9 +121,12 @@ OPENS_PER_FRAME = 2
 # gate runs the rig beside other test steps) the same Blender, running the
 # same code, took 0.35 s for the median gap and showed one frame live of
 # fifteen, and passed alone four times in four. So the same timer is sampled
-# for BASELINE_S before the run is started, with the scene drawn and nothing of
-# the add-on's at work, and the time bounds are multiplied by how many times
-# slower than USUAL_GAP_S that gap is (never less than 1, so an idle box keeps
+# for BASELINE_S before the run is started, with every area redrawn at each call
+# as a run redraws them and nothing of the add-on's at work, and the time bounds
+# are multiplied by how many times slower than USUAL_GAP_S that gap is. The
+# redraw is what counts: an idle Blender draws nothing, and on a loaded box its
+# timer is still called on time (0.02 s) while a redraw by software GL takes
+# 0.2 s and more. The factor is never less than 1, so an idle box keeps
 # the bounds above). A main thread the add-on holds for seconds still fails
 # them, and the factor is reported with every check.
 BASELINE_S = 2.0
@@ -249,6 +252,8 @@ def watch_run(dh, opens):
             if st["last"] is not None:
                 st["baseline"].append(now - st["last"])
             st["last"] = now
+            for area in window.screen.areas:
+                area.tag_redraw()
             if now - st["t0"] >= BASELINE_S:
                 start_run(now)
             return SAMPLE_S

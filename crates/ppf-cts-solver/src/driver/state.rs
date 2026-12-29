@@ -44,7 +44,7 @@ pub struct Sizes {
     /// the scene it was built for is the one that is readable, and because the
     /// vertex-face adjacency is checked against this length rather than the
     /// prefix.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub faces: usize,
     /// The shell PREFIX of `faces`, which is what the membrane assembly walks
     /// and what `inv_rest2x2` is sized over. The two are equal exactly when the
@@ -270,6 +270,9 @@ impl TestMesh {
                 offset: adjacency_handle(&self.start_link_offset),
                 present: u32::from(self.start_link_offset.len() != 0),
             },
+            // Read by the final gate only: both of its proximity walks run.
+            vertex_offset: true,
+            edge_offset: true,
         }
     }
 }
@@ -687,7 +690,7 @@ pub(crate) fn position_block(
 /// which follows how an impact happens to be split over steps rather than the
 /// coefficient. `momentum.kernel.cpp` forms the same weight from a vertex's
 /// `restitution`.
-pub(crate) fn restitution_weight(_restitution: f32) -> f32 {
+pub(crate) fn restitution_weight() -> f32 {
     0.5
 }
 
@@ -732,6 +735,9 @@ pub struct SolverState {
     /// The restitution convergence loop's iterate with the smallest increment
     /// (`driver/step.rs`), sized on first use.
     pub best_x: ReadbackBuffer<f32>,
+    /// The iterate a step is watched from for having settled before
+    /// `min-newton-steps` (`SettleWatch` in `driver/step.rs`), sized on first use.
+    pub still_x: ReadbackBuffer<f32>,
 
     /// The Newton iterate, as flat position components (`3 * vertices` f32).
     ///
@@ -757,6 +763,9 @@ pub struct SolverState {
     /// outputs, the acceleration the target adds beside gravity and the air
     /// velocity the drag adds to the scene wind.
     pub field: super::force_field::ForceField,
+    /// The fluid sims coupled with the scene's surfaces, which add their push to
+    /// `field`'s acceleration. Empty in a scene with none.
+    pub air: super::fluid_sim::run::Sims,
     /// The Newton right-hand side, `3 * vertices` floats.
     pub force: ReadbackBuffer<f32>,
     /// THE RESIDUAL EVERY CONTACT'S FRICTION ANCHOR IS READ OFF, `3 * vertices`
@@ -793,12 +802,6 @@ pub struct SolverState {
     /// solve that asks for it, and every level's operator and smoother.
     pub multigrid: super::multigrid::State,
     pub precond_inverse: Buffer<f32>,
-    /// The part of the last Newton direction the line search left untaken,
-    /// offered to the step's next solve as its start when that solve may stop
-    /// early (`cut_solve.rs`). `dx_carried_ready` is false at a step's start
-    /// and whenever the next solve will run to `cg-tol`.
-    pub dx_carried: Buffer<f32>,
-    pub dx_carried_ready: bool,
     /// Whether the next line search is expected to be cut, and what the early
     /// stop's bound is staged for.
     pub cut_expectation: super::cut_solve::Expectation,
@@ -814,22 +817,10 @@ pub struct SolverState {
     /// removed vertices.
     pub dof_fold: Buffer<u32>,
     pub dof_total: ReadbackBuffer<u32>,
-    /// Per-vertex scratch for the max reductions (`max_u`, the reach from the
-    /// origin, `max_dx`) and for the line search's per-vertex time of impact.
-    ///
-    /// READBACKS: a kernel writes one value per vertex and the host folds the
-    /// array to a maximum. The verdict is a function of the positions the
-    /// device holds rather than of anything the host built, which is the test
-    /// [`ppf_cts_compute::ReadbackBuffer`] states, and the fold itself has no
-    /// lane in the neutral vocabulary yet.
-    ///
-    /// AND THE MISSING LANE IS WHY THE WHOLE ARRAY MOVES. A device max would
-    /// move four bytes; the readback here moves one float per vertex because
-    /// `kernels/primitives/reduce.kernel.cpp` declares `warp_reduce` and
-    /// `block_reduce` as `[[seam::device_fn]]` and declares no
-    /// `[[seam::entry]]`, so there is nothing for `super::launch` to bind. The
-    /// buffer type is right for what the driver can express today and the
-    /// TRANSFER is the divergence.
+    /// Per-vertex scratch a kernel writes and [`super::reduce::DeviceFold`]
+    /// folds to one scalar (`max_u`, the reach from the origin, `max_dx`). A
+    /// final step with restitution bodies also reads the search direction's
+    /// magnitudes back, for the maxima per body.
     pub scalar: ReadbackBuffer<f32>,
     pub scalar_b: ReadbackBuffer<f32>,
 
@@ -853,10 +844,6 @@ pub struct SolverState {
     /// The tet elastic pipeline's per-element scratch. Every array is one
     /// element's worth per tet, in tet order.
     pub tet: TetScratch,
-    /// The shell membrane pipeline's per-element scratch, one element's worth
-    /// per SHELL face, in face order. Sized over the shell prefix and not over
-    /// the face array; see [`Sizes::shell_faces`].
-    pub face: FaceScratch,
     /// The shell bending pipeline's per-element scratch, one element's worth
     /// per hinge, in hinge order.
     pub hinge: HingeScratch,
@@ -869,6 +856,10 @@ pub struct SolverState {
     /// The cross-stitch layer's per-element scratch, one element's worth per
     /// stitch, in the authored order of `Constraint::stitch`.
     pub stitch: StitchScratch,
+    pub seam_bend: SeamBendScratch,
+    /// The bending friction's sliders, carried from one committed step to the
+    /// next (`driver/bend_friction.rs`).
+    pub bend_friction: super::bend_friction::BendFriction,
     /// The shell strain limiter's per-element scratch, one element's worth per
     /// SHELL face, in face order.
     pub face_strain: FaceStrainScratch,
@@ -988,6 +979,8 @@ pub struct SolverState {
     /// operator expands into and folds out of. `tie.ties` is zero on a scene
     /// without one.
     pub tie: super::tie::State,
+    /// Stitch lines, empty without one.
+    pub stitch_line: super::stitch_line::State,
     pub pcg_cosserat: super::pcg::CosseratWorkspace,
 
     pub lock: super::lock::Scratch,
@@ -1169,15 +1162,13 @@ pub struct SolverState {
     pub mesh_face: StagedBuffer<u32>,
     pub mesh_edge: StagedBuffer<u32>,
     /// The rod stretch and strain deposit's precomputed CSR slots, four per
-    /// edge, or EMPTY when `PPF_SLOT_REPLAY=0` asked for the search path.
+    /// edge, or EMPTY for a `DataSet` built without `builder.rs` (a test fixture).
     /// `builder.rs` computes it once for the scene, and the deposit branches on
     /// whether it is present.
     pub edge_hess_slots: StagedBuffer<u32>,
     /// The shell bending deposit's precomputed CSR slots, sixteen per hinge in
     /// the same remapped `(2,1,0,3)` order [`HingeScratch::remapped`] carries.
     pub hinge_hess_slots: StagedBuffer<u32>,
-    /// The tet elastic deposit's precomputed CSR slots, sixteen per tet.
-    pub tet_hess_slots: StagedBuffer<u32>,
     /// The rod bending deposit's precomputed CSR slots, nine per site.
     pub rod_bend_hess_slots: StagedBuffer<u32>,
     pub mesh_tet: StagedBuffer<u32>,
@@ -1244,154 +1235,24 @@ pub struct SolverState {
     pub contact: Option<super::contact::Contact>,
 }
 
-/// The per-tet arrays the elastic assembly walks, one stage at a time.
-///
-/// STAGED RATHER THAN FUSED, which is a deliberate difference from
-/// `embed_tet_force_hessian`. That function runs the whole chain inside one
-/// device thread; this backend runs each stage over all tets so every stage is
-/// one call into a shared body over a contiguous range, which is what lets the
-/// host compiler vectorize and what keeps the shim a loop with no arithmetic.
-/// The arithmetic is identical stage for stage; what differs is only where the
-/// intermediates live.
+/// The per-tet material arrays the material pass writes and the fused elastic
+/// embed reads.
 #[derive(Default)]
 pub struct TetScratch {
-    /// The deformation gradient `F`, 9 floats per tet. A DEVICE ALLOCATION:
-    /// the gradient stage writes it and the factorization reads it, with no
-    /// host access in between.
-    pub deformation: Buffer<f32>,
-    /// Its SVD: `U`, the singular values, and `V^T`.
-    ///
-    /// ALL THREE ARE DEVICE ALLOCATIONS. A record FIELD is one type in the
-    /// Rust twin, so a buffer moves with every field that names it at any call
-    /// site, and these three are named by the same four records: the
-    /// factorization that writes them, the two spectral stages that read them,
-    /// and the plastic creep's own copy of the same chain. Every one of those
-    /// records is generated, so the component moves whole.
-    ///
-    /// THE TET SINGULAR VALUES AND THE FACE ONES ARE NOT IN THE SAME STATE,
-    /// and the difference is which records name them rather than anything
-    /// about the arrays. `state.face.svd_sigma` is reached by
-    /// `ShellStrainRestoreSigmaArgs` and `ShellStretchTermsArgs`, whose entry
-    /// points are still hand-written, so a shim there would be handed a handle
-    /// it has nothing to resolve against.
-    pub svd_u: Buffer<f32>,
-    pub svd_sigma: Buffer<f32>,
-    pub svd_vt: Buffer<f32>,
-    /// The material diff table in the singular-value basis. DEVICE
-    /// ALLOCATIONS: the table stage writes them, the two spectral stages read
-    /// them, and no host code touches them in between.
-    pub gradient_sigma: Buffer<f32>,
-    pub hessian_sigma: Buffer<f32>,
-    /// Whether the element's model id was recognized, one `unsigned` per tet.
-    /// The width is the generated record's: a record's buffers address 4-byte
-    /// pointees, which is what keeps one free of the padding a later field
-    /// could hide in.
-    ///
-    /// A DEVICE ALLOCATION WITH NO HOST MIRROR, AND NOTHING READS IT. It is the
-    /// `[[seam::scatter]]` destination the table stage's return value is
-    /// written to, and a generated entry point over a value-returning body must
-    /// carry one, so the sink is the shape of the entry rather than a value
-    /// this driver wants. The body keeps returning the verdict because that
-    /// return value is what stops an unrecognized model id from falling through
-    /// to SNHk for every caller of the shared body.
-    ///
-    /// A [`ReadbackBuffer`] HERE WOULD BUY NOTHING AND COST A QUEUE DRAIN PER
-    /// NEWTON ITERATION. The verdict is a pure function of `model`, which the
-    /// host builds out of the scene's material table, so the answer is
-    /// available before a frame is written: `super::refusal::material_defects`
-    /// settles it once at `initialize()` and names what it refuses.
-    pub accepted: Buffer<u32>,
-    /// The per-element material constants, gathered from the param array.
-    ///
-    /// THE FIRST THREE AND `damping` ARE STAGED. Each is BUILT ON THE HOST out
-    /// of the scene's material table, an element at a time, and then read by a
-    /// dispatch, which is the shape [`StagedBuffer`] exists for: a host array,
-    /// a device allocation, and one upload between them. `mass` stays a host
-    /// array because a hand-written record still names it, and a shim taking a
-    /// flat pointer has nothing to resolve a handle against.
+    /// The per-element material constants, gathered on the device from the
+    /// tet's own records by the material pass.
     pub model: Buffer<u32>,
     pub mu: Buffer<f32>,
     pub lambda: Buffer<f32>,
     pub mass: Buffer<f32>,
-    /// Rayleigh stiffness damping, read by the damping stage alone.
+    /// Rayleigh stiffness damping.
     pub damping: Buffer<f32>,
-    /// The force and Hessian in `F` space, then converted to position space,
-    /// then mass-scaled into the accumulators the damping stage also writes.
-    ///
-    /// THE FIRST TWO ARE DEVICE ALLOCATIONS, and they are the first two buffers
-    /// this driver moved. They are written by the spectral stage and read by
-    /// the converter with no host access in between, and every record that
-    /// names either is generated, so nothing above them had to change with
-    /// them. What the move buys is not speed: a record naming a host ADDRESS
-    /// cannot be dispatched on a backend that resolves an (arena, offset)
-    /// handle and has no way to learn what an address means, so these were two
-    /// of the fields standing between the tet elastic layer and a GPU backend.
-    pub gradient_f: Buffer<f32>,
-    pub hessian_f: Buffer<f32>,
-    pub converted_force: Buffer<f32>,
-    pub converted_hessian: Buffer<f32>,
-    pub gradient_x: ReadbackBuffer<f32>,
-    pub hessian_x: ReadbackBuffer<f32>,
-    /// The push table: one `(row, column, block)` per stored 3x3, 16 per tet.
-    pub push_row: Vec<u32>,
-    pub push_column: Vec<u32>,
-    pub push_block: Vec<f32>,
-    pub push_stored: Vec<u32>,
-    /// The force scatter's staging: the active tets' four vertex indices and
-    /// twelve force floats each, compacted into one ascending run.
-    ///
-    /// THE SCATTER IS ONE DISPATCH OVER A CONTIGUOUS RANGE, so the elements it
-    /// covers have to BE contiguous. The active list is a subset of the tet
-    /// range, and the shared body reads its index tuple and its gradient at the
-    /// same element, so both are gathered here in ascending active order. That
-    /// is the same order a per-element walk would fold them in, which is what
-    /// keeps the fp32 running sum in `force` unchanged, and it is the shape
-    /// `super::contact` and `super::collider` already scatter through.
-    ///
-    /// STAGED, because the compaction is a HOST pass over a host active list
-    /// and the embed that reads the result is a generated entry taking handles.
-    /// The gather is filled through [`StagedBuffer::at`] and uploaded once, and
-    /// the handle names the whole allocation: `count` is the live prefix, which
-    /// is what the entry guards on. Every stage in this module and the two in
-    /// `super::contact` and `super::collider` move together, because the four
-    /// force-embed records they share have one field type between them.
-    pub scatter_index: StagedBuffer<u32>,
-    pub scatter_gradient: StagedBuffer<f32>,
-}
-
-/// The per-shell-face arrays the membrane assembly walks, one stage at a time.
-///
-/// The same staged shape as [`TetScratch`] and for the same reason, with two
-/// differences that are the shell's own rather than a choice made here.
-///
-/// THE DIMENSION IS 3x2, NOT 3x3. A face's deformation gradient maps two
-/// material directions into space, so `F` is `Mat3x2f`, its SVD is `svd3x2`,
-/// the material table is 2x2, and the Hessian in `F` space is 6x6. Only after
-/// [`face_convert_hessian`] does it reach the 9x9 the three vertices carry.
-///
-/// THERE ARE TWO MATERIAL FAMILIES. ARAP, StVK and SNHk go through the SVD and
-/// the spectral force and Hessian; BaraffWitkin goes from `F` to `gradient_f`
-/// and `hessian_f` directly. Both write the same two arrays, which is what lets
-/// every stage after them be shared.
-#[derive(Default)]
-pub struct FaceScratch {
-    // NO MATERIAL ARRAYS HERE. `model`, `mu`, `lambda`, the mass, the damping
-    // and the pressure are all read off the face's own `FaceProp` and
-    // `FaceParam` on the device, through `FaceElasticEmbedFromRecordsArgs`, so
-    // nothing about a face's material is filled on the host per iteration.
-    /// Which faces take the membrane path this iteration, in ascending order.
-    ///
-    /// READ ONLY FOR ITS EMPTINESS. The dispatch covers the whole shell prefix
-    /// and the body's own gates decide what each face
-    /// contributes; this list is what lets a step with no active face skip the
-    /// launch entirely.
-    pub active: Vec<u32>,
 }
 
 /// The per-hinge arrays the shell bending assembly walks, one stage at a time.
 ///
-/// The same staged shape as [`TetScratch`] and [`FaceScratch`], with three
-/// differences the hinge brings with it.
+/// The same staged shape as [`TetScratch`], with three differences the hinge
+/// brings with it.
 ///
 /// THE VERTEX ORDER IS PERMUTED, AND THE PERMUTATION IS NOT COSMETIC.
 /// `dihedral_angle::face_compute_force_hessian` rewrites the hinge quadruple to
@@ -1414,7 +1275,7 @@ pub struct FaceScratch {
 /// `hessian_raw` carry the iterate's evaluation first and the start-of-step
 /// evaluation second; the first is fully consumed into `gradient_x` and
 /// `hessian_x` before the second is taken, and the lagged FORCE is discarded,
-/// exactly as `embed_hinge_force_hessian` discards it.
+/// exactly as `shell_bend_embed` discards it.
 #[derive(Default)]
 pub struct HingeScratch {
     /// The hinge quadruples in the `(2, 1, 0, 3)` order the dihedral math
@@ -1454,14 +1315,6 @@ pub struct HingeScratch {
     // and scatters and pushes them from there, so a hinge's 12x12 never reaches
     // memory, and there is no buffer for the raw, the lagged or the scaled
     // form and no pass that would read one.
-    /// The force scatter's staging, gathered over the active hinges in
-    /// ascending order; see [`TetScratch::scatter_index`] for why the scatter
-    /// needs a contiguous run.
-    /// The push table: one `(row, column, block)` per stored 3x3, 16 per hinge.
-    pub push_row: Vec<u32>,
-    pub push_column: Vec<u32>,
-    pub push_block: Vec<f32>,
-    pub push_stored: Vec<u32>,
 }
 
 
@@ -1509,16 +1362,6 @@ pub struct RodBendScratch {
     /// each site's two incident edges itself. Filled once beside `edge`: a
     /// site's stencil is fixed at scene build.
     pub edge_device: StagedBuffer<u32>,
-    /// The authored rest turning angle per site. STAGED for the reason the five
-    /// above are: it is gathered on the host out of the interior vertex's prop,
-    /// which the plastic creep rewrites, and read by the force and Hessian pass
-    /// at both poses.
-    pub rest_angle: StagedBuffer<f32>,
-    /// The force scatter's staging, gathered over the active elements in
-    /// ascending order; see [`TetScratch::scatter_index`] for why the scatter
-    /// needs a contiguous run.
-    pub scatter_index: StagedBuffer<u32>,
-    pub scatter_gradient: StagedBuffer<f32>,
 }
 
 /// The cross-stitch layer's per-element arrays, one element's worth per stitch.
@@ -1537,6 +1380,22 @@ pub struct RodBendScratch {
 /// below once by [`SolverState::stash_stitches`] rather than per Newton
 /// iteration.
 #[derive(Default)]
+pub struct SeamBendScratch {
+    /// This step's stitches, kept when some ask to bend across their seam.
+    pub rows: Vec<Stitch>,
+    /// The hinges those rows form, built at the first assembly.
+    pub hinges: Vec<crate::seam_bend::SeamHinge>,
+    /// The faces and stitches before a welded seam joined their vertices.
+    pub unwelded: Option<crate::seam_bend::Unwelded>,
+    /// Each hinge's bending friction, as of the last assembly.
+    pub bend: Vec<super::bend_friction::SeamFriction>,
+    pub built: bool,
+    /// Twelve vertex indices per hinge, two elements of the six-slot scatter.
+    pub index: StagedBuffer<u32>,
+    pub gradient: StagedBuffer<f32>,
+}
+
+#[derive(Default)]
 pub struct StitchScratch {
     /// Six vertex indices per stitch, in the authored slot order.
     pub index: StagedBuffer<u32>,
@@ -1548,6 +1407,10 @@ pub struct StitchScratch {
     /// is nonzero; elsewhere the body derives one from the contact gaps.
     pub rest_length: StagedBuffer<f32>,
     pub has_rest_length: StagedBuffer<u32>,
+    /// How far apart each stitch began, and `ParamSet::stitch_closing`, filled
+    /// like `length_factor`.
+    pub start: StagedBuffer<f32>,
+    pub closing: StagedBuffer<f32>,
     /// `ParamSet::stitch_length_factor`, one entry per stitch.
     ///
     /// ONE SCENE-WIDE SCALAR HELD PER ELEMENT, because the entry point reads it
@@ -1574,10 +1437,10 @@ pub struct StitchScratch {
 /// The shell strain limiter's per-face arrays, one element's worth per SHELL
 /// face, in face order.
 ///
-/// SEPARATE FROM `FaceScratch` RATHER THAN SHARING IT, and the reason is not
-/// caution about aliasing. The limiter recomputes the deformation gradient and
+/// NOTHING HERE COMES FROM THE MEMBRANE PASS, and the reason is not caution
+/// about aliasing. The limiter recomputes the deformation gradient and
 /// its SVD from the same iterate the membrane used, because
-/// `embed_strainlimiting_force_hessian` does: it runs after the membrane, after
+/// `shell_strain_embed` does: it runs after the membrane, after
 /// the tets and after the `tmp_fixed` snapshot, and it takes the SHIFTED
 /// singular values, which are a different array from the ones the membrane's
 /// material dispatch consumed. Folding the two would make the limiter's answer
@@ -1624,20 +1487,9 @@ pub struct RodStrainScratch {
     /// The stiffness-scaled force and Hessian the scatter reads.
     pub gradient_x: ReadbackBuffer<f32>,
     pub hessian_x: ReadbackBuffer<f32>,
-    /// The force scatter's staging, gathered over the active elements in
-    /// ascending order; see [`TetScratch::scatter_index`] for why the scatter
-    /// needs a contiguous run.
-    pub scatter_index: StagedBuffer<u32>,
-    pub scatter_gradient: StagedBuffer<f32>,
-    /// The push table: one `(row, column, block)` per stored 3x3, 4 per rod.
-    pub push_row: Vec<u32>,
-    pub push_column: Vec<u32>,
-    pub push_block: Vec<f32>,
-    pub push_stored: Vec<u32>,
     /// The line search's per-rod time of impact, folded by `reduce::DeviceFold::min`.
     pub toi: ReadbackBuffer<f32>,
     pub candidate: Vec<u32>,
-    pub active: Vec<u32>,
 }
 
 /// The `max_sigma` indicator's arrays: one element's worth per SHELL face and
@@ -1653,11 +1505,9 @@ pub struct RodStrainScratch {
 pub struct StretchScratch {
     /// `F` at the start-of-step pose and its SVD, per shell face. The singular
     /// values are UNSHIFTED here: the indicator is a stretch RATIO, not the
-    /// strain the barrier is a function of. `F` is a DEVICE ALLOCATION, in the
-    /// same component as [`FaceScratch::deformation`].
+    /// strain the barrier is a function of. `F` is a DEVICE ALLOCATION.
     pub deformation: Buffer<f32>,
-    /// DEVICE ALLOCATIONS, in the same component as [`FaceScratch::svd_u`].
-    /// WRITTEN AND NEVER READ on this path: the indicator is a function of the
+    /// DEVICE ALLOCATIONS. WRITTEN AND NEVER READ on this path: the indicator is a function of the
     /// singular values alone, and the factorization writes all three.
     pub svd_u: Buffer<f32>,
     pub sigma: Buffer<f32>,
@@ -1723,9 +1573,9 @@ unsafe fn validate_vertex_face_table(
 ) -> FatalResult<()> {
     let neighbor = &data.mesh.neighbor.vertex.face;
     if neighbor.offset.is_null() || neighbor.size == 0 {
-        // No table. `compute_vertex_normal` reads that as "this scene presents
-        // no surface" and the driver passes a null offset, so there is nothing
-        // to check.
+        // No table. The momentum layer reads that as "this scene presents no
+        // surface" and the driver passes a zero flag, so there is nothing to
+        // check.
         return Ok(());
     }
     if neighbor.size as usize != vertices {
@@ -1980,24 +1830,19 @@ unsafe fn enumerate_sites_from(
     Ok(sites)
 }
 
-/// Copy one topology array onto the device and upload it, once per scene.
-///
-/// A FREE FUNCTION because four of these are staged in a row and a `?` on each
-/// reads better than four inline blocks. The array is the scene's connectivity,
-/// which nothing in the step loop rewrites, so this is the only transfer it
-/// ever needs.
+/// The generic form of [`stage_topology`], for a record array rather than an
+/// index array: every one of `source`'s records.
 ///
 /// # Safety
-/// `source` must address `count` live `u32` for the duration of the call.
-/// The generic form of [`stage_topology`], for a record array rather than an
-/// index array.
+/// `source` must be a live `CVec` for the duration of the call.
 unsafe fn stage_records<D: Device, T: ppf_cts_compute::Pod + Default>(
     device: &mut D,
     buffer: &mut StagedBuffer<T>,
-    source: *const T,
-    count: usize,
+    source: &crate::cvec::CVec<T>,
     label: &'static str,
 ) -> FatalResult<()> {
+    let count = source.size as usize;
+    let source = source.data;
     buffer.size(device, count, AllocLabel(label))?;
     if count > 0 {
         buffer
@@ -2008,12 +1853,11 @@ unsafe fn stage_records<D: Device, T: ppf_cts_compute::Pod + Default>(
     Ok(())
 }
 
-/// Upload a build-time `u32` array that is never written again.
-/// Stage one adjacency table's index and offset arrays, or neither.
+/// Stage one adjacency table's index and offset arrays.
 ///
-/// AN ABSENT TABLE LEAVES BOTH BUFFERS UNSIZED, so `handle_or_none` below hands
-/// the record `Handle::NONE` for it. That is the same "names nothing" the host
-/// pointer form spelled with a null, said in the one way a handle can say it.
+/// AN ABSENT TABLE SIZES BOTH BUFFERS TO ZERO, so `adjacency_handle` below
+/// hands the record a real zero-length handle for it; the record's `has_*` flag
+/// is what says the table is absent.
 ///
 /// # Safety
 /// `table` must be a live `CVecVec` outliving the staged copy.
@@ -2056,6 +1900,7 @@ pub fn adjacency_handle(buffer: &Buffer<u32>) -> ppf_cts_compute::Handle {
     buffer.span(0, buffer.len())
 }
 
+/// Upload a build-time `u32` array that is never written again.
 fn stage_static_u32<D: Device>(
     device: &mut D,
     buffer: &mut Buffer<u32>,
@@ -2069,6 +1914,15 @@ fn stage_static_u32<D: Device>(
     Ok(())
 }
 
+/// Copy one topology array onto the device and upload it, once per scene.
+///
+/// A FREE FUNCTION because four of these are staged in a row and a `?` on each
+/// reads better than four inline blocks. The array is the scene's connectivity,
+/// which nothing in the step loop rewrites, so this is the only transfer it
+/// ever needs.
+///
+/// # Safety
+/// `source` must address `count` live `u32` for the duration of the call.
 unsafe fn stage_topology<D: Device>(
     device: &mut D,
     buffer: &mut StagedBuffer<u32>,
@@ -2152,6 +2006,8 @@ impl SolverState {
                 offset: adjacency_handle(&self.start_link_offset),
                 present: u32::from(self.start_link_offset.len() != 0),
             },
+            vertex_offset: self.param_vertex.host().iter().any(|p| p.offset != 0.0),
+            edge_offset: self.param_edge.host().iter().any(|p| p.offset != 0.0),
         }
     }
 
@@ -2241,9 +2097,6 @@ impl SolverState {
         // never written again, so it is staged with the topology rather than
         // with the per-step properties. A zero size is the search-path arm and
         // is staged as a real zero-length allocation, never a null handle.
-        stage_topology(device, &mut self.tet_hess_slots,
-                       data.tet_hess_slots.data as *const u32,
-                       data.tet_hess_slots.size as usize, "tet_hess_slots")?;
         stage_topology(device, &mut self.hinge_hess_slots,
                        data.hinge_hess_slots.data as *const u32,
                        data.hinge_hess_slots.size as usize, "hinge_hess_slots")?;
@@ -2255,8 +2108,7 @@ impl SolverState {
         // THE PER-VERTEX PROPERTIES. Unlike the topology these are still
         // written on the host, by the plastic creep, so they are staged rather
         // than copied once: the creep writes through `at()` and uploads.
-        stage_records(device, &mut self.prop_vertex, data.prop.vertex.data,
-                      data.prop.vertex.size as usize, "prop.vertex")?;
+        stage_records(device, &mut self.prop_vertex, &data.prop.vertex, "prop.vertex")?;
         // THE FIXED PATTERN, written once. It is built at scene build and never
         // written again, so this is a plain upload with no mirror to keep.
         //
@@ -2317,14 +2169,10 @@ impl SolverState {
         // predictable early return rather than a branch on a null.
         {
             let objects = data.statistics_contact_count.size as usize;
-            let dynamic = data.statistics_object_index.size as usize;
-            let statics = data.statistics_static_object_index.size as usize;
             stage_records(device, &mut self.statistics_object_index,
-                          data.statistics_object_index.data, dynamic,
-                          "statistics.object_index")?;
+                          &data.statistics_object_index, "statistics.object_index")?;
             stage_records(device, &mut self.statistics_static_object_index,
-                          data.statistics_static_object_index.data, statics,
-                          "statistics.static_object_index")?;
+                          &data.statistics_static_object_index, "statistics.static_object_index")?;
             self.statistics_contact_count
                 .size(device, objects, AllocLabel("statistics.contact_count"))?;
         }
@@ -2335,11 +2183,10 @@ impl SolverState {
         // because that is what the entry records address.
         {
             let groups = data.translation_lock.size as usize;
-            stage_records(device, &mut self.translation_lock,
-                          data.translation_lock.data, groups, "lock.records")?;
-            let indexed = data.translation_lock_index.size as usize;
-            stage_records(device, &mut self.translation_lock_index,
-                          data.translation_lock_index.data, indexed, "lock.index")?;
+            stage_records(device, &mut self.translation_lock, &data.translation_lock,
+                          "lock.records")?;
+            stage_records(device, &mut self.translation_lock_index, &data.translation_lock_index,
+                          "lock.index")?;
             let initial = 3 * data.translation_lock_initial.size as usize;
             self.translation_lock_initial
                 .size(device, initial, AllocLabel("lock.initial"))?;
@@ -2363,8 +2210,10 @@ impl SolverState {
             self.lock.allocate(device, groups, vertices)?;
             // THE PDRD REDUCTION'S TOPOLOGY, built and staged once. It is a
             // pure function of the scene, so nothing in the step loop rebuilds
-            // it; a scene with no rigid body gets a map whose `n_bodies` is
-            // zero and every PDRD dispatch is gated on that.
+            // it, and only the place of the pinned cloth is laid out again when
+            // the pins change (`restage_pin_indices`); a scene with no rigid
+            // body gets a map whose `n_bodies` is zero and every PDRD dispatch
+            // is gated on that.
             self.rigid = super::rigid_map::build(data, vertices)
                 .map_err(Fatal::invariant)?;
             self.rigid_staged.stage(device, &self.rigid, data)?;
@@ -2398,18 +2247,18 @@ impl SolverState {
                     identity[9 * body + 8] = 1.0;
                 }
                 self.rigid_running_rotation.write(device, 0, &identity)?;
-                // NAMED ON EVERY RUN THAT HAS A BODY, as the Metal backend does
-                // at `main.mm:2055`: a scene whose reduction silently came out
-                // the wrong shape reads differently in the log from one that
-                // never had a body, and the acceptance fixtures parse this line
-                // to check the partition.
+                // NAMED ON EVERY RUN THAT HAS A BODY: a scene whose reduction
+                // silently came out the wrong shape reads differently in the log
+                // from one that never had a body, and the PDRD acceptance scenes
+                // parse this line to check the partition.
                 ::log::info!(
                     "PDRD reduced system has {} cloth vertices and {} bodies, \
-                     {} reduced DOFs with the body blocks at {}",
+                     {} reduced DOFs with the body blocks at {}, {} of them solved for",
                     self.rigid.n_cloth,
                     bodies,
                     self.rigid.dim,
-                    self.rigid.body_base
+                    self.rigid.body_base,
+                    self.rigid.solved
                 );
             }
             // THE COSSERAT FRAMES, staged once. A scene with no Cosserat rod
@@ -2419,7 +2268,7 @@ impl SolverState {
                 self.pcg_cosserat
                     .allocate(device, vertices, self.cosserat.slots, self.cosserat.chains)?;
             }
-            // THE TIES, validated and staged once, with the augmented scratch the
+            // The ties, validated and staged once, with the augmented scratch the
             // Cosserat solve wraps when the scene carries frames.
             self.tie.allocate(
                 device,
@@ -2427,6 +2276,7 @@ impl SolverState {
                 vertices,
                 if self.cosserat.slots > 0 { 3 * vertices + 3 * self.cosserat.slots } else { 0 },
             )?;
+            self.stitch_line.allocate(device, data, vertices)?;
             // The SAND blocks, sized for every vertex whatever the scene holds:
             // the analytic contact writes all of them.
             self.grain_angular
@@ -2476,12 +2326,9 @@ impl SolverState {
                 self.pcg_locked.allocate(device, vertices as u32)?;
             }
         }
-        stage_records(device, &mut self.prop_face, data.prop.face.data,
-                      data.prop.face.size as usize, "prop.face")?;
-        stage_records(device, &mut self.prop_hinge, data.prop.hinge.data,
-                      data.prop.hinge.size as usize, "prop.hinge")?;
-        stage_records(device, &mut self.param_hinge, data.param_arrays.hinge.data,
-                      data.param_arrays.hinge.size as usize, "param.hinge")?;
+        stage_records(device, &mut self.prop_face, &data.prop.face, "prop.face")?;
+        stage_records(device, &mut self.prop_hinge, &data.prop.hinge, "prop.hinge")?;
+        stage_records(device, &mut self.param_hinge, &data.param_arrays.hinge, "param.hinge")?;
         // THE HINGE TYPES, widened from the scene's `u8`. Topology, so this is
         // the only time it uploads.
         self.hinge_kind.size(device, hinges, AllocLabel("hinge.kind"))?;
@@ -2492,18 +2339,13 @@ impl SolverState {
             }
         }
         self.hinge_kind.upload(device)?;
-        stage_records(device, &mut self.prop_edge, data.prop.edge.data,
-                      data.prop.edge.size as usize, "prop.edge")?;
-        stage_records(device, &mut self.param_vertex, data.param_arrays.vertex.data,
-                      data.param_arrays.vertex.size as usize, "param.vertex")?;
-        stage_records(device, &mut self.prop_tet, data.prop.tet.data,
-                      data.prop.tet.size as usize, "prop.tet")?;
-        stage_records(device, &mut self.param_tet, data.param_arrays.tet.data,
-                      data.param_arrays.tet.size as usize, "param.tet")?;
-        stage_records(device, &mut self.param_face, data.param_arrays.face.data,
-                      data.param_arrays.face.size as usize, "param.face")?;
-        stage_records(device, &mut self.param_edge, data.param_arrays.edge.data,
-                      data.param_arrays.edge.size as usize, "param.edge")?;
+        stage_records(device, &mut self.prop_edge, &data.prop.edge, "prop.edge")?;
+        stage_records(device, &mut self.param_vertex, &data.param_arrays.vertex,
+                      "param.vertex")?;
+        stage_records(device, &mut self.prop_tet, &data.prop.tet, "prop.tet")?;
+        stage_records(device, &mut self.param_tet, &data.param_arrays.tet, "param.tet")?;
+        stage_records(device, &mut self.param_face, &data.param_arrays.face, "param.face")?;
+        stage_records(device, &mut self.param_edge, &data.param_arrays.edge, "param.edge")?;
 
         // ENUMERATED BEFORE THE SIZING BECAUSE IT IS WHAT THE SIZING IS OVER.
         // A site is an interior rod vertex, and neither adjacency it is read
@@ -2619,6 +2461,7 @@ impl SolverState {
         self.sizes = Sizes {
             vertices,
             tets,
+            #[cfg(test)]
             faces,
             shell_faces,
             membrane_faces,
@@ -2670,7 +2513,7 @@ impl SolverState {
             }
             let restitution = bodies[(prop.pdrd_body_index - 1) as usize].restitution;
             if restitution > 0.0 {
-                *weight = restitution_weight(restitution);
+                *weight = restitution_weight();
                 self.restitution_active = true;
                 self.theta_min = self.theta_min.min(*weight);
             }
@@ -2687,6 +2530,7 @@ impl SolverState {
         self.velocity
             .size(device, 3 * vertices, AllocLabel("step.velocity"))?;
         self.field.allocate(device, vertices)?;
+        self.air.allocate(device)?;
         self.force
             .size(device, 3 * vertices, AllocLabel("step.force"))?;
         self.residual
@@ -2729,8 +2573,6 @@ impl SolverState {
         self.friction_memory.set_frames(self.cosserat.frames_for_friction());
         self.precond_inverse
             .size(device, 9 * vertices, AllocLabel("step.precond_inverse"))?;
-        self.dx_carried
-            .size(device, 3 * vertices, AllocLabel("step.dx_carried"))?;
         self.dof_mask
             .size(device, vertices, AllocLabel("step.dof_mask"))?;
         // THE FOLD'S SCRATCH, sized for every level at once: level one writes
@@ -2757,56 +2599,17 @@ impl SolverState {
             .size(device, 9 * fixed_nnz, AllocLabel("csr.tmp_fixed_value"))?;
 
         let t = &mut self.tet;
-        t.deformation
-            .size(device, 9 * tets, AllocLabel("tet.deformation"))?;
-        t.svd_u.size(device, 9 * tets, AllocLabel("tet.svd_u"))?;
-        t.svd_sigma
-            .size(device, 3 * tets, AllocLabel("tet.svd_sigma"))?;
-        t.svd_vt.size(device, 9 * tets, AllocLabel("tet.svd_vt"))?;
-        t.gradient_sigma
-            .size(device, 3 * tets, AllocLabel("tet.gradient_sigma"))?;
-        t.hessian_sigma
-            .size(device, 9 * tets, AllocLabel("tet.hessian_sigma"))?;
-        t.accepted.size(device, tets, AllocLabel("tet.accepted"))?;
         t.model.size(device, tets, AllocLabel("tet.model"))?;
         t.mu.size(device, tets, AllocLabel("tet.mu"))?;
         t.lambda.size(device, tets, AllocLabel("tet.lambda"))?;
         t.mass
             .size(device, tets, AllocLabel("tet.mass"))?;
         t.damping.size(device, tets, AllocLabel("tet.damping"))?;
-        // DEVICE ALLOCATIONS, so what reports a failure here is the seam's
-        // allocator rather than `try_reserve`. Both are named refusals at
-        // `initialize()`, which is the property the helpers above exist for.
-        t.gradient_f
-            .size(device, 9 * tets, AllocLabel("tet.gradient_f"))?;
-        t.hessian_f
-            .size(device, 81 * tets, AllocLabel("tet.hessian_f"))?;
-        t.converted_force
-            .size(device, 12 * tets, AllocLabel("tet.converted_force"))?;
-        t.converted_hessian
-            .size(device, 144 * tets, AllocLabel("tet.converted_hessian"))?;
-        t.gradient_x
-            .size(device, 12 * tets, AllocLabel("tet.gradient_x"))?;
-        t.hessian_x
-            .size(device, 144 * tets, AllocLabel("tet.hessian_x"))?;
-        size_u32(&mut t.push_row, 16 * tets, "the tet push rows")?;
-        size_u32(&mut t.push_column, 16 * tets, "the tet push columns")?;
-        size(&mut t.push_block, 144 * tets, "the tet push blocks")?;
-        size_u32(&mut t.push_stored, 16 * tets, "the tet push verdicts")?;
-        t.scatter_index
-            .size(device, 4 * tets, AllocLabel("tet.scatter_index"))?;
-        t.scatter_gradient
-            .size(device, 12 * tets, AllocLabel("tet.scatter_gradient"))?;
-
-        let f = &mut self.face;
-        // NO MATERIAL BUFFERS. The membrane reads its material off the face's
-        // own records, so no staged array carries it and no per-iteration loop
-        // fills one.
-        reserve(&mut f.active, membrane_faces, "the active face list")?;
 
         let h = &mut self.hinge;
         h.remapped
             .size(device, 4 * hinges, AllocLabel("hinge.remapped"))?;
+        self.bend_friction.hinge.size(device, hinges, AllocLabel("bend_friction.hinge"))?;
         if h.remapped_hinges != hinges {
             h.remapped_hinges = 0;
         }
@@ -2815,10 +2618,6 @@ impl SolverState {
         h.stiffness
             .size(device, hinges, AllocLabel("hinge.stiffness"))?;
         h.damping.size(device, hinges, AllocLabel("hinge.damping"))?;
-        size_u32(&mut h.push_row, 16 * hinges, "the hinge push rows")?;
-        size_u32(&mut h.push_column, 16 * hinges, "the hinge push columns")?;
-        size(&mut h.push_block, 144 * hinges, "the hinge push blocks")?;
-        size_u32(&mut h.push_stored, 16 * hinges, "the hinge push verdicts")?;
 
         let sc = &mut self.stitch;
         sc.index
@@ -2831,6 +2630,8 @@ impl SolverState {
             .size(device, stitches, AllocLabel("stitch.rest_length"))?;
         sc.has_rest_length
             .size(device, stitches, AllocLabel("stitch.has_rest_length"))?;
+        sc.start.size(device, stitches, AllocLabel("stitch.start"))?;
+        sc.closing.size(device, stitches, AllocLabel("stitch.closing"))?;
         sc.length_factor
             .size(device, stitches, AllocLabel("stitch.length_factor"))?;
         // SIZED OVER THE VERTICES AND NOT OVER THE SLOTS, because the shared
@@ -2864,12 +2665,6 @@ impl SolverState {
             .size(device, 3 * sites, AllocLabel("rod_bend.node"))?;
         b.node.at().copy_from_slice(&rod_bend_node);
         b.node.upload(device)?;
-        b.rest_angle
-            .size(device, sites, AllocLabel("rod_bend.rest_angle"))?;
-        b.scatter_index
-            .size(device, 3 * sites, AllocLabel("rod_bend.scatter_index"))?;
-        b.scatter_gradient
-            .size(device, 9 * sites, AllocLabel("rod_bend.scatter_gradient"))?;
 
         // THE TWO STRAIN LIMITERS AND THE STRETCH INDICATOR. Each is sized over
         // the same prefix its dispatch walks, which is `shell_face_count` for
@@ -2900,17 +2695,8 @@ impl SolverState {
             .size(device, 6 * rods, AllocLabel("rod_strain.gradient_x"))?;
         rs.hessian_x
             .size(device, 36 * rods, AllocLabel("rod_strain.hessian_x"))?;
-        size_u32(&mut rs.push_row, 4 * rods, "the rod strain push rows")?;
-        size_u32(&mut rs.push_column, 4 * rods, "the rod strain push columns")?;
-        size(&mut rs.push_block, 36 * rods, "the rod strain push blocks")?;
-        size_u32(&mut rs.push_stored, 4 * rods, "the rod strain push verdicts")?;
-        rs.scatter_index
-            .size(device, 2 * rods, AllocLabel("rod_strain.scatter_index"))?;
-        rs.scatter_gradient
-            .size(device, 6 * rods, AllocLabel("rod_strain.scatter_gradient"))?;
         rs.toi.size(device, rods, AllocLabel("rod_strain.toi"))?;
         reserve(&mut rs.candidate, rods, "the limited rod list")?;
-        reserve(&mut rs.active, rods, "the active limited rod list")?;
 
         let st = &mut self.stretch;
         st.deformation
@@ -2961,7 +2747,6 @@ impl SolverState {
             .size(device, face_creep, AllocLabel("plastic.face_changed"))?;
         pl.face_inverse_rest
             .size(device, 4 * face_creep, AllocLabel("plastic.face_inverse_rest"))?;
-        reserve(&mut pl.face_active, face_creep, "the plastic face list")?;
 
         let tet_creep = if pl.kinds.tet { tets } else { 0 };
         pl.tet_plasticity
@@ -2984,7 +2769,6 @@ impl SolverState {
             .size(device, tet_creep, AllocLabel("plastic.tet_changed"))?;
         pl.tet_inverse_rest
             .size(device, 9 * tet_creep, AllocLabel("plastic.tet_inverse_rest"))?;
-        reserve(&mut pl.tet_active, tet_creep, "the plastic tet list")?;
 
         let hinge_creep = if pl.kinds.hinge { hinges } else { 0 };
         pl.hinge_node
@@ -3000,9 +2784,16 @@ impl SolverState {
         pl.hinge_rest_angle
             .size(device, hinge_creep, AllocLabel("plastic.hinge_rest_angle"))?;
         size(&mut pl.hinge_rest_scratch, hinge_creep, "the hinge rest-angle seed")?;
+        pl.hinge_nearest
+            .size(device, hinge_creep, AllocLabel("plastic.hinge_nearest"))?;
+        pl.hinge_nearest.seed(device, &vec![0.0; hinge_creep])?;
+        pl.hinge_share
+            .size(device, hinge_creep, AllocLabel("plastic.hinge_share"))?;
+        pl.hinge_authored
+            .size(device, hinge_creep, AllocLabel("plastic.hinge_authored"))?;
+        pl.hinge_authored.seed(device, &vec![0.0; hinge_creep])?;
         pl.hinge_changed
             .size(device, hinge_creep, AllocLabel("plastic.hinge_changed"))?;
-        reserve(&mut pl.hinge_active, hinge_creep, "the plastic hinge list")?;
         // The permutation is topology, fixed at scene build, so it is taken
         // once here rather than on every step.
         let nodes = pl.hinge_node.handle();
@@ -3031,9 +2822,18 @@ impl SolverState {
         pl.rod_rest_angle
             .size(device, rod_creep, AllocLabel("plastic.rod_rest_angle"))?;
         size(&mut pl.rod_rest_scratch, rod_creep, "the rod rest-angle seed")?;
+        pl.rod_nearest
+            .size(device, rod_creep, AllocLabel("plastic.rod_nearest"))?;
+        pl.rod_nearest.seed(device, &vec![0.0; rod_creep])?;
+        pl.rod_share
+            .size(device, rod_creep, AllocLabel("plastic.rod_share"))?;
+        pl.rod_share.seed(device, &vec![1.0; rod_creep])?;
+        pl.rod_authored
+            .size(device, rod_creep, AllocLabel("plastic.rod_authored"))?;
+        pl.rod_authored.seed(device, &vec![0.0; rod_creep])?;
+        pl.followed = false;
         pl.rod_changed
             .size(device, rod_creep, AllocLabel("plastic.rod_changed"))?;
-        reserve(&mut pl.rod_active, rod_creep, "the plastic rod bending site list")?;
         let built: Vec<f32> = if pl.kinds.rod_relax {
             // Safety: as the hinges above. A site's middle vertex carries its angle.
             let props = unsafe { super::scene::slice(&data.prop.vertex) };
@@ -3181,7 +2981,7 @@ impl SolverState {
         self.theta_min = 1.0;
         for (weight, prop) in theta.iter_mut().zip(self.prop_vertex.host()) {
             if prop.pdrd_body_index > 0 && prop.restitution > 0.0 {
-                *weight = restitution_weight(prop.restitution);
+                *weight = restitution_weight();
                 self.restitution_active = true;
                 self.theta_min = self.theta_min.min(*weight);
             }
@@ -3256,6 +3056,10 @@ impl SolverState {
                 staged[i].fix_index = props[i].fix_index;
                 staged[i].pull_index = props[i].pull_index;
             }
+            if self.rigid.n_bodies > 0 {
+                self.rigid.place(|v| props[v].fix_index > 0);
+                self.rigid_staged.stage_layout(device, &self.rigid)?;
+            }
         }
         self.prop_vertex.upload(device).map_err(|fault| {
             Fatal::device_assert(format!(
@@ -3283,47 +3087,29 @@ impl SolverState {
         if self.prop_edge.len() > 0 {
             self.prop_edge.upload(device)?;
         }
+        if self.prop_hinge.len() > 0 {
+            self.prop_hinge.upload(device)?;
+        }
+        if self.prop_tet.len() > 0 {
+            self.prop_tet.upload(device)?;
+        }
         Ok(())
-    }
-
-    /// Whether the staged vertex pin indices and the staged face and edge
-    /// records equal the scene's: what the two re-stages below would find. Read
-    /// only under `PPF_VERIFY_PIN_SKIP`.
-    pub fn staged_pins_match(
-        &self,
-        vertices: &[crate::data::VertexProp],
-        faces: &[crate::data::FaceProp],
-        edges: &[crate::data::EdgeProp],
-    ) -> bool {
-        let count = self.prop_vertex.len().min(vertices.len());
-        let staged = self.prop_vertex.host();
-        let vertices_match = (0..count).all(|i| {
-            staged[i].fix_index == vertices[i].fix_index && staged[i].pull_index == vertices[i].pull_index
-        });
-        let face_count = self.prop_face.len().min(faces.len());
-        let faces_match = self.prop_face.host()[..face_count]
-            .iter()
-            .zip(&faces[..face_count])
-            .all(|(a, b)| same_face(a, b));
-        let edge_count = self.prop_edge.len().min(edges.len());
-        let edges_match = self.prop_edge.host()[..edge_count]
-            .iter()
-            .zip(&edges[..edge_count])
-            .all(|(a, b)| same_edge(a, b));
-        vertices_match && faces_match && edges_match
     }
 
     /// Re-stage the per-element `fixed` flags after a pin rebuild.
     ///
-    /// `constraint::rebuild` recomputes `FaceProp::fixed` and `EdgeProp::fixed`
-    /// as the AND over each element's vertices every step, and the CONTACT
-    /// kernels read them through `MeshRefs`. Staged once at `allocate()` they
-    /// would carry the build-time pin set for the whole run, which is the same
-    /// defect as the vertex indices beside it reaching a different consumer.
+    /// `constraint::rebuild` recomputes `fixed` on the face, edge, hinge and
+    /// tet records as the AND over each element's vertices whenever the pin set
+    /// changes. The contact kernels read the face and edge flags through
+    /// `MeshRefs`, and the membrane, rod, bending and solid kernels read their
+    /// own record's in the thread. Staged once at `allocate()` they would carry
+    /// the build-time pin set for the whole run: a solid or a hinge pinned
+    /// whole at the start would stay without elasticity after its release.
     ///
-    /// A WHOLESALE COPY IS SAFE HERE, unlike the vertex props: nothing else
-    /// writes these two buffers, so the `DataSet` is their only author and
-    /// there is no crept field to preserve.
+    /// A WHOLESALE COPY IS SAFE HERE, unlike the vertex props: the `DataSet`
+    /// holds the current value of every field. The one field that creeps,
+    /// `HingeProp::rest_angle`, is written to the `DataSet` first and staged
+    /// from it (`plasticity.rs`, `update_hinge_rest_angles`).
     ///
     /// The slices are the scene's own live element props, which is what
     /// `constraint::rebuild` has just written.
@@ -3332,6 +3118,8 @@ impl SolverState {
         device: &mut D,
         faces: &[crate::data::FaceProp],
         edges: &[crate::data::EdgeProp],
+        hinges: &[crate::data::HingeProp],
+        tets: &[crate::data::TetProp],
     ) -> FatalResult<()> {
         // THE SAME ELISION AS THE PIN INDICES, on every field of every record:
         // a record set that matches the staged copy field for field, bit for
@@ -3358,6 +3146,28 @@ impl SolverState {
                 self.prop_edge.at()[..edge_count].copy_from_slice(&edges[..edge_count]);
             }
             self.prop_edge.upload(device)?;
+        }
+        let hinge_count = self.prop_hinge.len().min(hinges.len());
+        if hinge_count > 0 {
+            let same = self.prop_hinge.host()[..hinge_count]
+                .iter()
+                .zip(&hinges[..hinge_count])
+                .all(|(a, b)| same_hinge(a, b));
+            if !same {
+                self.prop_hinge.at()[..hinge_count].copy_from_slice(&hinges[..hinge_count]);
+            }
+            self.prop_hinge.upload(device)?;
+        }
+        let tet_count = self.prop_tet.len().min(tets.len());
+        if tet_count > 0 {
+            let same = self.prop_tet.host()[..tet_count]
+                .iter()
+                .zip(&tets[..tet_count])
+                .all(|(a, b)| same_tet(a, b));
+            if !same {
+                self.prop_tet.at()[..tet_count].copy_from_slice(&tets[..tet_count]);
+            }
+            self.prop_tet.upload(device)?;
         }
         Ok(())
     }
@@ -3502,6 +3312,10 @@ impl SolverState {
                 self.sizes.stitches
             )));
         }
+        self.seam_bend.rows.clear();
+        if stitch.iter().any(|record| record.bend != 0) {
+            self.seam_bend.rows.extend_from_slice(stitch);
+        }
         let s = &mut self.stitch;
         for (element, record) in stitch.iter().enumerate() {
             // THE ONE VALUE THAT COULD BREAK SPD-BY-ASSEMBLY. The spring's two
@@ -3554,6 +3368,7 @@ impl SolverState {
             s.stiffness.at()[element] = record.stiffness;
             s.rest_length.at()[element] = record.rest_length;
             s.has_rest_length.at()[element] = record.has_rest_length;
+            s.start.at()[element] = record.start;
         }
         // PUBLISH BEFORE RETURNING. Both arrays are written here and read only
         // by kernels afterwards, and `StagedBuffer::handle` refuses while the
@@ -3565,6 +3380,7 @@ impl SolverState {
         s.stiffness.upload(device)?;
         s.rest_length.upload(device)?;
         s.has_rest_length.upload(device)?;
+        s.start.upload(device)?;
         Ok(())
     }
 }
@@ -3685,7 +3501,7 @@ mod restage_tests {
             .restage_rest_shape(&mut device, &streamed, &[])
             .expect("the streamed rest shape re-stages");
         state
-            .restage_element_fixed(&mut device, &props, &[])
+            .restage_element_fixed(&mut device, &props, &[], &[], &[])
             .expect("the mask re-stages");
 
         assert_eq!(
@@ -3696,6 +3512,52 @@ mod restage_tests {
             state.prop_face.host()[0].rest_excluded,
             "the exclusion mask never reached the record the membrane's gate reads, so the \
              face assembles against the near-singular rest matrix restaged beside it"
+        );
+    }
+
+    /// A pin release must reach the hinge and tet records the bending and
+    /// solid kernels gate on, and so must a tet's `rest_excluded`.
+    ///
+    /// The host flags come from `constraint::rebuild` and the kernels read the
+    /// staged records, so an element pinned whole at `allocate` keeps its
+    /// build-time `fixed` unless the re-stage carries it: it would then carry
+    /// no elasticity for the rest of the run.
+    #[test]
+    fn a_pin_release_reaches_the_hinge_and_tet_records() {
+        let quad = [crate::data::Vec4u::new(0, 1, 2, 3)];
+        let mut scene = TestScene::new(4).with_tets(&quad).with_hinges(&quad);
+        scene.data.inv_rest3x3 =
+            crate::cvec::CVec::from(&[crate::data::Mat3x3f::identity()][..]);
+        scene.data.prop.tet.as_mut_slice()[0].fixed = true;
+        scene.data.prop.hinge.as_mut_slice()[0].fixed = true;
+        let mut state = SolverState::default();
+        let mut device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe { state.allocate(&mut device, &scene.data) }.expect("the scene allocates");
+        assert!(state.prop_tet.host()[0].fixed && state.prop_hinge.host()[0].fixed);
+
+        let mut hinges = scene.data.prop.hinge.as_slice().to_vec();
+        let mut tets = scene.data.prop.tet.as_slice().to_vec();
+        hinges[0].fixed = false;
+        hinges[0].rest_angle = 0.25;
+        tets[0].fixed = false;
+        tets[0].rest_excluded = true;
+        state
+            .restage_element_fixed(&mut device, &[], &[], &hinges, &tets)
+            .expect("the element records re-stage");
+
+        // `handle()` refuses a staged copy that was written and not uploaded, so
+        // resolving both says the records below are the ones a kernel reads.
+        let _ = (state.prop_hinge.handle(), state.prop_tet.handle());
+        assert!(!state.prop_hinge.host()[0].fixed, "the released hinge still reads as fixed");
+        assert_eq!(
+            state.prop_hinge.host()[0].rest_angle, 0.25,
+            "the re-stage lost the hinge's current rest angle"
+        );
+        assert!(!state.prop_tet.host()[0].fixed, "the released tet still reads as fixed");
+        assert!(
+            state.prop_tet.host()[0].rest_excluded,
+            "the tet's exclusion flag never reached the solid kernel's record"
         );
     }
 
@@ -3760,4 +3622,24 @@ fn same_edge(a: &crate::data::EdgeProp, b: &crate::data::EdgeProp) -> bool {
         && a.fixed == b.fixed
         && a.param_index == b.param_index
         && a.pin_allow_intersection == b.pin_allow_intersection
+}
+
+/// [`same_face`] for a hinge record.
+fn same_hinge(a: &crate::data::HingeProp, b: &crate::data::HingeProp) -> bool {
+    a.length.to_bits() == b.length.to_bits()
+        && a.area.to_bits() == b.area.to_bits()
+        && a.rest_angle.to_bits() == b.rest_angle.to_bits()
+        && a.uv_edge_sin2.to_bits() == b.uv_edge_sin2.to_bits()
+        && a.fixed == b.fixed
+        && a.collider == b.collider
+        && a.param_index == b.param_index
+}
+
+/// [`same_face`] for a tet record.
+fn same_tet(a: &crate::data::TetProp, b: &crate::data::TetProp) -> bool {
+    a.mass.to_bits() == b.mass.to_bits()
+        && a.volume.to_bits() == b.volume.to_bits()
+        && a.fixed == b.fixed
+        && a.rest_excluded == b.rest_excluded
+        && a.param_index == b.param_index
 }

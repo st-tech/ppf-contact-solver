@@ -13,6 +13,10 @@ from mathutils import Vector  # pyright: ignore
 
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
 from ....core import stitch_cache
+from ....core.utils import FINISHED_PIECE_MARK
+from ....core.uuid_registry import get_object_by_uuid, get_object_uuid
+from ....mesh_ops import tack_ops
+from ....mesh_ops.seam_ops import _shell_pieces
 from ....models.groups import get_addon_data
 
 from ..utils import assigned_resolver
@@ -30,6 +34,13 @@ _SNAP_DST_POINT_SIZE = 5.0
 # holds.
 _MOVING_PIN = (0.5, 0.5, 1.0, 0.8)
 _HELD_PIN = (1.0, 1.0, 1.0, 0.8)
+# The arc that shows which way a welded seam folds.
+_FOLD_COLOR = (0.35, 1.0, 0.75, 1.0)
+# The grainline arrow of a piece whose warp and weft differ.
+_GRAIN_COLOR = (1.0, 1.0, 1.0, 1.0)
+_HOLD_COLOR = (0.72, 0.5, 1.0, 1.0)
+# Its width, of the size of all that is held.
+_HOLD_WIDTH = 0.02
 
 
 class PointSet:
@@ -278,6 +289,13 @@ def note_geometry_update(data_block) -> None:
     _geometry_epochs[uid] = _geometry_epochs.get(uid, 0) + 1
 
 
+def geometry_edits(obj) -> tuple:
+    """Grows when Blender reports an edit of the mesh object *obj*; starts
+    anew after an undo, a redo or a file load."""
+    return (_geometry_epochs.get(obj.session_uid, 0),
+            _geometry_epochs.get(obj.data.session_uid, 0))
+
+
 def forget_memberships() -> None:
     """Drop the kept members: an undo, a redo or a file load replaced the
     data they were read from."""
@@ -301,8 +319,7 @@ def _data_key(obj) -> tuple:
     version."""
     mesh = obj.data
     return (
-        _geometry_epochs.get(obj.session_uid, 0),
-        _geometry_epochs.get(mesh.session_uid, 0),
+        *geometry_edits(obj),
         len(mesh.vertices),
         len(obj.vertex_groups),
     )
@@ -388,6 +405,9 @@ def stop_members_read() -> None:
 def _build_pin_data(scene, depsgraph, defer=False):
     """Build pin vertex data. Returns a ``PointSet``. *defer*, for a draw,
     leaves the rest of a large mesh's read to timer ticks."""
+    from ....core import pin_follow
+    from ....mesh_ops import hold_ops
+
     pin_data = PointSet()
     overlay_version = get_addon_data(scene).state.overlay_version
     resolve = assigned_resolver()
@@ -423,7 +443,8 @@ def _build_pin_data(scene, depsgraph, defer=False):
                     continue
                 from ....core.uuid_registry import resolve_pin
                 obj = resolve(obj_ref)
-                if not obj:
+                # The finished view stands in front of its pieces.
+                if not obj or FINISHED_PIECE_MARK in obj:
                     continue
                 _obj_uuid = obj_ref.uuid
 
@@ -500,7 +521,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         )
                         vg = obj.vertex_groups.get(pin_vg_name)
                         if vg:
-                            has_ops = any(
+                            has_ops = bool(pin_ref.follow_name) or any(
                                 op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
                                 for op in pin_ref.operations
                             )
@@ -549,6 +570,11 @@ def _build_pin_data(scene, depsgraph, defer=False):
                             pinned_idx = members_by_group.get(vg_index)
                             if pinned_idx is None:
                                 continue
+                            if group.object_type == "SHELL" and pin_follow.follows(pin_ref):
+                                # Its line is drawn (_build_hold_batches).
+                                pinned_idx = np.setdiff1d(pinned_idx, hold_ops.outline(obj, pinned_idx))
+                                if not len(pinned_idx):
+                                    continue
                             # If the cloth deforms via modifiers and
                             # has no PC2 yet, sample those indices
                             # from the depsgraph; otherwise this is
@@ -588,7 +614,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         _, pin_vg_name = decode_vertex_group_identifier(
                             pin_ref.name
                         )
-                        moves = pin_ref.has_captured_anim or any(
+                        moves = bool(pin_ref.has_captured_anim or pin_ref.follow_name) or any(
                             op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
                             for op in pin_ref.operations
                         )
@@ -645,8 +671,11 @@ def _overlay_object_points(scene, obj_uuid, depsgraph):
     ``None`` when there is no such object."""
     from ....core.uuid_registry import get_object_by_uuid
     obj = get_object_by_uuid(obj_uuid) if obj_uuid else None
-    if obj is None:
-        return None
+    return None if obj is None else _points_as_drawn(scene, obj, depsgraph)
+
+
+def _points_as_drawn(scene, obj, depsgraph):
+    """``_overlay_object_points`` of an object that need not have a UUID yet."""
     if obj.type == "MESH":
         # Prefer the simulation PC2 cache (animated output positions).
         # _pc2_frame_positions returns local-space rows or None on a cache
@@ -689,9 +718,156 @@ def _overlay_object_points(scene, obj_uuid, depsgraph):
     return None
 
 
+def _arc_width(mark, thickness):
+    """Wide enough to read beside the stitch lines on a large piece."""
+    return max(thickness, 0.03 * float(np.linalg.norm(mark[-1][1] - mark[-1][0])))
+
+
+def _arc_tris(mark, thickness):
+    tris, has_length = _lines_to_tris(mark[:, 0], mark[:, 1], _arc_width(mark, thickness))
+    return tris[has_length].reshape(-1, 3).astype(np.float32)
+
+
+def _fold_line_tris(scene, depsgraph, thickness) -> list:
+    """The triangles of the fold lines of every Shell piece, and of the arc of
+    each that shows its side."""
+    from ....mesh_ops import fold_ops
+
+    out = []
+    for group in iterate_active_object_groups(scene):
+        if group.object_type != "SHELL":
+            continue
+        for assigned in group.assigned_objects:
+            obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
+            if obj is None or obj.type != "MESH" or FINISHED_PIECE_MARK in obj or not fold_ops.folded(group, obj):
+                continue
+            points = _overlay_object_points(scene, assigned.uuid, depsgraph)
+            if points is None or len(points) != len(obj.data.vertices):
+                continue
+            lines, arcs = fold_ops.fold_marks(obj, np.asarray(points, dtype=np.float64))
+            if len(lines):
+                # As wide as the arcs: they lie in the cloth, which hides half.
+                width = max(_arc_width(mark, thickness) for mark in arcs)
+                tris, has_length = _lines_to_tris(lines[:, 0], lines[:, 1], width)
+                out.append(tris[has_length].reshape(-1, 3).astype(np.float32))
+            out += [_arc_tris(mark, thickness) for mark in arcs]
+    return out
+
+
+def _shows_grain(group, assigned) -> bool:
+    """Whether the grain of a Shell piece matters or was set: an arrow on every
+    isotropic piece would only be in the way."""
+    return bool(assigned.grain_angle or group.bend_warp or group.bend_weft
+                or group.shrink_x != group.shrink_y or group.warp_scale != group.weft_scale)
+
+
+def _grain_tris(scene, depsgraph, thickness) -> list:
+    """The triangles of the grainline arrow of every Shell piece that has one,
+    lying on the cloth."""
+    from ....core import grain
+    from ....core.numpy_mesh_utils import loop_triangulate_mesh
+    from ....core.pattern import pattern_islands
+
+    out = []
+    for group in iterate_active_object_groups(scene):
+        if group.object_type != "SHELL":
+            continue
+        for assigned in group.assigned_objects:
+            obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
+            if obj is None or obj.type != "MESH" or FINISHED_PIECE_MARK in obj or not _shows_grain(group, assigned):
+                continue
+            points = _overlay_object_points(scene, assigned.uuid, depsgraph)
+            # In Edit Mode the mesh itself holds no UV value.
+            if points is None or len(points) != len(obj.data.vertices) or obj.mode == "EDIT":
+                continue
+            uv_map = assigned.pattern_uv_map if assigned.rest_shape_source == "UV_PATTERN" else ""
+            tri, uv = loop_triangulate_mesh(obj.data, uv_map)
+            if not len(uv):
+                continue
+            corners = np.asarray(points, dtype=np.float64)[tri]
+            part = pattern_islands(tri.astype(np.int64), len(points))
+            for piece, run in grain.grainline(uv, corners, assigned.grain_angle, part):
+                own = corners[part == piece]
+                normal = np.cross(own[:, 1] - own[:, 0], own[:, 2] - own[:, 0]).sum(axis=0)
+                lines = grain.arrow(run, normal)
+                width = max(thickness, 0.006 * float(np.linalg.norm(run[-1] - run[0])))
+                tris, has_length = _lines_to_tris(lines[:, 0], lines[:, 1], width)
+                out.append(tris[has_length].reshape(-1, 3).astype(np.float32))
+    return out
+
+
+def _build_hold_batches(scene, depsgraph, overlay_version) -> list:
+    """A line along what is held on a body (``mesh_ops/hold_ops.py``)."""
+    from ....mesh_ops import hold_ops
+
+    ends = []
+    for obj in _shell_pieces(scene):
+        slots = hold_ops.slots(scene, obj)
+        if not slots or FINISHED_PIECE_MARK in obj:
+            continue
+        if obj.mode == "EDIT":
+            ends.append(hold_ops.outline_in_edit(obj, slots))
+            continue
+        members = _pin_members(obj, overlay_version, defer=True)
+        members = [members[k] for k in slots if k in members]
+        points = _points_as_drawn(scene, obj, depsgraph) if members else None
+        if points is not None and len(points) == len(obj.data.vertices):
+            ends.append(points[hold_ops.outline(obj, np.concatenate(members))])
+    ends = np.concatenate(ends) if ends else np.empty((0, 2, 3))
+    if not len(ends):
+        return []
+    # Wide enough to read: the line lies in the cloth, which hides half.
+    points = ends.reshape(-1, 3)
+    width = _HOLD_WIDTH * float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    tris, has_length = _lines_to_tris(ends[:, 0], ends[:, 1], width)
+    pos = tris[has_length].reshape(-1, 3).astype(np.float32)
+    return [(batch_for_shader(gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": pos}), _HOLD_COLOR)]
+
+
+def _stitch_line_batches(scene, depsgraph, thickness) -> list:
+    """The stitch lines of every visible mesh, a batch per color. A cloth in no
+    group yet shows its lines too, since they are drawn before it is set up."""
+    from ....mesh_ops import stitch_line_ops
+
+    by_color = {}
+    for obj in scene.objects:
+        if obj.type != "MESH" or not obj.ppf_stitch_lines or not obj.visible_get():
+            continue
+        edges, ids = stitch_line_ops.edge_ids(obj)
+        points = _points_as_drawn(scene, obj, depsgraph) if len(edges) else None
+        if points is None or edges.max() >= len(points):
+            continue
+        ends = np.asarray(points, dtype=np.float64)[edges]
+        # Wide enough to read: the line lies in the cloth, which hides half.
+        width = max(thickness, 0.1 * float(np.median(np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1))))
+        for item in obj.ppf_stitch_lines:
+            own = ends[ids == item.line_id]
+            if len(own):
+                tris, has_length = _lines_to_tris(own[:, 0], own[:, 1], width)
+                by_color.setdefault((*item.color, 1.0), []).append(
+                    tris[has_length].reshape(-1, 3).astype(np.float32))
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    return [(batch_for_shader(shader, "TRIS", {"pos": np.concatenate(tris)}), color)
+            for color, tris in by_color.items()]
+
+
+def _fold_arcs(pair, source, points, thickness) -> list:
+    """The triangles of the arc of each folded seam of a welded *pair*."""
+    from ....mesh_ops import seam_ops
+
+    points = np.asarray(points, dtype=np.float64)
+    out = []
+    for seam in seam_ops.read_seams(pair):
+        mark = seam_ops.fold_mark(seam, source, points)
+        if mark is not None:
+            out.append(_arc_tris(mark, thickness))
+    return out
+
+
 def _build_snap_batches(scene, depsgraph):
     state = get_addon_data(scene).state
     all_tris = []
+    fold_tris = []
     snap_points = PointSet()
     thickness = 0.0018
     stitch_cache.retain({
@@ -700,8 +876,11 @@ def _build_snap_batches(scene, depsgraph):
         for pair in get_addon_data(other).state.merge_pairs
     })
 
+    from ..tailor_mode import draws_seams
+
+    in_mode = draws_seams(scene)
     for pair in state.merge_pairs:
-        if not pair.show_stitch:
+        if not pair.show_stitch or in_mode and pair.seams_json:
             continue
         text = pair.cross_stitch_json
         if not text:
@@ -720,6 +899,10 @@ def _build_snap_batches(scene, depsgraph):
 
         source_uuid, target_uuid = stitch.source_uuid, stitch.target_uuid
         if not source_uuid or not target_uuid or not stitch.drawable:
+            continue
+        # The finished view shows these two pieces sewn.
+        sides = [get_object_by_uuid(uuid) for uuid in (source_uuid, target_uuid)]
+        if all(obj is not None and FINISHED_PIECE_MARK in obj for obj in sides):
             continue
 
         source_points = _overlay_object_points(scene, source_uuid, depsgraph)
@@ -749,11 +932,33 @@ def _build_snap_batches(scene, depsgraph):
         all_tris.append(tris[has_length].reshape(-1, 3).astype(np.float32))
         snap_points.add(source_pos, _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
         snap_points.add(target_pos, _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
+        if pair.weld and pair.seams_json:
+            fold_tris += _fold_arcs(pair, sides[0], source_points, thickness)
 
+    ends = tack_ops.marks(scene, lambda obj: _overlay_object_points(scene, get_object_uuid(obj), depsgraph))
+    if ends:
+        ends = np.asarray(ends, dtype=np.float32)
+        tris, has_length = _lines_to_tris(ends[:, 0], ends[:, 1], thickness)
+        all_tris.append(tris[has_length].reshape(-1, 3).astype(np.float32))
+        snap_points.add(ends[:, 0], _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
+        snap_points.add(ends[:, 1], _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
+
+    fold_tris += _fold_line_tris(scene, depsgraph, thickness)
+    fold_tris = [tris for tris in fold_tris if len(tris)]
     triangles = np.concatenate(all_tris) if all_tris else ()
-    if not len(triangles):
-        return [], PointSet()
+    batches = _stitch_line_batches(scene, depsgraph, thickness)
+    grain_tris = _grain_tris(scene, depsgraph, thickness)
+    if grain_tris:
+        batches.append((batch_for_shader(
+            gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": np.concatenate(grain_tris)}), _GRAIN_COLOR))
+    if not len(triangles) and not fold_tris:
+        return batches, snap_points
 
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-    batch = batch_for_shader(shader, "TRIS", {"pos": triangles})
-    return [(batch, (1.0, 0.9, 0.2, 0.95))], snap_points
+    if len(triangles):
+        batch = batch_for_shader(shader, "TRIS", {"pos": triangles})
+        batches.append((batch, (1.0, 0.9, 0.2, 0.95)))
+    if fold_tris:
+        batches.append((
+            batch_for_shader(shader, "TRIS", {"pos": np.concatenate(fold_tris)}), _FOLD_COLOR))
+    return batches, snap_points

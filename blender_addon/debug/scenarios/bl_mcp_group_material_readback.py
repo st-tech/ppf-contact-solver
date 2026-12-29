@@ -184,7 +184,7 @@ try:
         value = getattr(group, name)
         if prop.type == "BOOLEAN":
             return bool(value)
-        if prop.type == "ENUM":
+        if prop.type in ("ENUM", "STRING"):
             return str(value)
         if prop.type == "INT":
             return int(value)
@@ -293,6 +293,9 @@ try:
                 shape_faults.append(
                     "%s: value_withdrawn is %r" % (name, entry.get("value_withdrawn"))
                 )
+        elif kind == "string":
+            if not isinstance(entry.get("value"), str):
+                shape_faults.append("%s: value is %r" % (name, entry.get("value")))
         elif kind == "boolean":
             if not isinstance(entry.get("value"), bool):
                 shape_faults.append("%s: value is %r" % (name, entry.get("value")))

@@ -31,43 +31,6 @@ template <class T>
     return a > b ? a : b;
 }
 
-[[seam::device_fn]] inline AABB aabb_join(const AABB &a,
-                                             const AABB &b) {
-    AABB result;
-    for (unsigned dimension = 0; dimension < 3; ++dimension) {
-        result.min[dimension] =
-            aabb_min(a.min[dimension], b.min[dimension]);
-        result.max[dimension] =
-            aabb_max(a.max[dimension], b.max[dimension]);
-    }
-    result.active = a.active && b.active;
-    return result;
-}
-
-[[seam::device_fn]] inline AABB aabb_merge_active(
-    const AABB &a, const AABB &b) {
-    if (a.active && b.active) {
-        AABB result;
-        for (unsigned dimension = 0; dimension < 3; ++dimension) {
-            result.min[dimension] =
-                aabb_min(a.min[dimension], b.min[dimension]);
-            result.max[dimension] =
-                aabb_max(a.max[dimension], b.max[dimension]);
-        }
-        result.active = true;
-        return result;
-    }
-    if (a.active) {
-        return a;
-    }
-    if (b.active) {
-        return b;
-    }
-    AABB result = a;
-    result.active = false;
-    return result;
-}
-
 [[seam::device_fn]] inline AABB aabb_make_edge(
     const Vec3f &x0, const Vec3f &x1,
     float margin_float) {
@@ -184,6 +147,44 @@ template <class T>
            (a.min[2] <= b.max[2] && a.max[2] >= b.min[2]);
 }
 
+// A tree node's box takes a new value and its links stay.
+//
+// A BOX THAT TAKES NO PART IS INVERTED, lower above upper: it overlaps nothing
+// and it adds nothing to a union, so neither the walk nor the merge tests a flag.
+[[seam::device_fn]] inline void tree_node_clear(TreeNode &node) {
+    for (unsigned d = 0; d < 3; ++d) {
+        node.lower[d] = 1.0e8f;
+        node.upper[d] = -1.0e8f;
+    }
+}
+
+[[seam::device_fn]] inline void tree_node_grow(TreeNode &node, const TreeNode &other) {
+    for (unsigned d = 0; d < 3; ++d) {
+        node.lower[d] = aabb_min(node.lower[d], other.lower[d]);
+        node.upper[d] = aabb_max(node.upper[d], other.upper[d]);
+    }
+}
+
+[[seam::device_fn]] inline void tree_node_store(TreeNode *tree, unsigned at,
+                                                const AABB &box) {
+    TreeNode node = tree[at];
+    for (unsigned d = 0; d < 3; ++d) {
+        node.lower[d] = box.min[d];
+        node.upper[d] = box.max[d];
+    }
+    tree[at] = node;
+}
+
+[[seam::device_fn]] inline AABB tree_node_box(const TreeNode &node) {
+    AABB box;
+    for (unsigned d = 0; d < 3; ++d) {
+        box.min[d] = node.lower[d];
+        box.max[d] = node.upper[d];
+    }
+    box.active = true;
+    return box;
+}
+
 // THE BROAD-PHASE INFLATION, and moving it here CLOSES A FORK rather than
 // merely converting a launcher. It composes a candidate-set decision from two
 // authored lengths: the box must reach at least as far as the narrow phase can,
@@ -193,6 +194,27 @@ template <class T>
 [[seam::device_fn]] inline float aabb_leaf_margin(float ghat,
                                                       float offset) {
     return 0.5f * ghat + offset;
+}
+
+// THE FINAL GATE'S FACE LEAF MARGIN. The gate asks whether an edge crosses a
+// triangle, a question with no reach in it: an edge and a triangle that cross
+// share a point, so their boxes, which are exact minima and maxima of the
+// stored coordinates, overlap with no margin at all. The contact margin would
+// only add faces that lie near the edge and cannot be crossed by it.
+//
+// What is kept, 2^-20 of the largest coordinate (8 units in the last place or
+// more), is for the ROUNDED predicate: it may call a pair that grazes within
+// rounding crossed, and such a pair is still visited. The edge's query box
+// carries its own share, for an edge that reaches farther than the face.
+[[seam::device_fn]] inline float aabb_gate_margin(
+    const Vec3f &a, const Vec3f &b, const Vec3f &c) {
+    float reach = 0.0f;
+    for (unsigned dimension = 0; dimension < 3; ++dimension) {
+        reach = aabb_max(reach, aabb_max(a[dimension], -a[dimension]));
+        reach = aabb_max(reach, aabb_max(b[dimension], -b[dimension]));
+        reach = aabb_max(reach, aabb_max(c[dimension], -c[dimension]));
+    }
+    return 9.5367431640625e-7f * reach;
 }
 
 // ONE LEAF'S BOX, per primitive arity. Each reads the leaf's primitive out of
@@ -207,22 +229,18 @@ template <class T>
 // checked none of them either, so this conversion neither adds nor loses a
 // bound; what it removes is a mirror pair.
 //
-// THE BOX IS THE RETURN VALUE, so it reaches memory as a scatter at the thread
-// index, which is exactly the `aabb[leaf]` the launcher wrote.
-// The three entry points. `AABB` is `alignas(32)` and reaches a record as a
-// `[[seam::pod(32)]]` pointee, which the generator permitted only from
-// 2026-08-23: its alignment assert was an EQUALITY against four until the three
-// arenas were read and found to serve more.
-[[seam::entry(leaf, aabb)]]
-[[seam::device_fn]] inline AABB aabb_leaf_face(
+// A LEAF IS WRITTEN WHERE THE WALK READS IT, at `place[leaf]`, its position in
+// the preorder tree. The box goes in; the links the build wrote stay.
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void aabb_leaf_face(
     const Vec3f *x0, const Vec3f *x1,
     float extrapolate, const Vec3u *face,
     const FaceProp *prop,
     const FaceParam *params,
-    const unsigned *nodes, unsigned leaf) {
+    const unsigned *nodes, const unsigned *place, TreeNode *aabb,
+    unsigned gate, unsigned leaf) {
     const unsigned primitive = nodes[2 * leaf] - 1u;
     const Vec3u f = face[primitive];
-    const FaceParam p = params[prop[primitive].param_index];
     // EVERY ELEMENT IS COPIED INTO THREAD SPACE BEFORE IT IS PASSED, and that
     // is a Metal requirement rather than a style: an array reached through a
     // `[[seam::device]]` base pointer yields a DEVICE-space lvalue, and MSL
@@ -237,18 +255,26 @@ template <class T>
     const Vec3f x1_a = x1[f[0]];
     const Vec3f x1_b = x1[f[1]];
     const Vec3f x1_c = x1[f[2]];
-    return aabb_make_swept_triangle(x0_a, x0_b, x0_c, x1_a, x1_b, x1_c,
-                                    extrapolate,
-                                    aabb_leaf_margin(p.ghat, p.offset));
+    float margin = 0.0f;
+    if (gate != 0u) {
+        margin = aabb_gate_margin(x1_a, x1_b, x1_c);
+    } else {
+        const FaceParam p = params[prop[primitive].param_index];
+        margin = aabb_leaf_margin(p.ghat, p.offset);
+    }
+    const AABB box = aabb_make_swept_triangle(x0_a, x0_b, x0_c, x1_a, x1_b,
+                                              x1_c, extrapolate, margin);
+    tree_node_store(aabb, place[leaf], box);
 }
 
-[[seam::entry(leaf, aabb)]]
-[[seam::device_fn]] inline AABB aabb_leaf_edge(
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void aabb_leaf_edge(
     const Vec3f *x0, const Vec3f *x1,
     float extrapolate, const Vec2u *edge,
     const EdgeProp *prop,
     const EdgeParam *params,
-    const unsigned *nodes, unsigned leaf) {
+    const unsigned *nodes, const unsigned *place, TreeNode *aabb,
+    unsigned leaf) {
     const unsigned primitive = nodes[2 * leaf] - 1u;
     const Vec2u e = edge[primitive];
     const EdgeParam p = params[prop[primitive].param_index];
@@ -257,46 +283,43 @@ template <class T>
     const Vec3f x0_b = x0[e[1]];
     const Vec3f x1_a = x1[e[0]];
     const Vec3f x1_b = x1[e[1]];
-    return aabb_make_swept_edge(x0_a, x0_b, x1_a, x1_b,
-                                    extrapolate,
-                                    aabb_leaf_margin(p.ghat, p.offset));
+    const AABB box = aabb_make_swept_edge(x0_a, x0_b, x1_a, x1_b, extrapolate,
+                                          aabb_leaf_margin(p.ghat, p.offset));
+    tree_node_store(aabb, place[leaf], box);
 }
 
-[[seam::entry(leaf, aabb)]]
-[[seam::device_fn]] inline AABB aabb_leaf_vertex(
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void aabb_leaf_vertex(
     const Vec3f *x0, const Vec3f *x1,
     float extrapolate, const VertexProp *prop,
     const VertexParam *params,
-    const unsigned *nodes, unsigned leaf) {
+    const unsigned *nodes, const unsigned *place, TreeNode *aabb,
+    unsigned leaf) {
     const unsigned primitive = nodes[2 * leaf] - 1u;
     const VertexParam p = params[prop[primitive].param_index];
     // Thread-space copies, for the reason `aabb_leaf_face` above states.
     const Vec3f x0_i = x0[primitive];
     const Vec3f x1_i = x1[primitive];
-    return aabb_make_swept_point(x0_i, x1_i, extrapolate,
-                                     aabb_leaf_margin(p.ghat, p.offset));
+    const AABB box = aabb_make_swept_point(x0_i, x1_i, extrapolate,
+                                           aabb_leaf_margin(p.ghat, p.offset));
+    tree_node_store(aabb, place[leaf], box);
 }
 
-// ONE LEAF'S ACTIVE FLAG, from the collision-window mask. The box itself is
-// untouched: only the flag the broad phase tests is rewritten, which is why
-// this is a non-const gather rather than a scatter.
-//
-// THE MASK IS `unsigned` AND NOT A BYTE, because a buffer pointee is one of
-// float, int or unsigned. `nodes` is a base pointer for the reason the three
-// leaf boxes above give: its entry is the primitive index PLUS ONE.
+// A LEAF THE COLLISION WINDOW SWITCHES OFF has its box inverted, so no query
+// reaches it and its parents do not cover it. A leaf the window leaves on is
+// untouched.
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void aabb_leaf_active(
     const unsigned *active,
-    const unsigned *nodes, unsigned leaf,
-    AABB &box) {
-    box.active = active[nodes[2 * leaf] - 1u] != 0u;
+    const unsigned *nodes, const unsigned *place, TreeNode *aabb,
+    unsigned leaf) {
+    if (active[nodes[2 * leaf] - 1u] == 0u) {
+        const unsigned at = place[leaf];
+        TreeNode node = aabb[at];
+        tree_node_clear(node);
+        aabb[at] = node;
+    }
 }
-
-[[seam::entry(count, leaf)]] void aabb_leaf_active(
-    const unsigned *active,
-    const unsigned *nodes,
-    unsigned leaf,
-    AABB *aabb,
-    unsigned count);
 
 // THE ASSEMBLY QUERY BOXES, and they come in PAIRS because the mask is a
 // per-DISPATCH configuration rather than a per-element fact.
@@ -381,9 +404,9 @@ template <class T>
 // assembly query boxes above come in: the mask is a per-DISPATCH configuration,
 // so the driver picks the entry and no body carries a null test.
 //
-// A SCAN box carries no margin at all for an edge, and a grain's own contact
-// offset for a point: it is the box the final penetration gate walks, and
-// inflating it would report a pair that is not touching.
+// A SCAN box carries the rounding allowance alone for an edge
+// (`aabb_gate_margin`), and a grain's own contact offset for a point: it is
+// the box the final penetration gate walks.
 //
 // THE LINE SEARCH'S SWEPT BOXES ARE NOT HERE, by design. Each of its six sweeps
 // builds the query box INSIDE the kernel that traverses with it, from the
@@ -398,7 +421,8 @@ template <class T>
     // Thread-space copies, for the reason `aabb_leaf_face` above states.
     const Vec3f vert_a = vert[e[0]];
     const Vec3f vert_b = vert[e[1]];
-    return aabb_make_edge(vert_a, vert_b, 0.0f);
+    return aabb_make_edge(vert_a, vert_b,
+                          aabb_gate_margin(vert_a, vert_b, vert_b));
 }
 
 [[seam::entry(element, out)]]
@@ -436,79 +460,47 @@ template <class T>
     return box;
 }
 
-// ONE LEVEL OF THE BOTTOM-UP MERGE, and it is here to record that a WRITE AT A
-// DATA-DRIVEN SLOT has a lane after all.
+// ONE LEVEL OF THE BOTTOM-UP MERGE: a node's box is the union of its children's,
+// which the chain of `next` links names whatever their number.
 //
-// Section 12b's blocker 1 says `buffer[list[i]] = ...` is not expressible,
-// because `[[seam::through]]` must be const and `[[seam::scatter]]` writes at
-// the THREAD index. Both are true and neither is the only way a body reaches
-// memory: a plain `[[seam::device]]` pointer with NO access attribute is a BASE
-// POINTER, the body is handed the array itself, and nothing constrains which
-// element it writes. `main/dirichlet.kernel.cpp` already writes its force that
-// way; the only difference here is that the index comes from another buffer.
-//
-// WHAT A BASE POINTER GIVES UP IS THE BOUND, and this pass never had one: the
-// hand-written launcher indexed `aabb[node]` unchecked. What it does NOT give
-// up is the race discipline, which lives in the kernel table's `Scatter` rather
-// than in the declaration. This row is `Disjoint` by construction: a level's
-// nodes are distinct and their children sit strictly deeper, so no two threads
-// name one box and the range may be cut anywhere.
-//
-// A LEAF AMONG THE LEVEL IS LEFT ALONE, which is what the zero second child
-// means, and the caller relies on it: the leaf boxes were written by the leaf
-// pass and merging them again would bound them by themselves.
-//
-// A CHILD'S BOX, merged here first when `fused` asks for it: an interior child
-// is formed from ITS children and written, exactly as the dispatch one level
-// deeper would have formed and written it, and a leaf child keeps its own box.
-// The value is returned so the parent merges the register, not a reread.
-[[seam::device_fn]] inline AABB aabb_merge_child(
-    const unsigned *nodes, AABB *aabb, unsigned child, unsigned fused) {
-    if (fused == 0u) {
-        const AABB own = aabb[child];
-        return own;
+// THE RACE DISCIPLINE lives in the kernel table's `Scatter`, and this row is
+// `Disjoint`: a level's nodes are distinct, their children sit strictly deeper,
+// and each child has one parent, so no two threads write one node.
+[[seam::device_fn]] inline TreeNode aabb_merged(const TreeNode *aabb, unsigned at) {
+    TreeNode node = aabb[at];
+    tree_node_clear(node);
+    unsigned child = node.child;
+    while (child != node.next) {
+        const TreeNode part = aabb[child];
+        tree_node_grow(node, part);
+        child = part.next;
     }
-    const unsigned grand_second = nodes[2 * child + 1];
-    if (grand_second == 0u) {
-        const AABB own = aabb[child];
-        return own;
-    }
-    const AABB left_box = aabb[nodes[2 * child] - 1u];
-    const AABB right_box = aabb[grand_second - 1u];
-    const AABB merged = aabb_merge_active(left_box, right_box);
-    aabb[child] = merged;
-    return merged;
+    return node;
 }
 
-// TWO DEPTHS PER DISPATCH when `fused` is set. A thread of depth `d` forms
-// each interior child's box from the grandchildren (depth `d + 2`, merged by
-// an earlier dispatch), writes it, and merges the two into its own, so one
-// dispatch does the work of the depth-`d + 1` and depth-`d` passes. Every
-// node is still formed by the same `aabb_merge_active` call on the same two
-// operand values, so every box is the same bits whatever the merge does with
-// signed zeros; and every depth-`d + 1` node has exactly one parent, at depth
-// `d`, so each is written by one thread and the row stays `Disjoint`.
+// TWO DEPTHS PER DISPATCH when `fused` is set: a thread of depth `d` first
+// forms each interior child from the grandchildren (depth `d + 2`, merged by an
+// earlier dispatch), writes it, and then merges the children into its own node.
+// The boxes are unions, so they are the per-level passes' boxes exactly.
 //
 [[seam::entry(element)]]
 [[seam::device_fn]] inline void aabb_merge_level(
-    const unsigned *level,
-    const unsigned *nodes, AABB *aabb,
+    const unsigned *level, TreeNode *aabb,
     unsigned fused,
     unsigned element) {
-    const unsigned node = level[element];
-    const unsigned second = nodes[2 * node + 1];
-    if (second == 0u) {
-        return;
+    const unsigned at = level[element];
+    if (fused != 0u) {
+        const TreeNode own = aabb[at];
+        unsigned child = own.child;
+        while (child != own.next) {
+            const TreeNode part = aabb[child];
+            if (part.child < TREE_LEAF) {
+                const TreeNode merged = aabb_merged(aabb, child);
+                aabb[child] = merged;
+            }
+            child = part.next;
+        }
     }
-    const unsigned left = nodes[2 * node] - 1u;
-    // BOTH CHILD BOXES ARE COPIED INTO THREAD SPACE, for the reason
-    // `aabb_leaf_face` above states: `aabb` is a base pointer, so `aabb[left]`
-    // is a DEVICE-space lvalue that MSL cannot bind to the thread-space
-    // reference `aabb_merge_active` takes. Both reads still precede the write,
-    // exactly as evaluating them as arguments did, and a level's children sit
-    // strictly deeper than its own nodes, so neither is the box this thread
-    // writes.
-    const AABB left_box = aabb_merge_child(nodes, aabb, left, fused);
-    const AABB right_box = aabb_merge_child(nodes, aabb, second - 1u, fused);
-    aabb[node] = aabb_merge_active(left_box, right_box);
+    const TreeNode node = aabb_merged(aabb, at);
+    aabb[at] = node;
 }

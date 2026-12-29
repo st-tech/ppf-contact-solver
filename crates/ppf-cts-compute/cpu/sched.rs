@@ -3,7 +3,7 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-//! Scheduling policy: how work is cut up and how many threads run it.
+//! Scheduling policy: how work is cut up.
 //!
 //! Scheduling computes no values, so this is skeleton and has no shared body.
 //! It exists as a module rather than as constants beside each kernel because the
@@ -25,47 +25,6 @@
 //! worse from region overhead, and 65536 was much worse from load imbalance,
 //! because three chunks cannot fill eight threads. A number would encode the
 //! elastic body's cost into kernels that cost something else; the rule scales.
-//!
-//! # Threads are capped per phase, not globally
-//!
-//! Also measured: DRAM saturates at 2 to 4 threads on the reference host, so a
-//! bandwidth-bound phase gains nothing above 4 and measurably loses at 8 (44.1
-//! GB/s at 4 against 26.5 at 8). A compute-bound phase does not have that
-//! ceiling: the elastic assembly scaled 7.13x on 8 threads. So the cap belongs
-//! to the phase and there is no single right thread count for the backend.
-
-// These are P1 components, landed ahead of the Newton driver that will call
-// them. The allow is removed in the change that wires the driver up.
-#![allow(dead_code)]
-
-/// What limits a phase, which is what decides its thread cap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bound {
-    /// Limited by memory bandwidth: a vector op, a SpMV, a buffer copy. More
-    /// threads past the memory system's saturation point cost rather than gain.
-    Bandwidth,
-    /// Limited by arithmetic: the elastic and contact bodies, the eigensolvers.
-    /// These scale with cores.
-    Compute,
-    /// Limited by dependent loads: a BVH descent. Scaling comes from running
-    /// independent queries, not from more threads on one.
-    Latency,
-}
-
-/// Threads to use for a phase, given what limits it.
-///
-/// Never more than the pool has. The bandwidth cap is the measured saturation
-/// point rather than a guess, and it is deliberately not raised on a machine
-/// with more cores: the limit is the memory system, so more cores do not move
-/// it.
-pub fn threads_for(bound: Bound, available: usize) -> usize {
-    let available = available.max(1);
-    match bound {
-        Bound::Bandwidth => available.min(4),
-        Bound::Compute => available,
-        Bound::Latency => available,
-    }
-}
 
 /// Items per chunk for a body costing `nanos_per_item`.
 ///
@@ -134,29 +93,6 @@ mod tests {
         // A body so expensive that the ideal chunk rounds below one still has to
         // make progress.
         assert_eq!(chunk_for(1.0e9, 1000), 1);
-    }
-
-    #[test]
-    fn bandwidth_bound_phases_are_capped_where_dram_saturates() {
-        // Measured: 44.1 GB/s at 4 threads against 26.5 at 8, so 8 is worse than
-        // 4 and the cap is not a conservatism.
-        assert_eq!(threads_for(Bound::Bandwidth, 8), 4);
-        assert_eq!(threads_for(Bound::Bandwidth, 64), 4);
-        // Never more than exist.
-        assert_eq!(threads_for(Bound::Bandwidth, 2), 2);
-    }
-
-    #[test]
-    fn compute_bound_phases_use_every_core() {
-        // Measured: the elastic assembly scaled 7.13x on 8 threads.
-        assert_eq!(threads_for(Bound::Compute, 8), 8);
-        assert_eq!(threads_for(Bound::Compute, 64), 64);
-    }
-
-    #[test]
-    fn a_thread_count_is_never_zero() {
-        assert_eq!(threads_for(Bound::Bandwidth, 0), 1);
-        assert_eq!(threads_for(Bound::Compute, 0), 1);
     }
 
     #[test]

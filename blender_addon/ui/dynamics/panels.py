@@ -17,6 +17,7 @@ from ...models.groups import (
     get_addon_data,
     has_addon_data,
     pair_supports_cross_stitch,
+    pair_supports_weld,
 )
 from ..profile_selection import draw_refusal
 from ..state import iterate_active_object_groups
@@ -25,6 +26,7 @@ from .list_buttons import can_move, can_remove
 from ...core.uuid_registry import with_object_index
 from .utils import assigned_resolver, get_assigned_by_selection_uuid
 from ...models.material_locks import is_locked, lock_name
+from ...models.material_maps import cut_from_pattern, keeps_folds
 
 
 def _profile_path_exists(path: str) -> bool:
@@ -437,6 +439,23 @@ def _draw_force_field_row(box, context, params, obj):
                 field_box, context,
                 iface_("Pushes no object: assign objects to the groups it reaches"),
                 icon="ERROR", depth=2)
+
+
+def _draw_fluid_sim_pick(layout, state, group):
+    """The fluid simulator the group's objects push and are pushed by. A
+    Sand group has none to pick; one that still names one says so."""
+    from ...models.fluid_sims import INFLUENCED_TYPES
+
+    note = status_notes.fluid_sim_note(group)
+    if group.object_type in INFLUENCED_TYPES or note is not None:
+        # The label has a row of its own: beside the picker it is cut short.
+        column = layout.column(align=True)
+        column.label(text="Influenced by Fluid Simulator", icon="OUTLINER_OB_FORCE_FIELD")
+        column.prop_search(group, "fluid_sim", state, "fluid_sims", text="")
+        if group.object_type == "ROD" and group.fluid_sim:
+            column.prop(group, "strand_diameter")
+    if note is not None:
+        status_notes.draw_note(layout, note)
 
 
 def _draw_linear_system_solver(layout, context, params):
@@ -907,6 +926,12 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
         icon="INFO",
     )
 
+    # A rigid pin follows nothing. One that did before its group became rigid
+    # is refused at Transfer, so the way to clear it stays here.
+    from ...core.pin_follow import follows
+    if follows(pin_item):
+        col.prop(pin_item, "follow_surface", icon="MOD_SHRINKWRAP")
+
     # A PDRD group reaches this block instead of the shared pin block, so the
     # per-pin intersection allowance is drawn here as well. The encoder treats
     # a PDRD pin like any other (only STATIC is skipped), so a pin here carries
@@ -1120,7 +1145,8 @@ def group_has_stitch(group) -> bool:
 
 
 def _draw_stitch_stiffness(layout, group):
-    """Draw the per-group stitch stiffness for SOLID and SHELL groups.
+    """Draw the per-group stitch stiffness for SOLID and SHELL groups, and
+    the switch that welds a SHELL group's stitches instead.
 
     A ROD group has none to draw: its edges are the rod, not stitches.
 
@@ -1132,43 +1158,48 @@ def _draw_stitch_stiffness(layout, group):
     has = group_has_stitch(group)
     col = layout.column()
     col.enabled = has
-    _material_prop(col, group, "stitch_stiffness")
+    welds = False
+    if group.object_type == "SHELL":
+        col.prop(group, "stitch_weld")
+        welds = group.stitch_weld
+    row = col.column()
+    row.enabled = not welds
+    _material_prop(row, group, "stitch_stiffness")
     if not has:
         # [feature] hint:_draw_stitch_stiffness.no_loose_edge_stitches_in_this
         layout.label(text="No loose-edge stitches in this group", icon="INFO")
 
 
-def bend_plasticity_applies(group) -> bool:
-    """Whether Bend Plasticity is drawn: not under From Reference Geometry,
-    where the reference owns the rest angle (the encoder's ``gate_open``
-    closes the same gate)."""
-    return group.bend_rest_angle_source != "FROM_REFERENCE"
-
-
 def _draw_shell_bend_rest(layout, group, actual_index):
-    """The Shell group's rest-angle box: the Rest Angle dropdown, then either
-    the per-object reference controls (From Reference Geometry) or Bend
-    Plasticity (every other Rest Angle)."""
+    """The Shell group's rest-angle box: the Rest Angle dropdown, the
+    per-object reference controls (From Reference Geometry) and Bend
+    Plasticity, which starts from whichever Rest Angle is chosen."""
     layout.prop(group, "bend_rest_angle_source")
     if group.bend_rest_angle_source == "FROM_REFERENCE":
         _draw_bend_reference(layout, group, actual_index)
-    if bend_plasticity_applies(group):
-        _draw_bend_plasticity(layout, group)
+    _draw_bend_plasticity(layout, group)
 
 
 def _draw_bend_plasticity(layout, group):
-    """Draw the Bend Plasticity toggle and its sliders.
-
-    Not drawn under From Reference Geometry, where the reference owns the rest
-    angle; the encoder closes the same gate there (``gate_open``), so a value
-    the hidden toggle still holds never reaches the solver.
-    """
-    layout.prop(group, "enable_bend_plasticity")
-    if group.enable_bend_plasticity:
-        _material_prop(layout, group, "bend_plasticity")
-        _material_prop(layout, group, "bend_plasticity_threshold")
+    """Draw Keeps Folds (Shell) or the Bend Plasticity toggle, each with its sliders, then Bend Friction (Shell)."""
+    if group.object_type == "SHELL":
+        layout.prop(group, "keep_folds")
+        if group.keep_folds:
+            _material_prop(layout, group, "fold_radius")
+            _material_prop(layout, group, "fold_share")
+    if not keeps_folds(group):
+        layout.prop(group, "enable_bend_plasticity")
+        if group.enable_bend_plasticity:
+            _material_prop(layout, group, "bend_plasticity")
+            _material_prop(layout, group, "bend_plasticity_threshold")
+    if keeps_folds(group) or group.enable_bend_plasticity:
         _material_prop(layout, group, "bend_recovery")
         _material_prop(layout, group, "bend_creep_max_speed")
+    if group.object_type == "SHELL":
+        _material_prop(layout, group, "bend_friction")
+        row = layout.column()
+        row.enabled = group.bend_friction > 0.0 or bool(group.material_maps)
+        _material_prop(row, group, "bend_friction_range")
 
 
 def _draw_bend_reference(layout, group, actual_index):
@@ -1234,6 +1265,22 @@ def _draw_rest_shape(layout, group):
         layout.label(text="No objects in this group", icon="INFO")
         return
     layout.prop(assigned, "rest_shape_source", text="Source")
+    if assigned.rest_shape_source == "UV_PATTERN":
+        from ...core.uuid_registry import get_object_by_uuid
+
+        obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+        if obj is not None and obj.type == "MESH":
+            layout.prop_search(
+                assigned, "pattern_uv_map", obj.data, "uv_layers", icon="GROUP_UVS",
+            )
+        else:
+            layout.prop(assigned, "pattern_uv_map", icon="GROUP_UVS")
+        layout.prop(assigned, "pattern_scale")
+    if group.object_type == "SHELL":
+        layout.prop(assigned, "grain_angle")
+        grain = status_notes.grain_note(assigned)
+        if grain is not None:
+            status_notes.draw_note(layout, grain)
     note = status_notes.rest_shape_note(group, assigned)
     if note is not None:
         status_notes.draw_note(layout, note)
@@ -1312,6 +1359,25 @@ def get_active_groups_with_indices(scene):
             yield i, group
 
 
+def draw_air(layout, state):
+    """Real Air, its values folded away, or Air Drag and its friction."""
+    box = layout.box()
+    row = box.row()
+    row.prop(state, "real_air")
+    if state.real_air:
+        row.prop(state, "show_real_air", text="", emboss=False,
+                 icon="TRIA_DOWN" if state.show_real_air else "TRIA_RIGHT")
+        if not state.show_real_air:
+            return
+        box.prop(state, "real_air_density")
+        box.prop(state, "real_air_drag")
+        box.prop(state, "real_air_low_speed")
+        box.prop(state, "real_air_friction")
+    else:
+        box.prop(state, "air_density")
+        box.prop(state, "air_friction")
+
+
 # [feature] panel:SSH_PT_ObjectGroupsManager
 class MAIN_PT_SceneConfiguration(Panel):
     bl_label = "Scene Configuration"
@@ -1327,6 +1393,9 @@ class MAIN_PT_SceneConfiguration(Panel):
     @with_object_index
     def draw(self, context):
         layout = self.layout
+        from ...nodes.editor import draw_graph_notice
+
+        draw_graph_notice(layout, context)
 
         params = get_addon_data(context.scene).state
 
@@ -1359,6 +1428,9 @@ class MAIN_PT_SceneConfiguration(Panel):
                 ),
                 icon="TIME",
             )
+        note = status_notes.scene_playback_note(context.scene, params)
+        if note is not None:
+            status_notes.draw_playback_note(fps_box, params, note)
         # Same reasoning as the FPS box: the Starting Frame field keeps its
         # last value while the scene override is on, so name the frame the
         # solve will actually start on rather than the field alone.
@@ -1373,8 +1445,7 @@ class MAIN_PT_SceneConfiguration(Panel):
         layout.prop(params, "frame_count")
         layout.prop(params, "step_size")
         layout.prop(params, "min_newton_steps")
-        layout.prop(params, "air_density")
-        layout.prop(params, "air_friction")
+        draw_air(layout, params)
         # Same shape as the FPS box: name the factor the solve uses
         # (`encoder.resolve_world_scaling`); the field keeps its last value
         # while the scene's Unit Scale is taken.
@@ -1623,6 +1694,9 @@ class DYNAMICS_PT_Groups(Panel):
     @with_object_index
     def draw(self, context):
         layout = self.layout
+        from ...nodes.editor import draw_graph_notice
+
+        draw_graph_notice(layout, context)
 
         row = layout.row()
         row.operator("object.create_group", icon="PLUS")
@@ -1942,6 +2016,7 @@ class DYNAMICS_PT_Groups(Panel):
                         # gate actual use on the preconditions. Status
                         # label below reports the live reason for the
                         # current enabled state.
+                        from ...core.pin_follow import follows as _follows
                         from .pin_capture_ops import (
                             pin_captured_frame_count as _pin_cap_count,
                             pin_has_captured_anim as _pin_has_cap,
@@ -1956,8 +2031,18 @@ class DYNAMICS_PT_Groups(Panel):
                             _pin_obj = None
                         # The predicate names the object types a capture
                         # reads: a mesh, or Hair Curves.
-                        _pin_can_capture = _pin_supports_cap(_pin_obj)
+                        _pin_follows = _follows(pin_item)
+                        _pin_can_capture = (
+                            _pin_supports_cap(_pin_obj) and not _pin_follows)
                         _pin_has_cache = _pin_has_cap(pin_item)
+                        # A pin with a motion of its own follows nothing; one
+                        # that follows can always be cleared.
+                        row = col.row(align=True)
+                        row.enabled = _pin_follows or not len(pin_item.operations)
+                        row.prop(pin_item, "follow_surface", icon="MOD_SHRINKWRAP")
+                        note = status_notes.pin_follow_note(group, pin_item, _pin_obj)
+                        if note is not None:
+                            status_notes.draw_note(col, note)
                         row = col.row(align=True)
                         sub = row.column()
                         sub.enabled = _pin_can_capture
@@ -2314,6 +2399,15 @@ class DYNAMICS_PT_Groups(Panel):
                         aniso_col = param_box.column(align=True)
                         _material_prop(aniso_col, group, "bend_warp")
                         _material_prop(aniso_col, group, "bend_weft")
+                        woven_col = param_box.column(align=True)
+                        _material_prop(woven_col, group, "warp_scale")
+                        _material_prop(woven_col, group, "weft_scale")
+                        param_box.prop(group, "enable_shear_ratio")
+                        if group.enable_shear_ratio:
+                            _material_prop(param_box, group, "shear_ratio")
+                        note = status_notes.woven_model_note(group)
+                        if note is not None:
+                            status_notes.draw_note(param_box, note)
                         note = status_notes.missing_uv_note(group)
                         if note is not None:
                             status_notes.draw_note(param_box, note)
@@ -2327,6 +2421,12 @@ class DYNAMICS_PT_Groups(Panel):
                             if note is not None:
                                 status_notes.draw_note(sl_box, note)
                             _material_prop(sl_box, group, "strain_limit_percent")
+                            _material_prop(sl_box, group, "shear_limit_degrees")
+                            if cut_from_pattern(group):
+                                sl_box.prop(group, "ease_in")
+                                note = status_notes.ease_in_note(group)
+                                if note is not None:
+                                    status_notes.draw_note(sl_box, note)
                         inf_box = param_box.box()
                         inf_box.prop(group, "enable_inflate")
                         if group.enable_inflate:
@@ -2370,8 +2470,7 @@ class DYNAMICS_PT_Groups(Panel):
                         sl_box.prop(group, "enable_strain_limit")
                         if group.enable_strain_limit:
                             _material_prop(sl_box, group, "strain_limit_percent")
-                        if bend_plasticity_applies(group):
-                            _draw_bend_plasticity(param_box.box(), group)
+                        _draw_bend_plasticity(param_box.box(), group)
                         _draw_velocity_keyframes(param_box, group, actual_index)
                         _draw_lock_translation(param_box, group, actual_index)
                         _draw_damping(param_box, group, include_bending=True)
@@ -2487,6 +2586,9 @@ class DYNAMICS_PT_Groups(Panel):
                         ff_row = param_box.row()
                         ff_row.prop(group, "force_field_weight", icon="FORCE_FORCE")
 
+                    _draw_fluid_sim_pick(
+                        param_box, get_addon_data(context.scene).state, group)
+
                     # The map list is drawn by the SOLID, SHELL and ROD
                     # branches above. A group whose type was changed
                     # afterwards keeps its rows, and they still reach the
@@ -2514,6 +2616,9 @@ class SNAPMERGE_PT_SnapAndMerge(Panel):
     @with_object_index
     def draw(self, context):
         layout = self.layout
+        from ...nodes.editor import draw_graph_notice
+
+        draw_graph_notice(layout, context)
 
         # Snap to Vertices box
         snap_box = layout.box()
@@ -2574,8 +2679,20 @@ class SNAPMERGE_PT_SnapAndMerge(Panel):
                             type_a = group.object_type
                         elif pair.object_b_uuid and assigned.uuid == pair.object_b_uuid:
                             type_b = group.object_type
+                welds = False
+                if pair_supports_weld(type_a, type_b):
+                    from ...mesh_ops.merge_ops import pair_is_sewn
+
+                    if pair_is_sewn(pair):
+                        merge_box.prop(pair, "weld", text=iface_("Bends as One"))
+                    else:
+                        merge_box.prop(pair, "weld")
+                    # A sewn pair stays a soft stitch, so its stiffness applies.
+                    welds = pair.weld and not pair_is_sewn(pair)
                 if pair_supports_cross_stitch(type_a, type_b):
-                    merge_box.prop(pair, "stitch_stiffness")
+                    row = merge_box.row()
+                    row.enabled = not welds
+                    row.prop(pair, "stitch_stiffness")
                 # Why this pair's stitch cannot reach the solver, from the
                 # function the Transfer check and the encoder refuse with.
                 from ...mesh_ops.merge_ops import merge_pair_problem
@@ -2601,6 +2718,7 @@ class UTILITY_PT_UtilityTools(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         from ...mesh_ops.cleaning_ops import draw_mesh_cleaning
         from ...mesh_ops.intersection_ops import draw_intersection_correction

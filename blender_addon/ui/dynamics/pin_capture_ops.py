@@ -36,6 +36,7 @@ from ...core.pc2 import (
     suspend_mesh_cache_display,
     write_pin_anim_pc2,
 )
+from ...core.op_reports import told
 from ...core.transform import zup_to_yup
 from ...core.utils import (
     attach_modal,
@@ -109,7 +110,7 @@ def interrupt_pin_capture_for_undo() -> None:
     if _capture_job.get("active") and not _capture_job.get("aborted"):
         _capture_job["aborted"] = True
         _capture_job["error"] = iface_(
-            "The capture was stopped by an undo or redo; nothing was written."
+            "The pin capture was stopped by an undo or redo; no pin was captured."
         )
 
 
@@ -208,10 +209,22 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
     if group is None or group.object_type == "STATIC":
         error_collector.append(iface_("Pin capture: invalid or STATIC group"))
         return None
+    from ...models.groups import rigid_pin_refusal
+
+    refusal = rigid_pin_refusal(group, iface_("captured animation"))
+    if refusal:
+        error_collector.append(refusal)
+        return None
     if not (0 <= pin_index < len(group.pin_vertex_groups)):
         error_collector.append(iface_("Pin capture: pin index out of range"))
         return None
     pin_item = group.pin_vertex_groups[pin_index]
+    from ...core.pin_follow import other_motion_refusal
+
+    following = other_motion_refusal(pin_item)
+    if following:
+        error_collector.append(following)
+        return None
     try:
         obj = resolve_pin(pin_item)
     except ValueError as exc:
@@ -442,8 +455,8 @@ def changed_pin_refusal(entries: list) -> str:
         if not np.array_equal(live, entry["pin_indices"]):
             return iface_(
                 "Pin '{pin}' on '{object}' holds other vertices than when its "
-                "capture started, so the capture was stopped and nothing was "
-                "written. Capture it again."
+                "capture started, so the pin capture was stopped and no pin was "
+                "captured. Capture it again."
             ).format(pin=entry["vg_name"], object=entry["obj_name"])
     return ""
 
@@ -537,8 +550,8 @@ def removed_pin_refusal(scene, entries: list) -> str:
         if not found:
             return iface_(
                 "Pin '{pin}' on '{object}' is gone or its group is no longer "
-                "an active non-STATIC group, so its capture was stopped and "
-                "nothing was written."
+                "an active non-STATIC group, so the pin capture was stopped and "
+                "no pin was captured."
             ).format(pin=entry["vg_name"], object=entry["obj_name"])
     return ""
 
@@ -610,6 +623,7 @@ def _cleanup_after_job(context) -> None:
 
 # Credit: Armature-driven pins were requested by ZZtj12 (GitHub issue #35);
 # capture on solids by EricW-cg and RathalosArt (GitHub issue #67).
+# [node] action.capture_pin_deformation
 # [feature] op:object.capture_pin_deformation
 @refuse_when_unavailable
 class OBJECT_OT_CapturePinDeformation(Operator):
@@ -647,7 +661,7 @@ class OBJECT_OT_CapturePinDeformation(Operator):
             pin_item = group.pin_vertex_groups[self.pin_index]
             if _pin_has_vertex_co_fcurves(pin_item):
                 # [feature] msg:OBJECT_OT_CapturePinDeformation.pin_has_manual_keyframes_vertex_co
-                self.report(
+                told(self).report(
                     {"WARNING"},
                     iface_(
                         "Pin has manual keyframes (vertex-co fcurves); press "
@@ -668,7 +682,7 @@ class OBJECT_OT_CapturePinDeformation(Operator):
                 _pin_obj = None
             if _pin_obj is None or not pin_object_supports_capture(_pin_obj):
                 # [feature] msg:OBJECT_OT_CapturePinDeformation.pin_object_has_no_deforming_modifier
-                self.report(
+                told(self).report(
                     {"WARNING"},
                     iface_(
                         "Pin object has no deforming modifier "
@@ -683,11 +697,11 @@ class OBJECT_OT_CapturePinDeformation(Operator):
         errors: list = []
         entry = _build_entry(scene, self.group_index, self.pin_index, errors)
         if entry is None:
-            self.report({"WARNING"}, errors[0] if errors else iface_("Nothing to capture"))
+            told(self).report({"WARNING"}, errors[0] if errors else iface_("Nothing to capture"))
             return {"CANCELLED"}
         ok, err = _start_job(context, [entry])
         if not ok:
-            self.report({"WARNING"}, err)
+            told(self).report({"WARNING"}, err)
             return {"CANCELLED"}
         clear_outcome(PIN_CAPTURE)
         try:
@@ -787,6 +801,7 @@ def _pin_has_vertex_co_fcurves(pin_item) -> bool:
     return bool(frames)
 
 
+# [node] action.clear_pin_deformation
 # [feature] op:object.clear_pin_deformation
 @refuse_when_unavailable
 class OBJECT_OT_ClearPinDeformation(Operator):
@@ -877,6 +892,7 @@ class OBJECT_OT_ClearPinDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+# [node] action.abort_pin_deformation_capture
 # [feature] op:solver.pin_capture_abort
 @refuse_when_unavailable
 class SOLVER_OT_PinCaptureAbort(Operator):
@@ -958,6 +974,7 @@ def pin_captured_frame_count(pin_item) -> int:
 # ---------------------------------------------------------------------------
 
 
+# [node] action.refresh_full_pin_state
 # [feature] op:object.refresh_full_pin_state
 class OBJECT_OT_RefreshFullPinState(Operator):
     """Check whether this pin's vertex group covers every vertex of the mesh
@@ -1033,6 +1050,7 @@ def collect_capturable_pins(context, *, cheap: bool = False) -> list:
     light enough for a panel poll; ``cheap=False`` is the accurate set used
     when actually starting the job.
     """
+    from ...core.pin_follow import follows
     from ...core.uuid_registry import resolve_pin
     from ...models.groups import N_MAX_GROUPS, get_addon_data
 
@@ -1043,6 +1061,8 @@ def collect_capturable_pins(context, *, cheap: bool = False) -> list:
         if not group or not group.active or group.object_type in ("STATIC", "PDRD"):
             continue
         for pi, pin_item in enumerate(group.pin_vertex_groups):
+            if follows(pin_item):
+                continue
             try:
                 obj = resolve_pin(pin_item)
             except ValueError:
@@ -1200,6 +1220,11 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
         )
     refusal = rigid_pin_refusal(group, iface_("captured animation"))
     if refusal is not None:
+        raise ValueError(refusal)
+    from ...core.pin_follow import other_motion_refusal
+
+    refusal = other_motion_refusal(pin_item)
+    if refusal:
         raise ValueError(refusal)
     if any(op.op_type == "TORQUE" for op in pin_item.operations):
         raise ValueError(

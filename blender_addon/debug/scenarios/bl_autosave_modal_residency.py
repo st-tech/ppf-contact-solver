@@ -211,6 +211,7 @@ try:
         _connection_established=False,
         _timer=object(),
         _start_time=time.time(),
+        _attempt=com.connect_serial,
         timeout=60.0,
         report=lambda *a, **kw: None,
     )

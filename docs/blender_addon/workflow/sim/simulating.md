@@ -11,10 +11,11 @@ All Animation**.
 The **Solver** panel is in the add-on tab of the 3D viewport sidebar (`N`).
 
 ```{figure} ../../images/simulating/solver_connected.png
-:alt: Solver panel right after the server starts, with only Transfer enabled and the notice Click "Transfer" to upload data
+:alt: Solver panel right after the server starts, with only Transfer and Check Start Pose enabled and the notice Click "Transfer" to upload data
 :width: 500px
 
-Right after the server comes up, only **Transfer** is enabled.
+Right after the server comes up, only **Transfer** and **Check Start Pose** are
+enabled.
 ```
 
 Top to bottom: [the buttons](#the-buttons), notices, and a bake or capture
@@ -36,7 +37,9 @@ The notices are:
 
 ## The Buttons
 
-The **Solver** panel buttons:
+The **Solver** panel buttons, grouped by what they act on.
+
+### Upload and Run
 
 | Button | What it does | Enabled when |
 | ------ | ------------ | ------------ |
@@ -45,10 +48,20 @@ The **Solver** panel buttons:
 | **Run** | Checks the scene against the last upload, refuses if geometry or parameters differ, then starts the solve. | Status is *Ready to Run*, *Resumable* or *Simulation Failed*, no solve or bake runs, and the scene holds no fetched animation (else **Clear Local Animation**). |
 | **Resume** | Opens a picker of saved states and continues from the chosen one, without upload or rebuild. See [Resuming a Run](#resuming-a-run). | Status is *Resumable* or *Simulation Failed*, a saved state exists, and no fetched frames are still being applied. |
 | **Fetch All Animation** | Downloads missing frames and applies them to the simulated objects. See [How Animation Plays Back](#how-animation-plays-back). | The solver host has simulated frames, and no solve or bake is running. |
+
+### Results and Cleanup
+
+| Button | What it does | Enabled when |
+| ------ | ------------ | ------------ |
 | **Clear Local Animation** | Removes fetched animation (`ContactSolverCache` modifiers and cache files), forgets fetched frames, and sets the playhead to the **Starting Frame**. Captured pin animation and the solver host are untouched. | The scene holds fetched animation and nothing is running. |
 | **Delete Remote Data** | Wipes the project data on the solver host, cached results included. The next step is **Transfer**. | The solver host holds a project and nothing is running. |
 | **Bake Animation** | Converts fetched animation to shape keys (meshes) or control-point keyframes (rods). See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
 | **Bake Single Frame** | Writes the current pose into the geometry and sets the playhead to the **Starting Frame**, without keyframes. See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
+
+### Deformations and Export
+
+| Button | What it does | Enabled when |
+| ------ | ------------ | ------------ |
 | **Re-capture All Deformations** | Re-records every deforming **Static** collider, then every animated pin, with a progress bar and **Abort**. See [Static Objects](../scene/static_objects.md). | Something can be captured, and no capture or bake is running. |
 | **Clear All Deformations** | Deletes every captured deformation, including those of deleted or ungrouped objects. In an unsaved file it spares captures that other sessions left in the temp folder. | A recording exists, and no capture or bake is running. |
 | **Export USD**, **Export Alembic (ABC)** | Write fetched animation to a point cache. See [Exporting USD and Alembic Caches](exporting.md). | A simulated mesh is in the view layer, and no solve, bake or capture is running. |
@@ -57,7 +70,9 @@ A capture, **Render Animation** or **Resolve Intersections** also grays **Update
 Params on Remote**, **Run**, **Resume**, **Fetch All Animation** and the bake
 buttons.
 
-The buttons on **Backend Communicator** for transfers, fetches and solves:
+### Buttons on Backend Communicator
+
+These act on transfers, fetches and solves.
 
 | Button | What it does | Drawn when |
 | ------ | ------------ | ---------- |
@@ -116,6 +131,8 @@ While these apply, other text replaces the state name:
 
 Otherwise, the line reads one of these states:
 
+#### Connection and Server
+
 | State | What it means | What to do |
 | ----- | ------------- | ---------- |
 | *Disconnected* | No connection is open. | Press **Connect**. |
@@ -124,22 +141,134 @@ Otherwise, the line reads one of these states:
 | *Server Launching...* | Waiting up to 16 seconds for the server to answer. | Wait, or press **Cancel**. |
 | *Stopping Server...* | **Stop Server on Remote** or **Force Terminate Process** is ending the server. | Wait. |
 | *Protocol Version Mismatch* | Add-on and server speak different protocol versions. | See [Troubleshooting](../../troubleshooting.md#status-protocol-version-mismatch). |
+
+#### Upload and Build
+
+| State | What it means | What to do |
+| ----- | ------------- | ---------- |
 | *Waiting for Data* | The server holds no scene. | Press **Transfer**. |
 | *Waiting for Build* | The uploaded scene has no successful build: after **Transfer without Build** (**JupyterLab** box) or a refused build ([Transfer](#transfer)). **Run** and **Resume** are grayed out. | Press **Build** in the **JupyterLab** box, or **Transfer** again. |
 | *Building Scene...* | The solver host is building the scene; the line shows its progress. | Wait, or press **Cancel**. |
 | *Ready to Run* | The scene is built. | Press **Run**. |
+| *Server Busy with Another Project* | The server is building or running the project named below. **Transfer**, **Run** and **Resume** are grayed out. | Wait. For a run an earlier session left, press **Stop Other Solvers**. |
+
+#### Solving
+
+| State | What it means | What to do |
+| ----- | ------------- | ---------- |
 | *Resumable* | The scene is built and saved states exist. | Press **Resume**, or **Run** to start over. |
 | *Loading Solver...* | **Run** or **Resume** is loading the solver program. | Wait. |
 | *Initializing...* | The solver is setting up the scene before the first step. | Wait. |
-| *Server Busy with Another Project* | The server is building or running the project named below. **Transfer**, **Run** and **Resume** are grayed out. | Wait. For a run an earlier session left, press **Stop Other Solvers**. |
 | *Simulation Running...* | The solver is stepping; the line reads *Simulation Running, frame N/M*. | See [Run](#run). |
 | *Saving In Progress...* | **Save and Quit** is writing the state before stopping. | Wait for *Resumable*. |
 | *Simulation Failed* | The last run or build failed. Reads *Simulation Failed (Resumable)* while a saved state exists. | See [Recovery Scenarios](#recovery-scenarios), or [Transfer](#transfer) for a failed build. |
+
+#### Fetching and Other Work
+
+| State | What it means | What to do |
+| ----- | ------------- | ---------- |
 | *Fetching Animation...*, *Applying Downloaded Animation...* | **Fetch All Animation** is downloading, then applying, frames. | See [Fetch](#fetch). |
 | *Data Receiving...* | A download with no text of its own. **Data Receive** (**Debug Options**), the panel's one such download, shows *Downloading Test Data...*. | Wait, or press **Abort**. |
-| *Unknown Status* | Fallback name; no known condition leads to it. | Report it with the **Show Console** lines. |
 | *Aborting...* | **Abort**, **Cancel** or **Terminate** is stopping the work or solve. | Wait. |
 | *Executing Command...* | **Execute Shell Command on Remote** (**Debug Options**) is running. **Exec Command via Server** there shows *Communicating with Server...* instead. | Wait. |
+| *Unknown Status* | Fallback name; no known condition leads to it. | Report it with the **Show Console** lines. |
+
+### Check Start Pose
+
+<!-- [feature] op:solver.check_start_pose --> <!-- [feature] tool:check_start_pose --> <!-- [feature] api:_Solver.check_start_pose -->
+**Check Start Pose**, below **Transfer**, looks for what the build would refuse
+in the first frame. It needs no connection and changes nothing in the scene. Go
+to the **Starting Frame** first; on another frame it refuses.
+
+#### What It Counts
+
+| Finding | What it is |
+| ------- | ---------- |
+| **crossing** | Crossing triangles, of one object or of two, and a rod segment going through a triangle. |
+| **too close** | Triangles or rod segments nearer than their two [Contact Offsets](../params/material.md) allow (none with the default offset of 0). A rod segment no longer than the rod's own Contact Offset is listed here too. |
+| **off the pattern** | Shell triangles with an edge under half or over twice its length in the flat pattern, Strain Limit or not. |
+| **over the Strain Limit** | Shell triangles over it, for a rest shape taken from a [flat pattern](../params/material.md#rest-shape-per-object). With [Ease In](../params/material.md#strain-limit) on, only those too far over it to ease in. |
+| **squeezed** | A note (below). Patches of cloth cut from a flat pattern that start narrower than 95 % of it, over at least 8 connected triangles. The group's **Shrink** counts as part of the pattern. Under a Shrink map the squeeze is not checked. |
+| **refused** pieces | A welded seam on cloth whose rest shape is animated. Turn the weld off, or set **Rest Shape** to **Starting Pose**. |
+| **refused** seams | Welded stitches whose two vertices start more than a quarter of a triangle edge apart. Match the two sides, or turn **Weld** off. |
+| **blocked** stitches | A layer lies across the way from one end to the other: the way is pierced, or passes closer than the two **Contact Offsets**. The layer is one of the two stitched pieces, or is held still by a pin or a collider. Such a stitch cannot close. |
+
+Two lengths are refused whatever lies around them:
+
+- A contact gap too small for the **Step Size** to solve, a moving collider's
+  included. The smallest triangle of a mesh can force the gap that low.
+- An edge shorter than the **Contact Offsets** of its two ends.
+
+#### Notes
+
+A note does not stop the report from being clean.
+
+- A **squeezed** patch is only a note, since a gather or an eased cap is meant.
+- A free third piece in a stitch's way can move aside. It is named.
+- A shell that is sewn to nothing, while others of its group are sewn, is named
+  too. A pin counts as a join. A scarf may lie loose.
+
+#### Selecting and Fixing
+
+<!-- [feature] op:solver.select_start_finding --> <!-- [feature] msg:_select_found.is_not_a_mesh_in_view -->
+**Select What Was Found** selects such stitches or such a piece.
+
+<!-- [feature] op:solver.select_squeezed -->
+**Select Squeezed Patch** selects a squeezed patch in its mesh.
+
+Move the pieces apart, or closer to their cut size, and check again.
+
+#### Viewport Marks
+
+<!-- [feature] overlay:what_check_start_pose_found -->
+The viewport marks what it found, on the start frame, with a count for each:
+
+| Finding | Color |
+| ------- | ----- |
+| Crossing | Red |
+| Too close | Orange |
+| Off the pattern | Purple |
+| Over the Strain Limit | Yellow |
+
+Go to the start frame first: the check reads the scene as it stands and never
+moves the timeline. The button frames a mark when none is on screen. The marks go
+with the next check, an edit or move of a checked object, fetched frames, or
+opening a file. The panel lists the objects and triangles.
+
+```{figure} ../../images/simulating/start_pose_marks.png
+:alt: Viewport with two crossing sheets and the faulty triangles marked red with a count
+:width: 640px
+
+Two sheets that cross, after **Check Start Pose**.
+```
+
+#### What Is and Is Not Checked
+
+Like the build, the check leaves out:
+
+- pairs that an intersection allowance or **Allow Rest Proximity** covers;
+- closeness to a **Static** object that never moves (only crossings count).
+
+By object type:
+
+| Object | How it is checked |
+| ------ | ----------------- |
+| Rigid (**PDRD**) bodies | Against cloth, the figure and each other as shells are. Two triangles of one rigid body may cross, since they never move against each other, but not lie inside their Contact Offsets. |
+| **Rod** groups (mesh edges, curves, **Hair Curves**) | Checked too. Two segments of one rod can be too close. A rod keeps no distance from a **Static** object that never moves; only going through it counts. |
+| **Solid** with **TetGen** | In full. TetGen keeps the mesh as the surface of the tetrahedra. It needs a closed mesh, and the Solid must hold no pin. It adds no surface detail, so the Solid is simulated at the mesh's own resolution. |
+| **Solid** with **fTetWild** (default) | Each build makes a new surface, so the check cannot know it. It reports what it finds on the mesh and names the Solid as not fully checked. |
+
+It does not check sand or invisible colliders, nor a Contact Offset or Strain
+Limit map. A scene holding one of these is **not fully checked**, and the report
+names it. The build has the last word.
+
+#### From MCP or Python
+
+`check_start_pose` returns:
+
+- `clean`: true only when nothing was found and nothing was left out;
+- the rows `crossing`, `too_close`, `off_pattern` and `over_strain`;
+- `not_checked`, which names what was left out.
 
 ### Transfer
 
@@ -152,7 +281,7 @@ A progress bar on **Backend Communicator** shows these stages:
 5. *Ready to Run*.
 
 ```{figure} ../../images/simulating/solver_ready.png
-:alt: Solver panel after a successful Transfer, with Transfer, Update Params on Remote, Run and Delete Remote Data enabled
+:alt: Solver panel after a successful Transfer, with Transfer, Update Params on Remote, Check Start Pose, Run and Delete Remote Data enabled
 :width: 500px
 
 After **Transfer**: *Ready to Run*.
@@ -203,11 +332,11 @@ and **Transfer** again, or use **Update Params on Remote** after parameter edits
    Local Animation** are enabled; **Run** stays grayed out until you clear.
 
 ```{figure} ../../images/simulating/solver_running.png
-:alt: Solver panel with every button in the main block grayed out while the simulation runs
+:alt: Solver panel during a simulation, with every button in the main block grayed out except Check Start Pose
 :width: 500px
 
-During a solve, the main and **Export** buttons are grayed out. **JupyterLab**
-and **MCP Server** stay available.
+During a solve, the main and **Export** buttons are grayed out, except **Check
+Start Pose**. **JupyterLab** and **MCP Server** stay available.
 ```
 
 ### Fetch
@@ -220,7 +349,7 @@ and **MCP Server** stay available.
    fetched range, and starts playback.
 
 ```{figure} ../../images/simulating/solver_fetched.png
-:alt: Solver panel after a fetch, with Transfer, Update Params on Remote, Fetch All Animation, Delete Remote Data, the bake buttons and Clear Local Animation enabled, Run grayed out, and the notice Clear local animation before running
+:alt: Solver panel after a fetch, with Transfer, Update Params on Remote, Check Start Pose, Fetch All Animation, Delete Remote Data, the bake buttons and Clear Local Animation enabled, Run grayed out, and the notice Clear local animation before running
 :width: 500px
 
 After the fetch, **Run** waits for **Clear Local Animation**, and **Resume** for
@@ -279,6 +408,8 @@ frames, as used by **Save Checkpoints**. A checkpoint at frame 150 lists as Fram
 
 Send what changed (see [The Buttons](#the-buttons) for what each removes):
 
+### Edits That Need Transfer
+
 | Edit | What to press |
 | ---- | ------------- |
 | Mesh topology change (add or remove vertices, edges, faces) | **Transfer** |
@@ -287,6 +418,11 @@ Send what changed (see [The Buttons](#the-buttons) for what each removes):
 | Move, rotate or scale an assigned object (it becomes the new rest pose) | **Transfer** |
 | Add a pin vertex group, or change which vertices a pin holds | **Transfer** |
 | Edit a **Static** collider's operations, or re-capture its deformation | **Transfer** |
+
+### Edits That Need Only an Update
+
+| Edit | What to press |
+| ---- | ------------- |
 | Edit an existing pin's operations (Move By / Spin / Scale / Torque), **Duration** or **Pull** | **Update Params on Remote** |
 | Change material parameters (density, stiffness, friction, ...) | **Update Params on Remote** |
 | Change scene parameters (gravity, wind, air, step size, ...) | **Update Params on Remote** |
@@ -295,6 +431,10 @@ Send what changed (see [The Buttons](#the-buttons) for what each removes):
 | Add, remove or edit a merge pair (a snap also moves an object, which needs **Transfer**) | **Update Params on Remote** |
 | Load a scene profile or material profile | **Update Params on Remote** |
 | Toggle an overlay (a pin's eye, preview arrows) | Nothing; viewport only |
+
+With frames or checkpoints saved, **Update Params on Remote** refuses an edit
+that changes which objects are solved. The first operation on a fully pinned
+object is one. Press **Transfer** instead.
 
 If you press the wrong one, **Run** and **Resume** refuse and name the right one.
 *Update Params* in their messages means **Update Params on Remote**.
@@ -328,6 +468,10 @@ Press **Transfer** before running or fetching.
 | ------ | ------------ | --------------- |
 | Geometry | *Geometry has changed since the last transfer. Click "Transfer" to re-upload before running.* | *Geometry has changed; resume is not possible. Click "Transfer" and "Run" for a fresh simulation.* |
 | Parameters | *Parameters have changed since the last transfer. Click "Update Params on Remote" before running.* | *Parameters have changed since the last transfer. Click "Update Params on Remote" before resuming.* |
+
+**Run** shows a warning sign once an object was edited, moved, added or taken out
+since the last **Transfer**. Its tooltip names the object. <!-- [feature] prop:State.transfer_edits_json --> <!-- [feature] prop:State.pending_transfer_edits_json -->
+An edit of a modifier, a keyframe or a material gives no sign; **Run** finds it when pressed.
 
 A material edit triggers no topology warning, but still stops **Run** until
 **Update Params on Remote**.
@@ -383,7 +527,7 @@ Rows start with **Frame** and **Time (s)** (solver time):
 **Surface Area**, **Volume** and **Rod Length** add a percentage of the first
 frame's value. `102%` area means 2 percent stretch.
 
-- An unfetched frame reads `N/A`, and **Export CSV** is grayed out.
+- An unfetched frame reads `N/A`, and **Export CSV** is grayed out. <!-- [feature] prop:SOLVER_OT_ExportStatisticsCSV.channel -->
 - **Clear Local Animation** deletes statistics. The panel reads *Statistics
   unavailable; rerun the simulation*, without **Export CSV**. **Run** and fetch
   again.
@@ -472,9 +616,13 @@ project with your scene.
    with the tooltip *The solver is fetching or applying frames; wait for it to
    finish*.
 2. Before any picker opens, the add-on compares the scene with the last upload
-   and refuses a changed one. For changed **geometry**, **Transfer** then **Run**. For changed **parameters** only,
-   **Update Params on Remote** keeps saved states, then **Resume**. Messages:
-   [Mesh Topology Changed Warning](#mesh-topology-changed-warning).
+   and refuses a changed one
+   ([messages](#mesh-topology-changed-warning)):
+   - Changed **geometry**: **Transfer**, then **Run**.
+   - Changed **parameters** only: **Update Params on Remote** keeps saved
+     states, then **Resume**.
+   - A [Lock Translation](../params/material.md#lock-translation-and-lock-rotation)
+     added or changed since the states were saved is refused.
 3. The picker, *Resume from saved checkpoint:*, lists *Frame N* rows (Blender
    frames, as in **Last Saved**), latest preselected. With none, it reads *No
    saved checkpoints available.* Confirming without a selection reports *Select a

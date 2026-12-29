@@ -18,11 +18,8 @@
 // the second on every pointer and reference type; CUDA and the host have one
 // address space and are handed the same declarations with it removed.
 //
-// The bodies below are called from a kernel AND from the host: primitives/vec_ops
-// launches them on the device, and metal/vec_ops.mm calls the same bodies
-// directly to produce the oracle its fixtures compare against. So they take the
-// host-and-device execution space, `[[seam::host_device_fn]]`, rather than the
-// device-only one.
+// The bodies below take the host-and-device execution space,
+// `[[seam::host_device_fn]]`, rather than the device-only one.
 //
 // `fmath::fma` is the fused multiply-add, defined by the backend prologue:
 // ppf-cts-compute/cuda/seam_cuda.cuh under nvcc, kernels/seam/seam_host.h on
@@ -204,13 +201,13 @@ vec_fill_u32(unsigned *array, unsigned index, unsigned value) {
 // ONE LEVEL OF A FOLD, WHICH IS HOW A REDUCTION REACHES EVERY BACKEND.
 // ---------------------------------------------------------------------------
 //
-// `primitives/reduce.kernel.cpp` holds the cooperative form, a warp shuffle
-// tree under a threadgroup barrier, and it deliberately has no host rendering:
-// `seam_host.h` leaves `compute::simd_width` and
+// A cooperative reduction, a warp shuffle tree under a threadgroup barrier, has
+// no host rendering: `seam_host.h` leaves `compute::simd_width` and
 // `compute::threadgroup_barrier` undefined, so a body written against them
-// compiles on two targets and nowhere else. `crates/ppf-cts-compute/src/device.rs`
-// states the consequence in as many words: a reduction reaches the CPU backend
-// only as a body written WITHOUT a barrier. This is that body.
+// compiles on the device targets and nowhere else.
+// `crates/ppf-cts-compute/src/device.rs` states the consequence: a reduction
+// reaches the CPU backend only as a body written WITHOUT a barrier. This is that
+// body.
 //
 // One element sums one fixed block of the input, in ascending index order, and
 // writes that block's total. A caller folds an array to a single scalar by

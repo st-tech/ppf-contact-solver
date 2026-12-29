@@ -7,9 +7,8 @@
 
 //! The PDRD reduced six-DOF solve's host orchestration.
 //!
-//! A transcription of the launchers in
-//! `src/kernels/energy/model/pdrd_rigid.hpp`, one for one. Those are the
-//! neutral crate's own C++ host code around the eighteen generated rows; the
+//! A transcription of the reference's PDRD launchers, one for one. Those were
+//! C++ host code around the eighteen generated rows; the
 //! rows are shared and the orchestration is not, so the Rust driver needs its
 //! own copy for the same reason it has its own Newton loop.
 //!
@@ -26,7 +25,6 @@ use super::kernels::{
     PdrdProjectBodyDofsRowArgs, PdrdProlongRowArgs, PdrdRestrictRowArgs,
     PdrdComposeRunningRotationRowArgs, PdrdTranslationLockParticularRowArgs, PdrdRigidifyCentroidRowArgs, PdrdRigidifyWriteRowArgs,
     PdrdPrecondBodyRowArgs, PdrdPrecondClothRowArgs, PdrdScatterRotatedRestRowArgs,
-    PdrdSeedRestrictRowArgs,
     PdrdCopyProjectedClothRowArgs,
     PdrdCopyStateRotationRowArgs,};
 use super::rigid_map::{RigidMap, Staged};
@@ -181,7 +179,8 @@ impl Reduction<'_> {
         zero: &[f32],
     ) -> Result<(), Fault> {
         self.clear(device, reduced, zero)?;
-        let args = PdrdSeedRestrictRowArgs {
+        // The cloth-row copy of `copy_projected_cloth`, onto a cleared vector.
+        let args = PdrdCopyProjectedClothRowArgs {
             vertex_body: self.staged.vbody.handle(),
             cloth_offset: self.staged.cloth_off.handle(),
             full,
@@ -236,8 +235,8 @@ impl Reduction<'_> {
     /// Copy each body's fitted rotation out of its `RigidState` into a flat
     /// nine-float-per-body array.
     ///
-    /// THE SECOND HALF OF THE RUNNING ROTATION'S SEED. `launch_seed_rprev`
-    /// (`energy/model/pdrd_rigid.hpp:317`) fits the pose and then copies the
+    /// THE SECOND HALF OF THE RUNNING ROTATION'S SEED. The reference's
+    /// `launch_seed_rprev` fits the pose and then copies the
     /// rotation out with this, which is what makes the anchored rigidify start
     /// from the pose the run was HANDED rather than from the identity. On a
     /// fresh scene the two agree, because an unrotated body fits to the
@@ -416,7 +415,7 @@ impl Reduction<'_> {
     /// prolongation writes the per-vertex step as `dx_b - p x dtheta`, and the
     /// iterate is updated by SUBTRACTING it, so the body is rotated by
     /// `-(toi_recale * toi) * dtheta`: the running rotation integrates the
-    /// negated scaled reduced rotation. `main.cu:1450` passes exactly
+    /// negated scaled reduced rotation. The reference passes exactly
     /// `-(toi_recale * toi)`.
     ///
     /// # Safety
@@ -664,7 +663,8 @@ impl Reduction<'_> {
         Ok(())
     }
 
-    /// Zero a reduced vector.
+    /// Zero the bodies' rows of a reduced vector, which a restriction adds
+    /// into. It writes every cloth row, so those need no zero.
     ///
     /// THE ZEROS COME FROM THE CALLER rather than being allocated here, because
     /// this runs several times per CG iteration and the rule the driver is held
@@ -676,14 +676,14 @@ impl Reduction<'_> {
         reduced: Handle,
         zero: &[f32],
     ) -> Result<(), Fault> {
-        debug_assert!(zero.len() >= self.map.dim);
+        let rows = &zero[..6 * self.map.n_bodies];
         let bytes = unsafe {
             std::slice::from_raw_parts(
-                zero.as_ptr() as *const u8,
-                self.map.dim * std::mem::size_of::<f32>(),
+                rows.as_ptr() as *const u8,
+                std::mem::size_of_val(rows),
             )
         };
-        device.write(reduced, 0, bytes)
+        device.write(reduced, self.map.body_base * std::mem::size_of::<f32>(), bytes)
     }
 }
 
@@ -946,8 +946,8 @@ mod tests {
     /// IT IS DELIBERATELY NOT `P^T`, and the difference matters: the force
     /// restriction accumulates a body's vertices into its six rows, which for a
     /// seed would be the body's displacement multiplied by its vertex count
-    /// rather than the displacement. `solver.cu` states the same in the comment
-    /// above its own `launch_seed_restrict`.
+    /// rather than the displacement. The reference states the same in the
+    /// comment above its own `launch_seed_restrict`.
     #[test]
     fn the_seed_restriction_leaves_every_body_row_at_zero() {
         let scene = scene_with_a_body();
@@ -1050,7 +1050,7 @@ impl Reduction<'_> {
 /// `the_groups_are_the_cloth_block_and_each_bodys_six` in this file's
 /// `group_tests`, which checks the cut between the cloth block and each body's
 /// six rows against a reduced vector whose three group norms are known.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn group_l1(reduced: &[f32], body_base: usize, bodies: usize, out: &mut [f32]) {
     debug_assert_eq!(out.len(), 1 + bodies);
     let mut cloth = 0.0f32;

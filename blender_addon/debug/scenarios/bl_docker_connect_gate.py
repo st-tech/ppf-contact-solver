@@ -162,6 +162,15 @@ try:
     record("docker_refuses_a_control_character_in_container_path",
            bool(bpy.ops.ssh.run_command.poll()) is False,
            {"docker_path": props.docker_path})
+    # `docker exec -w` takes the directory verbatim, so "~" and a relative
+    # path connected and then listed nothing.
+    for name, value in (("tilde", "~/ppf-contact-solver"), ("relative", "ppf")):
+        props.docker_path = value
+        refusal = conn_ops.connect_refusal(bpy.context) or ""
+        record(f"docker_refuses_a_{name}_container_path",
+               "must start with '/'" in refusal
+               and any("must start with '/'" in w for w in conn_ops.path_warnings(props)),
+               {"refusal": refusal})
     props.docker_path = "/root/ppf-contact-solver"
 
     # ---- the panel draws the fields the gate reads, and no others ----

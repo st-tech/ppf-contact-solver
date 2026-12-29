@@ -947,6 +947,48 @@ _SECTIONS = {
     animated = ops._changed_target(
         ops.collect_scene(bpy.context, selected_only=False, clearance=1.0))
     bpy.context.scene.frame_set(1)
+    # A group change or another scene under a run: nothing is written.
+    scene_p = ops.collect_scene(bpy.context, selected_only=False, clearance=1.0)
+    before_p = local_coords(moved_one).copy()
+
+    def refusal_of_a_write(context):
+        plan = ops.Plan(None, scene_p, su.Settings(clearance=scene_p.clearance))
+        ops.OBJECT_OT_ResolveAllIntersections._write(
+            type("StandIn", (), {"selected_only": False, "clearance": 1.0})(), context,
+            plan, ([s.vert + 0.5 for s in scene_p.surfaces],
+                   su.Report(converged=True, initial=3, seconds=1.0)), False)
+        return plan.refused
+
+    groups = __import__(pkg + ".models.groups", fromlist=["x"])
+    member = next(a for g in groups.iterate_active_object_groups(bpy.context.scene)
+                  for a in g.assigned_objects if a.included)
+    member.included = False
+    refused_group = refusal_of_a_write(bpy.context)
+    member.included = True
+    wall = cube("Wall", 0.5, (0.0, 20.0, 0.0))
+    absolute(dh.api.solver.create_group("Wall", "SOLID")).add("Wall")
+    scene_p = ops.collect_scene(bpy.context, selected_only=False, clearance=1.0)
+    bpy.data.objects["Wall"].location.x += 1.0
+    bpy.context.view_layer.update()
+    refused_collider = refusal_of_a_write(bpy.context)
+    bpy.data.objects["Wall"].location.x -= 1.0
+    bpy.context.view_layer.update()
+    moved_one.shape_key_add(name="Basis", from_mix=False)
+    keyed = ops._changed_target(scene_p)
+    moved_one.shape_key_clear()
+    # A headless Blender has no window to show another scene in.
+    elsewhere = bpy.data.scenes.new("Elsewhere")
+    refused_scene = refusal_of_a_write(
+        type("Shown", (), {"scene": elsewhere, "view_layer": bpy.context.view_layer})())
+    bpy.data.scenes.remove(elsewhere)
+    kept = np.array_equal(local_coords(moved_one), before_p)
+    dh.record(
+        "P_a_run_writes_only_the_setup_it_read",
+        "groups" in (refused_group or "") and "scene" in (refused_scene or "") and kept
+        and "collider" in (refused_collider or "") and keyed == "Moving",
+        {"group": refused_group, "scene": refused_scene, "kept": kept,
+         "collider": refused_collider, "keyed": keyed},
+    )
     dh.record(
         "N_the_interface_stays_usable_and_a_run_can_be_aborted",
         all(v == {"PASS_THROUGH"} for v in passes.values()) and cancels_before_abort == 0

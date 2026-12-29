@@ -33,6 +33,9 @@ from . import _rust  # type: ignore[attr-defined]
 from ._asset_ import AssetManager
 from ._contact_gap_ import GapParticipant
 from ._contact_gap_limit_ import GapLimit, resolve_gap_limit, validated_fraction
+from ._fluid_sim_ import FluidSimManager
+from ._fluid_sim_ import resolve_sims as _resolve_fluid_sims
+from ._fluid_sim_ import write_session as _write_fluid_sim
 from ._force_field_ import (
     ForceField,
     fluid_copies_under as _fluid_copies_under,
@@ -64,6 +67,7 @@ from ._scene_transform_ import (
     _quat_to_mat3,
 )
 from ._utils_ import Utils
+from ._weld_ import WeldSet, check_reference, close_velocity, fold_edges, plan_weld, seam_vertices
 
 # Animated keys that belong to a whole PDRD body rather than to its triangles:
 # they reach the solver in a per-body schedule, not the per-triangle tables.
@@ -74,6 +78,168 @@ _BODY_ANIM_KEYS = frozenset({"restitution"})
 # triangle tables. Either way the solver rebuilds the rest shape from the
 # keyed factor every step.
 _SHRINK_ANIM_KEYS = frozenset({"shrink", "shrink-x", "shrink-y"})
+
+# Factors on a woven shell's stretch along warp and weft and on its shear.
+_WOVEN_SCALES = ("warp-scale", "weft-scale", "shear-scale")
+
+
+def _check_shear_limit(name: str, obj) -> None:
+    """Refuse a shear limit that ``obj`` cannot carry."""
+    key = "shear-limit"
+    if key not in obj.param.key_list():
+        return
+    if key in obj.param_anim or key in obj.animated_spatial_keys:
+        raise ValueError(
+            f"object '{name}' keyframes '{key}', which stays as it is over time: "
+            "cloth sheared past a falling limit could not go on. Map it or set one value."
+        )
+    values = [np.float32(obj.param.get(key))]
+    if key in obj.param_spatial:
+        values.append(np.float32(obj.param_spatial[key][2]))
+    if values == [0.0] * len(values):
+        return
+    if obj.obj_type != "tri" or getattr(obj, "_is_pdrd", False):
+        raise ValueError(
+            f"object '{name}' sets '{key}', which only a shell supports. "
+            "Clear it on this object."
+        )
+    if obj.uv_coords is None:
+        raise ValueError(
+            f"object '{name}' sets '{key}' but has no UV map, whose X and Y are the "
+            f"warp and weft. Call set_uv() on it, or keep '{key}' at 0."
+        )
+    if not all(0.0 < v < 90.0 for v in values):
+        raise ValueError(
+            f"object '{name}': '{key}' is an angle above 0 and below 90 degrees on "
+            f"the whole shell, or 0 on all of it, got {[float(v) for v in values]}"
+        )
+    n_face = len(obj.get("F"))
+    if not (_starting_values(obj, "strain-limit", n_face) > 0.0).any() and (
+        "strain-limit" not in obj.param_anim
+    ):
+        raise ValueError(
+            f"object '{name}' sets '{key}' and no 'strain-limit', which it goes with: "
+            "the one limits the angle between warp and weft, the other the stretch "
+            "along them. Set a strain limit too."
+        )
+
+
+def _reached(obj, key: str) -> np.ndarray:
+    """Every value ``key`` takes between; a map blends toward its target."""
+    if key not in obj.param.key_list():
+        return np.zeros(0)
+    values = [[obj.param.get(key)], obj.param_anim.get(key, [])]
+    if key in obj.param_spatial:
+        values.append([obj.param_spatial[key][2]])
+    return np.concatenate([np.asarray(v, dtype=np.float64) for v in values])
+
+
+def _check_plasticity_curvature(name: str, obj) -> None:
+    """Refuse a bend plasticity curvature that ``obj`` cannot carry."""
+    key = "bend-plasticity-curvature"
+    curvature = _reached(obj, key)
+    if (curvature == 0.0).all():
+        return
+    if obj.obj_type != "tri" or getattr(obj, "_is_pdrd", False):
+        raise ValueError(
+            f"object '{name}' sets '{key}', which only a shell supports. "
+            "Clear it on this object."
+        )
+    if not (np.isfinite(curvature).all() and (curvature >= 0.0).all()):
+        raise ValueError(
+            f"object '{name}': '{key}' is a curvature in 1/m, 0 or more, got {curvature.tolist()}"
+        )
+
+
+def _check_plasticity_share(name: str, obj) -> None:
+    """Refuse a bend plasticity share that ``obj`` cannot carry."""
+    key = "bend-plasticity-share"
+    share = _reached(obj, key)
+    if (share == 1.0).all():
+        return
+    if obj.obj_type != "tri" or getattr(obj, "_is_pdrd", False):
+        raise ValueError(
+            f"object '{name}' sets '{key}', which only a shell supports. "
+            "Clear it on this object."
+        )
+    if key in obj.param_anim or key in obj.animated_spatial_keys:
+        raise ValueError(
+            f"object '{name}' keyframes '{key}', which stays as it is over time: "
+            "it is a property of the cloth. Keyframe 'bend-plasticity', or set one value."
+        )
+    if not ((share >= 0.0) & (share <= 1.0)).all():
+        raise ValueError(f"object '{name}': '{key}' is a share from 0 to 1, got {share.tolist()}")
+
+
+def _check_bend_friction(name: str, obj) -> None:
+    """Refuse a bending friction that ``obj`` cannot carry."""
+    key, span = "bend-friction", "bend-friction-range"
+    if span in obj.param_anim or span in obj.animated_spatial_keys:
+        raise ValueError(
+            f"object '{name}' keyframes '{span}', which stays as it is over time: "
+            f"it is a property of the cloth. Keyframe '{key}', or set one value."
+        )
+
+    friction, reach = _reached(obj, key), _reached(obj, span)
+    if (friction == 0.0).all():
+        return
+    if obj.obj_type != "tri" or getattr(obj, "_is_pdrd", False):
+        raise ValueError(
+            f"object '{name}' sets '{key}', which only a shell supports. "
+            "Clear it on this object."
+        )
+    if not (np.isfinite(friction).all() and (friction >= 0.0).all()):
+        raise ValueError(
+            f"object '{name}': '{key}' is a curvature in 1/m, 0 or more, got {friction.tolist()}"
+        )
+    if not (np.isfinite(reach).all() and (reach > 0.0).all()):
+        raise ValueError(
+            f"object '{name}': '{span}' is a curvature in 1/m above 0, got {reach.tolist()}"
+        )
+
+
+def _check_woven_scales(name: str, obj) -> None:
+    """Refuse a warp, weft or shear scale that ``obj`` cannot carry."""
+    for key in _WOVEN_SCALES:
+        if key not in obj.param.key_list():
+            continue
+        values = [np.asarray([obj.param.get(key)], dtype=np.float32)]
+        # A map blends from the value to its target, so the ends bound it.
+        if key in obj.param_spatial:
+            values.append(np.asarray([obj.param_spatial[key][2]], dtype=np.float32))
+        if key in obj.param_anim:
+            values.append(np.asarray(obj.param_anim[key], dtype=np.float32))
+        values = np.concatenate(values)
+        if (values == 1.0).all():
+            continue
+        if obj.obj_type != "tri":
+            raise ValueError(
+                f"object '{name}' sets '{key}', which only a shell supports. "
+                "Clear it on this object."
+            )
+        model = obj.param.get("model")
+        if model != "baraff-witkin":
+            raise ValueError(
+                f"object '{name}' sets '{key}', which only the 'baraff-witkin' "
+                f"shell model has, not '{model}'. Use that model, or keep "
+                f"'{key}' at 1."
+            )
+        if obj.uv_coords is None:
+            raise ValueError(
+                f"object '{name}' sets '{key}' but has no UV map, whose X and Y "
+                "are the warp and weft. Call set_uv() on it, or keep "
+                f"'{key}' at 1."
+            )
+        least = "not negative" if key == "shear-scale" else "positive"
+        bad = ~np.isfinite(values) | (
+            values < 0.0 if key == "shear-scale" else values <= 0.0
+        )
+        if bad.any():
+            raise ValueError(
+                f"object '{name}': '{key}' must be {least} and finite, got "
+                f"{values[bad][0]:g}"
+            )
+
 
 # Animated keys that never go to the per-triangle tables.
 _NON_TRI_ANIM_KEYS = _BODY_ANIM_KEYS | {"shrink"}
@@ -114,6 +280,16 @@ def _visible_rows(
         return None
     index = np.asarray(elements, dtype=np.int64).reshape(len(elements), -1)
     return ~invisible[index].any(axis=1)
+
+
+def _stitches_with_two_ends(ind, w) -> np.ndarray:
+    """Per stitch row ``[source, source, source, target, target, target]``,
+    whether its two points differ: false where both are the same weights on the
+    same vertices."""
+    ind = np.asarray(ind, dtype=np.int64)
+    signed = np.asarray(w, dtype=np.float64) * np.array([1.0, 1.0, 1.0, -1.0, -1.0, -1.0])
+    net = (signed[:, None, :] * (ind[:, :, None] == ind[:, None, :])).sum(axis=2)
+    return np.abs(net).max(axis=1) > 1e-9
 
 
 def stitch_endpoint_distance(
@@ -197,6 +373,117 @@ def _stitch_rest_rows(rest_length, rows: int, what: str):
     return given, np.full(rows, _STITCH_REST_AUTHORED, dtype=np.uint8)
 
 
+def _principal_stretch(rest, vert, face) -> tuple:
+    """Per triangle, the largest stretch of ``vert`` against ``rest`` in any
+    direction, and whether its rest triangle is too thin to measure one by
+    (smallest to largest singular value below 0.01, the solver's
+    ``REST_SHAPE_EXCLUDE_RATIO``)."""
+    def edges(x):
+        return np.stack(
+            [x[face[:, 1]] - x[face[:, 0]], x[face[:, 2]] - x[face[:, 0]]], axis=2
+        )
+
+    rest_edge = edges(np.asarray(rest, dtype=np.float64))
+    # The rest triangle in its own plane: R of its QR factorization.
+    r = np.linalg.qr(rest_edge, mode="r")
+    sv = np.linalg.svd(rest_edge, compute_uv=False)
+    bad = ~np.isfinite(sv).all(axis=1) | (sv[:, 1] < 0.01 * sv[:, 0]) | (sv[:, 0] <= 0.0)
+    stretch = np.zeros(len(face))
+    good = ~bad
+    if good.any():
+        deform = edges(np.asarray(vert, dtype=np.float64))[good] @ np.linalg.inv(r[good])
+        stretch[good] = np.linalg.svd(deform, compute_uv=False)[:, 0]
+    return stretch, bad
+
+
+def _woven_strain(rest, vert, face, uv) -> tuple:
+    """Per triangle, the larger stretch of ``vert`` against ``rest`` along warp
+    (UV X) and weft (UV Y), and the angle in degrees by which the two left 90.
+    What the solver's ``shell_woven_strain`` measures."""
+    def edges(x):
+        return np.stack(
+            [x[face[:, 1]] - x[face[:, 0]], x[face[:, 2]] - x[face[:, 0]]], axis=2
+        )
+
+    rest_edge = edges(np.asarray(rest, dtype=np.float64))
+    # The rest triangle in its own plane, its first edge along x, turned to
+    # where the UV map has that edge and mirrored where the map is.
+    r = np.linalg.qr(rest_edge, mode="r")
+    r = r * np.where(np.diagonal(r, axis1=1, axis2=2) < 0.0, -1.0, 1.0)[:, :, None]
+    uv = np.asarray(uv, dtype=np.float64)
+    along = uv[:, 1] - uv[:, 0]
+    length = np.linalg.norm(along, axis=1)
+    if not (length > 0.0).all():
+        i = int(np.flatnonzero(~(length > 0.0))[0])
+        raise ValueError(f"triangle {i} has a first edge of no length in the UV map")
+    across = uv[:, 2] - uv[:, 0]
+    mirrored = along[:, 0] * across[:, 1] - along[:, 1] * across[:, 0] < 0.0
+    r[mirrored, 1] *= -1.0
+    c, s = (along / length[:, None]).T
+    turn = np.stack([np.stack([c, -s], axis=1), np.stack([s, c], axis=1)], axis=1)
+    deform = edges(np.asarray(vert, dtype=np.float64)) @ np.linalg.inv(turn @ r)
+    norm = np.linalg.norm(deform, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cosine = np.einsum("fi,fi->f", deform[:, :, 0], deform[:, :, 1]) / norm.prod(axis=1)
+    # A start squeezed flat closes the two fibers onto each other.
+    cosine = np.nan_to_num(np.abs(cosine), nan=1.0)
+    return norm.max(axis=1), np.degrees(np.arcsin(np.minimum(cosine, 1.0)))
+
+
+def _starting_values(obj, key: str, n_face: int) -> np.ndarray:
+    """The value of ``key`` each triangle of a shell has at the start, 0 where
+    the object has no such parameter."""
+    if key not in obj.param.key_list():
+        return np.zeros(n_face)
+    anim = obj.param_anim.get(key)
+    base = float(anim[0] if anim else obj.param.get(key) or 0.0)
+    limit = np.full(n_face, base)
+    if key in obj.param_spatial:
+        target = obj.param_spatial[key][2]
+        weight = np.asarray(obj._reduced_weights(key, "F")[0], dtype=np.float64)
+        limit = base + (target - base) * weight
+    return limit
+
+
+def _seam_angle_rows(angle, rows: int, what: str) -> np.ndarray:
+    """A seam's rest angle in degrees, one per stitch row."""
+    given = np.asarray(angle, dtype=np.float64)
+    if given.ndim == 0:
+        given = np.full(rows, float(given))
+    if given.shape != (rows,):
+        raise ValueError(
+            f"{what}: bend_angle has shape {given.shape} for {rows} stitches; "
+            "it is one number, or one per stitch"
+        )
+    if not (np.abs(given) <= 180.0).all():
+        raise ValueError(f"{what}: a bend_angle is in degrees from -180 to 180")
+    return given
+
+
+def _eases_rest_shape(obj) -> bool:
+    """Whether an object may start past its strain limit and ease onto the rest
+    shape it was given (``ease-rest-shape``)."""
+    return (
+        getattr(obj, "_rest_vert", None) is not None
+        and "ease-rest-shape" in obj.param.key_list()
+        and float(obj.param.get("ease-rest-shape")) != 0.0
+    )
+
+
+def _welds_its_stitches(obj) -> bool:
+    """Whether an object's own stitches are welded (``stitch-weld``)."""
+    return (
+        obj.get("Ind") is not None
+        and "stitch-weld" in obj.param.key_list()
+        and float(obj.param.get("stitch-weld")) != 0.0
+    )
+
+
+def _joins_its_stitches(obj) -> bool:
+    """Whether an object's own stitches join once closed (``stitch-join``)."""
+    return "stitch-join" in obj.param.key_list() and float(obj.param.get("stitch-join")) != 0.0
+
+
 def _rest_inputs(rest_length, rows: int, what: str) -> dict:
     """The two per-row rest-length arrays the scene assembly carries."""
     lengths, mode = _stitch_rest_rows(rest_length, rows, what)
@@ -251,6 +538,10 @@ class FixedScene:
     # attribute instead of raising at preview time.
     _invisible_vert: Optional[np.ndarray] = None
     _invisible_static_vert: Optional[np.ndarray] = None
+    # The fluid sims and the sim index of every vertex, as
+    # `_fluid_sim_.resolve_sims` returns them; None for a scene with no sim.
+    # Declared at class scope for the same reason as the masks above.
+    _fluid_sim: Optional[dict] = None
     # Everything a contact pair can be formed with and the gap it brings, for
     # the session build's check that the step size can solve the smallest one
     # (`_contact_gap_.py`). Declared at class scope for the same reason as the
@@ -322,6 +613,7 @@ class FixedScene:
         static_tri_for_check: Optional[np.ndarray] = None,
         surface_map_by_name: Optional[dict[str, tuple]] = None,
         concat_rest_vert: Optional[np.ndarray] = None,
+        rest_corner: Optional[tuple] = None,
         rest_vert_mask: Optional[np.ndarray] = None,
         rest_vert_anim: Optional[np.ndarray] = None,
         rest_vert_times: Optional[np.ndarray] = None,
@@ -346,6 +638,7 @@ class FixedScene:
         rotation_lock: Optional[np.ndarray] = None,
         rotation_lock_mode: Optional[np.ndarray] = None,
         lock_group: Optional[np.ndarray] = None,
+        dmap_labels: Optional[list[str]] = None,
         statistics_objects: Optional[list[dict[str, Any]]] = None,
         collider_vert_mask: Optional[np.ndarray] = None,
         object_vert_index: Optional[np.ndarray] = None,
@@ -390,6 +683,7 @@ class FixedScene:
             static_tri_for_check (Optional[np.ndarray]): Static mesh triangles for intersection check.
             surface_map_by_name (Optional[dict[str, tuple]]): Frame-embedding surface maps for tetrahedralized objects.
             concat_rest_vert (Optional[np.ndarray]): Concatenated rest-shape vertices for objects whose pins release at ``unpin_time``.
+            rest_corner (Optional[tuple]): For welded pieces with a rest shape of their own, the shell faces ``(m,)`` and where their corners rest ``(m, 3, 3)``.
             rest_vert_mask (Optional[np.ndarray]): Per-vertex uint8 mask marking entries in ``concat_rest_vert`` (and ``rest_vert_anim``) that are valid.
             rest_vert_anim (Optional[np.ndarray]): Frame-major time-varying rest shape, shape ``(n_frames * n_vert, 3)``, from the operations of the pins tracking the rest shape (``PinHolder.track_rest_shape``). The solver recomputes ``inv_rest`` per frame and interpolates.
             rest_vert_times (Optional[np.ndarray]): Keyframe times in seconds, length ``n_frames``, aligned to ``rest_vert_anim``.
@@ -437,6 +731,7 @@ class FixedScene:
         # points object; exported on the "sand-" channel (one float per key).
         self._sand_param = sand_param
         self._concat_rest_vert = concat_rest_vert
+        self._rest_corner = rest_corner
         self._rest_vert_mask = rest_vert_mask
         self._rest_vert_anim = rest_vert_anim
         self._rest_vert_times = rest_vert_times
@@ -444,6 +739,9 @@ class FixedScene:
         self._bend_rest_vert_mask = bend_rest_vert_mask
         self._bend_rest_vert_anim = bend_rest_vert_anim
         self._bend_rest_vert_times = bend_rest_vert_times
+        # Whether some shell may start past its strain limit and ease onto its
+        # rest shape; `Scene.build` sets it.
+        self._ease_rest = False
         # PDRD per-body data, written to bin files at export time.
         # `pdrd_body_rows` is a flat list of 24 f32 per body (see the
         # PDRD body table builder); empty when the scene has no PDRD bodies.
@@ -496,6 +794,8 @@ class FixedScene:
         # Lock groups: per dmap entry, the smallest dmap index of its lock
         # group. Written to bin/lock_group.bin at export time.
         self._lock_group = lock_group
+        # The object each dmap entry is, by the name a refusal gives it.
+        self._dmap_labels = dmap_labels
         self._statistics_objects = statistics_objects or []
         self._collider_vert_mask = collider_vert_mask
         self._object_vert_index = object_vert_index
@@ -533,7 +833,34 @@ class FixedScene:
         self._stitch_stiffness = np.zeros(0)
         self._stitch_rest_length = np.zeros(0, dtype=np.float32)
         self._stitch_has_rest_length = np.zeros(0, dtype=bool)
+        self._stitch_bend = np.zeros(0, dtype=bool)
+        self._stitch_bend_angle = np.zeros(0, dtype=np.float32)
+        # Per stitch that becomes a shared vertex once closed, its seam and its
+        # row there: k for the k-th cross_stitch counted from 1, -k for the
+        # stitches of the k-th object, and 0 for a stitch that stays.
+        self._stitch_join = np.zeros((0, 2), dtype=np.int32)
+        # Where a stitch bends beside a welded seam, the shell faces and the
+        # stitches in vertices numbered as before the weld.
+        self._unwelded = None
         self._tie_vertex = np.zeros(0, dtype=np.uint32)
+        # Edges that rest folded, in simulated vertices, and their angles in
+        # radians.
+        self._fold_edge = np.zeros((0, 2), dtype=np.uint32)
+        self._fold_angle = np.zeros(0, dtype=np.float32)
+        # Offsets on the bending rest angle: the edges, the key times and the
+        # offsets in radians, a row per key.
+        self._angle_edge = np.zeros((0, 2), dtype=np.uint32)
+        self._angle_time = np.zeros(0, dtype=np.float64)
+        self._angle_value = np.zeros((0, 0), dtype=np.float32)
+        # The folds of the shells whose bending rest angle may creep, in
+        # simulated vertices, and how many of them each object has.
+        self._creep_edge = np.zeros((0, 2), dtype=np.uint32)
+        self._creep_local: dict[str, np.ndarray] = {}
+        # Edges that carry a thread: the pairs, their lines, and their stretch,
+        # bend and shorten.
+        self._line_edge = np.zeros((0, 2), dtype=np.uint32)
+        self._line_id = np.zeros(0, dtype=np.uint32)
+        self._line_value = np.zeros((0, 3), dtype=np.float32)
         self._tie_ind = np.zeros((0, TIE_SLOTS), dtype=np.uint32)
         self._tie_w = np.zeros((0, TIE_SLOTS), dtype=np.float32)
         self._static_param = {}
@@ -1110,6 +1437,20 @@ class FixedScene:
         return self._force_field is not None and _fluid_copies_under(
             self._force_field["fields"], path)
 
+    def _has_vertex_order(self, order: dict[str, np.ndarray]) -> bool:
+        """Whether the solver numbers this scene's vertices as ``order`` does.
+
+        Args:
+            order (dict[str, np.ndarray]): One array of solver indices per object.
+
+        Returns:
+            bool: True when every object has the same indices in both.
+        """
+        own = self._map_by_name
+        return own.keys() == order.keys() and all(
+            np.array_equal(own[name], order[name]) for name in own
+        )
+
     # [feature] frontend:FixedScene.export_fixed
     def export_fixed(
         self, path: str, delete_exist: bool, preserve_output: bool = False
@@ -1143,7 +1484,7 @@ class FixedScene:
             if delete_exist:
                 self._hold_force_field_frames(path)
                 for item in _disk_.listdir(path):
-                    if preserve_output and item == "output":
+                    if preserve_output and item in ("output", "map.pickle"):
                         continue
                     item_path = os.path.join(path, item)
                     if _disk_.isdir(item_path):
@@ -1240,6 +1581,7 @@ class FixedScene:
             f.write(f"shell_vert_end = {self._shell_vert_range[1]}\n")
             f.write(f"rod_count = {self._rod_count}\n")
             f.write(f"shell_count = {self._shell_count}\n")
+            f.write(f"ease_rest = {str(self._ease_rest).lower()}\n")
             f.write(f"has_rest_vert = {str(self._concat_rest_vert is not None).lower()}\n")
             f.write(
                 f"has_rest_vert_anim = {str(self._rest_vert_anim is not None).lower()}\n"
@@ -1388,12 +1730,17 @@ class FixedScene:
                         f"but the scene has {len(self._vert[1])} dynamic vertices"
                     )
             _write_force_field(path, ff["fields"], ff["scripts"], weight, ff["mask"])
+        _write_fluid_sim(path, self._fluid_sim)
         # rest_vert_mask is shared between the static rest_vert and the
         # time-varying rest_vert_anim, so write it whenever either is present.
         if self._rest_vert_mask is not None:
             _disk_.tofile(self._rest_vert_mask.astype(np.uint8), os.path.join(bin_path, "rest_vert_mask.bin"))
         if self._concat_rest_vert is not None:
             _disk_.tofile(self._concat_rest_vert.astype(np.float64), os.path.join(bin_path, "rest_vert.bin"))
+        if self._rest_corner is not None:
+            face, at = self._rest_corner
+            _disk_.tofile(face.astype(np.uint32), os.path.join(bin_path, "rest_corner_face.bin"))
+            _disk_.tofile(at.astype(np.float64), os.path.join(bin_path, "rest_corner.bin"))
         if self._rest_vert_anim is not None:
             _disk_.tofile(self._rest_vert_anim.astype(np.float64), os.path.join(bin_path, "rest_vert_anim.bin"))
             _disk_.tofile(self._rest_vert_times.astype(np.float64), os.path.join(bin_path, "rest_vert_times.bin"))
@@ -1672,6 +2019,32 @@ class FixedScene:
             if has_rest.any():
                 _disk_.tofile(rest, os.path.join(bin_path, "stitch_rest_length.bin"))
                 _disk_.tofile(has_rest.astype(np.uint8), os.path.join(bin_path, "stitch_has_rest_length.bin"))
+            if self._stitch_bend.any():
+                _disk_.tofile(self._stitch_bend.astype(np.uint8), os.path.join(bin_path, "stitch_bend.bin"))
+            if self._stitch_bend_angle.any():
+                _disk_.tofile(self._stitch_bend_angle, os.path.join(bin_path, "stitch_bend_angle.bin"))
+            if self._stitch_join.any():
+                _disk_.tofile(self._stitch_join, os.path.join(bin_path, "stitch_join.bin"))
+            if self._unwelded is not None:
+                for name, ids in zip(("face", "stitch"), self._unwelded):
+                    _disk_.tofile(ids.astype(np.uint32), os.path.join(bin_path, f"unwelded_{name}.bin"))
+        # Fold lines: two files written together, and neither without one.
+        if len(self._fold_edge):
+            _disk_.tofile(self._fold_edge, os.path.join(bin_path, "fold_edge.bin"))
+            _disk_.tofile(self._fold_angle, os.path.join(bin_path, "fold_angle.bin"))
+        if len(self._angle_edge):
+            _disk_.tofile(self._angle_edge, os.path.join(bin_path, "angle_edge.bin"))
+            _disk_.tofile(self._angle_time, os.path.join(bin_path, "angle_time.bin"))
+            _disk_.tofile(self._angle_value, os.path.join(bin_path, "angle_value.bin"))
+        if len(self._creep_edge):
+            _disk_.tofile(self._creep_edge, os.path.join(bin_path, "creep_edge.bin"))
+        if len(self._line_edge):
+            _disk_.tofile(self._line_edge, os.path.join(bin_path, "line_edge.bin"))
+            _disk_.tofile(self._line_id, os.path.join(bin_path, "line_id.bin"))
+            for k, name in enumerate(("line_stretch", "line_bend", "line_shorten")):
+                _disk_.tofile(
+                    np.ascontiguousarray(self._line_value[:, k]), os.path.join(bin_path, f"{name}.bin")
+                )
         # Tie constraints: three files written together, and none without a tie,
         # so every scene without one writes exactly the files it always did. A
         # FixedScene pickled before ties existed carries no tie fields.
@@ -1936,6 +2309,9 @@ class FixedScene:
         stiffness: Optional[np.ndarray] = None,
         rest_length=None,
         rest_length_given: Optional[np.ndarray] = None,
+        bend: Optional[np.ndarray] = None,
+        bend_angle=None,
+        join: Optional[np.ndarray] = None,
     ):
         """Set the stitch data.
 
@@ -1961,6 +2337,15 @@ class FixedScene:
             rest_length_given (Optional[np.ndarray]): With an ``(M,)``
                 ``rest_length`` array, which rows it applies to; the others
                 derive theirs from the contact gaps. Defaults to every row.
+            bend (Optional[np.ndarray]): Per stitch row ``(M,)``, whether the
+                solver resists folding across the seam once it closes.
+                Defaults to none.
+            bend_angle (optional): The angle that bending rests at, in
+                degrees, one number or one per stitch row ``(M,)``. See
+                :meth:`Scene.cross_stitch`. Defaults to 0, flat.
+            join (Optional[np.ndarray]): Per stitch row ``(M,)``, whether its
+                two points become one during the run. Such a row may have a
+                ``bend_angle`` without ``bend``. Defaults to none.
 
         Raises:
             ValueError: If a rest length is not a finite positive distance,
@@ -2031,6 +2416,15 @@ class FixedScene:
             lengths = np.where(given, lengths, 0.0)
         self._stitch_rest_length = np.ascontiguousarray(lengths, dtype=np.float32)
         self._stitch_has_rest_length = np.ascontiguousarray(given, dtype=bool)
+        flags = np.zeros(n_stitch, dtype=bool) if bend is None else np.asarray(bend, dtype=bool)
+        if flags.shape != (n_stitch,):
+            raise ValueError(f"bend holds {flags.shape} entries for {n_stitch} stitches")
+        self._stitch_bend = np.ascontiguousarray(flags, dtype=bool)
+        angle = _seam_angle_rows(0.0 if bend_angle is None else bend_angle, n_stitch, "set_stitch")
+        joins = np.zeros(n_stitch, dtype=bool) if join is None else np.asarray(join, dtype=bool)
+        if angle[~(flags | joins)].any():
+            raise ValueError("a bend_angle needs bend or join on the same stitch; nothing else reads it")
+        self._stitch_bend_angle = np.ascontiguousarray(np.radians(angle), dtype=np.float32)
 
     # [feature] frontend:FixedScene.time
     def time(self, time: float) -> np.ndarray:
@@ -2641,6 +3035,8 @@ class Scene:
         self._param_anim_times: list[float] = []
         #: ForceField: The external force field (field objects and exact scripts).
         self.force_field = ForceField()
+        #: FluidSimManager: The fluid sims (air coupled both ways with the objects).
+        self.fluid_sim = FluidSimManager()
         self.add = ObjectAdder(self)  #: ObjectAdder: The object adder.
         self.info = SceneInfo(name, self)  #: SceneInfo: The scene information.
 
@@ -2893,6 +3289,10 @@ class Scene:
         w,
         stiffness: float = 1.0,
         rest_length=None,
+        weld: bool = False,
+        bend: bool = False,
+        bend_angle=None,
+        join: bool = False,
     ) -> "Scene":
         """Stitch points on one object to points on another.
 
@@ -2907,10 +3307,15 @@ class Scene:
         ``rest_length`` gives one, comes from the contact gaps of the six
         vertices, so the seam closes to contact distance rather than to zero.
 
-        This is a soft stitch, not a weld: both objects keep their own
-        vertices and contact still applies between them. Each call adds a set
-        of stitches, and a pair of objects may be stitched more than once.
-        A seam WITHIN one object is :meth:`Object.stitch`.
+        This is a soft stitch unless ``weld`` is set: both objects keep their
+        own vertices and contact still applies between them. Each call adds a
+        set of stitches, and a pair of objects may be stitched more than once.
+        A soft seam WITHIN one object is :meth:`Object.stitch`; a welded one,
+        as a dart, names the object as both ``source`` and ``target`` here.
+
+        A rigid body (:meth:`Object.as_pdrd`) can be on either side or on
+        both, so a button or a buckle can be tacked to cloth at a few points.
+        It takes a soft stitch only.
 
         An object a stitch names is always simulated, because a stitch joins
         simulated vertices only. A fully pinned object with no pin operations
@@ -2934,13 +3339,40 @@ class Scene:
                 from the two points' positions, a positive number applies to
                 every stitch of this set, and a ``(K,)`` array gives one per
                 row.
+            weld (bool, optional): Join the two shells into one mesh along
+                this seam instead of pulling them together. The two vertices
+                of each stitch become one simulated vertex, so the cloth
+                stretches and bends across the seam as if it were not there,
+                and ``stiffness`` and ``rest_length`` have no effect. Both
+                objects must be shells whose vertices match along the seam and
+                start together; :meth:`Scene.build` refuses a seam that does
+                not. Defaults to False.
+            bend (bool, optional): Resist folding along the seam, once it has
+                closed, as one sheet would. The stitch stays soft, so the
+                sides may start apart. Each source vertex of a boundary run
+                must be stitched. Both objects are shells, and ``weld`` is
+                off.
+            bend_angle (optional): The angle a ``bend``, ``weld`` or ``join``
+                seam rests at, in degrees from -180 to 180, one number or one
+                per row ``(K,)``. A ``bend`` or ``join`` seam without one rests
+                flat, and a ``weld`` as the welded mesh does. ``join`` alone
+                rests at it once joined, with ``bend`` before that too. A welded
+                or joined edge takes the mean of its two rows. A positive angle folds
+                the seam closed on the side the normals of ``source``'s faces
+                point to, a negative one on the other side; 180 lays the two
+                pieces on each other, as a collar over its stand.
+            join (bool, optional): Make the two vertices of each stitch one
+                during the run, from the session's ``stitch-join-time`` on,
+                once the stitch has closed. Unlike ``weld`` the sides may start
+                apart. A stitch whose join would pass through other cloth stays
+                one. Both objects are shells and ``weld`` is off.
 
         Returns:
             Scene: This scene, for chaining.
 
         Raises:
             ValueError: If an object is unknown, both names are the same
-                object, an object has no vertices a stitch can hold, or
+                object with ``weld``, an object has no vertices a stitch can hold, or
                 ``ind``, ``w`` or ``stiffness`` violate the shapes, ranges
                 or sums above.
 
@@ -2955,11 +3387,6 @@ class Scene:
                 scene.cross_stitch("sleeve", "shirt", ind, w, stiffness=10.0)
         """
         labels = {n: self._label(n, self.select(n)) for n in (source, target)}
-        if source == target:
-            raise ValueError(
-                f"a cross-stitch joins two objects, and both sides name "
-                f"'{labels[source]}'; a seam within one object is Object.stitch"
-            )
         counts = []
         for side, name in (("source", source), ("target", target)):
             obj = self.select(name)
@@ -3027,6 +3454,50 @@ class Scene:
         )
         if rest_length is not None and not isinstance(rest_length, str):
             rest_length = np.array(rest_length, dtype=np.float64)
+        if weld:
+            for name in (source, target):
+                if self.select(name).obj_type != "tri":
+                    raise ValueError(
+                        f"cannot weld '{labels[source]}' to '{labels[target]}': "
+                        f"'{labels[name]}' is not a shell, and a weld joins "
+                        "shells only"
+                    )
+        angle = _seam_angle_rows(
+            0.0 if bend_angle is None else bend_angle,
+            int(ind_arr.shape[0]),
+            f"cross-stitch '{labels[source]}' to '{labels[target]}'",
+        )
+        if angle.any() and not (bend or weld or join):
+            raise ValueError(
+                f"cross-stitch '{labels[source]}' to '{labels[target]}' gives a "
+                "bend_angle without bend, weld or join; only a seam that resists "
+                "folding has an angle to rest at"
+            )
+        if bend:
+            if weld:
+                raise ValueError(
+                    f"cross-stitch '{labels[source]}' to '{labels[target]}' "
+                    "asks for both a weld, which leaves no stitch, and bending "
+                    "across a stitch; choose one"
+                )
+            for name in (source, target):
+                if self.select(name).obj_type != "tri":
+                    raise ValueError(
+                        f"cannot bend across the seam of '{labels[source]}' and "
+                        f"'{labels[target]}': '{labels[name]}' is not a shell"
+                    )
+        if join:
+            if weld:
+                raise ValueError(
+                    f"the seam between '{labels[source]}' and '{labels[target]}' asks to join "
+                    "with weld; a seam that joins during the run is a stitch until then"
+                )
+            for name in (source, target):
+                if self.select(name).obj_type != "tri":
+                    raise ValueError(
+                        f"cannot join the seam between '{labels[source]}' and "
+                        f"'{labels[target]}': '{labels[name]}' is not a shell"
+                    )
         self._cross_stitch.append(
             {
                 "source_name": source,
@@ -3035,9 +3506,61 @@ class Scene:
                 "w": w_arr,
                 "stitch_stiffness": stiffness,
                 "rest_length": rest_length,
+                "weld": bool(weld),
+                "join": bool(join),
+                "bend": bool(bend),
+                "bend_angle": angle,
+                "folds": bool(weld) and bend_angle is not None,
             }
         )
         return self
+
+    # [feature] frontend:Scene.refine
+    def refine(
+        self,
+        session,
+        max_increase: float = 3.0,
+        objects: Optional[list[str]] = None,
+    ) -> "Scene":
+        """This scene with its cloth cut finer where a run of it needed it.
+
+        The elastic energy of the run says where: cloth that stayed compressed
+        because its triangles were too large to buckle, and bending sharper than
+        the triangles can follow. Refined again after another run, the cloth is
+        divided anew from the mesh of the first pass by what all the runs asked
+        for, so triangles that turned out not to be needed go away; it never
+        gets coarser than that first mesh. Pins, maps, UVs, seams, fold lines
+        and stitch lines carry over, every vertex of the first mesh keeps its
+        number, and new ones come after them. Only simulated shells are refined.
+        This scene is left as it is.
+
+        A parameter set on a refined scene goes on to the next pass. Anything
+        else, such as a pin or a seam, belongs on the scene of the first pass.
+
+        Args:
+            session (FixedSession): A run of this very scene.
+            max_increase (float): How many times the triangles of the first
+                mesh the refined shells may have together: 2 allows twice as
+                many. The vertices grow about as much. All are used, unless the
+                cloth needs no more or its edges get as short as the contact gap
+                allows. Defaults to 3.
+            objects (Optional[list[str]]): The names of the shells to refine,
+                the same in every pass. The others keep their mesh. Defaults to
+                every simulated shell.
+
+        Returns:
+            Scene: A new scene, to be built and run from the start.
+
+        Example:
+            Run once coarse, then once more with finer folds::
+
+                first = app.session.create(scene.build()).build().start(blocking=True)
+                finer = scene.refine(first)
+                second = app.session.create(finer.build()).build().start(blocking=True)
+        """
+        from ._multipass_ import refine_scene
+
+        return refine_scene(self, session, max_increase, objects)
 
     # [feature] frontend:Scene.tie
     def tie(
@@ -3217,6 +3740,48 @@ class Scene:
             )
         return vertex.astype(np.uint32), ind.astype(np.uint32), w.astype(np.float32)
 
+    def _check_seam_direction(self, cs) -> None:
+        """Refuse a bend angle on a seam whose sides are wound differently."""
+        runs = []
+        for name, side in zip((cs["source_name"], cs["target_name"]), seam_vertices(cs["ind"], cs["w"])):
+            face = np.asarray(self.select(name).get("F"), dtype=np.int64)
+            edges = np.concatenate([face[:, [0, 1]], face[:, [1, 2]], face[:, [2, 0]]])
+            run = {tuple(e) for e in edges.tolist()}
+            runs.append((side.tolist(), {e for e in run if e[::-1] not in run}))
+        (source, ours), (target, theirs) = runs
+        # Sides wound alike run along the seam in opposite directions.
+        for a, b in self._seam_steps(source, ours):
+            if (target[a], target[b]) in theirs:
+                raise ValueError(
+                    f"cannot fold the seam between '{self._label(cs['source_name'], self.select(cs['source_name']))}' "
+                    f"and '{self._label(cs['target_name'], self.select(cs['target_name']))}': the normals of its two "
+                    "sides point to opposite sides of the cloth, so its bend_angle has no direction. Flip one side"
+                )
+
+    @staticmethod
+    def _seam_steps(side: list, border: set) -> list:
+        """The pairs of rows whose vertices of one side end a border edge."""
+        rows: dict = {}
+        for row, v in enumerate(side):
+            rows.setdefault(v, []).append(row)
+        return [(a, b) for v, w in border if v in rows and w in rows for a in rows[v] for b in rows[w]]
+
+    def _weld_sets(self, dyn_objects) -> list[WeldSet]:
+        """Every seam to weld: the cross-stitches added with ``weld``, and the
+        own stitches of the objects that set ``stitch-weld``."""
+        sets = []
+        for cs in self._cross_stitch:
+            if cs["weld"]:
+                source, target = seam_vertices(cs["ind"], cs["w"])
+                sets.append(WeldSet(
+                    cs["source_name"], cs["target_name"], source, target,
+                    cs["source_name"] != cs["target_name"]))
+        for name, obj in dyn_objects:
+            if _welds_its_stitches(obj):
+                source, target = seam_vertices(obj.get("Ind"), obj.get("W"))
+                sets.append(WeldSet(name, name, source, target, False))
+        return sets
+
     @staticmethod
     def _label(name: str, obj: "Object") -> str:
         """The name a refusal gives the object keyed `name`.
@@ -3371,6 +3936,74 @@ class Scene:
                     )
                 )
         return participants
+
+    @staticmethod
+    def _check_rigid_model(name: str, obj: "Object") -> None:
+        """Refuse the ``pdrd`` model on an object that is not a PDRD body.
+
+        The model names a surface body that moves as one rigid transform, and
+        `Object.as_pdrd` is what makes one. Set by hand, a shell took no
+        elastic energy and no mass with no body to move it, and a solid's
+        tetrahedra named a model the solver has no solid form of. A static
+        collider and a rod read no model.
+        """
+        if obj.static or obj.pdrd or obj.obj_type not in ("tri", "tet"):
+            return
+        if obj.param.get("model") == "pdrd":
+            raise ValueError(
+                f"'{Scene._label(name, obj)}': its 'model' is 'pdrd', which only "
+                "a PDRD body carries. Call as_pdrd() on a surface object to make "
+                "one, or choose 'arap', 'stvk', 'baraff-witkin' (shells) or "
+                "'snhk'"
+            )
+
+    def _check_rigid_stitches(self) -> None:
+        """Refuse what cannot hold a PDRD body to something else.
+
+        A soft cross-stitch can: its force on a point of the body reaches the
+        body's six degrees of freedom as a force and a torque. A tie, a weld
+        and bending across the seam need vertices the body does not own. A
+        stitch between two points of one body has nothing to move, and its
+        stiffness would only resist the body's rotation.
+        """
+        rigid = {
+            name: self._label(name, obj)
+            for name, obj in self._object.items()
+            if obj.pdrd
+        }
+        for name, label in rigid.items():
+            if self._object[name].get("Ind") is not None:
+                raise ValueError(
+                    f"'{label}' is a PDRD body with stitches of its own (loose "
+                    "edges, in a Blender mesh). It moves as one rigid "
+                    "transform, so they hold nothing; remove them"
+                )
+        for t in self._tie:
+            for name in (t["source_name"], *t["targets"]):
+                if name in rigid:
+                    raise ValueError(
+                        f"'{rigid[name]}' is a PDRD body and a tie names it; a "
+                        "PDRD body moves as one rigid transform, which a tie "
+                        "cannot hold. Use Scene.cross_stitch"
+                    )
+        for cs in self._cross_stitch:
+            source, target = cs["source_name"], cs["target_name"]
+            for name in (source, target):
+                if name not in rigid:
+                    continue
+                if source == target:
+                    raise ValueError(
+                        f"a cross-stitch joins two points of '{rigid[name]}', a "
+                        "PDRD body, which moves as one rigid transform; a "
+                        "stitch there holds nothing"
+                    )
+                if cs["weld"] or cs["bend"]:
+                    what = "weld" if cs["weld"] else "bend"
+                    raise ValueError(
+                        f"a cross-stitch with {what}=True names "
+                        f"'{rigid[name]}', a PDRD body; only a soft stitch "
+                        f"holds one. Leave {what} off"
+                    )
 
     @staticmethod
     def _check_static_material(name: str, obj: "Object") -> None:
@@ -3544,6 +4177,8 @@ class Scene:
             return "a pin of it tracks its rest shape"
         if getattr(obj, "_rest_vert_anim", None) is not None:
             return "its rest shape is animated"
+        if _eases_rest_shape(obj):
+            return "it eases onto its rest shape"
         return None
 
     def _check_tracking_beside_plasticity(self) -> None:
@@ -3568,6 +4203,17 @@ class Scene:
         for name, obj in self._object.items():
             if obj.static or obj is tracking[1]:
                 continue
+            if (
+                _eases_rest_shape(obj) != _eases_rest_shape(tracking[1])
+                and (why := self._streams_rest_shape(obj)) is not None
+            ):
+                raise ValueError(
+                    f"'{self._label(name, obj)}' and "
+                    f"'{self._label(tracking[0], tracking[1])}' cannot share a "
+                    f"scene: of one, {why}, and of the other, {tracking[2]}. "
+                    "Both rewrite every object's rest shape each step; set "
+                    "'ease-rest-shape' to 0 or stop the other"
+                )
             keys = obj.param.key_list()
             if "plasticity" in keys and (
                 float(obj.param.get("plasticity") or 0.0) > 0.0
@@ -3629,6 +4275,13 @@ class Scene:
                 )
         first = self._label(*shrinking[0])
         for name, obj in self._object.items():
+            if not obj.static and _eases_rest_shape(obj):
+                raise ValueError(
+                    f"'{self._label(name, obj)}' eases onto its rest shape while "
+                    f"'{first}' keyframes its shrink; both rewrite the rest "
+                    "shape every step, so set 'ease-rest-shape' to 0 or stop "
+                    "keyframing the shrink"
+                )
             if obj.static:
                 continue
             if carries(obj, "plasticity"):
@@ -3667,18 +4320,232 @@ class Scene:
                 f"'{label}': its animated bending rest shape has "
                 f"{anim.shape[1]} vertices per keyframe but the object has {n_vert}"
             )
+        if Scene._creeps_in_bending(obj):
+            raise ValueError(
+                f"'{label}': its bending rest angle is animated and it carries "
+                "'bend-plasticity' or 'bend-recovery'; both rewrite the rest angle, so set "
+                "the two to 0 or stop animating the rest angle"
+            )
+
+    @staticmethod
+    def _check_fold_lines(name: str, obj: "Object") -> None:
+        """Refuse fold lines (`Object.set_fold_lines`) that name no fold."""
+        edge = obj._fold_edge
+        if edge is None:
+            return
+        label = Scene._label(name, obj)
+        if obj.obj_type != "tri" or obj.static:
+            what = "a static object" if obj.static else f"a {obj.obj_type}"
+            raise ValueError(f"'{label}' has fold lines and is {what}; only a moving shell folds")
+
+        def refuse(bad, why: str) -> None:
+            if bad.any():
+                a, b = edge[int(np.argmax(bad))]
+                raise ValueError(f"'{label}': fold line {a}-{b} {why}")
+
+        refuse(~(np.abs(obj._fold_angle) <= 180.0), "needs an angle in degrees from -180 to 180")
+        Scene._check_hinge_edges(obj, edge, refuse)
+
+    @staticmethod
+    def _listed_before(edge) -> np.ndarray:
+        """Which of `edge` repeat an earlier one, in either order."""
+        low, high = edge.min(axis=1), edge.max(axis=1)
+        order = np.lexsort((high, low))
+        again = np.zeros(len(edge), dtype=bool)
+        again[order[1:]] = (np.diff(low[order]) == 0) & (np.diff(high[order]) == 0)
+        return again
+
+    @staticmethod
+    def _check_hinge_edges(obj: "Object", edge, refuse) -> None:
+        """Refuse edges that are listed twice or have no fold with a sign."""
+        refuse(Scene._listed_before(edge), "is listed twice")
+        # Two triangles wound alike run along their shared edge in opposite
+        # directions, which is what gives the fold's sign a meaning.
+        face = np.asarray(obj.get("F"), dtype=np.int64)
+        n = len(obj.get("V"))
+        run = np.sort(np.concatenate([face[:, a] * n + face[:, b] for a, b in ((0, 1), (1, 2), (2, 0))]))
+
+        def times(a, b):
+            key = np.where(((edge >= 0) & (edge < n)).all(axis=1), a * n + b, -1)
+            return np.searchsorted(run, key, side="right") - np.searchsorted(run, key, side="left")
+
+        there, back = times(edge[:, 0], edge[:, 1]), times(edge[:, 1], edge[:, 0])
+        refuse(there + back != 2, "is not an edge that exactly two triangles share")
+        refuse(there != back, "joins two triangles whose normals point to opposite sides")
+
+    @staticmethod
+    def _folds(face: np.ndarray, n: int) -> np.ndarray:
+        """The edges, smaller vertex first, that two triangles wound alike share
+        and no other triangle has, as ``a * n + b``, ascending."""
+        run = np.concatenate([face[:, a] * n + face[:, b] for a, b in ((0, 1), (1, 2), (2, 0))])
+        a, b = np.divmod(run, n)
+        key, count = np.unique(np.minimum(a, b) * n + np.maximum(a, b), return_counts=True)
+        there, once = np.unique(run[a < b], return_counts=True)
+        return np.intersect1d(key[count == 2], there[once == 1])
+
+    @staticmethod
+    def _creeps_in_bending(obj: "Object") -> bool:
         keys = obj.param.key_list()
-        for key in ("bend-plasticity", "bend-recovery"):
-            if key in keys and (
+        return any(
+            key in keys and (
                 float(obj.param.get(key) or 0.0) > 0.0
                 or key in obj.param_anim
                 or key in obj.param_spatial
-            ):
+            )
+            for key in ("bend-plasticity", "bend-recovery")
+        )
+
+    @staticmethod
+    def _check_angle_map(name: str, obj: "Object") -> None:
+        """Refuse a rest angle map (`Object.set_rest_angle_map`) that cannot be honored."""
+        edge = obj._angle_edge
+        if edge is None:
+            return
+        label = Scene._label(name, obj)
+        if obj.obj_type != "tri" or obj.static:
+            what = "a static object" if obj.static else f"a {obj.obj_type}"
+            raise ValueError(f"'{label}' has a rest angle map and is {what}; only a moving shell takes one")
+        if len(obj._angle_time) > 1 and Scene._creeps_in_bending(obj):
+            raise ValueError(
+                f"'{label}': its rest angle map is animated and it carries 'bend-plasticity' or "
+                "'bend-recovery'; both rewrite the rest angle, so set the two to 0 or give the map one key"
+            )
+
+        def refuse(bad, why: str) -> None:
+            if bad.any():
+                a, b = edge[int(np.argmax(bad))]
+                raise ValueError(f"'{label}': edge {a}-{b} of its rest angle map {why}")
+
+        refuse(~(np.abs(obj._angle_value) <= 180.0).all(axis=0), "needs angles in degrees from -180 to 180")
+        Scene._check_hinge_edges(obj, edge, refuse)
+
+    @staticmethod
+    def _check_stitch_lines(name: str, obj: "Object") -> None:
+        """Refuse stitch lines (`Object.set_stitch_lines`) the cloth cannot carry."""
+        edge = obj._line_edge
+        if edge is None:
+            return
+        label = Scene._label(name, obj)
+        if obj.obj_type != "tri" or obj.static:
+            what = "a static object" if obj.static else f"a {obj.obj_type}"
+            raise ValueError(f"'{label}' has stitch lines and is {what}; only a moving shell carries them")
+        if any(p.rest_shape_track for p in obj.pin_list):
+            raise ValueError(f"'{label}' has stitch lines and a pin that tracks its rest shape; "
+                             "the lines' lengths would not follow it")
+        if getattr(obj, "_rest_vert_anim", None) is not None or _SHRINK_ANIM_KEYS & obj.param_anim.keys():
+            raise ValueError(f"'{label}' has stitch lines and a rest shape that changes over time; "
+                             "the lines' lengths would not follow it")
+
+        def refuse(bad, why: str) -> None:
+            if bad.any():
+                a, b = edge[int(np.argmax(bad))]
+                raise ValueError(f"'{label}': stitch line edge {a}-{b} {why}")
+
+        damping = {"deformation-damping", "bending-damping"} & obj.param_anim.keys()
+        if damping:
+            raise ValueError(f"'{label}' has stitch lines and keyframes its '{min(damping)}'; a line takes "
+                             "the cloth's damping when the scene is built and would not follow it")
+
+        # As the solver reads them: a value may be in range only before that.
+        with np.errstate(over="ignore"):
+            stretch, bend, shorten = obj._line_value.astype(np.float32).T
+        refuse(~(np.isfinite(stretch) & (stretch >= 0.0)), "needs a stretch of 0 or more")
+        refuse(~(np.isfinite(bend) & (bend >= 0.0)), "needs a bend of 0 or more")
+        refuse(~((shorten >= 0.0) & (shorten < 1.0)), "needs a shorten from 0 to below 1")
+        refuse(Scene._listed_before(edge), "is listed twice")
+        n = len(obj.get("V"))
+        face = np.asarray(obj.get("F"), dtype=np.int64)
+        there = np.sort(np.concatenate([
+            np.minimum(face[:, a], face[:, b]) * n + np.maximum(face[:, a], face[:, b])
+            for a, b in ((0, 1), (1, 2), (2, 0))
+        ]))
+        key = edge.min(axis=1) * n + edge.max(axis=1)
+        found = there[np.minimum(np.searchsorted(there, key), len(there) - 1)] == key
+        refuse(~(found & ((edge >= 0) & (edge < n)).all(axis=1)), "is not an edge of its triangles")
+
+    @staticmethod
+    def _check_rest_vert(name: str, obj: "Object", start=None) -> None:
+        """Refuse a shell rest shape (`Object.set_rest_vert`) that cannot be
+        honored.
+
+        The solver leaves no room for a start past a strain limit: the limit is
+        a barrier the cloth must be inside of from the first step. So the
+        largest stretch of each triangle, starting pose against rest shape, is
+        measured here. An object that sets `ease-rest-shape` may start past it.
+        `start` is the starting pose where it is not the object's own.
+        """
+        rest = getattr(obj, "_rest_vert", None)
+        if rest is None:
+            return
+        label = Scene._label(name, obj)
+        if obj.static:
+            raise ValueError(
+                f"'{label}': every vertex is pinned, so it is a static object, "
+                "which takes no rest shape"
+            )
+        V = np.asarray(obj.vertex(True) if start is None else start, dtype=np.float64)
+        if len(rest) != len(V):
+            raise ValueError(
+                f"'{label}': its rest shape has {len(rest)} vertices but the "
+                f"object has {len(V)}"
+            )
+        if getattr(obj, "_rest_vert_anim", None) is not None:
+            raise ValueError(
+                f"'{label}': it has both a rest shape and an animated rest "
+                "shape; set one of them"
+            )
+        if any(p.rest_shape_track for p in obj.pin_list):
+            raise ValueError(
+                f"'{label}': it has a rest shape of its own and a pin of it "
+                "tracks its rest shape; both set the same rest shape, so stop one"
+            )
+        F = np.asarray(obj.get("F"), dtype=np.int64)
+        stretch, bad = _principal_stretch(rest, V, F)
+        if bad.any():
+            i = int(np.flatnonzero(bad)[0])
+            raise ValueError(
+                f"'{label}': its rest shape collapses triangle {i} "
+                f"(and {int(bad.sum()) - 1} more) on vertices {F[i].tolist()}"
+            )
+        keys = obj.param.key_list()
+        if _eases_rest_shape(obj) and "plasticity" in keys and (
+            float(obj.param.get("plasticity") or 0.0) > 0.0
+            or "plasticity" in obj.param_anim
+            or "plasticity" in obj.param_spatial
+        ):
+            raise ValueError(
+                f"'{label}': it eases onto its rest shape and it carries "
+                "'plasticity'; both rewrite the rest shape, so set the "
+                "plasticity or 'ease-rest-shape' to 0"
+            )
+        limit = _starting_values(obj, "strain-limit", len(F))
+        shear_limit = _starting_values(obj, "shear-limit", len(F))
+        if (shear_limit > 0.0).any():
+            if obj.uv_coords is None:
+                return  # refused by `_check_shear_limit`
+            stretch, shear = _woven_strain(rest, V, F, obj.uv_coords)
+            over = np.flatnonzero((limit > 0.0) & (shear >= shear_limit))
+            if len(over) and not _eases_rest_shape(obj):
+                i = int(over[np.argmax(shear[over] - shear_limit[over])])
                 raise ValueError(
-                    f"'{label}': its bending rest angle is animated and it carries "
-                    f"'{key}'; both rewrite the rest angle, so set '{key}' to 0 or "
-                    "stop animating the rest angle"
+                    f"'{label}': {len(over)} of its {len(F)} triangles start past "
+                    f"the shear limit, such as triangle {i} on vertices "
+                    f"{F[i].tolist()}, sheared {shear[i]:.1f} degrees from its rest "
+                    f"shape where the limit is {shear_limit[i]:.1f}. Start closer to "
+                    "the rest shape, raise the shear limit, or set "
+                    "'ease-rest-shape' to 1 to ease onto the rest shape"
                 )
+        over = np.flatnonzero((limit > 0.0) & (stretch >= 1.0 + limit))
+        if len(over) and not _eases_rest_shape(obj):
+            i = int(over[np.argmax(stretch[over] - limit[over])])
+            raise ValueError(
+                f"'{label}': {len(over)} of its {len(F)} triangles start past the "
+                f"strain limit, such as triangle {i} on vertices {F[i].tolist()}, "
+                f"stretched {100.0 * (stretch[i] - 1.0):.1f}% over its rest shape "
+                f"where the limit is {100.0 * limit[i]:.1f}%. Start closer to the "
+                "rest shape, raise the strain limit or turn it off, or set "
+                "'ease-rest-shape' to 1 to ease onto the rest shape"
+            )
 
     # The share of a solid's volume whose tetrahedra may be flat or inside out
     # at one keyframe of its animated rest shape. The solver holds such a
@@ -3822,12 +4689,18 @@ class Scene:
         )
 
     # [feature] frontend:Scene.build
-    def build(self, progress_callback=None, quiet: bool = False) -> FixedScene:
+    def build(
+        self,
+        progress_callback=None,
+        quiet: bool = False,
+        vertex_order: Optional[dict[str, np.ndarray]] = None,
+    ) -> FixedScene:
         """Build the fixed scene from the current scene.
 
         Args:
             progress_callback: Optional callable ``f(fraction, step_info)`` invoked as the build progresses.
             quiet: When True, suppress the merge-pair and scene-check diagnostic prints. Batch/headless drivers that already pass a ``progress_callback`` can set this to silence the bare stdout logs. Defaults to False, preserving the interactive output.
+            vertex_order (Optional[dict[str, np.ndarray]]): The order the solver's frames already on disk are written in, one array of solver indices per object (the session's ``map.pickle``). It is used where the scene still allows it, so those frames stay readable. Defaults to None, the order the build picks.
 
         Returns:
             FixedScene: The built fixed scene.
@@ -3862,18 +4735,17 @@ class Scene:
         # object it names stays simulated.
         stitched |= {t["source_name"] for t in self._tie}
         stitched |= {name for t in self._tie for name in t["targets"]}
+        self._check_rigid_stitches()
         for name, obj in self._object.items():
-            if name in stitched and obj.pdrd:
-                raise ValueError(
-                    f"'{self._label(name, obj)}' is a PDRD body and a "
-                    "cross-stitch names it; a "
-                    "PDRD body moves as one rigid transform, which a stitch "
-                    "cannot hold"
-                )
             obj.update_static(stitched=name in stitched)
             self._check_static_material(name, obj)
+            self._check_rigid_model(name, obj)
             self._check_rest_shape_tracking(name, obj)
             self._check_bend_rest_anim(name, obj)
+            self._check_rest_vert(name, obj)
+            self._check_fold_lines(name, obj)
+            self._check_angle_map(name, obj)
+            self._check_stitch_lines(name, obj)
             note = self._check_rest_vert_anim(name, obj)
             if note and not quiet:
                 print(note)
@@ -3923,11 +4795,47 @@ class Scene:
             if d is not None
         ]
 
-        result = _rust.scene_build_index_map(rust_objects)
+        result = _rust.scene_build_index_map(rust_objects, vertex_order)
         map_by_name = dict(result["map_by_name"])
         concat_count = int(result["concat_count"])
         rod_vert_start, rod_vert_end = result["rod_vert_range"]
         shell_vert_start, shell_vert_end = result["shell_vert_range"]
+
+        # ----- Welded seams -----
+        # The two vertices of a welded stitch become one simulated vertex. It
+        # happens here, on the vertex maps, so everything below that places an
+        # object's data through its map lands on the joined mesh.
+        weld = plan_weld(
+            dict(dyn_objects),
+            self._weld_sets(dyn_objects),
+            map_by_name,
+            concat_count,
+            (rod_vert_start, rod_vert_end),
+            (shell_vert_start, shell_vert_end),
+            lambda name: self._label(name, self._object[name]),
+        )
+        if weld is not None:
+            for name in weld.piece:
+                obj = self._object[name]
+                if getattr(obj, "_rest_vert_anim", None) is not None:
+                    raise ValueError(
+                        f"'{self._label(name, obj)}' has an animated rest shape "
+                        "and a welded seam; a welded piece can rest on a pattern "
+                        "of its own, but not on a moving one. Turn the weld off, "
+                        "or stop animating the rest shape"
+                    )
+                # Closing the seam moved its vertices.
+                self._check_rest_vert(name, obj, weld.vertex[name] + np.asarray(weld.position[name]))
+            map_by_name = weld.map_by_name
+            concat_count = weld.concat_count
+            rod_vert_start, rod_vert_end = weld.rod_vert_range
+            shell_vert_start, shell_vert_end = weld.shell_vert_range
+
+        def placement(name, obj) -> list[float]:
+            """What an object's assembled vertices are relative to."""
+            if weld is not None and name in weld.position:
+                return weld.position[name]
+            return [float(x) for x in obj.position]
 
         # Draw-time visibility (Object.invisible), resolved onto the
         # concatenated dynamic vertex buffer. Nothing downstream of the
@@ -3937,6 +4845,11 @@ class Scene:
         for name, obj in dyn_objects:
             if not obj.visible:
                 invisible_vert[np.asarray(map_by_name[name], dtype=np.int64)] = True
+        if weld is not None:
+            # A welded vertex is drawn when either of its objects is.
+            for name in weld.piece:
+                if self._object[name].visible:
+                    invisible_vert[map_by_name[name]] = False
 
         pbar.update(3)
         advance("Building scene: indexing rod topology...")
@@ -4004,19 +4917,25 @@ class Scene:
                     np.stack([np.asarray(u, dtype=np.float64).reshape(-1) for u in uv_list]),
                     dtype=np.float64,
                 )
-            stitch_ind = obj.get("Ind")
-            stitch_w = obj.get("W")
+            # A welded seam has no spring left to assemble.
+            welds = _welds_its_stitches(obj)
+            stitch_ind = None if welds else obj.get("Ind")
+            stitch_w = None if welds else obj.get("W")
+            vertex = (
+                weld.vertex[name] if weld is not None and name in weld.vertex
+                else obj.vertex(False)
+            )
             color_arr = np.asarray(obj.get("color"), dtype=np.float64)
-            n_verts_obj = int(obj.vertex(False).shape[0])
+            n_verts_obj = int(vertex.shape[0])
             if color_arr.ndim == 1 and color_arr.shape == (3,):
                 color_arr = np.broadcast_to(color_arr, (n_verts_obj, 3)).copy()
             return {
                 "name": name,
                 "obj_type": obj.obj_type,
-                "vertex": np.ascontiguousarray(obj.vertex(False), dtype=np.float64),
+                "vertex": np.ascontiguousarray(vertex, dtype=np.float64),
                 "color": np.ascontiguousarray(color_arr, dtype=np.float64),
                 "velocity": list(obj.object_velocity),
-                "position": list(obj.position),
+                "position": placement(name, obj),
                 "edges": (
                     np.ascontiguousarray(edge, dtype=np.int64)
                     if edge is not None else None
@@ -4043,7 +4962,7 @@ class Scene:
                 ),
                 "stitch_stiffness": float(obj.param.get("stitch-stiffness")),
                 **_rest_inputs(
-                    getattr(obj, "_stitch_rest_length", None),
+                    None if welds else getattr(obj, "_stitch_rest_length", None),
                     0 if stitch_ind is None else len(stitch_ind),
                     f"object '{name}' stitch",
                 ),
@@ -4085,7 +5004,7 @@ class Scene:
 
         # ----- dmap order: every object (dyn + static) in insertion order -----
         dmap_order = [
-            (name, [float(x) for x in obj.position])
+            (name, placement(name, obj))
             for name, obj in self._object.items()
         ]
         dmap = {name: i for i, (name, _) in enumerate(dmap_order)}
@@ -4112,6 +5031,7 @@ class Scene:
                 ),
             }
             for cs in self._cross_stitch
+            if not cs["weld"]
         ]
 
         # ----- Run the Rust assembly kernel -----
@@ -4291,6 +5211,7 @@ class Scene:
         # the rotational component ω × (x̄ − c̄), where the centroid
         # is the object's own vertex centroid (matching the PDRD
         # per-body rest centroid).
+        spin_by_name: dict[str, np.ndarray] = {}
         for name, obj in dyn_objects:
             omega = getattr(obj, "_angular_velocity", None)
             if omega is None or all(o == 0.0 for o in omega):
@@ -4306,6 +5227,15 @@ class Scene:
             # v = ω × r, broadcast across vertices.
             spin_vel = np.cross(np.broadcast_to(w, r.shape), r)
             concat_vel[idx_arr] += spin_vel.astype(concat_vel.dtype)
+            if weld is not None and name in weld.piece:
+                spin_by_name[name] = spin_vel
+        if weld is not None:
+            close_velocity(weld, concat_vel, (
+                (map_by_name[name],
+                 np.asarray(obj.object_velocity, dtype=np.float64)
+                 + spin_by_name.get(name, np.zeros((len(map_by_name[name]), 3))))
+                for name, obj in dyn_objects if name in weld.piece
+            ))
 
         # ----- Param replication using counts the Rust kernel returned -----
         # Mirrors `extend_param` from the original loop. Each object's param
@@ -4322,8 +5252,10 @@ class Scene:
         # per-face would waste space and risks pretending they vary
         # within a body. `stitch-stiffness` is resolved per object into a
         # per-stitch-row array (concat_stitch_stiffness) by the assembly
-        # kernel, so it never enters the per-element param arrays.
-        per_body_only_keys = {"stitch-stiffness"}
+        # kernel, and `stitch-weld` is read per object where the seams are
+        # welded, so neither enters the per-element param arrays.
+        # `ease-rest-shape` is read where the starting stretch is checked.
+        per_body_only_keys = {"stitch-stiffness", "stitch-weld", "stitch-join", "ease-rest-shape"}
 
         # Each object's contact gap limit as one bound per element, applied
         # below wherever `contact-gap` is expanded onto those elements.
@@ -4396,7 +5328,7 @@ class Scene:
                     concat_param[key] = []
                 mapped = (
                     obj.element_param_values(key, float(value), 0.0, element_key)
-                    if obj is not None and key in obj.param_spatial
+                    if obj is not None and obj._varies(key)
                     else None
                 )
                 if mapped is not None:
@@ -4545,12 +5477,8 @@ class Scene:
                     # A key can be animated AND mapped: the schedule moves the
                     # base, the map spreads each frame's base toward its target,
                     # and the map's own weights can move too.
-                    mapped = (
-                        obj.element_param_values(
-                            key, float(v), param_anim_times[f]
-                        )
-                        if key in obj.param_spatial
-                        else None
+                    mapped = obj.element_param_values(
+                        key, float(v), param_anim_times[f]
                     )
                     if key == "contact-gap" and name in gap_limits:
                         frames[f].extend(_limited_gap(
@@ -4734,9 +5662,10 @@ class Scene:
                 "object_name": getattr(obj, "_statistics_name", name),
                 "dynamics_type": dynamics_type,
                 "static_object": False,
-                "vertex_indices": [
+                # A seam welded within the object names one vertex twice.
+                "vertex_indices": list(dict.fromkeys(
                     int(index) for index in np.asarray(map_by_name[name]).tolist()
-                ],
+                )),
                 "rod_range": [rod_cursor, rod_added],
                 "face_range": face_range,
                 "tet_range": [tet_cursor, tet_added],
@@ -4790,13 +5719,17 @@ class Scene:
         # object index covers only the objects named in a statistics manifest
         # (and only when the scene has one). Positions here are the same
         # concatenated namespace `map_by_name` addresses, so every dynamic
-        # vertex is covered exactly once; the assert below is what keeps a
+        # vertex is covered; the assert below is what keeps a
         # future object kind from quietly leaving a gap that would then read
         # as "same object" against everything else in it.
         _object_index = np.full(len(concat_vert), np.iinfo(np.uint32).max,
                                 dtype=np.uint32)
-        for _oi, (name, _obj) in enumerate(dyn_objects):
-            _object_index[np.asarray(map_by_name[name], dtype=np.int64)] = _oi
+        # Welded objects are one mesh, so they share one index: an element is
+        # known by its first vertex, and one on the seam has no single owner.
+        _index_of = {name: i for i, (name, _obj) in enumerate(dyn_objects)}
+        for name, _obj in dyn_objects:
+            piece = name if weld is None else weld.piece.get(name, name)
+            _object_index[np.asarray(map_by_name[name], dtype=np.int64)] = _index_of[piece]
         _ungrouped = int(np.count_nonzero(_object_index == np.iinfo(np.uint32).max))
         assert _ungrouped == 0, (
             f"{_ungrouped} of {len(concat_vert)} dynamic vertices belong to no "
@@ -4849,7 +5782,8 @@ class Scene:
             if float(obj.param.get("allow-inter-group-intersection")) != 0.0:
                 bits |= _INTERSECT_ALLOW_INTER_GROUP
             if bits:
-                _policy[np.asarray(map_by_name[name], dtype=np.int64)] = bits
+                # A welded vertex takes what either of its objects allows.
+                _policy[np.asarray(map_by_name[name], dtype=np.int64)] |= bits
         intersect_policy = _policy if _policy.any() else None
 
         # Allow Existing Intersections, per vertex, resolved per OBJECT like
@@ -4907,6 +5841,13 @@ class Scene:
                     "skin is the stretch stiffness and strain limit of a "
                     "solid's surface. Clear it on this object."
                 )
+
+        for name, obj in dyn_objects:
+            _check_woven_scales(name, obj)
+            _check_shear_limit(name, obj)
+            _check_bend_friction(name, obj)
+            _check_plasticity_curvature(name, obj)
+            _check_plasticity_share(name, obj)
 
         # Restitution is a PDRD body's: it reaches the solver in the body's
         # record (below), and only a rigid body's step is weighted by it.
@@ -5191,7 +6132,9 @@ class Scene:
                 p for p in concat_pin
                 if set(p.index) & obj_indices_set
             ]
-            if not obj_pins:
+            # A tracked rest shape is streamed below, from the pose the scene
+            # starts in.
+            if not obj_pins or any(p.rest_shape_track for p in obj_pins):
                 continue
             covered: set[int] = set()
             all_have_duration = True
@@ -5208,6 +6151,28 @@ class Scene:
                     positions = op.apply(positions, p.unpin_time)
                 concat_rest_vert[p.index] = positions
                 rest_vert_mask[p.index] = 1
+        # A shell with a rest shape of its own rests there for the whole run,
+        # whatever its pins do. A welded one hands its triangles their corners:
+        # a vertex on the seam lies in both patterns.
+        rest_corner_face, rest_corner = [], []
+        shell_face_start = 0
+        first_faces: dict[str, int] = {}
+        for name, obj in dyn_objects:
+            stats = stats_by_name[name]
+            first_face = first_faces[name] = shell_face_start
+            if not int(stats["tet_added"]):
+                shell_face_start += int(stats["tri_added"])
+            own_rest = getattr(obj, "_rest_vert", None)
+            if own_rest is None:
+                continue
+            if weld is not None and name in weld.piece:
+                face = weld.faces[name]
+                rest_corner_face.append(np.arange(first_face, first_face + len(face)))
+                rest_corner.append(np.asarray(own_rest, dtype=np.float64)[face])
+                continue
+            indices = np.asarray(map_by_name[name], dtype=np.int64)
+            concat_rest_vert[indices] = own_rest.astype(concat_rest_vert.dtype)
+            rest_vert_mask[indices] = 1
         has_rest_vert = bool(rest_vert_mask.any())
 
         # ----- Bending reference rest angle -----
@@ -5239,6 +6204,17 @@ class Scene:
             )
             bend_rest_vert_mask[indices] = 1
         has_bend_rest_vert = bool(bend_rest_vert_mask.any())
+        if weld is not None and has_bend_rest_vert:
+            check_reference(weld, {
+                name: (
+                    np.asarray(obj._bend_rest_vert, dtype=np.float64)
+                    if getattr(obj, "_bend_rest_vert", None) is not None
+                    else np.asarray(obj._bend_rest_vert_anim[0], dtype=np.float64)
+                    if getattr(obj, "_bend_rest_vert_anim", None) is not None
+                    else weld.vertex[name]
+                )
+                for name, obj in dyn_objects if name in weld.piece
+            }, concat_bend_rest_vert, lambda name: self._label(name, self._object[name]))
 
         # ----- Time-varying bending reference -----
         # Objects with an animated bending reference each carry their own
@@ -5304,10 +6280,12 @@ class Scene:
         rest_vert_anim = None
         rest_vert_times = None
         boundary_times: set[float] = set()
-        for p in track_pins:
+        # A pin moves the rest shape until it is released, as it does the body.
+        released = [np.inf if p.unpin_time is None else float(p.unpin_time) for p in track_pins]
+        for p, until in zip(track_pins, released):
             for op in p.operations:
-                boundary_times.add(float(op.t_start))
-                boundary_times.add(float(op.t_end))
+                boundary_times.add(min(float(op.t_start), until))
+                boundary_times.add(min(float(op.t_end), until))
         for _, obj in rest_anim:
             boundary_times.update(float(t) for t in obj._rest_vert_times)
         times_sorted = sorted(boundary_times)
@@ -5318,10 +6296,7 @@ class Scene:
             # translation alone.
             rest_anim_rows = []
             for name, obj in rest_anim:
-                offset = (
-                    np.asarray(obj.vertex(True)[:1], dtype=np.float64)
-                    - np.asarray(obj.vertex(False)[:1], dtype=np.float64)
-                )
+                offset = np.asarray([placement(name, obj)], dtype=np.float64)
                 indices = np.asarray(map_by_name[name], dtype=np.int64)
                 rest_anim_rows.append((obj, indices, offset))
                 anim_mask[indices] = 1
@@ -5332,13 +6307,13 @@ class Scene:
                 # + harmonic interior) and its operations drive every one to
                 # the captured position, so the rest pose IS the captured
                 # deformation: apply the operations to all pin vertices.
-                for p in track_pins:
+                for p, until in zip(track_pins, released):
                     idx = np.asarray(p.index, dtype=np.int64)
                     if idx.size == 0:
                         continue
                     pos = rest0[idx].copy()
                     for op in p.operations:
-                        pos = op.apply(pos, t_k)
+                        pos = op.apply(pos, min(t_k, until))
                     frame[idx] = pos
                     anim_mask[idx] = 1
                 for obj, indices, offset in rest_anim_rows:
@@ -5437,6 +6412,29 @@ class Scene:
                 assert obj_vert is not None
                 invisible_static_vert[offset : offset + len(obj_vert)] = True
 
+        # A static object's vertices are one run of the collision mesh, in its
+        # own order, starting at the offset the assembler reports.
+        fluid_sim = _resolve_fluid_sims(
+            self.fluid_sim,
+            map_by_name,
+            {
+                name: np.arange(len(self._object[name].get("V"))) + int(entry["offset"])
+                for name, entry in static_per_object.items()
+            },
+            len(concat_vert),
+            len(static_vert),
+            {
+                name: obj.get("F") is not None and len(obj.get("F")) > 0
+                for name, obj in self._object.items()
+            },
+            {
+                name: float(obj.param.get("density"))
+                for name, obj in self._object.items() if obj.obj_type == "rod"
+            },
+            piece=None if weld is None else weld.piece,
+            label=lambda name: self._label(name, self._object[name]),
+        )
+
         # Re-key velocity schedules / collision windows by displacement idx
         # now that the dmap ordering is fixed.
         velocity_schedules_by_dmap = {
@@ -5477,6 +6475,8 @@ class Scene:
         # them in trips the rod loop's "Unknown rod parameter" panic
         # (scene.rs) and the tet loop's equivalent.
         for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft",
+                    *_WOVEN_SCALES, "shear-limit", "bend-friction", "bend-friction-range",
+                    "bend-plasticity-curvature", "bend-plasticity-share",
                     "skin-young-mod", "skin-poiss-rat", "skin-strain-limit"]:
             concat_rod_param[key] = []
             concat_tet_param[key] = []
@@ -5580,6 +6580,10 @@ class Scene:
             static_tri_for_check,
             self._surface_map_by_name if self._surface_map_by_name else None,
             concat_rest_vert=concat_rest_vert if has_rest_vert else None,
+            rest_corner=(
+                (np.concatenate(rest_corner_face), np.concatenate(rest_corner))
+                if rest_corner else None
+            ),
             # The mask is shared between the static rest_vert and the
             # time-varying schedule, so pass it whenever either is present.
             rest_vert_mask=(
@@ -5628,6 +6632,7 @@ class Scene:
             rotation_lock=rotation_lock if has_rotation_lock else None,
             rotation_lock_mode=rotation_lock_mode if has_rotation_lock else None,
             lock_group=lock_group if lock_group_members else None,
+            dmap_labels=[self._label(name, obj) for name, obj in self._object.items()],
             statistics_objects=statistics_objects,
             quiet=quiet,
         )
@@ -5674,14 +6679,81 @@ class Scene:
                 invisible_static_vert if invisible_static_vert.any() else None,
             )
 
+        fixed._fluid_sim = fluid_sim
+        fixed._ease_rest = any(_eases_rest_shape(obj) for _, obj in dyn_objects)
+
+        bend_rows = angle_rows = None
+        if any(cs["bend"] or (cs["join"] and cs["bend_angle"].any()) for cs in self._cross_stitch):
+            # A welded cross-stitch adds no stitch rows.
+            flags = [
+                np.full(len(cs["ind"]), cs["bend"])
+                for cs in self._cross_stitch
+                if not cs["weld"]
+            ]
+            tail = np.concatenate(flags)
+            bend_rows = np.zeros(len(concat_stitch_ind_arr), dtype=bool)
+            bend_rows[len(bend_rows) - len(tail):] = tail
+            angle_rows = np.zeros(len(bend_rows))
+            angle_rows[len(bend_rows) - len(tail):] = np.concatenate(
+                [cs["bend_angle"] for cs in self._cross_stitch if not cs["weld"]]
+            )
+            if weld is not None and tail.any():
+                # An edge along a welded seam has a triangle on both sides, and
+                # the solver looks for the edge that ends a piece.
+                face = np.array(concat_tri[:shell_count], dtype=np.int64)
+                rows = np.array(concat_stitch_ind_arr, dtype=np.int64)
+                own, count = {}, concat_count
+                for name in weld.piece:
+                    own[name] = count
+                    count += len(map_by_name[name])
+                    at = first_faces[name]
+                    face[at:at + len(weld.faces[name])] = own[name] + weld.faces[name]
+                at = len(rows) - len(tail)
+                for cs in self._cross_stitch:
+                    if cs["weld"]:
+                        continue
+                    ind = np.asarray(cs["ind"], dtype=np.int64)
+                    for side, name in ((slice(0, 3), cs["source_name"]), (slice(3, 6), cs["target_name"])):
+                        if name in own:
+                            rows[at:at + len(ind), side] = own[name] + ind[:, side]
+                    at += len(ind)
+                fixed._unwelded = (face, rows)
+
+        joins = [
+            (-(k + 1) * _joins_its_stitches(obj), 0 if row["stitch_ind"] is None else len(row["stitch_ind"]))
+            for k, (row, (_, obj)) in enumerate(zip(dyn_inputs, dyn_objects))
+        ] + [
+            ((k + 1) * cs["join"], len(cs["ind"]))
+            for k, cs in enumerate(self._cross_stitch) if not cs["weld"]
+        ]
+        stitch_join = np.concatenate([
+            np.column_stack([np.full(n, seam), np.arange(n)]) for seam, n in joins
+        ]).astype(np.int32) if joins else np.zeros((0, 2), dtype=np.int32)
+
+        for cs in self._cross_stitch:
+            if cs["join"] and cs["bend_angle"].any():
+                self._check_seam_direction(cs)
+
+        rest_mode = np.asarray(assembled["concat_stitch_rest_mode"])
+        rest_length = np.array(assembled["concat_stitch_rest_length"], dtype=np.float64)
+        if weld is not None and len(concat_stitch_ind_arr):
+            # Where welds meet a seam's corner, both ends of one of its stitches
+            # are now the same point. It asks for nothing and has no length.
+            open_rows = _stitches_with_two_ends(concat_stitch_ind_arr, concat_stitch_w_arr)
+            concat_stitch_ind_arr = concat_stitch_ind_arr[open_rows]
+            concat_stitch_w_arr = concat_stitch_w_arr[open_rows]
+            concat_stitch_stiffness_arr = concat_stitch_stiffness_arr[open_rows]
+            rest_mode, rest_length = rest_mode[open_rows], rest_length[open_rows]
+            stitch_join = stitch_join[open_rows]
+            if bend_rows is not None:
+                bend_rows, angle_rows = bend_rows[open_rows], angle_rows[open_rows]
+            if fixed._unwelded is not None:
+                fixed._unwelded = (fixed._unwelded[0], fixed._unwelded[1][open_rows])
+
         if concat_stitch_ind_arr.shape[0] and concat_stitch_w_arr.shape[0]:
             # The rows the assembly carried as "initial" are measured here,
             # against the built scene's own positions, which is where the
             # two points of a cross-object stitch first share one frame.
-            rest_mode = np.asarray(assembled["concat_stitch_rest_mode"])
-            rest_length = np.array(
-                assembled["concat_stitch_rest_length"], dtype=np.float64
-            )
             initial = rest_mode == _STITCH_REST_INITIAL
             if initial.any():
                 rest_length[initial] = stitch_endpoint_distance(
@@ -5696,7 +6768,96 @@ class Scene:
                 concat_stitch_stiffness_arr,
                 rest_length=rest_length if given.any() else None,
                 rest_length_given=given if given.any() else None,
+                bend=bend_rows,
+                bend_angle=angle_rows,
+                join=stitch_join[:, 0] != 0,
             )
+        fixed._stitch_join = stitch_join
+
+        folded = [
+            (np.asarray(map_by_name[name], dtype=np.int64)[obj._fold_edge], obj._fold_angle)
+            for name, obj in dyn_objects if obj._fold_edge is not None
+        ]
+        for cs in self._cross_stitch:
+            if cs["folds"]:
+                source, target = seam_vertices(cs["ind"], cs["w"])
+                seam = WeldSet(cs["source_name"], cs["target_name"], source, target, True)
+                folded.append(fold_edges(
+                    weld, seam, cs["bend_angle"],
+                    lambda name: self._label(name, self.select(name))))
+        if folded:
+            fixed._fold_edge = np.concatenate([edge for edge, _ in folded]).astype(np.uint32)
+            fixed._fold_angle = np.radians(
+                np.concatenate([angle for _, angle in folded])
+            ).astype(np.float32)
+
+        mapped = [(name, obj) for name, obj in dyn_objects if obj._angle_edge is not None]
+        if mapped:
+            fixed._angle_edge = np.concatenate([
+                np.asarray(map_by_name[name], dtype=np.int64)[obj._angle_edge] for name, obj in mapped
+            ]).astype(np.uint32)
+            # Each object has keys of its own; the scene has all of them, which
+            # leaves every offset, linear between its keys, what it was.
+            time = np.unique(np.concatenate([obj._angle_time for _, obj in mapped]))
+            rows = []
+            for _, obj in mapped:
+                own, value = obj._angle_time, np.radians(obj._angle_value)
+                hi = np.clip(np.searchsorted(own, time), 0, len(own) - 1)
+                lo = np.maximum(hi - 1, 0)
+                gap = own[hi] - own[lo]
+                share = np.clip(np.where(gap > 0.0, (time - own[lo]) / np.where(gap > 0.0, gap, 1.0), 0.0), 0.0, 1.0)
+                rows.append(value[lo] + share[:, None] * (value[hi] - value[lo]))
+            fixed._angle_time = time
+            fixed._angle_value = np.concatenate(rows, axis=1).astype(np.float32)
+
+        creeping = [
+            (name, obj) for name, obj in dyn_objects
+            if obj.obj_type == "tri" and not obj.static and self._creeps_in_bending(obj)
+        ]
+        if creeping:
+            total = len(concat_vert_dmap)
+            folds = self._folds(np.asarray(concat_tri[:shell_count], dtype=np.int64), total)
+            listed = []
+            for name, obj in creeping:
+                n = len(obj.get("V"))
+                edge = np.stack(np.divmod(self._folds(np.asarray(obj.get("F"), dtype=np.int64), n), n), axis=1)
+                # A weld may give an edge a third triangle, which leaves no fold.
+                own = np.sort(np.asarray(map_by_name[name], dtype=np.int64)[edge], axis=1)
+                kept = np.isin(own[:, 0] * total + own[:, 1], folds)
+                fixed._creep_local[name] = edge[kept].astype(np.uint32)
+                listed.append(own[kept])
+            fixed._creep_edge = np.concatenate(listed).astype(np.uint32)
+
+        lined = [(name, obj) for name, obj in dyn_objects if obj._line_edge is not None]
+        if lined:
+            fixed._line_edge = np.concatenate([
+                np.asarray(map_by_name[name], dtype=np.int64)[obj._line_edge] for name, obj in lined
+            ]).astype(np.uint32)
+            # Lines are numbered within their object; across the scene each
+            # gets a number of its own.
+            _, line = np.unique(
+                np.concatenate([
+                    np.column_stack([np.full(len(obj._line_id), k), obj._line_id])
+                    for k, (_, obj) in enumerate(lined)
+                ]), axis=0, return_inverse=True,
+            )
+            fixed._line_id = line.reshape(-1).astype(np.uint32)
+            fixed._line_value = np.concatenate([obj._line_value for _, obj in lined]).astype(np.float32)
+            # Welding a seam makes one edge of the two on its sides. Two lines
+            # may share it; one line cannot run along it twice.
+            both = np.column_stack([np.sort(fixed._line_edge, axis=1), fixed._line_id])
+            _, first, times = np.unique(both, axis=0, return_index=True, return_counts=True)
+            if (times > 1).any():
+                row = int(first[np.argmax(times > 1)])
+                sizes = np.cumsum([len(obj._line_edge) for _, obj in lined])
+                k = int(np.searchsorted(sizes, row, side="right"))
+                name, obj = lined[k]
+                row -= int(sizes[k]) - len(obj._line_edge)
+                a, b = obj._line_edge[row]
+                raise ValueError(
+                    f"'{self._label(name, obj)}': stitch line edge {a}-{b} lies on a welded seam, and line "
+                    f"{obj._line_id[row]} runs along both sides of it; give each side a line of its own"
+                )
 
         if self._tie:
             fixed.set_tie(*self._resolve_ties(map_by_name, fixed.vertex(True)))

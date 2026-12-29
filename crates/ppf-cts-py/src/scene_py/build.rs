@@ -558,20 +558,13 @@ pub(super) fn scene_build_fixed<'py>(
     out.set_item("rod_count", dyn_result.rod_count)?;
     out.set_item("shell_count", dyn_result.shell_count)?;
 
-    // Per-object stats: name -> {rod_added, tri_added, tet_added,
-    // is_pure_shell, rod_keep_mask (list[bool]), tri_keep_mask}.
+    // Per-object stats: name -> {rod_added, tri_added, tet_added}.
     let stats = PyDict::new(py);
-    // Consume `per_object` so we can move keep_masks out without
-    // copying. The previous `.to_vec()` clones allocated 2x list<bool>
-    // per object on every Scene.build.
     for (name, st) in dyn_result.per_object {
         let entry = PyDict::new(py);
         entry.set_item("rod_added", st.rod_added)?;
         entry.set_item("tri_added", st.tri_added)?;
         entry.set_item("tet_added", st.tet_added)?;
-        entry.set_item("is_pure_shell", st.is_pure_shell)?;
-        entry.set_item("rod_keep_mask", st.rod_keep_mask)?;
-        entry.set_item("tri_keep_mask", st.tri_keep_mask)?;
         stats.set_item(name, entry)?;
     }
     out.set_item("stats_by_name", stats)?;

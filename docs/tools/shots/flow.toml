@@ -1,0 +1,29 @@
+[[shot]]
+image = "flow_view/panel.png"
+panel = "FLOWVIEW_PT_FlowView"
+pre = "capture_flow.py"
+env = { PPF_CAPTURE_FLOW = "SLICE", PPF_CAPTURE_ONLY = "FLOWVIEW_PT_FlowView" }
+
+[[shot]]
+image = "flow_view/streamlines.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_flow.py"
+env = { PPF_CAPTURE_FLOW = "STREAMLINES", PPF_CAPTURE_ANGLE = "20,14,5.6", PPF_CAPTURE_TARGET = "0.35,0,0.35", PPF_CAPTURE_SIDEBAR = "1", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "flow_view/slice.png"
+panel = "WINDOW"
+action = "action_flow_slice.py"
+crop = "viewport"
+pre = "capture_flow.py"
+env = { PPF_CAPTURE_FLOW = "SLICE", PPF_CAPTURE_BACK = "2.5", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "flow_view/tracers.png"
+panel = "WINDOW"
+action = "action_flow_tracers.py"
+crop = "viewport"
+pre = "capture_flow.py"
+env = { PPF_CAPTURE_FLOW = "TRACERS", PPF_CAPTURE_BACK = "2.5", PPF_BLENDER_WINDOW = "1600x900" }

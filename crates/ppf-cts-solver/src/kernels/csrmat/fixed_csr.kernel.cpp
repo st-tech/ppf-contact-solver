@@ -34,6 +34,11 @@
 // and the host drop the attribute and cannot raise that error, which is why it
 // is written here rather than left to the one backend that checks it.
 
+// The slot of a block the pattern does not store: a failed lookup, and the
+// entry `builder.rs` writes into a precomputed slot table (its
+// `FIXED_SLOT_SENTINEL`) for a lower-triangle block.
+enum : unsigned { FIXED_CSR_NO_SLOT = 0xFFFFFFFFu };
+
 struct FixedCsrLookup {
     unsigned slot;
     bool transpose;
@@ -43,7 +48,7 @@ struct FixedCsrLookup {
 fixed_csr_find(const unsigned *index,
                    const unsigned *offset, unsigned row_count,
                    unsigned i, unsigned j) {
-    FixedCsrLookup result{0xFFFFFFFFu, false};
+    FixedCsrLookup result{FIXED_CSR_NO_SLOT, false};
     if (i > j) {
         const unsigned temporary = i;
         i = j;
@@ -73,7 +78,7 @@ fixed_csr_read(const unsigned *index,
     const FixedCsrLookup lookup =
         fixed_csr_find(index, offset, row_count, i, j);
     Mat3x3f result = Mat3x3f::Zero();
-    if (lookup.slot == 0xFFFFFFFFu) {
+    if (lookup.slot == FIXED_CSR_NO_SLOT) {
         return result;
     }
     for (unsigned element = 0; element < 9; ++element) {
@@ -104,7 +109,7 @@ fixed_csr_atomic_push(const unsigned *index,
     }
     const FixedCsrLookup lookup =
         fixed_csr_find(index, offset, row_count, i, j);
-    if (lookup.slot == 0xFFFFFFFFu) {
+    if (lookup.slot == FIXED_CSR_NO_SLOT) {
         return false;
     }
     fixed_csr_atomic_push_slot(value, lookup.slot, block);
@@ -239,7 +244,7 @@ fixed_csr_atomic_push(const unsigned *index,
 //
 // THE SENTINEL IS THE LOWER TRIANGLE, so this loop needs no `row > column`
 // test: the table already encodes which of the arity-squared blocks are
-// stored. It must match the `0xFFFFFFFFu` literal `builder.rs` writes.
+// stored. It is `FIXED_CSR_NO_SLOT`.
 //
 // NO REFUSAL COUNTER, and that is deliberate rather than an omission. A slot
 // came from the pattern the matrix was built over, so there is nothing to look
@@ -255,7 +260,7 @@ fixed_csr_atomic_push(const unsigned *index,
     for (unsigned ii = 0; ii < arity; ++ii) {
         for (unsigned jj = 0; jj < arity; ++jj) {
             const unsigned slot = slots[base + arity * ii + jj];
-            if (slot == 0xFFFFFFFFu) {
+            if (slot == FIXED_CSR_NO_SLOT) {
                 continue;
             }
             Mat3x3f block;
@@ -270,123 +275,18 @@ fixed_csr_atomic_push(const unsigned *index,
     }
 }
 
-// THE SLOT DEPOSIT FROM A DEVICE ARRAY, for a caller whose Hessian a
-// previous pass staged rather than formed in registers. It is to
-// `fixed_push_blocks_at` what `fixed_push_blocks_thread_at` is to
-// `fixed_push_blocks_thread`, and the block loop appears twice for the reason
-// stated there: the two read different address spaces.
-[[seam::device_fn]] inline void fixed_push_blocks_device_at(
-    const unsigned *slots,
-    const float *hessian, unsigned arity,
-    compute::atomic_float_t *fixed_value, unsigned element) {
-    const unsigned span = 3u * arity;
-    const unsigned base = span * span * element;
-    const unsigned first = arity * arity * element;
-    for (unsigned ii = 0; ii < arity; ++ii) {
-        for (unsigned jj = 0; jj < arity; ++jj) {
-            const unsigned slot = slots[first + arity * ii + jj];
-            if (slot == 0xFFFFFFFFu) {
-                continue;
-            }
-            Mat3x3f block;
-            for (unsigned c = 0; c < 3u; ++c) {
-                for (unsigned r = 0; r < 3u; ++r) {
-                    block.m[3u * c + r] =
-                        hessian[base + span * (3u * jj + c) + 3u * ii + r];
-                }
-            }
-            fixed_csr_atomic_push_slot(fixed_value, slot, block);
-        }
-    }
-}
-
-// THE COMPACTED RUN'S ELEMENT, deposited at its precomputed slots. `item` is
-// the thread index and the element is data, exactly as in
-// `fixed_push_element_blocks`.
-[[seam::entry(item)]]
-[[seam::device_fn]] inline void fixed_push_element_blocks_at(
-    const unsigned *active,
-    const unsigned *slots,
-    const float *hessian, unsigned arity,
-    compute::atomic_float_t *fixed_value, unsigned item) {
-    fixed_push_blocks_device_at(slots, hessian, arity, fixed_value,
-                                active[item]);
-}
-
-// THE SLOT DEPOSIT WITH THE RUN DECIDED IN THE THREAD, which is the pairing a
-// caller needs once it stops compacting an active list on the host: the
-// element is the thread index, the gate is the element's own scale, and the
-// blocks land at their precomputed slots.
-//
-// THE GATE IS NOT AN OPTIMIZATION. An element outside the run has a Hessian
-// left at the inert seed, and its slot row is real, so depositing it would add
-// zeros to blocks that belong to it; but an element `builder.rs` never
-// registered has an all-sentinel row and would silently deposit NOTHING, which
-// is the failure this gate makes impossible rather than merely unlikely.
-[[seam::entry(element)]]
-[[seam::device_fn]] inline void fixed_push_element_blocks_gated_at(
-    const float *live,
-    const unsigned *slots,
-    const float *hessian, unsigned arity,
-    compute::atomic_float_t *fixed_value, unsigned element) {
-    if (live[element] <= 0.0f) {
-        return;
-    }
-    fixed_push_blocks_device_at(slots, hessian, arity, fixed_value, element);
-}
-
-// THE ELEMENT NAMED BY A COMPACTED RUN. `item` is the thread index and the
-// element is data, which is why the caller states the run's length as the
-// dispatch extent rather than the element count.
-[[seam::device_fn]] inline void fixed_push_element_blocks(
-    const unsigned *active,
-    const unsigned *index,
-    const float *hessian, unsigned arity,
-    const unsigned *fixed_index,
-    const unsigned *fixed_offset,
-    compute::atomic_float_t *fixed_value, unsigned row_count,
-    compute::atomic_uint_t *refused,
-    unsigned *witness, unsigned item) {
-    fixed_push_blocks_at(index, hessian, arity, fixed_index, fixed_offset,
-                         fixed_value, row_count, refused, witness,
-                         active[item]);
-}
-
 // THE ELEMENT IS THE THREAD INDEX AND THE RUN IS DECIDED IN THE KERNEL, which
-// is `energy.cu`'s shape: it dispatches over the full element count and gates
-// on the element's own props rather than over a list the host compacted.
+// is the reference's shape: it dispatches over the full element count and gates
+// on a verdict rather than over a list the host compacted. The gate is an
+// UNSIGNED verdict, the one the rod strain limiter's own body scatters
+// (`strainlimiting/rod_strain.kernel.cpp`). A `Handle` carries no type, so a
+// float gate would compile against that array and REINTERPRET THE BITS, `1u`
+// being a denormal above zero and `0u` being exactly it.
 //
-// THE GATE IS NOT AN OPTIMIZATION AND THE ZERO BLOCKS ARE NOT HARMLESS. An
-// element outside the run has a Hessian the stiffness scale left at zero, and
-// adding 0.0f to a running sum is exact, so pushing it looks free. It is not:
-// `fixed_csr_atomic_push` COUNTS a refusal, and an element outside the run has
-// no reason for `builder.rs` to have registered its stencil in the pattern, so
-// the pass would raise a fatal over blocks nobody wanted pushed.
-[[seam::device_fn]] inline void fixed_push_element_blocks_gated(
-    const float *live,
-    const unsigned *index,
-    const float *hessian, unsigned arity,
-    const unsigned *fixed_index,
-    const unsigned *fixed_offset,
-    compute::atomic_float_t *fixed_value, unsigned row_count,
-    compute::atomic_uint_t *refused,
-    unsigned *witness, unsigned element) {
-    if (live[element] <= 0.0f) {
-        return;
-    }
-    fixed_push_blocks_at(index, hessian, arity, fixed_index, fixed_offset,
-                         fixed_value, row_count, refused, witness, element);
-}
-
-// THE SAME GATED PUSH OVER AN UNSIGNED VERDICT, because a gate is not always a
-// stiffness. `fixed_push_element_blocks_gated` reads a `const float *` and tests
-// `<= 0.0f`, which suits every caller whose gate IS the scale it multiplies by;
-// the rod strain limiter's verdict is a `unsigned` its own body scatters
-// (`strainlimiting/rod_strain.kernel.cpp`), and a `Handle` carries no type, so
-// handing that array to the float form would compile and REINTERPRET THE BITS.
-// It would even appear to work, `1u` being a denormal above zero and `0u` being
-// exactly it, which is the kind of accident that survives every test until the
-// truthy value changes.
+// THE GATE IS NOT AN OPTIMIZATION. `fixed_csr_atomic_push` COUNTS a refusal,
+// and an element outside the run has no reason for `builder.rs` to have
+// registered its stencil in the pattern, so pushing it would raise a fatal
+// over blocks nobody wanted pushed.
 [[seam::entry(element)]]
 [[seam::device_fn]] inline void fixed_push_element_blocks_live(
     const unsigned *live,
@@ -403,30 +303,6 @@ fixed_csr_atomic_push(const unsigned *index,
     fixed_push_blocks_at(index, hessian, arity, fixed_index, fixed_offset,
                          fixed_value, row_count, refused, witness, element);
 }
-
-[[seam::entry(count, element)]] void fixed_push_element_blocks_gated(
-    const float *live,
-    const unsigned *index,
-    const float *hessian, unsigned arity,
-    const unsigned *fixed_index,
-    const unsigned *fixed_offset,
-    compute::atomic_float_t *fixed_value,
-    unsigned row_count,
-    compute::atomic_uint_t *refused,
-    unsigned *witness, unsigned element,
-    unsigned count);
-
-[[seam::entry(count, item)]] void fixed_push_element_blocks(
-    const unsigned *active,
-    const unsigned *index,
-    const float *hessian, unsigned arity,
-    const unsigned *fixed_index,
-    const unsigned *fixed_offset,
-    compute::atomic_float_t *fixed_value,
-    unsigned row_count,
-    compute::atomic_uint_t *refused,
-    unsigned *witness, unsigned item,
-    unsigned count);
 
 // The push as an entry point, declared once and rendered for four targets: the
 // `__global__` nvcc compiles, the `kernel void` the Metal shader compiler

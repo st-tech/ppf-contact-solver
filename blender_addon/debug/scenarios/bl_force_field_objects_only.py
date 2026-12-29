@@ -9,7 +9,7 @@
 # the fields, so a payload of field objects and an empty script list is
 # exercised here and nowhere else.
 #
-# Five sheets side by side and one far away, gravity off, Air Density 1. Each
+# Five sheets side by side and one far away, gravity off, Air Drag 1. Each
 # of the first five has one field under or around it, shape Point and limited
 # by a maximum distance so it reaches no neighbor:
 #

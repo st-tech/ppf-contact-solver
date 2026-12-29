@@ -4,7 +4,7 @@
 # License: GPL-3.0-or-later
 #
 # Dynamic parameters over MCP: a scene parameter (gravity, wind, air) that is
-# animated with per-frame keyframes rather than held constant.
+# animated with keyframes on the timeline rather than held constant.
 #
 # Assertions:
 #   A. ``list_starts_empty`` -- a fresh scene has no dynamic parameters.
@@ -22,6 +22,9 @@
 #   G. ``scalar_keyframe_holds_the_settings_range`` -- an AIR_DENSITY keyframe
 #      past the scene setting's own range is refused, and nothing is stored;
 #      one inside it is stored as given.
+#   H. ``sliders_show_the_subframe_value`` -- after a key is added with the
+#      playhead between frames, the slider shows the curve's value there, as
+#      after a frame change, not the value at the whole frame.
 
 from __future__ import annotations
 
@@ -135,6 +138,28 @@ try:
               and abs(got[1].get("value") - 0.005) < 1e-6,
               {"over": over, "mid": mid, "ok": ok, "got": got})
     call("remove_dynamic_param", {"param_type": "AIR_DENSITY"})
+
+    # ----- H --------------------------------------------------------
+    scene = bpy.context.scene
+    scene.frame_set(1, subframe=0.5)
+    call("add_dynamic_param", {"param_type": "GRAVITY"})
+    groups = __import__(pkg + ".models.groups", fromlist=["x"])
+    state = groups.get_addon_data(scene).state
+    handlers = __import__(pkg + ".mcp.handlers.dyn_params", fromlist=["x"])
+    # Called in process, as a script does: over HTTP, Blender evaluates the
+    # curves again before the next request reads them.
+    handlers.add_dynamic_param_keyframe(
+        {"param_type": "GRAVITY", "frame": 5, "gravity": [0, 0, -1]})
+    # Read before any other call lets Blender evaluate the curves again.
+    shown = state.gravity_3d[2]
+    keys = (call("list_dynamic_params").get("dynamic_params") or [{}])[0].get("keyframes") or []
+    start_z = (keys[0].get("gravity") or [0, 0, 0])[2]
+    # A linear segment from frame 1 to frame 5, read at frame 1.5.
+    expected = start_z + (-1.0 - start_z) * 0.125
+    mcp_check(result, "H_sliders_show_the_subframe_value",
+              start_z < -1.5 and abs(shown - expected) < 1e-4,
+              {"shown": shown, "expected": expected, "keys": keys})
+    call("remove_dynamic_param", {"param_type": "GRAVITY"})
 
     mcp_mod.stop_mcp_server()
 

@@ -38,8 +38,8 @@
 #                                      picker for Reference Object, and no
 #                                      per-object enable; the group box draws
 #                                      the reference controls under From
-#                                      Reference Geometry and Bend Plasticity
-#                                      under Flat, never both.
+#                                      Reference Geometry only, and Bend
+#                                      Plasticity under both.
 #                                      Recorded before H so the build runs
 #                                      last.
 #   K. retired_checkbox_migrates     - a file saved with the retired group
@@ -275,6 +275,9 @@ try:
         def prop(self, _data, attr, **_k):
             self.log.append(("prop", attr, self.enabled))
 
+        def prop_decorator(self, *_a, **_k):
+            pass
+
         def prop_search(self, _data, attr, _sdata, _sattr, **_k):
             self.log.append(("prop_search", attr, self.enabled))
 
@@ -338,7 +341,7 @@ try:
         and not any("bend_ref_enable" == n for v in states.values() for n in _props(v))
         # From Reference Geometry: reference controls, no Bend Plasticity.
         and "bend_ref_source" in _props(states["group_reference"])
-        and "enable_bend_plasticity" not in _props(states["group_reference"])
+        and "enable_bend_plasticity" in _props(states["group_reference"])
         # Flat: Bend Plasticity, no reference controls.
         and "enable_bend_plasticity" in _props(states["group_flat"])
         and "bend_ref_source" not in _props(states["group_flat"])

@@ -6,8 +6,7 @@
 // Session-side data layer + I/O helpers, split into focused
 // sub-modules:
 //
-//   * `types`:   `Session` / `SessionInfo` / `SessionOutput` /
-//                `FixedSession` / `Platform`.
+//   * `types`:   `Platform`.
 //   * `scripts`: solver-launcher script body, ffmpeg invocation,
 //                `subprocess.Popen` formatters.
 //   * `log`:     log-file readers, `summary()` / `average_summary()`
@@ -49,7 +48,7 @@ pub use log::{
 pub use paths::{
     autogenerate_session_name, build_symlink_name, command_path, delete_session_dir,
     delete_session_dir_keep_output, export_base_path_for, fixed_session_dir_layout,
-    is_saving_in_progress, marker_exists,
+    marker_exists,
     max_strain_limit_default_zero, nvidia_smi_text, param_export_to_disk, param_summary_lines,
     prepare_zip_target, project_resumable, project_root_from_frontend_file,
     save_and_quit_file_path, stdout_error_log_paths, symlink_target_path, touch_save_and_quit,
@@ -62,7 +61,7 @@ pub use scripts::{
     ffmpeg_video_command, shell_command_script, solver_subprocess_command,
     write_shell_command_script,
 };
-pub use types::{FixedSession, Platform, Session, SessionInfo, SessionOutput};
+pub use types::Platform;
 
 #[cfg(test)]
 mod tests;

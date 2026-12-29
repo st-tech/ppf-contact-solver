@@ -22,7 +22,7 @@
 #   B. refusals_name_the_reason: each kind of reason Transfer refuses for
 #      reaches `refused`: a setting (a Charge, a Turbulence of Size 0,
 #      Harmonic's Multiple Springs, Flow on a Force, Apply Density off a
-#      Fluid Flow), the scene around the field (a Wind with Air Density 0, a
+#      Fluid Flow), the scene around the field (a Wind with Air Drag 0, a
 #      target group turned Static), and a Fluid Flow's source (no Domain
 #      Object, a Volume whose file holds no velocity grid). A sendable field
 #      reads None, and no reason names its own object.
@@ -205,7 +205,7 @@ try:
         "FFHarmonicSprings": "Multiple Springs is not supported",
         "FFForceFlow": "applies only to a Wind or a Fluid Flow",
         "FFForceDensity": "Apply Density is read only on a Fluid Flow",
-        "FFWind": "Air Density is 0",
+        "FFWind": "Air Drag is 0",
         "FFForceStaticTarget": "group 'Third' is Static",
         "FFFluidNoSource": "no Domain Object",
         "FFFluidNoGrid": "its Volume 'FFApiDensityOnly' names no velocity grid",

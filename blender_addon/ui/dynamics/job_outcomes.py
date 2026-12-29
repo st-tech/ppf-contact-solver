@@ -3,7 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# How the last bake, deformation capture and Fetch All ended. The modal
+# How the last bake, deformation capture, Start From This Frame and Fetch All ended. The modal
 # operators report it to the status bar after the call that started them has
 # returned, so it is kept here as well for get_modal_job_status and
 # get_fetch_status. Each is of the file it ran on, and a Fetch All also of
@@ -26,6 +26,7 @@ PIN_CAPTURE = "pin_deformation_capture"
 RECAPTURE_ALL = "recapture_all_deformations"
 
 RESOLVE = "resolve_intersections"
+START_FRAME = "start_from_frame"
 
 last_outcomes: dict = {}
 # The connection the latest Fetch All started on.
@@ -99,6 +100,19 @@ def report_outcome(operator, job: str, level: str, message: str) -> None:
     operator.report({level}, message)
 
 
+def keep_report(job: str, level: str, message: str) -> None:
+    """Keep *message* as how *job* runs or ended, without reporting it."""
+    _apply_pending()
+    last_outcomes[job] = {"level": level, "message": message}
+
+
+def report_live_refusal(operator, session: str, message: str) -> None:
+    """Keep and report that a running solve's frames were refused on
+    *session*, as the ending of a fetch."""
+    start_fetch(session)
+    report_outcome(operator, FETCH, "ERROR", message)
+
+
 @persistent
 def _forget_outcomes_on_load(*_args):
     """load_pre hook: drop the outcomes of the file being left. Blender
@@ -111,7 +125,7 @@ def _forget_outcomes_on_load(*_args):
 
 def _running_jobs() -> list[str]:
     """The jobs running in this module generation right now."""
-    from ...mesh_ops.intersection_ops import get_busy
+    from ...mesh_ops.intersection_ops import get_busy, rigid_run
     from .bake_ops import is_bake_running
     from .pin_capture_ops import is_pin_capture_running
     from .static_deform_ops import is_capture_running
@@ -123,7 +137,7 @@ def _running_jobs() -> list[str]:
         running.append(STATIC_CAPTURE)
     if is_pin_capture_running():
         running.append(PIN_CAPTURE)
-    if get_busy() is not None:
+    if get_busy() is not None or rigid_run() is not None:
         running.append(RESOLVE)
     if _fetch_open:
         running.append(FETCH)

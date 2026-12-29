@@ -131,6 +131,7 @@ fn exercise(
     );
     // The PCG latch the iteration kernels read, held unfrozen.
     let idle_latch = f.floats(&[0.0; 4]);
+    let none_removed = f.indices(&vec![0; rows]);
     let dynamic = kernels::OperatorApplyDynamicFoldedArgs {
         dyn_index: f.indices(&index),
         dyn_value: values,
@@ -144,6 +145,7 @@ fn exercise(
         value: empty_value,
         transpose_pair: empty_index,
         transpose_offset: empty_offsets,
+        removed: none_removed,
         diagonal,
         diagonal_shift: 0.0,
         x,
@@ -161,6 +163,7 @@ fn exercise(
         value: empty_value,
         transpose_pair: empty_index,
         transpose_offset: empty_offsets,
+        removed: none_removed,
         diagonal,
         diagonal_shift: 0.0,
         x,

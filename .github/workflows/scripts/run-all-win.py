@@ -52,7 +52,7 @@ def trigger_workflow(
         print(f"  Branch: {branch}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
         print(f"  ✓ Successfully triggered {workflow_file}")
         return True
     except subprocess.CalledProcessError as e:

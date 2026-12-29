@@ -833,9 +833,86 @@ class TetMesh(tuple[np.ndarray, np.ndarray, np.ndarray]):
         return _interpolate_surface(deformed_vert, surf_tri, tri_indices, coefs)
 
 
+def _line_tolerance(points: np.ndarray) -> float:
+    """Distance under which two points of a flat shape are one point."""
+    return 1e-8 * float(np.ptp(points, axis=0).max())
+
+
+def _checked_line(line) -> np.ndarray:
+    """A drawn polyline as a float array, refused when it has no segment."""
+    points = np.ascontiguousarray(line, dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] != 2 or len(points) < 2:
+        raise ValueError("A line is an (N, 2) array of at least two points")
+    if np.any(np.all(points[1:] == points[:-1], axis=1)):
+        raise ValueError("A line repeats a point, which makes a segment of no length")
+    return points
+
+
+def _with_lines(vertices: np.ndarray, segments: np.ndarray, lines: list):
+    """The shape's points and segments with the drawn lines added.
+
+    A line point that sits on a point already there takes its index, because
+    the mesher cannot take two points at one place.
+    """
+    points = [np.asarray(p, dtype=np.float64) for p in vertices]
+    edges = [[int(a), int(b)] for a, b in segments]
+    tolerance = _line_tolerance(np.asarray(vertices, dtype=np.float64))
+    for line in lines:
+        ids = []
+        for p in line:
+            near = np.linalg.norm(np.asarray(points) - p, axis=1)
+            i = int(np.argmin(near))
+            if near[i] > tolerance:
+                i = len(points)
+                points.append(p)
+            ids.append(i)
+        edges.extend([a, b] for a, b in zip(ids, ids[1:]))
+    return np.asarray(points), np.asarray(edges, dtype=np.int32)
+
+
+def _edges_along(vert: np.ndarray, tri: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """Vertex indices in order along a drawn line, each step a mesh edge.
+
+    The refinement may split a drawn segment, so the vertices are found by
+    where they lie, and the chain they form is checked against the triangles.
+    """
+    flat = np.asarray(vert, dtype=np.float64)[:, :2]
+    tolerance = 100.0 * _line_tolerance(flat)
+    edges = {
+        (min(a, b), max(a, b))
+        for f in np.asarray(tri)
+        for a, b in ((int(f[0]), int(f[1])), (int(f[1]), int(f[2])), (int(f[2]), int(f[0])))
+    }
+    chain: list[int] = []
+    for p, q in zip(line, line[1:]):
+        d = q - p
+        length = float(np.linalg.norm(d))
+        along = (flat - p) @ d / length
+        away = np.linalg.norm(flat - p - np.outer(along / length, d), axis=1)
+        found = np.flatnonzero(
+            (away <= tolerance) & (along >= -tolerance) & (along <= length + tolerance)
+        )
+        for i in found[np.argsort(along[found])]:
+            i = int(i)
+            if chain and chain[-1] == i:
+                continue
+            if chain and (min(chain[-1], i), max(chain[-1], i)) not in edges:
+                raise ValueError(
+                    "No mesh edges run along a drawn line. A line must stay "
+                    "inside the outline."
+                )
+            chain.append(i)
+    if len(chain) < 2:
+        raise ValueError("A drawn line has no mesh edge along it")
+    return np.asarray(chain, dtype=np.int64)
+
+
 # [feature] frontend:TriMesh
 class TriMesh(tuple[np.ndarray, np.ndarray]):
     """A class representing a triangle mesh."""
+
+    #: Vertex chains along the lines given to ``triangulate``, one per line.
+    stitch_lines: tuple = ()
 
     # [feature] frontend:TriMesh.create
     @staticmethod
@@ -918,26 +995,45 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         return _rust.mesh_polygon_area_2d(np.ascontiguousarray(pts, dtype=np.float64))
 
     # [feature] frontend:TriMesh.triangulate
-    def triangulate(self, target: int = 1024, min_angle: float = 20) -> "TriMesh":
-        """Triangulate a closed 2D line shape."""
+    def triangulate(
+        self, target: int = 1024, min_angle: float = 20, lines: Optional[list] = None
+    ) -> "TriMesh":
+        """Triangulate a closed 2D line shape.
+
+        Args:
+            target: Approximate number of triangles.
+            min_angle: Smallest angle the refinement aims for, in degrees.
+            lines: Polylines drawn inside the shape, each an (N, 2) array of at
+                least two points. Mesh edges run along them, and the returned
+                mesh's ``stitch_lines`` holds, per polyline, the vertex indices
+                in order along it.
+        """
         area = _TRIANGULATE_AREA_SCALE * self._compute_area(self[0]) / target
-        cache_path = self.cache_path(f"triangulate__{area}_{min_angle}")
-        cached = self.load_cache(cache_path)
-        if cached is None:
+        lines = [_checked_line(line) for line in lines or []]
+        tag = f"triangulate__{area}_{min_angle}"
+        if lines:
+            digest = hashlib.sha256()
+            for line in lines:
+                digest.update(np.int64(len(line)).tobytes())
+                digest.update(line.tobytes())
+            tag = f"{tag}_{digest.hexdigest()[:16]}"
+        cache_path = self.cache_path(tag)
+        mesh = self.load_cache(cache_path)
+        if mesh is None:
             from triangle import triangulate
 
             if self[1].shape[1] != 2:
                 raise Exception("Only line meshes are supported")
 
             args_str = _rust.mesh_format_triangulate_args(float(area), float(min_angle))
-            t = triangulate(
-                {"vertices": self[0], "segments": self[1]}, args_str
-            )
-            return TriMesh.create(
+            vertices, segments = _with_lines(self[0], self[1], lines)
+            t = triangulate({"vertices": vertices, "segments": segments}, args_str)
+            mesh = TriMesh.create(
                 t["vertices"], t["triangles"], self.cache_dir
             ).save_cache(cache_path)
-        else:
-            return cached
+        if lines:
+            mesh.stitch_lines = [_edges_along(mesh[0], mesh[1], line) for line in lines]
+        return mesh
 
     @staticmethod
     def _assert_tetra_cache_key(data, cache_path: str, cache_key: str) -> None:

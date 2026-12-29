@@ -220,6 +220,10 @@ $(KERNELGEN_DIR)/%.kernel.hip: $(KERNELGEN_DIR)/%.kernel.hip.stamp
 # built from.
 KERNEL_TABLE_INC := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.table.inc,$(KERNEL_SRCS))
 KERNEL_TABLE := $(KERNELGEN_DIR)/kernel_table.inc
+# The driver's half of the same table, from the same sorted walk. The solver's
+# tests/abi_device.rs builds its declarations from it, as with cuda/Makefile.
+KERNEL_TABLE_RS := $(patsubst %.kernel.cpp,$(KERNELGEN_DIR)/%.table.rs,$(KERNEL_SRCS))
+KERNEL_TABLE_RUST := $(KERNELGEN_DIR)/kernel_table.rs
 # The diagnostic file table: one row per neutral source, mapping the id a
 # `DIAG_ASSERT` records to the path it names. A device record cannot carry a
 # string, so the site records `file_id(__FILE__)`; this is what reverses it.
@@ -249,6 +253,19 @@ $(KERNEL_TABLE): $(KERNEL_TABLE_INC)
 	@mkdir -p $(dir $@)
 	cat $^ > $@
 
+$(KERNELGEN_DIR)/%.table.rs.stamp: $(KERNEL_ROOT)/%.kernel.cpp $(KERNELGEN) $(KERNEL_TREE)
+	@mkdir -p $(@D)
+	python3 -B $(KERNELGEN) --target rust --emit table --kernel-root $(KERNEL_ROOT) --out $(basename $@) $<
+	touch $@
+$(KERNELGEN_DIR)/%.table.rs: $(KERNELGEN_DIR)/%.table.rs.stamp
+	@test -f $@ || { rm -f $<; $(MAKE) --no-print-directory $<; }
+
+# Bracketed, because `include!` in expression position parses its file as one
+# expression and a list of rows is not one.
+$(KERNEL_TABLE_RUST): $(KERNEL_TABLE_RS)
+	@mkdir -p $(dir $@)
+	{ echo '['; cat $^; echo ']'; } > $@
+
 # Order does not matter here, unlike the kernel table: a row carries its own id
 # rather than taking one from its position.
 $(DIAG_FILES): $(DIAG_FILE_INC)
@@ -275,8 +292,7 @@ $(OUT_DIR)/hip-entry$(OBJ_SUFFIX)/%.o: $(KERNELGEN_DIR)/%.entry.hip $(KERNELGEN_
 # real mtime relation after the first build.
 $(ENTRY_OBJS): | $(KERNEL_BODY_HIP) $(KERNEL_ENTRY_HIP) $(KERNEL_ARGS_HIPH)
 
-MECHANISM_SRCS = backend/backend.hip arena/arena.hip diagnostics/diagnostics.hip \
-                 utility/dispatcher.hip
+MECHANISM_SRCS = backend/backend.hip arena/arena.hip diagnostics/diagnostics.hip
 MECHANISM_OBJS = $(patsubst %.hip,$(OUT_DIR)/mech$(OBJ_SUFFIX)/%.o,$(MECHANISM_SRCS))
 
 # THE CONTEXT HEADERS ARE NEEDED HERE TOO, and for the same reason they are
@@ -301,7 +317,7 @@ all: abi
 entries: $(ENTRY_OBJS)
 	@echo "compiled $(words $(ENTRY_OBJS)) generated entry objects for: $(ROCM_TARGETS)"
 
-abi: $(LIBDIR)/libppfbe_rocm.so
+abi: $(LIBDIR)/libppfbe_rocm.so $(KERNEL_TABLE_RUST)
 
 # Named for the platform, so a switch leaves this file ABSENT and the rule below
 # fires. See the note beside OBJ_SUFFIX for what that is protecting against.

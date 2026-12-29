@@ -9,8 +9,7 @@
 // QUOTED AND UNCONDITIONAL, because MSL needs these two. `proximity::` and
 // `park_floor` are named below, and both headers guard their own unreadable
 // includes, so the shader compiler can read them. Only an ANGLE include has to
-// stay behind `SM_MSL_CONCAT`: the run-time assembler neutralizes a quoted line
-// as it splices, and the offline entry check resolves it from the filesystem.
+// stay behind `SM_MSL_CONCAT`.
 #include "distance.hpp"
 #include "park.hpp"
 #ifndef SM_MSL_CONCAT
@@ -218,10 +217,7 @@ __device__ float max_relative_u(SM_THREAD const SMat<T, R, C> &u) {
 
 // Four units of float32 round-off, u = 2^-24 being the unit round-off, so this
 // is exactly 2 * FLT_EPSILON = 2^-22. Spelled as a literal rather than through
-// <cfloat>: common.hpp redefines FLT_MAX and FLT_MIN as solver sentinels, so
-// reopening <cfloat> in this header would silently restore the standard values
-// for the rest of the translation unit, and the Metal shader compiler is handed
-// one concatenated source with no <cfloat> in it at all.
+// <cfloat>, which the Metal shader compiler does not have.
 #define ACCD_FOUR_ULP 2.384185791e-7f
 
 // Largest advance certified by a single direction, and the exact quantity the

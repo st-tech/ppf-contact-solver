@@ -101,7 +101,7 @@ def test_smoke_param():
 def test_smoke_pin():
     # Constructing the holder verifies the pyclass surface is wired,
     # not just exposed as a name.
-    h = _rust.PinHolder([0, 1], "uuid:vg")
+    h = _rust.PinHolder([0, 1])
     assert h is not None
 
 

@@ -60,3 +60,125 @@ image = "snap_merge/merge_pairs.png"
 panel = "SNAPMERGE_PT_SnapAndMerge"
 pre = "capture_view.py"
 env = { PPF_CAPTURE_VIEW = "snap_pairs", PPF_CAPTURE_ONLY = "SNAPMERGE_PT_SnapAndMerge" }
+
+[[shot]]
+image = "snap_merge/tailor_panel.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "tailor", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/finished_view.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "finished", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/finished_views.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "garments", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/tailor_hold.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "hold", PPF_CAPTURE_ANGLE = "28,12,1.8", PPF_CAPTURE_TARGET = "0,0,0.95", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "snap_merge/tailor_fold_panel.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fold", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/tailor_weld_closed.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "weld_closed", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/tailor_fold_mark.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fold_mark", PPF_CAPTURE_ANGLE = "28,24,4.5", PPF_CAPTURE_TARGET = "1.3,0,0.1", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "stitch_lines/panel.png"
+panel = "SSH_PT_StitchLines"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "stitch_lines", PPF_CAPTURE_ONLY = "SSH_PT_StitchLines" }
+
+[[shot]]
+image = "refine/run_passes.png"
+panel = "SSH_PT_SolverPanel"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "refine", PPF_CAPTURE_ONLY = "SSH_PT_SolverPanel" }
+
+[[shot]]
+image = "rest_angle_maps/panel.png"
+panel = "SSH_PT_RestAngleMaps"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "rest_angle_maps", PPF_CAPTURE_ONLY = "SSH_PT_RestAngleMaps" }
+
+[[shot]]
+image = "snap_merge/tailor_fold_lines_panel.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fold_lines", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/tailor_fold_lines_mark.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fold_lines_mark", PPF_CAPTURE_ANGLE = "28,24,3.6", PPF_CAPTURE_TARGET = "1.0,0.6,0.1", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "snap_merge/tailor_mode_panel.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "tailor_mode", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/fasten_panel.png"
+panel = "TAILOR_PT_Tailor"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fasten", PPF_CAPTURE_ONLY = "TAILOR_PT_Tailor" }
+
+[[shot]]
+image = "snap_merge/fasten_view.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "fasten_view", PPF_CAPTURE_ANGLE = "0,42,2.7", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "snap_merge/tailor_mode_preview.png"
+panel = "WINDOW"
+action = "open_tailor_mode.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "bodice", PPF_CAPTURE_TAILOR = "preview", PPF_CAPTURE_ANGLE = "0,58,4.2", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1760x1000" }
+
+[[shot]]
+image = "snap_merge/tailor_mode_suggest.png"
+panel = "WINDOW"
+action = "open_tailor_mode.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "bodice", PPF_CAPTURE_TAILOR = "suggest", PPF_CAPTURE_ANGLE = "0,58,4.2", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1760x1000" }
+
+[[shot]]
+image = "snap_merge/tailor_mode_sewn.png"
+panel = "WINDOW"
+action = "open_tailor_mode.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "bodice", PPF_CAPTURE_TAILOR = "sewn", PPF_CAPTURE_ANGLE = "0,58,4.2", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1760x1000" }

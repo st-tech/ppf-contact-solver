@@ -8,6 +8,7 @@
 // branch / arithmetic block on the Python side.
 
 use ppf_cts_disk::PathExt as _;
+use ppf_cts_formats::files;
 use std::path::{Path, PathBuf};
 
 use super::frames::list_saved_states;
@@ -72,7 +73,7 @@ pub fn marker_exists(output_path: &Path, marker: &str) -> bool {
 
 /// `save_and_quit` sentinel path.
 pub fn save_and_quit_file_path(session_path: &Path) -> PathBuf {
-    session_path.join("output").join("save_and_quit")
+    session_path.join(files::OUTPUT_DIR).join(files::SAVE_AND_QUIT)
 }
 
 /// Touch the `save_and_quit` sentinel. Returns the path written.
@@ -95,9 +96,13 @@ pub fn delete_session_dir(session_path: &Path) -> std::io::Result<()> {
 
 /// Clear every direct child of the session directory except the solver
 /// `output/` subtree. This preserves the saved checkpoints
-/// (`state_<N>.bin.gz`, `dataset.bin.gz`, `meshset.bin.gz`) and the
+/// (`state_<N>.bin.gz` and the files beside them) and the
 /// `save_and_quit` sentinel (all of which live under `output/`) while
 /// removing the scene input so it can be re-decoded for a resume.
+///
+/// The vertex map stays too, until the export writes it again: it says which
+/// vertex each entry of the kept frames is, and a build that stops in between
+/// would leave frames nothing can read.
 ///
 /// No-op when the directory is missing. Degenerates to a full clear
 /// (the session directory itself is kept) when there is no `output/`
@@ -108,7 +113,7 @@ pub fn delete_session_dir_keep_output(session_path: &Path) -> std::io::Result<()
     }
     for entry in ppf_cts_disk::read_dir(session_path)? {
         let entry = entry?;
-        if entry.file_name() == "output" {
+        if entry.file_name() == files::OUTPUT_DIR || entry.file_name() == files::VERTEX_MAP {
             continue;
         }
         if entry.file_type()?.is_dir() {
@@ -120,19 +125,11 @@ pub fn delete_session_dir_keep_output(session_path: &Path) -> std::io::Result<()
     Ok(())
 }
 
-/// Project-root convenience for `save_and_quit_file_path`. Returns
-/// true when the `save_and_quit` sentinel exists under
-/// `<root>/session/output/`.
-pub fn is_saving_in_progress(project_root: &Path) -> bool {
-    let session_path = project_root.join("session");
-    save_and_quit_file_path(&session_path).disk_exists()
-}
-
 /// Project-root convenience for `list_saved_states`. Returns true
 /// when the solver has written at least one `state_<N>.bin.gz`
 /// checkpoint.
 pub fn project_resumable(project_root: &Path) -> bool {
-    let output_dir = project_root.join("session").join("output");
+    let output_dir = files::session_output_dir(project_root);
     !list_saved_states(&output_dir).is_empty()
 }
 
@@ -219,7 +216,7 @@ pub fn param_export_to_disk(
 
 /// `(stdout.log, error.log)` under a session info path.
 pub fn stdout_error_log_paths(info_path: &Path) -> (PathBuf, PathBuf) {
-    (info_path.join("stdout.log"), info_path.join("error.log"))
+    (info_path.join(files::STDOUT_LOG), info_path.join(files::ERROR_LOG))
 }
 
 /// Validate the GPU driver version. Returns the user-facing error

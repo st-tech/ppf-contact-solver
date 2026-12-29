@@ -332,7 +332,7 @@ pub fn selected_gpu_row(rows: &[GpuRow]) -> Result<&GpuRow, GpuError> {
     if rows.is_empty() {
         return Err(GpuError::NoGpuDetected);
     }
-    let visible = std::env::var("CUDA_VISIBLE_DEVICES").ok();
+    let visible = crate::env_options::cuda_visible_devices();
     let pairs: Vec<(u32, &str)> = rows.iter().map(|r| (r.index, r.uuid.as_str())).collect();
     match visible_device_position(&pairs, visible.as_deref()) {
         Some(pos) => Ok(&rows[pos]),
@@ -362,49 +362,6 @@ pub fn selected_gpu_row(rows: &[GpuRow]) -> Result<&GpuRow, GpuError> {
 // would hide a genuine disuse in the builds where this IS reached.
 #[cfg_attr(feature = "cpu", allow(dead_code))]
 const METAL_MIN_FAMILY_DESC: &str = "Apple7 (the M1 / A14 generation) or newer";
-
-/// Check that a GPU capable of running this solver build is present.
-///
-/// Dispatches on host platform: the CUDA arm shells out to `nvidia-smi`
-/// and gates the selected device on [`SUPPORTED_SM`] cubin coverage; the
-/// macOS/Metal arm queries the default Metal device in process and gates
-/// on Apple GPU device family, since `nvidia-smi` does not exist on macOS.
-///
-/// **The `cpu` feature short-circuits both**, and the reason is that the platform
-/// is the wrong question for that build. Dispatching on `target_os` alone means a
-/// Linux host running the CPU backend is asked for `nvidia-smi` and told "An
-/// NVIDIA GPU with CUDA support is required", which is both false and, worse,
-/// pre-empts the backend's own message: the CPU backend refuses a scene it cannot
-/// solve BY NAME AND BY COUNT at `initialize()`, and that refusal is what the
-/// reader needs. A gate in front of it that names a different, wrong reason
-/// converts a precise diagnosis into a misleading one. Measured: every one of the
-/// 24 example notebooks died here, none of them reaching the backend at all.
-///
-/// This is a capability question, so the flag is owned by this crate and
-/// dependents cascade `cpu = ["ppf-cts-core/cpu"]`. A single toggle keeps the
-/// definitions from drifting.
-/// Whether this build needs an NVIDIA driver, and therefore whether the
-/// driver-version check and the `nvidia-smi` diagnostic dumps apply.
-///
-/// It exists because the frontend was asking the PLATFORM instead. Gating on
-/// `platform.system() != "Darwin"` is right for exactly two of the four backends
-/// and wrong for the CPU one on Linux, where it demands an NVIDIA driver version
-/// from a build that will never launch a CUDA kernel. That is the same mistake
-/// [`check_gpu`] made, in a different language, so the answer is published once
-/// here rather than re-derived per caller.
-///
-/// A capability, not a platform: read it as "does this build talk to CUDA",
-/// which is what every caller actually wants to know.
-pub fn needs_nvidia_driver() -> bool {
-    // A ROCm build needs the AMD kernel driver and `/dev/kfd`, not an NVIDIA
-    // one, so it answers NO here for the same reason the CPU build does. The
-    // answer is published from this one function rather than recomputed in
-    // Python, which is why the flag has to reach it rather than being handled
-    // only at the call site.
-    !cfg!(feature = "cpu")
-        && !cfg!(feature = "rocm")
-        && !cfg!(target_os = "macos")
-}
 
 pub fn check_gpu() -> Result<(), GpuError> {
     #[cfg(feature = "cpu")]
@@ -901,6 +858,15 @@ fn is_live_solver(proc: &sysinfo::Process) -> bool {
         && !matches!(proc.status(), sysinfo::ProcessStatus::Zombie)
 }
 
+/// True iff `proc` is a live solver that may be running a scene. A process
+/// that only questions the binary ([`is_query`]) is not one, so no busy check
+/// counts it and no terminate reaches it. One whose command line cannot be read
+/// counts, because nothing says it runs no scene. Needs a snapshot taken by
+/// [`scan_solver_commands`].
+fn is_live_run(proc: &sysinfo::Process) -> bool {
+    is_live_solver(proc) && !is_query(proc.cmd())
+}
+
 /// Whether this process has been told it is one worker among several on the
 /// host, so a solver scan must see only its OWN descendants.
 ///
@@ -915,7 +881,7 @@ fn is_live_solver(proc: &sysinfo::Process) -> bool {
 /// single-worker host wants to know about any solver at all, and two scopings
 /// agree there.
 pub fn worker_scoped_scan() -> bool {
-    std::env::var_os("PPF_SOLVER_SCAN_DESCENDANTS").is_some()
+    crate::env_options::solver_scan_descendants()
 }
 
 /// True iff a live solver process is running.
@@ -927,8 +893,8 @@ pub fn solver_busy() -> bool {
     if worker_scoped_scan() {
         return solver_busy_descendants_only();
     }
-    let sys = scan_solver_system();
-    sys.processes().values().any(is_live_solver)
+    let sys = scan_solver_commands();
+    sys.processes().values().any(is_live_run)
 }
 
 /// Collect the PIDs of every live (non-zombie) solver process that is
@@ -981,8 +947,10 @@ fn solver_descendant_pids(sys: &System) -> Vec<sysinfo::Pid> {
 /// not of any backend. Re-key [`terminate_solver_descendants_only`] in the same
 /// change, never one alone: the kill set and the check set have to agree.
 pub fn solver_busy_descendants_only() -> bool {
-    let sys = scan_solver_system();
-    !solver_descendant_pids(&sys).is_empty()
+    let sys = scan_solver_commands();
+    solver_descendant_pids(&sys)
+        .iter()
+        .any(|pid| sys.process(*pid).is_some_and(is_live_run))
 }
 
 // ---------------------------------------------------------------------------
@@ -1084,8 +1052,8 @@ pub fn terminate_solver() {
         terminate_solver_descendants_only();
         return;
     }
-    let sys = scan_solver_system();
-    for proc in sys.processes().values().filter(|p| is_live_solver(p)) {
+    let sys = scan_solver_commands();
+    for proc in sys.processes().values().filter(|p| is_live_run(p)) {
         #[cfg(unix)]
         let _ = proc.kill_with(Signal::Term);
         #[cfg(windows)]
@@ -1111,10 +1079,10 @@ pub fn terminate_solver() {
 /// and risk hitting a reused PID. Per-platform signaling matches
 /// `terminate_solver`.
 pub fn terminate_solver_descendants_only() {
-    let sys = scan_solver_system();
+    let sys = scan_solver_commands();
     let pids = solver_descendant_pids(&sys);
     for pid in pids {
-        if let Some(proc) = sys.process(pid) {
+        if let Some(proc) = sys.process(pid).filter(|p| is_live_run(p)) {
             #[cfg(unix)]
             let _ = proc.kill_with(Signal::Term);
             #[cfg(windows)]
@@ -1131,6 +1099,11 @@ pub struct LiveSolver {
     /// The absolute `--output` the launcher passed (`<root>/session/output`).
     /// `None` when the command line cannot be read or does not carry one.
     pub output_dir: Option<PathBuf>,
+    /// The process only asks the binary about itself (`--probe`, `--backend`,
+    /// `--version`) and runs no scene. It lives a moment, and on macOS the
+    /// first launch of a new binary holds it for seconds while the system
+    /// checks it.
+    pub query: bool,
 }
 
 impl LiveSolver {
@@ -1161,13 +1134,37 @@ fn output_arg(cmd: &[std::ffi::OsString]) -> Option<PathBuf> {
     None
 }
 
+/// Whether `cmd` is a question put to the solver binary, which runs no scene:
+/// `--probe`, `--backend` or `--version`, with no `--output`.
+fn is_query(cmd: &[std::ffi::OsString]) -> bool {
+    output_arg(cmd).is_none()
+        && !cmd.iter().any(|a| a.to_string_lossy().starts_with("--output"))
+        && cmd
+            .iter()
+            .skip(1)
+            .any(|a| matches!(a.to_string_lossy().as_ref(), "--probe" | "--backend" | "--version"))
+}
+
+/// A Windows path's spelling with what does not tell two directories apart
+/// taken out: the separator used (`/` or `\`), a repeated or trailing one,
+/// and the case. Apart from `same_dir` so it is tested on every host.
+fn windows_spelling(path: &str) -> Vec<String> {
+    path.split(['\\', '/'])
+        .enumerate()
+        // The empty parts before a leading separator are the root (or a UNC
+        // share's), which a relative path does not have.
+        .filter(|(i, part)| *i < 2 || !part.is_empty())
+        .map(|(_, part)| part.to_lowercase())
+        .collect()
+}
+
 /// Whether two paths name one directory. Compared resolved where they
-/// exist, and without regard to case on Windows.
+/// exist; on Windows also without regard to case or separator.
 pub fn same_dir(a: &Path, b: &Path) -> bool {
     let resolve = |p: &Path| p.disk_canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let (a, b) = (resolve(a), resolve(b));
     if cfg!(windows) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        windows_spelling(&a.to_string_lossy()) == windows_spelling(&b.to_string_lossy())
     } else {
         a == b
     }
@@ -1184,13 +1181,27 @@ pub fn live_solvers() -> Vec<LiveSolver> {
     solvers_in(&sys, worker_scoped_scan())
 }
 
-/// A process snapshot carrying each process's command line.
+/// A process snapshot carrying the command line of each solver process.
+///
+/// The command lines of the solvers alone are read, in a second pass: reading
+/// every process's cost a status poll 5 s on a loaded Windows machine (the
+/// same scan without them took under 0.4 s), past the add-on's poll and
+/// Start Server bounds. Nothing asks a command line of any other process.
 fn scan_solver_commands() -> System {
-    let mut sys = System::new_with_specifics(RefreshKind::new().with_processes(
-        ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always),
-    ));
+    let mut sys = System::new_with_specifics(
+        RefreshKind::new().with_processes(ProcessRefreshKind::new()),
+    );
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+    let solvers: Vec<sysinfo::Pid> = sys
+        .processes()
+        .iter()
+        .filter(|(_, p)| is_live_solver(p))
+        .map(|(pid, _)| *pid)
+        .collect();
+    // A solver that ended since the first pass is dropped, not listed with no
+    // command line.
     sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
+        ProcessesToUpdate::Some(&solvers),
         true,
         ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always),
     );
@@ -1205,6 +1216,7 @@ fn solvers_in(sys: &System, scoped: bool) -> Vec<LiveSolver> {
         (is_live_solver(p) && p.thread_kind().is_none()).then(|| LiveSolver {
             pid: pid.as_u32(),
             output_dir: output_arg(p.cmd()),
+            query: is_query(p.cmd()),
         })
     };
     let mut solvers: Vec<LiveSolver> = if scoped {
@@ -1253,11 +1265,6 @@ pub fn terminate_project_solvers(output: &Path) -> Vec<u32> {
     pids
 }
 
-/// [`live_solvers`], by pid.
-pub fn live_solver_pids() -> Vec<u32> {
-    live_solvers().into_iter().map(|s| s.pid).collect()
-}
-
 /// The live solvers that are not the one running on `own_output`: a run an
 /// earlier session left behind, another project's, or one started elsewhere.
 ///
@@ -1267,9 +1274,15 @@ pub fn live_solver_pids() -> Vec<u32> {
 /// command line from the moment it starts, so the rule needs nothing the
 /// caller knows about its own run and has no second way to decide. A
 /// solver whose command line names another directory, or none, is listed.
+///
+/// A process that only questions the binary (`--probe`, `--backend`,
+/// `--version`) is no run and is left out: the build asks `--probe` at every
+/// Transfer, and on macOS the first launch of a new binary takes seconds, long
+/// enough for a status poll to count it as a solver left behind.
 pub fn other_solvers(own_output: &Path) -> Vec<LiveSolver> {
     live_solvers()
         .into_iter()
+        .filter(|s| !s.query)
         .filter(|s| !s.output_dir.as_deref().is_some_and(|out| same_dir(out, own_output)))
         .collect()
 }
@@ -1301,6 +1314,15 @@ pub fn terminate_solver_pids(pids: &[u32]) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_directory_is_one_however_its_separators_are_spelled() {
+        let spelled = super::windows_spelling(r"C:\Work\p\output");
+        for other in ["C:/work/p/output", r"c:\work/p\output\", r"C:\work\\p\output"] {
+            assert_eq!(super::windows_spelling(other), spelled, "{other}");
+        }
+        assert_ne!(super::windows_spelling(r"C:\work\q\output"), spelled);
+        assert_ne!(super::windows_spelling(r"\work\p"), super::windows_spelling(r"work\p"));
+    }
     use super::*;
 
     /// Held by every test that spawns a solver-named process or ends this
@@ -1430,35 +1452,48 @@ mod tests {
         terminate_solver_descendants_only();
     }
 
-    /// Clone `sleep` into a temp dir under a name that contains
-    /// SOLVER_PROCESS_NAME. Detection keys off `Process::name`, which on
-    /// Linux is the executable's ``comm`` (its basename), so renaming the
-    /// binary, not just argv[0], is what makes the clone look like the
-    /// real ``ppf-contact-solver``. Returns the temp dir (the caller must
-    /// keep it alive while the process runs) and the binary path, or None
-    /// when the host has no `sleep` to clone.
+    /// The shell a stand-in solver is copied from. On macOS `/bin/sh` runs
+    /// another shell in its place, which takes the copy's name with it.
     #[cfg(unix)]
-    fn clone_solver_named_sleep() -> Option<(tempfile::TempDir, std::path::PathBuf)> {
+    const SHELL: &str = if cfg!(target_os = "macos") { "/bin/bash" } else { "/bin/sh" };
+
+    /// Copy the system program at `source` to `bin`, whose name contains
+    /// SOLVER_PROCESS_NAME, and say whether it can be run. Detection keys off
+    /// `Process::name`, which follows the executable's file name, so renaming
+    /// the binary, not just argv[0], is what makes the copy look like the real
+    /// ``ppf-contact-solver``.
+    ///
+    /// MACOS KILLS A COPY OF ONE OF ITS OWN PROGRAMS AT ONCE: their signature
+    /// holds only where the system installed them. Signed again, the copy is an
+    /// ordinary program, as the solver is.
+    #[cfg(unix)]
+    fn copy_as_solver(source: &str, bin: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
-        let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
-            .iter()
-            .map(std::path::PathBuf::from)
-            .find(|p| p.disk_exists())?;
-        let dir = tempfile::tempdir().ok()?;
-        let bin = dir.path().join("ppf-contact-sibling");
+        let ran = |program: &str, args: &[&std::ffi::OsStr]| {
+            std::process::Command::new(program).args(args).status().is_ok_and(|s| s.success())
+        };
         // COPIED BY A CHILD `cp`, NOT BY THIS PROCESS: a file this process
         // holds open for writing is inherited by any child another test forks
         // in that instant, and exec'ing it then fails with ETXTBSY ("Text file
         // busy"). A child that exits first leaves no descriptor here.
-        let copied = std::process::Command::new("cp")
-            .arg(&sleep_bin)
-            .arg(&bin)
-            .status()
-            .ok()?;
-        if !copied.success() {
-            return None;
-        }
-        ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).ok()?;
+        ran("cp", &[source.as_ref(), bin.as_ref()])
+            && ppf_cts_disk::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).is_ok()
+            && (!cfg!(target_os = "macos")
+                || ran(
+                    "/usr/bin/codesign",
+                    &["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), bin.as_ref()],
+                ))
+    }
+
+    /// Clone `sleep` into a temp dir as [`copy_as_solver`] does. Returns the
+    /// temp dir (the caller must keep it alive while the process runs) and the
+    /// binary path, or None when the host has no `sleep` to clone.
+    #[cfg(unix)]
+    fn clone_solver_named_sleep() -> Option<(tempfile::TempDir, std::path::PathBuf)> {
+        let source = ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|p| Path::new(p).disk_exists())?;
+        let dir = tempfile::tempdir().ok()?;
+        let bin = dir.path().join("ppf-contact-sibling");
+        assert!(copy_as_solver(source, &bin), "{source} could not be copied");
         Some((dir, bin))
     }
 
@@ -1473,6 +1508,36 @@ mod tests {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
+    }
+
+    /// A process that only questions the solver binary runs no scene: it does
+    /// not make the host busy, and a terminate leaves it alone, since the build
+    /// that asked it is waiting for the answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_query_process_is_neither_busy_nor_terminated() {
+        let _solvers = solver_processes();
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("ppf-contact-query");
+        assert!(copy_as_solver(SHELL, &bin));
+        // The trailing `:` keeps the shell from replacing itself with `sleep`,
+        // which would take the solver name with it.
+        let mut child = std::process::Command::new(&bin)
+            .args(["-c", "sleep 30; :", "query", "--probe"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let seen = live_solvers();
+        let listed = seen.iter().find(|s| s.pid == child.id());
+        let busy = solver_busy_descendants_only();
+        terminate_solver_descendants_only();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(listed.is_some_and(|s| s.query), "not listed as a query: {seen:?}");
+        assert!(!busy, "a query counted as a running solver");
+        assert!(alive, "a terminate ended a query");
     }
 
     #[cfg(unix)]
@@ -1558,7 +1623,7 @@ mod tests {
         let (Ok(mut a), Ok(mut b)) = (spawn(), spawn()) else { return };
         std::thread::sleep(std::time::Duration::from_millis(200));
 
-        let live = live_solver_pids();
+        let live = live_solvers().into_iter().map(|s| s.pid).collect::<Vec<_>>();
         assert_eq!(live.iter().filter(|p| **p == a.id()).count(), 1, "{live:?}");
         assert_eq!(live.iter().filter(|p| **p == b.id()).count(), 1, "{live:?}");
         // Not a solver, so not signalled even when named.
@@ -1574,7 +1639,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let other_alive = matches!(b.try_wait(), Ok(None));
-        let after = live_solver_pids();
+        let after = live_solvers().into_iter().map(|s| s.pid).collect::<Vec<_>>();
         let _ = b.kill();
         let _ = b.wait();
         let _ = a.kill();
@@ -1600,9 +1665,32 @@ mod tests {
         assert_eq!(output_arg(&cmd(&["solver", "--path", abs])), None);
         assert_eq!(output_arg(&cmd(&["solver", "--output"])), None);
 
-        let solver = LiveSolver { pid: 7, output_dir: Some(PathBuf::from(abs)) };
+        // A question to the binary is no run; a scene's run never is one.
+        assert!(is_query(&cmd(&["solver", "--probe"])));
+        assert!(is_query(&cmd(&["solver", "--backend"])));
+        assert!(is_query(&cmd(&["solver", "--version"])));
+        assert!(!is_query(&cmd(&["solver"])));
+        assert!(!is_query(&cmd(&["solver", "--output", abs])));
+        assert!(!is_query(&cmd(&["solver", "--probe", "--output", abs])));
+        assert!(!is_query(&cmd(&["solver", "--output", "session/output", "--probe"])));
+        assert!(!is_query(&cmd(&["--probe"])));
+
+        let solver = LiveSolver { pid: 7, output_dir: Some(PathBuf::from(abs)), query: false };
         assert_eq!(solver.project().as_deref(), Some("shirt"));
-        assert_eq!(LiveSolver { pid: 7, output_dir: None }.project(), None);
+        assert_eq!(LiveSolver { pid: 7, output_dir: None, query: false }.project(), None);
+    }
+
+    // A status poll scans the process table, and reading the command line of
+    // every process took 5 s on a loaded Windows machine. Only a solver's is
+    // ever asked for, so no other process's is read; this process, which is no
+    // solver and has a command line, shows it.
+    #[test]
+    fn a_scan_reads_no_command_line_but_a_solvers() {
+        let sys = scan_solver_commands();
+        let me = sys
+            .process(sysinfo::Pid::from_u32(std::process::id()))
+            .expect("this process is in the scan");
+        assert!(me.cmd().is_empty(), "read {:?}", me.cmd());
     }
 
     // Two solvers started on two projects' output directories. Each is told
@@ -1616,36 +1704,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A process under a solver's name that keeps the arguments it is
         // given and waits on its stdin: the scan sees the name, and the
-        // arguments after it. On Unix a script; on Windows a copy of the
-        // command interpreter, told to run a comment and then wait.
+        // arguments after it. A copy of the shell, told to wait. (A script
+        // would do on Linux, but macOS reports one as its interpreter.)
         #[cfg(unix)]
         let (program, lead): (PathBuf, Vec<&str>) = {
-            use std::os::unix::fs::PermissionsExt;
-            let script = dir.path().join("ppf-contact-args");
-            let written = Command::new("sh")
-                .arg("-c")
-                .arg(format!("printf '#!/bin/sh\\nread line\\n' > '{}'", script.display()))
-                .status();
-            if !written.is_ok_and(|s| s.success()) {
-                return;
-            }
-            ppf_cts_disk::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            (script, vec![])
+            let bin = dir.path().join("ppf-contact-args");
+            assert!(copy_as_solver(SHELL, &bin));
+            (bin, vec!["-c", "read line", "solver"])
         };
         #[cfg(windows)]
         let (program, lead): (PathBuf, Vec<&str>) = {
             let exe = dir.path().join("ppf-contact-args.exe");
-            let comspec = std::env::var_os("ComSpec").expect("ComSpec is set on Windows");
-            ppf_cts_disk::copy(comspec, &exe).unwrap();
+            ppf_cts_disk::copy(crate::env_options::comspec(), &exe).unwrap();
             (exe, vec!["/k", "rem"])
         };
-        let script = program;
         let out = |name: &str| dir.path().join(name).join("session").join("output");
         for name in ["shirt", "skirt"] {
             ppf_cts_disk::create_dir_all(out(name)).unwrap();
         }
         let spawn = |name: &str| {
-            Command::new(&script)
+            Command::new(&program)
                 .args(&lead)
                 .arg("--output")
                 .arg(out(name))
@@ -1664,8 +1742,6 @@ mod tests {
             let _ = c.kill();
             let _ = c.wait();
         }
-        // (Linux and macOS report a script under its own name; were one
-        // not to, this fails, which is what should be known.)
         assert!(seen.iter().any(|s| s.pid == shirt.id()), "the scan did not see the solver: {seen:?}");
         let mine = |list: &[LiveSolver]| -> Vec<(u32, Option<String>)> {
             list.iter()

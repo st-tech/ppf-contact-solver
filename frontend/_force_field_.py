@@ -840,9 +840,6 @@ def _find_function(tree: ast.Module) -> ast.FunctionDef:
                 "the script holds one function and, optionally, 'import math'",
                 node.lineno,
             )
-    named = [f for f in functions if f.name == "eval"]
-    if len(named) == 1:
-        return named[0]
     if len(functions) == 1:
         return functions[0]
     raise ForceFieldScriptError(
@@ -905,7 +902,7 @@ def compile_script(
             fn.lineno,
         )
     if check:
-        _cross_check(compiled, source, fn.name, z_up, check_box)
+        _cross_check(compiled, tree, fn, z_up, check_box)
     return compiled
 
 
@@ -1026,14 +1023,19 @@ def _binary(op, a, b):
     raise RuntimeError(f"opcode {op} is not in the table")
 
 
-def _cross_check(compiled, source, name, z_up, check_box):
+def _cross_check(compiled, tree, function, z_up, check_box):
     namespace: dict = {"math": math, "noise": _noise.noise,
                        "curl_noise": _noise.curl_noise}
+    # Only what the compiler has validated is run: the function and the
+    # `import math` statements. A script comes with a .blend from anyone, and
+    # its other text must never execute.
+    body = [n for n in tree.body if isinstance(n, ast.Import)] + [function]
     try:
-        exec(compile(source, "<force field script>", "exec"), namespace)
+        exec(compile(ast.Module(body=body, type_ignores=[]), "<force field script>", "exec"),
+             namespace)
     except Exception as e:  # the script's own top level failed
         raise ForceFieldScriptError(f"the script does not run as Python: {e}") from None
-    fn = namespace[name]
+    fn = namespace[function.name]
     lo, hi = (check_box if check_box is not None else ((-1.0,) * 3, (1.0,) * 3))
     rng = random.Random(0x5EED)
     for _ in range(256):

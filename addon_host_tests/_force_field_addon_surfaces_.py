@@ -160,6 +160,8 @@ def bridge(monkeypatch):
             return object.__getattribute__(self, name)
 
     monkeypatch.setattr(sys.modules["bpy"].types, "bpy_struct", _Struct, raising=False)
+    # An editing tool's operator looks at the scene shown.
+    monkeypatch.setattr(sys.modules["bpy"].context, "scene", None, raising=False)
     module = load_addon_module("ops.zozo_contact_solver")
     # The class declares UNDO by the tool's undo class, so the stand-in has one.
     undo = load_addon_module("mcp.undo_steps")
@@ -210,6 +212,18 @@ def test_a_generated_operator_passes_only_the_arguments_given(bridge):
     # A list given as text that is not JSON is refused, not dropped.
     result, reports = _call(cls, name="a", sizes="")
     assert result == {"CANCELLED"} and "sizes" in reports[0]
+
+
+def test_a_generated_operator_of_an_edit_refuses_a_linked_scene(
+        bridge, monkeypatch):
+    cls = bridge(_bridged_tool)
+    linked = types.SimpleNamespace(
+        name="LS", is_editable=False,
+        library=types.SimpleNamespace(filepath="//lib.blend"))
+    monkeypatch.setattr(sys.modules["bpy"].context, "scene", linked)
+    result, reports = _call(cls, name="a")
+    assert result == {"CANCELLED"} and "linked from" in reports[0]
+    assert bridge.received == []
 
 
 def _decorated_handlers():

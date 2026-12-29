@@ -53,7 +53,19 @@ pub struct SimArgs {
     pub barrier: String,
     pub friction_mode: String,
     pub stitch_length_factor: f32,
+    /// `#[serde(default)]` for a `param.toml` from before this field.
+    #[serde(default)]
+    pub stitch_closing: f32,
+    /// `#[serde(default)]` for a `param.toml` from before this field.
+    #[serde(default)]
+    pub stitch_join_time: f64,
     pub air_density: f32,
+    /// `#[serde(default)]` for a `param.toml` from before this field.
+    #[serde(default)]
+    pub air_drag_coefficient: f32,
+    /// `#[serde(default)]` for a `param.toml` from before this field.
+    #[serde(default)]
+    pub air_drag_low_speed: f32,
     pub isotropic_air_friction: f32,
     pub gravity: [f32; 3],
     pub wind: [f32; 3],

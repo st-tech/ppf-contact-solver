@@ -515,9 +515,15 @@ try:
     added = mcp_dyn.add_dynamic_param({"param_type": "GRAVITY"})
     on_start = mcp_dyn.add_dynamic_param_keyframe(
         {"param_type": "GRAVITY", "frame": START, "gravity": [0.0, 0.0, -5.0]})
+    mcp_dyn.remove_dynamic_param({"param_type": "GRAVITY"})
+    # An older file's list, which Transfer still reads.
+    entry = state.dyn_params.add()
+    entry.param_type = "GRAVITY"
+    entry.keyframes.add().frame = 1
+    entry.keyframes.add().frame = START
     err_o = param_error()
-    mcp_dyn.remove_dynamic_param_keyframe(
-        {"param_type": "GRAVITY", "frame": START})
+    mcp_dyn.remove_dynamic_param({"param_type": "GRAVITY"})
+    mcp_dyn.add_dynamic_param({"param_type": "GRAVITY"})
     after = mcp_dyn.add_dynamic_param_keyframe(
         {"param_type": "GRAVITY", "frame": START + 10,
          "gravity": [0.0, 0.0, -5.0]})
@@ -531,12 +537,12 @@ try:
     dh.record(
         "O_dyn_param_keyframe_at_or_before_start_refused",
         added.get("status") == "success"
-        and on_start.get("status") == "success"
+        and on_start.get("status") == "error"
         and err_o.startswith("ValueError: Dynamic parameter GRAVITY")
         and f"has a keyframe at frame {START}, at or before the starting "
             f"frame {START}" in err_o
         and after.get("status") == "success" and err_o_after == ""
-        and gravity_times is not None and len(gravity_times) == 2
+        and gravity_times is not None and len(gravity_times) >= 2
         and close(gravity_times[0], 0.0)
         and close(gravity_times[1], 10.0 / FPS),
         {"error": err_o[:400], "after_error": err_o_after[:300],

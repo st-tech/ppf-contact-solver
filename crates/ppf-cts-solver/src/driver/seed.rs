@@ -367,7 +367,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0, 1], commanded[0], commanded[1], commanded[2], DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -412,7 +412,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_angular_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0], 0.0, 0.0, 2.0, 15.0, 2.0, -3.0, DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -451,7 +451,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0], 1.5, 0.0, 0.0, DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -463,7 +463,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_angular_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0], 0.0, 0.0, 2.0, 15.0, 2.0, -3.0, DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -541,7 +541,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0, 9], 1.0, 0.0, 0.0, DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -573,7 +573,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_angular_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, DT);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -615,7 +615,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0], 1.0, 1.0, 1.0, 0.0);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);
@@ -627,7 +627,7 @@ mod tests {
             let (mut positions, mut previous) = device_positions(&mut dev, &view);
             // The staging the production callers take from `SolverState`.
             let mut scratch = ppf_cts_compute::Buffer::<u32>::none();
-            let mut gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
+            let gathered = ppf_cts_compute::ReadbackBuffer::<f32>::default();
             let _ = &gathered;
             let r = override_velocity(&mut dev, &view, &mut positions, &mut previous, &mut scratch, &[0], 1.0, 1.0, 1.0, -1.0);
             refresh_scene(&mut dev, &mut positions, &mut previous, &view);

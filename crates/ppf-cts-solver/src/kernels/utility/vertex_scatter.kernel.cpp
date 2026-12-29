@@ -14,7 +14,7 @@
 
 // THE PIN INDEX, COPIED OUT OF THE VERTEX RECORD IN ITS OWN THREAD.
 //
-// `main.cu` never gathers this: it reads `prop_vertex[i].fix_index` directly
+// The reference never gathers this: it reads `prop_vertex[i].fix_index` directly
 // wherever it needs it, because its dataset is device-resident. This driver
 // kept a flat `fix_index` array beside the record and refilled it from the
 // HOST every advance, then uploaded it, which is an O(vertices) pass and one
@@ -31,7 +31,7 @@
     fix_index[element] = prop.fix_index;
 }
 
-// THE PIN DOF-REMOVAL MASK, built where `main.cu:653-662` builds it: a
+// THE PIN DOF-REMOVAL MASK, built where the reference builds it: a
 // dispatch over the vertices reading the record, not a host pass and an
 // upload.
 //
@@ -40,16 +40,11 @@
 // either: it owns no per-vertex degree of freedom, the solve being reduced
 // through the rigid Jacobian, so a Dirichlet row for it is not representable
 // and its anchor keeps the barrier instead.
-//
-// `disable` IS THE A/B SWITCH, `PPF_DISABLE_PIN_DOF_REMOVAL`, and it arrives
-// as a value rather than being read here because an environment variable is a
-// property of the process and not of the element.
 [[seam::entry(element)]]
 [[seam::device_fn]] inline void vertex_dof_removal_mask(
-    const VertexProp &prop, unsigned disable,
+    const VertexProp &prop,
     unsigned *mask, unsigned element) {
-    mask[element] = (disable == 0u && prop.fix_index > 0u &&
-                     prop.pdrd_body_index == 0u)
+    mask[element] = (prop.fix_index > 0u && prop.pdrd_body_index == 0u)
                         ? 1u
                         : 0u;
 }

@@ -82,3 +82,8 @@ uninlined_format_args = "warn"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# The solver's tests run its kernels on the CPU, compiled at this level: several times
+# faster than unoptimized. Debug assertions and overflow checks stay on.
+[profile.test.package.ppf-cts-solver]
+opt-level = 2

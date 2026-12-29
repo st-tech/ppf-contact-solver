@@ -17,7 +17,12 @@ from typing import Literal, Optional
 import bpy  # pyright: ignore
 
 from ...core.encoder.param_anim import keyable_material_props
-from ...core.encoder.scene_anim import KEYABLE_SCENE_SETTINGS, keyed_scene_settings
+from ...core.encoder.scene_anim import (
+    KEYABLE_SCENE_SETTINGS,
+    REPLACEABLE_SETTINGS,
+    keyed_scene_settings,
+    setting_not_in_use,
+)
 from ...core.utils import check_vec3, get_id_fcurves
 from ...models.groups import get_addon_data, get_group_slot_index
 from ...models.material_locks import LOCKABLE_MATERIAL_PROPS, is_locked
@@ -75,6 +80,7 @@ def _keys_of(group) -> dict:
     return out
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_group_material_keyframes
 @group_handler
 def list_group_material_keyframes(group_uuid: str):
@@ -266,6 +272,7 @@ def _check_frame(frame: int) -> None:
         raise MCPError(refusal)
 
 
+# [node] material
 # [feature] tool:set_group_material_keyframe
 @group_handler
 def set_group_material_keyframe(
@@ -331,6 +338,7 @@ def set_group_material_keyframe(
     }
 
 
+# [node] material
 # [feature] tool:remove_group_material_keyframe
 @group_handler
 def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: int):
@@ -505,6 +513,7 @@ def _scene_property(name: str) -> str:
     return KEYABLE_SCENE_SETTINGS[name]
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_scene_keyframes
 @mcp_handler
 def list_scene_keyframes():
@@ -518,6 +527,7 @@ def list_scene_keyframes():
     }
 
 
+# [node] scene_settings
 # [feature] tool:set_scene_keyframe
 @mcp_handler
 def set_scene_keyframe(
@@ -536,7 +546,7 @@ def set_scene_keyframe(
 
     - a value outside the field's range;
     - gravity under Take Gravity from Scene;
-    - a setting still scheduled by add_dynamic_param (remove_dynamic_param drops it);
+    - a setting with an unconverted list from an older file (remove_dynamic_param drops it);
     - a wind key leaving zero-length wind_direction with nonzero wind_strength, at a key or Transfer sample, interpolation and easing included;
     - easing without an interpolation that eases (not CONSTANT, LINEAR or BEZIER).
 
@@ -566,22 +576,23 @@ def set_scene_keyframe(
     refusal = value_refusal(prop, wanted, new)
     if refusal is not None:
         raise MCPError(refusal)
-    if prop_name == "gravity_3d" and state.use_scene_gravity:
-        raise MCPError(
-            "Take Gravity from Scene is on, so the add-on's Gravity is not "
-            "used; turn use_scene_gravity off first"
-        )
+    refusal = setting_not_in_use(
+        REPLACEABLE_SETTINGS.get(prop_name, ""),
+        lambda name: getattr(state, name))
+    if refusal:
+        raise MCPError(refusal)
     drives = {
         "GRAVITY": ("gravity_3d",),
         "WIND": ("wind_direction", "wind_strength"),
         "AIR_DENSITY": ("air_density",),
         "AIR_FRICTION": ("air_friction",),
         "VERTEX_AIR_DAMP": ("vertex_air_damp",),
+        "STEP_SIZE": ("step_size",),
     }
     for item in state.dyn_params:
         if len(item.keyframes) >= 2 and prop_name in drives.get(item.param_type, ()):
             raise MCPError(
-                f"The dynamic parameter list schedules {item.param_type}, which "
+                f"An older file's keyframe list schedules {item.param_type}, which "
                 f"a keyframe on '{setting}' would silently replace; remove it "
                 "with remove_dynamic_param first"
             )
@@ -598,6 +609,7 @@ def set_scene_keyframe(
     }
 
 
+# [node] scene_settings
 # [feature] tool:remove_scene_keyframe
 @mcp_handler
 def remove_scene_keyframe(setting: str, frame: int):

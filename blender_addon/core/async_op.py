@@ -15,6 +15,7 @@ from .sliced_run import SLICE_SECONDS, SceneWatch, SlicedRun
 from .timer_failures import report_timer_failure
 from .utils import (
     attach_modal,
+    own_timer_event,
     get_timer_wait_time,
     redraw_all_areas,
     redraw_panels,
@@ -36,15 +37,23 @@ class StageOwner:
     they did not, as ``(level, message)``. ``around`` is entered around each
     tick of the stages. ``drift_texts``, a pair (geometry, parameters), words
     a Resume's drift refusals; a stage that refuses in the owner's words says
-    so in ``own_refusal``.
+    so in ``own_refusal``. :meth:`cancel` ends the run it owns, and no other,
+    at its next tick, as the panel's Cancel does.
     """
 
     own_refusal = None
+    cancelled = False
+    #: Set once a staged run took this owner, whose ``done`` it then calls.
+    taken = False
 
     def __init__(self, done, around=contextlib.nullcontext, drift_texts=None):
         self.done = done
         self.around = around
         self.drift_texts = drift_texts
+
+    def cancel(self) -> None:
+        """Callable from any thread: the next stage tick reads it."""
+        self.cancelled = True
 
 
 _owner = None
@@ -133,6 +142,8 @@ class AsyncOperator(Operator):
         raise NotImplementedError
 
     def is_cancelled(self) -> bool:
+        """Whether what the operator waits for is gone (an abort, a server
+        that stopped), so the modal ends without its completion."""
         return False
 
     def on_stages_done(self, context):
@@ -176,6 +187,8 @@ class AsyncOperator(Operator):
         """
         self._stages = list(stages)
         self._stage_owner = _owner
+        if _owner is not None:
+            _owner.taken = True
         self._stage_index = 0
         self._at_once = at_once
         self._run = None
@@ -252,26 +265,23 @@ class AsyncOperator(Operator):
         dict to return now, or ``None`` when every stage has finished (fall
         through to the completion poll)."""
         fn = self._stages[self._stage_index][1]
-        # A slice outlasts the timer's interval, so the events that came due
-        # during it arrive together. Working on each would run slices back to
-        # back with no redraw between them.
-        if (not self._at_once
-                and time.monotonic() - self._slice_ended < _SLICE_TIMER_SECONDS):
-            return {"PASS_THROUGH"}
         try:
-            if encode_progress.cancel_requested():
+            owner = self._stage_owner
+            if (encode_progress.cancel_requested()
+                    or (owner is not None and owner.cancelled)):
                 raise StageAbort(iface_(self.cancel_message), "INFO")
+            # An undo or redo between two stages puts back another state of
+            # the scene: the geometry one stage encoded would go out with the
+            # parameters, pins and topology record of another. Asked first:
+            # an undo can also change the scene shown.
+            if _history_moves() != self._stage_history:
+                raise StageAbort(iface_(
+                    "An undo or redo was made while preparing; run it again"))
             # The stages read the shown scene: one switched between two of
             # them would send one scene's geometry with another's parameters.
             if context.scene.session_uid != self._stage_scene:
                 raise StageAbort(iface_(
                     "The scene was switched while preparing; run it again"))
-            # An undo or redo between two stages puts back another state of
-            # the scene: the geometry one stage encoded would go out with the
-            # parameters, pins and topology record of another.
-            if _history_moves() != self._stage_history:
-                raise StageAbort(iface_(
-                    "An undo or redo was made while preparing; run it again"))
             # The interface runs between two stages, and the groups the
             # first one encoded must be the ones the next reads: an object
             # taken out of its group (which deletes its caches and captures)
@@ -317,6 +327,9 @@ class AsyncOperator(Operator):
         except StageAbort as exc:
             self.cleanup_modal(context)
             self.report({exc.level}, str(exc))
+            # A cancel the artist or a client asked for is no refusal.
+            if exc.level != "INFO":
+                encode_progress.refuse(str(exc))
             self._end_stages((exc.level, str(exc)))
             redraw_all_areas(context)
             return {"CANCELLED"}
@@ -332,6 +345,7 @@ class AsyncOperator(Operator):
             communicator.set_error(str(exc))
             message = iface_("Encoding failed: {error}").format(error=exc)
             self.report({"ERROR"}, message)
+            encode_progress.refuse(message)
             self._end_stages(("ERROR", message))
             redraw_all_areas(context)
             return {"CANCELLED"}
@@ -438,13 +452,21 @@ class AsyncOperator(Operator):
         if self.auto_redraw:
             redraw_all_areas(context)
         if self.is_cancelled():
-            self._end_stages()
+            message = iface_("{operation} was stopped before it finished").format(
+                operation=iface_(type(self).bl_label or type(self).__name__))
+            self._end_stages(("WARNING", message))
             self.cleanup_modal(context)
+            self.report({"WARNING"}, message)
             redraw_all_areas(context)
             return {"CANCELLED"}
         # Run any staged pre-work one stage per tick, before the completion
         # poll, so the panel paints the labeled encode bar between stages.
         if self._stages is not None:
+            # A slice on every TIMER event would run two back to back with no
+            # redraw between them whenever another timer is in the window, or
+            # events came due during the slice before.
+            if not own_timer_event(self):
+                return {"PASS_THROUGH"}
             owner = self._stage_owner
             with owner.around() if owner is not None else contextlib.nullcontext():
                 staged = self._run_stage_tick(context)

@@ -34,25 +34,4 @@ static_assert(sizeof(ArenaHandle) == 16, "arena handle ABI changed");
 static_assert(alignof(ArenaHandle) == alignof(unsigned),
               "arena handle alignment changed");
 
-// AN OWNING ALLOCATION, SPELLED THE WAY A GENERATED ENTRY POINT READS IT.
-//
-// A record field addresses an allocation by (arena, offset) handle rather than
-// by pointer, and an owning vector already holds exactly those four values, so
-// this is the whole conversion rather than a second bookkeeping path that could
-// disagree with the pointer beside it.
-//
-// IT IS A TEMPLATE OVER THE CONTAINER, NOT OVER ITS ELEMENT, so that this
-// header names no vector type: `ArenaVec` is the compute crate's, and a solver
-// header may not reach for it. Any owning allocation carrying `data.arena`,
-// `data.off`, `size` and `allocated` satisfies it, which is what every caller
-// passes today.
-template <class V> inline ArenaHandle handle_of(const V &v) {
-    ArenaHandle out{};
-    out.arena = v.data.arena;
-    out.off = v.data.off;
-    out.size = v.size;
-    out.allocated = v.allocated;
-    return out;
-}
-
 #endif

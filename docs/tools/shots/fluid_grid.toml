@@ -1,0 +1,21 @@
+[[shot]]
+image = "fluid_simulator/grid_panel.png"
+panel = "FLUIDSIM_PT_FluidSimulator"
+pre = "capture_fluid_grid.py"
+env = { PPF_CAPTURE_CELL_FROM = "TRIANGLE", PPF_CAPTURE_EXPERT = "1", PPF_CAPTURE_ONLY = "FLUIDSIM_PT_FluidSimulator" }
+
+[[shot]]
+image = "fluid_simulator/grid.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_fluid_grid.py"
+env = { PPF_CAPTURE_ANGLE = "14,10,5.4", PPF_CAPTURE_TARGET = "0.6,0,0", PPF_CAPTURE_SIDEBAR = "1", PPF_CAPTURE_ONLY = "FLUIDSIM_PT_FluidSimulator", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "fluid_simulator/nozzle.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_fluid_nozzle.py"
+env = { PPF_CAPTURE_ANGLE = "32,14,1.9", PPF_CAPTURE_TARGET = "-0.1,0,0", PPF_BLENDER_WINDOW = "1200x800" }

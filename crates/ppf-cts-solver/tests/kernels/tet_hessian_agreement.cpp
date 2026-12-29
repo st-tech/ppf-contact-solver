@@ -5,23 +5,22 @@
 //
 // A HOST TEST, DRIVEN BY `tests/kernel_gates.rs`.
 //
-// THE TWO TET HESSIANS MUST AGREE, AND ONE OF THEM HAS NEVER BEEN DISPATCHED.
+// THE TWO TET HESSIANS MUST AGREE.
 //
 // `eigenanalysis/tet_eigenanalysis.kernel.cpp` carries two forms of the same
-// matrix. `tet_spectral_hessian` has an entry point and the staged assembly
-// dispatches it, then `utility/tet_convert.kernel.cpp`'s `tet_convert_hessian`
-// turns its 9x9 into the element's 12x12 and the caller scales by the mass.
-// `tet_spectral_hessian_fused` beside it folds all three into one accumulate
-// and has NO entry anywhere in the tree, so nothing has ever run it.
+// matrix. `tet_spectral_hessian`, then `utility/tet_convert.kernel.cpp`'s
+// `tet_convert_hessian` turning its 9x9 into the element's 12x12 and a scale
+// by the mass, is the staged reference. `tet_spectral_hessian_fused` beside it
+// folds all three into one accumulate, and it is what the fused tet embed the
+// driver dispatches calls.
 //
 // The comment above the fused body asserts the two are byte-identical
 // "expression for expression and in the same order". That assertion is what
 // this gate turns into a measurement, and there is a reason to doubt it:
 // `c4bcd850` reverted the driver at the fused path for losing SPD-by-assembly
 // on `examples/cards`, which failed at frame 24 with the Newton Hessian not SPD
-// at a relative residual of 11.69. The staged chain does not fail there. If the
-// two Hessians differ, that difference is the defect, and it is the one part of
-// the fused path no dispatch has ever exercised.
+// at a relative residual of 11.69. If the two Hessians differ, that difference
+// is the defect.
 //
 // The comparison is EXACT on the structure and tolerant on the last bits: the
 // two forms reach the same value by different association, the fused one

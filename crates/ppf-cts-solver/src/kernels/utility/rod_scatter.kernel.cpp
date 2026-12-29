@@ -68,7 +68,7 @@ rod_atomic_embed_force(const Vec2u &edge,
 }
 
 // THE SAME SCATTER WITH THE ELEMENT AS THE THREAD INDEX AND THE RUN DECIDED
-// HERE, which is `energy.cu`'s shape and `hinge_live_embed_force`'s: dispatch
+// HERE, which is the reference's shape: dispatch
 // over the full element count and gate on a verdict the device already holds,
 // rather than over a list the host compacted out of a downloaded array.
 //

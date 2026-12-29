@@ -137,6 +137,8 @@ try:
     ok_state = lambda s: s[0] is not None and s[0][1] and s[1][0] == 0
     mcp_check(result, "A_migrate_move_undo_redo",
               offered[1] == "data/new/" and moved["status"] == "success"
+              # The status bar line, which counts the paths.
+              and any("path" in n for n in moved.get("notes") or [])
               and ok_state(after) and ok_state(after_undo)
               and ok_state(after_redo) and ok_state(after_undo2),
               {"offered": offered, "moved": moved, "after": after,

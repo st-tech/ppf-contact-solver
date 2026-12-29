@@ -38,7 +38,7 @@
 // does not.
 // THE TRAVERSAL, because the fused pass below IS its visitor. A kernel body
 // brings no header of its own, so a rendering compiled ALONE, which is what
-// `--features cuda-abi` hands nvcc, sees only what this file includes. The
+// the CUDA build hands nvcc, sees only what this file includes. The
 // host build cannot show the omission: `entrypoints/entries.cpp` includes
 // `data.hpp` first and every rendering it compiles inherits the vocabulary
 // whatever its own order is.
@@ -265,6 +265,9 @@ template <unsigned N>
         stiffness * barrier_edge_gradient(separation, ghat, offset, barrier);
     Mat3x3f hessian =
         stiffness * barrier_edge_hessian(separation, ghat, offset, barrier);
+    // THE STIFFNESS'S OWN SLOPE (`contact_stiffness_slope`) IS LEFT OUT HERE,
+    // unlike at a floor or a collider. In a yarn pile it raised the solver's
+    // iterations per solve from 188 to 489 and saved only 8 % of the steps.
     // THE RESTITUTION PAIR'S PUSH: the barrier's secant over the step, along
     // the pair's normal. The cubic barrier pushes `2 (elastic + m / p^2)
     // (ghat - p)^2 / ghat` at gap `p`, twice the floor's shape, so its mean
@@ -375,7 +378,7 @@ template <unsigned N>
         }
         // A GRAIN PAIR'S FRICTION SEES THE CONTACT-POINT SLIP, not the relative
         // center step: the two surfaces meet at a point that each grain's own spin
-        // is already carrying, and `contact.cu:576` subtracts exactly that before
+        // is already carrying, and the reference subtracts exactly that before
         // the friction term. The clamp inside keeps the pair from over-rolling and
         // letting friction propel them apart.
         const Vec3f slip =
@@ -506,6 +509,95 @@ template <unsigned N>
     return true;
 }
 
+// Whether a vertex and a triangle are in reach, and the triangle's weights at
+// the closest point: at the iterate (`out_c`, or the start pose's where a
+// restitution pair falls back to them) and at the start pose (`out_c0`). The
+// walk lists a pair by this answer and the embed asks it again, so the two
+// cannot disagree.
+[[seam::device_fn]] inline bool contact_point_face_geometry(
+    const Vec3f *x0, const Vec3f *x,
+    const Vec3u *face,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const FaceProp *face_prop,
+    const VertexParam *vertex_param,
+    const FaceParam *face_param,
+    unsigned vertex_index, unsigned face_index,
+    Vec3f &out_c, Vec3f &out_c0) {
+    const Vec3u f = face[face_index];
+    // FIRST, because a vertex always meets its own faces, and this costs one
+    // read where the records below cost four.
+    if (f[0] == vertex_index || f[1] == vertex_index || f[2] == vertex_index) {
+        return false;
+    }
+    // Thread-space copies, which the MSL rendering needs before it can bind
+    // them to the side constructors' references.
+    const VertexProp vprop = vertex_prop[vertex_index];
+    const VertexProp fanchor = vertex_prop[f[0]];
+    const FaceProp fprop = face_prop[face_index];
+    if (!contact_pair_admitted(pair_side_of_vertex(vprop, vertex_index),
+                               pair_side_of_face(fanchor, fprop, f),
+                               start_link_index, start_link_offset,
+                               has_start_link)) {
+        return false;
+    }
+    const Vec3f p = x[vertex_index];
+    const Vec3f t0 = x[f[0]];
+    const Vec3f t1 = x[f[1]];
+    const Vec3f t2 = x[f[2]];
+    Vec3f c =
+        proximity::point_triangle_distance_coeff<float, float>(p, t0, t1,
+                                                                   t2);
+    // A RESTITUTION PAIR also takes its closest point at the start pose
+    // (`embed_contact`'s `start_weight`), and is kept while it leaves the
+    // band, so a projection that has slid off the triangle at the iterate
+    // falls back to the start pose's.
+    const unsigned pair_index[4] = {vertex_index, f[0], f[1], f[2]};
+    const bool restitution = pair_has_restitution<4>(vertex_prop, pair_index);
+    Vec3f c0 = c;
+    if (restitution) {
+        // Thread-space copies, for the reason `weighted_separation` states.
+        const Vec3f p_start = x0[vertex_index];
+        const Vec3f t0_start = x0[f[0]];
+        const Vec3f t1_start = x0[f[1]];
+        const Vec3f t2_start = x0[f[2]];
+        c0 = proximity::point_triangle_distance_coeff<float, float>(
+            p_start, t0_start, t1_start, t2_start);
+    }
+    if (!(c.maxCoeff() < 1.0f && c.minCoeff() > 0.0f)) {
+        if (!(restitution && c0.maxCoeff() < 1.0f && c0.minCoeff() > 0.0f)) {
+            return false;
+        }
+        c = c0;
+    }
+    const Vec3f e = c[0] * (p - t0) +
+                    c[1] * (p - t1) +
+                    c[2] * (p - t2);
+    SVecf<4> start_weight;
+    start_weight[0] = 1.0f;
+    start_weight[1] = -c0[0];
+    start_weight[2] = -c0[1];
+    start_weight[3] = -c0[2];
+    const VertexParam vparam =
+        vertex_param[vertex_prop[vertex_index].param_index];
+    const FaceParam fparam = face_param[face_prop[face_index].param_index];
+    const float offset = vparam.offset + fparam.offset;
+    const float ghat = 0.5f * (vparam.ghat + fparam.ghat);
+    const float reach = ghat + offset;
+    if (!(e.squaredNorm() < reach * reach)) {
+        if (!(restitution &&
+              weighted_separation<4>(x0, pair_index, start_weight).squaredNorm() <
+                  reach * reach)) {
+            return false;
+        }
+    }
+    out_c = c;
+    out_c0 = c0;
+    return true;
+}
+
 // A vertex against a triangle. `pair` is (vertex, face).
 //
 // Every visitor writes `active` and `arity` for a REJECTED pair too, so a
@@ -557,53 +649,20 @@ template <unsigned N>
     }
     const unsigned vertex_index = first_index;
     const unsigned face_index = second_index;
+    Vec3f c;
+    Vec3f c0;
+    if (!contact_point_face_geometry(x0, x, face, vertex_prop,
+                                     start_link_index, start_link_offset,
+                                     has_start_link, face_prop, vertex_param,
+                                     face_param, vertex_index, face_index, c,
+                                     c0)) {
+        return false;
+    }
     const Vec3u f = face[face_index];
-    // Thread-space copies, which the MSL rendering needs before it can bind
-    // them to the side constructors' references.
-    const VertexProp vprop = vertex_prop[vertex_index];
-    const VertexProp fanchor = vertex_prop[f[0]];
-    const FaceProp fprop = face_prop[face_index];
-    if (!contact_pair_admitted(pair_side_of_vertex(vprop, vertex_index),
-                               pair_side_of_face(fanchor, fprop, f),
-                               start_link_index, start_link_offset,
-                               has_start_link)) {
-        return false;
-    }
-    if (f[0] == vertex_index || f[1] == vertex_index || f[2] == vertex_index) {
-        return false;
-    }
     const Vec3f p = x[vertex_index];
     const Vec3f t0 = x[f[0]];
     const Vec3f t1 = x[f[1]];
     const Vec3f t2 = x[f[2]];
-    Vec3f c =
-        proximity::point_triangle_distance_coeff<float, float>(p, t0, t1,
-                                                                   t2);
-    // A RESTITUTION PAIR also takes its closest point at the start pose
-    // (`embed_contact`'s `start_weight`), and is kept while it leaves the
-    // band, so a projection that has slid off the triangle at the iterate
-    // falls back to the start pose's.
-    const unsigned pair_index[4] = {vertex_index, f[0], f[1], f[2]};
-    const bool restitution = pair_has_restitution<4>(vertex_prop, pair_index);
-    Vec3f c0 = c;
-    if (restitution) {
-        // Thread-space copies, for the reason `weighted_separation` states.
-        const Vec3f p_start = x0[vertex_index];
-        const Vec3f t0_start = x0[f[0]];
-        const Vec3f t1_start = x0[f[1]];
-        const Vec3f t2_start = x0[f[2]];
-        c0 = proximity::point_triangle_distance_coeff<float, float>(
-            p_start, t0_start, t1_start, t2_start);
-    }
-    if (!(c.maxCoeff() < 1.0f && c.minCoeff() > 0.0f)) {
-        if (!(restitution && c0.maxCoeff() < 1.0f && c0.minCoeff() > 0.0f)) {
-            return false;
-        }
-        c = c0;
-    }
-    const Vec3f e = c[0] * (p - t0) +
-                    c[1] * (p - t1) +
-                    c[2] * (p - t2);
     SVecf<4> start_weight;
     start_weight[0] = 1.0f;
     start_weight[1] = -c0[0];
@@ -616,14 +675,6 @@ template <unsigned N>
     const float ghat = 0.5f * (vparam.ghat + fparam.ghat);
     const float friction = combine_friction_values(
         vparam.friction, fparam.friction, friction_mode);
-    const float reach = ghat + offset;
-    if (!(e.squaredNorm() < reach * reach)) {
-        if (!(restitution &&
-              weighted_separation<4>(x0, pair_index, start_weight).squaredNorm() <
-                  reach * reach)) {
-            return false;
-        }
-    }
     unsigned index[4];
     index[0] = vertex_index;
     index[1] = f[0];
@@ -676,6 +727,82 @@ template <unsigned N>
     }
     return accepted;
 }
+
+// Whether a vertex and an edge are in reach, as `contact_point_face_geometry`
+// answers it for a face.
+[[seam::device_fn]] inline bool contact_point_edge_geometry(
+    const Vec3f *x0, const Vec3f *x,
+    const Vec2u *edge,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const EdgeProp *edge_prop,
+    const VertexParam *vertex_param,
+    const EdgeParam *edge_param,
+    unsigned vertex_index, unsigned edge_index,
+    Vec2f &out_c, Vec2f &out_c0) {
+    const Vec2u f = edge[edge_index];
+    // First, as in `contact_point_face_geometry`.
+    if (f[0] == vertex_index || f[1] == vertex_index) {
+        return false;
+    }
+    const VertexProp vprop = vertex_prop[vertex_index];
+    const VertexProp eanchor = vertex_prop[f[0]];
+    const EdgeProp eprop = edge_prop[edge_index];
+    if (!contact_pair_admitted(pair_side_of_vertex(vprop, vertex_index),
+                               pair_side_of_edge(eanchor, eprop, f),
+                               start_link_index, start_link_offset,
+                               has_start_link)) {
+        return false;
+    }
+    const Vec3f p = x[vertex_index];
+    const Vec3f t0 = x[f[0]];
+    const Vec3f t1 = x[f[1]];
+    Vec2f c =
+        proximity::point_edge_distance_coeff<float, float>(p, t0, t1);
+    // A RESTITUTION PAIR also takes its start pose's closest point, as the
+    // point-face visitor's does.
+    const unsigned pair_index[3] = {vertex_index, f[0], f[1]};
+    const bool restitution = pair_has_restitution<3>(vertex_prop, pair_index);
+    Vec2f c0 = c;
+    if (restitution) {
+        const Vec3f p_start = x0[vertex_index];
+        const Vec3f t0_start = x0[f[0]];
+        const Vec3f t1_start = x0[f[1]];
+        c0 = proximity::point_edge_distance_coeff<float, float>(
+            p_start, t0_start, t1_start);
+    }
+    if (!(c.maxCoeff() < 1.0f && c.minCoeff() > 0.0f)) {
+        if (!(restitution && c0.maxCoeff() < 1.0f && c0.minCoeff() > 0.0f)) {
+            return false;
+        }
+        c = c0;
+    }
+    const Vec3f e =
+        c[0] * (p - t0) + c[1] * (p - t1);
+    SVecf<3> start_weight;
+    start_weight[0] = 1.0f;
+    start_weight[1] = -c0[0];
+    start_weight[2] = -c0[1];
+    const VertexParam vparam =
+        vertex_param[vertex_prop[vertex_index].param_index];
+    const EdgeParam eparam = edge_param[edge_prop[edge_index].param_index];
+    const float offset = vparam.offset + eparam.offset;
+    const float ghat = 0.5f * (vparam.ghat + eparam.ghat);
+    const float reach = ghat + offset;
+    if (!(e.squaredNorm() < reach * reach)) {
+        if (!(restitution &&
+              weighted_separation<3>(x0, pair_index, start_weight).squaredNorm() <
+                  reach * reach)) {
+            return false;
+        }
+    }
+    out_c = c;
+    out_c0 = c0;
+    return true;
+}
+
 
 // A vertex against an edge. `pair` is (vertex, edge).
 //
@@ -736,44 +863,17 @@ template <unsigned N>
     }
     const unsigned vertex_index = first_index;
     const unsigned edge_index = second_index;
+    Vec2f c;
+    Vec2f c0;
+    if (!contact_point_edge_geometry(x0, x, edge, vertex_prop,
+                                     start_link_index, start_link_offset,
+                                     has_start_link, edge_prop, vertex_param,
+                                     edge_param, vertex_index, edge_index, c,
+                                     c0)) {
+        return false;
+    }
     const Vec2u f = edge[edge_index];
-    const VertexProp vprop = vertex_prop[vertex_index];
-    const VertexProp eanchor = vertex_prop[f[0]];
-    const EdgeProp eprop = edge_prop[edge_index];
-    if (!contact_pair_admitted(pair_side_of_vertex(vprop, vertex_index),
-                               pair_side_of_edge(eanchor, eprop, f),
-                               start_link_index, start_link_offset,
-                               has_start_link)) {
-        return false;
-    }
-    if (f[0] == vertex_index || f[1] == vertex_index) {
-        return false;
-    }
     const Vec3f p = x[vertex_index];
-    const Vec3f t0 = x[f[0]];
-    const Vec3f t1 = x[f[1]];
-    Vec2f c =
-        proximity::point_edge_distance_coeff<float, float>(p, t0, t1);
-    // A RESTITUTION PAIR also takes its start pose's closest point, as the
-    // point-face visitor's does.
-    const unsigned pair_index[3] = {vertex_index, f[0], f[1]};
-    const bool restitution = pair_has_restitution<3>(vertex_prop, pair_index);
-    Vec2f c0 = c;
-    if (restitution) {
-        const Vec3f p_start = x0[vertex_index];
-        const Vec3f t0_start = x0[f[0]];
-        const Vec3f t1_start = x0[f[1]];
-        c0 = proximity::point_edge_distance_coeff<float, float>(
-            p_start, t0_start, t1_start);
-    }
-    if (!(c.maxCoeff() < 1.0f && c.minCoeff() > 0.0f)) {
-        if (!(restitution && c0.maxCoeff() < 1.0f && c0.minCoeff() > 0.0f)) {
-            return false;
-        }
-        c = c0;
-    }
-    const Vec3f e =
-        c[0] * (p - t0) + c[1] * (p - t1);
     SVecf<3> start_weight;
     start_weight[0] = 1.0f;
     start_weight[1] = -c0[0];
@@ -785,14 +885,6 @@ template <unsigned N>
     const float ghat = 0.5f * (vparam.ghat + eparam.ghat);
     const float friction = combine_friction_values(
         vparam.friction, eparam.friction, friction_mode);
-    const float reach = ghat + offset;
-    if (!(e.squaredNorm() < reach * reach)) {
-        if (!(restitution &&
-              weighted_separation<3>(x0, pair_index, start_weight).squaredNorm() <
-                  reach * reach)) {
-            return false;
-        }
-    }
     unsigned multiplicity = 0u;
     bool include_friction = true;
     if (has_edge_face != 0u &&
@@ -886,6 +978,53 @@ template <unsigned N>
     return accepted;
 }
 
+// Whether two vertices are in reach. Only the strictly-smaller found index is
+// taken.
+[[seam::device_fn]] inline bool contact_point_point_geometry(
+    const Vec3f *x0, const Vec3f *x,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const VertexParam *vertex_param,
+    unsigned vertex_index, unsigned other) {
+    if (!(other < vertex_index)) {
+        return false;
+    }
+    const VertexProp vprop_a = vertex_prop[vertex_index];
+    const VertexProp vprop_b = vertex_prop[other];
+    if (!contact_pair_admitted(pair_side_of_vertex(vprop_a, vertex_index),
+                               pair_side_of_vertex(vprop_b, other),
+                               start_link_index, start_link_offset,
+                               has_start_link)) {
+        return false;
+    }
+    const Vec3f p = x[vertex_index];
+    const Vec3f q = x[other];
+    const Vec3f e = p - q;
+    const VertexParam vparam_a =
+        vertex_param[vertex_prop[vertex_index].param_index];
+    const VertexParam vparam_b = vertex_param[vertex_prop[other].param_index];
+    const float offset = vparam_a.offset + vparam_b.offset;
+    const float ghat = 0.5f * (vparam_a.ghat + vparam_b.ghat);
+    const float reach = ghat + offset;
+    // A point pair's weights do not depend on the pose, so its start weights
+    // are its weights.
+    const unsigned pair_index[2] = {vertex_index, other};
+    SVecf<2> start_weight;
+    start_weight[0] = 1.0f;
+    start_weight[1] = -1.0f;
+    if (!(e.squaredNorm() < reach * reach)) {
+        if (!(pair_has_restitution<2>(vertex_prop, pair_index) &&
+              weighted_separation<2>(x0, pair_index, start_weight).squaredNorm() <
+                  reach * reach)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+
 // A vertex against a vertex. `pair` is (query vertex, found vertex), and only
 // the strictly-lower found index is taken, so each unordered pair is offered
 // once.
@@ -958,20 +1097,12 @@ template <unsigned N>
     }
     const unsigned vertex_index = first_index;
     const unsigned other = second_index;
-    if (!(other < vertex_index)) {
-        return false;
-    }
-    const VertexProp vprop_a = vertex_prop[vertex_index];
-    const VertexProp vprop_b = vertex_prop[other];
-    if (!contact_pair_admitted(pair_side_of_vertex(vprop_a, vertex_index),
-                               pair_side_of_vertex(vprop_b, other),
-                               start_link_index, start_link_offset,
-                               has_start_link)) {
+    if (!contact_point_point_geometry(x0, x, vertex_prop, start_link_index,
+                                      start_link_offset, has_start_link,
+                                      vertex_param, vertex_index, other)) {
         return false;
     }
     const Vec3f p = x[vertex_index];
-    const Vec3f q = x[other];
-    const Vec3f e = p - q;
     const VertexParam vparam_a =
         vertex_param[vertex_prop[vertex_index].param_index];
     const VertexParam vparam_b = vertex_param[vertex_prop[other].param_index];
@@ -979,20 +1110,9 @@ template <unsigned N>
     const float ghat = 0.5f * (vparam_a.ghat + vparam_b.ghat);
     const float friction = combine_friction_values(
         vparam_a.friction, vparam_b.friction, friction_mode);
-    const float reach = ghat + offset;
-    // A point pair's weights do not depend on the pose, so its start weights
-    // are its weights.
-    const unsigned pair_index[2] = {vertex_index, other};
     SVecf<2> start_weight;
     start_weight[0] = 1.0f;
     start_weight[1] = -1.0f;
-    if (!(e.squaredNorm() < reach * reach)) {
-        if (!(pair_has_restitution<2>(vertex_prop, pair_index) &&
-              weighted_separation<2>(x0, pair_index, start_weight).squaredNorm() <
-                  reach * reach)) {
-            return false;
-        }
-    }
     unsigned multiplicity = 0u;
     bool include_friction = true;
     const bool has_edges =
@@ -1175,13 +1295,7 @@ template <unsigned N>
 // only the strictly-greater found index is taken.
 //
 // THE GEOMETRY HALF READS ONLY INPUTS AND WRITES ONLY ITS TWO OUT-PARAMETERS,
-// so it may run ahead of the deposits, on another thread, and its answer be
-// handed to the writer later: `contact_edge_edge_collect` and
-// `contact_edge_edge_replay` below do exactly that on a backend whose deposits
-// run in one serial order. Everything the writer needs beyond the two weight
-// vectors is a table lookup it repeats itself, so the cache stays small and the
-// writer computes every float from the same expressions in the same order
-// whichever path reached it.
+// so the walk lists a pair by its answer and the embed asks it again.
 [[seam::device_fn]] inline bool contact_edge_edge_geometry(
     const Vec3f *x0, const Vec3f *x,
     const Vec2u *edge,
@@ -1354,7 +1468,7 @@ template <unsigned N>
     return accepted;
 }
 
-// Both halves in one call, which is what the fused traversal runs.
+// Both halves in one call.
 [[seam::device_fn]] inline bool contact_edge_edge_at(
     const Vec3f *x0, const Vec3f *x,
     const Vec2u *edge,
@@ -1446,12 +1560,16 @@ template <unsigned N>
 // on its name and cannot tell two rows apart. C++ would take both under
 // one name by resolving on arity, and the gate would refuse it.
 // ---------------------------------------------------------------------------
-// The narrow phase AS THE TRAVERSAL'S VISITOR: the struct below is handed to
-// `aabb_query`, so a hit is embedded where it is found and no pair list exists
-// at any point.
+// The narrow phase IN TWO PASSES A KIND: `contact_*_list` walks the tree and
+// claims one slot of `pair` a pair in reach, and `contact_*_pairs` embeds with
+// ONE THREAD A PAIR. The pairs of a scene sit on few queries, so an embed run
+// inside the walk leaves most threads of a group waiting for the few that hold
+// a pair; over the compact list every thread has one.
+//
+// THE LIST MAY HOLD A PAIR THE EMBED REFUSES, never the reverse: a pair's
+// multiplicity is left to the embed.
 // ---------------------------------------------------------------------------
-
-struct ContactPointFaceEmbed {
+struct ContactPointFaceList {
     const Vec3f *x0;
     const Vec3f *x;
     const Vec3u *face;
@@ -1462,85 +1580,60 @@ struct ContactPointFaceEmbed {
     const FaceProp *face_prop;
     const VertexParam *vertex_param;
     const FaceParam *face_param;
-    const unsigned *fixed_index;
-    const unsigned *fixed_offset;
-    const float *fixed_value;
-    unsigned row_count;
-    unsigned friction_mode;
-    unsigned barrier_id;
-    float friction_eps;
-    const unsigned *memory_word0;
-    const unsigned *memory_word1;
-    const float *memory_slip;
-    unsigned memory_count;
-    unsigned *record_word0;
-    unsigned *record_word1;
-    unsigned *record_vertex;
-    float *record_float;
-    compute::atomic_uint_t *record_count;
-    unsigned record_capacity;
-    // THE LOAD THE FRICTION ANCHOR IS READ OFF, each vertex's residual before
-    // any contact plus its lagged non-friction contact load, formed once an
-    // iteration (`friction_load_prepare`), and the substep it is divided by.
-    const float *friction_load;
-    const float *friction_cone;
-    float dt;
-    compute::atomic_float_t *out_vertex_force;
-    compute::atomic_float_t *out_fixed_value;
-    compute::atomic_uint_t *dyn_claim;
-    unsigned *dyn_row;
-    unsigned *dyn_column;
-    float *dyn_block;
-    unsigned dyn_capacity;
-    compute::atomic_uint_t *statistics_contact_count;
-    unsigned statistics_contact_count_size;
-    const unsigned *statistics_object_index;
-    unsigned statistics_object_index_size;
-    // The per-query collapsed-separation slot, first writer wins per slot
-    // and a slot belongs to exactly one thread, as the CCD sweep's does.
-    CcdOverlapRecord *out_overlap;
+    compute::atomic_uint_t *claim;
+    unsigned *pair;
+    unsigned capacity;
     unsigned query_index;
-    DiagHandle diag;
-    unsigned count;
 
-    // BOTH METHODS CARRY THE EXECUTION SPACE, for the reason `AabbPairCollect`
-    // states: a member with no annotation is a HOST function to nvcc, and only
-    // `--features cuda-abi` catches it.
-    [[seam::device_fn]] bool test(const AABB &box,
-                                  const AABB &q) const {
+    [[seam::device_fn]] bool test(const AABB &box, const AABB &q) const {
         return aabb_overlap(box, q);
     }
 
+    // COUNTS PAST CAPACITY ON PURPOSE: a claim above it is the driver's
+    // signal to grow the list and walk again, before anything is embedded.
     [[seam::device_fn]] bool operator()(unsigned primitive) {
-        unsigned slot[4];
-        CcdOverlapRecord overlap;
-        overlap.flagged = 0u;
-        overlap.kind = 0u;
-        overlap.elem0 = 0u;
-        overlap.elem1 = 0u;
-        overlap.d2 = 0.0f;
-        overlap.offset = 0.0f;
-        if (contact_point_face_at(x0, x, face, vertex_prop, start_link_index, start_link_offset, has_start_link, face_prop, vertex_param, face_param, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, query_index, primitive, slot, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, overlap, diag)) {
-            ++count;
-        }
-        if (overlap.flagged != 0u && out_overlap[query_index].flagged == 0u) {
-            out_overlap[query_index] = overlap;
+        Vec3f c;
+        Vec3f c0;
+        if (contact_point_face_geometry(x0, x, face, vertex_prop, start_link_index, start_link_offset, has_start_link, face_prop, vertex_param, face_param, query_index, primitive, c, c0)) {
+            const unsigned slot = compute::atomic_add(claim, 1u);
+            if (slot < capacity) {
+                pair[2u * slot] = query_index;
+                pair[2u * slot + 1u] = primitive;
+            }
         }
         return true;
     }
 };
 
-// ONE THREAD PER QUERY VERTEX, traversing the face tree and embedding every hit
-// where it finds it. NO PAIR ARRAY EXISTS IN THIS PATH: walking the tree into
-// per-query slots, downloading them, compacting them on the host and uploading
-// the compacted list back per chunk would move the whole query set across the
-// bus twice per chunk, and none of it is needed to embed a hit at the point it
-// is found.
-//
-// THE COUNT IS AN ATOMIC because there is no per-pair slot to sum over, and the
-// assembly tally is all anything does with it.
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void contact_point_face_list(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const Vec3u *face,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const FaceProp *face_prop,
+    const VertexParam *vertex_param,
+    const FaceParam *face_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query,
+    compute::atomic_uint_t *claim, unsigned *pair, unsigned capacity,
+    DiagHandle diag,
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
+    const AABB box = query[element];
+    if (!box.active) {
+        return;
+    }
+    ContactPointFaceList list{x0, x, face, vertex_prop, start_link_index, start_link_offset, has_start_link, face_prop, vertex_param, face_param, claim, pair, capacity, element};
+    aabb_query(tree_aabb, node_count, list, box, diag);
+}
+
 [[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_point_face_traverse(
+[[seam::device_fn]] inline void contact_point_face_pairs(
     const Vec3f *x0,
     const Vec3f *x,
     const Vec3u *face,
@@ -1579,36 +1672,45 @@ struct ContactPointFaceEmbed {
     unsigned statistics_contact_count_size,
     const unsigned *statistics_object_index,
     unsigned statistics_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query,
+    const unsigned *pair, compute::atomic_uint_t *claim, unsigned found,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
     unsigned element) {
-    const AABB box = query[element];
-    if (!box.active) {
+    const unsigned query_index = pair[2u * element];
+    unsigned slot[4];
+    CcdOverlapRecord overlap;
+    overlap.flagged = 0u;
+    overlap.kind = 0u;
+    overlap.elem0 = 0u;
+    overlap.elem1 = 0u;
+    overlap.d2 = 0.0f;
+    overlap.offset = 0.0f;
+    const bool accepted = contact_point_face_at(
+            x0, x, face, vertex_prop, start_link_index, start_link_offset,
+            has_start_link, face_prop, vertex_param, face_param, fixed_index,
+            fixed_offset, fixed_value, row_count, friction_mode, barrier_id,
+            friction_eps, memory_word0, memory_word1, memory_slip,
+            memory_count, record_word0, record_word1, record_vertex,
+            record_float, record_count, record_capacity, friction_load,
+            friction_cone, dt, query_index, pair[2u * element + 1u], slot,
+            out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column,
+            dyn_block, dyn_capacity, statistics_contact_count,
+            statistics_contact_count_size, statistics_object_index,
+            statistics_object_index_size, overlap, diag);
+    // ONE OVERLAPPING PAIR REPORTS, the first to move the claim past the list's
+    // own count, because two pairs may share the query whose slot it is.
+    if (overlap.flagged != 0u && compute::atomic_add(claim, 1u) == found) {
+        out_overlap[query_index] = overlap;
+    }
+    if (!accepted) {
         return;
     }
-    ContactPointFaceEmbed embed{x0, x, face, vertex_prop, start_link_index, start_link_offset, has_start_link, face_prop, vertex_param, face_param, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, out_overlap, element, diag, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
-    if (embed.count > 0u) {
-        compute::atomic_add(assembled, embed.count);
-    }
+    compute::atomic_add(assembled, 1u);
 }
 
-// The PAIR form, which is what the entry point dispatches: it reads this
-// pair's two indices and hands them to the body above, so a caller that
-// already HAS the two indices, such as a traversal visitor, reaches the
-// same physics without a pair array existing at all.
-//
-// A NAME OF ITS OWN, because `check-shared-wiring.py` keys a neutral body
-// on its name and cannot tell two rows apart. C++ would take both under
-// one name by resolving on arity, and the gate would refuse it.
-// The same fusion as point-face, for this kind. See `ContactPointFaceEmbed`.
-struct ContactPointEdgeEmbed {
+struct ContactPointEdgeList {
     const Vec3f *x0;
     const Vec3f *x;
-    const Vec3u *face;
     const Vec2u *edge;
     const VertexProp *vertex_prop;
     const unsigned *start_link_index;
@@ -1617,77 +1719,60 @@ struct ContactPointEdgeEmbed {
     const EdgeProp *edge_prop;
     const VertexParam *vertex_param;
     const EdgeParam *edge_param;
-    const unsigned *edge_slot;
-    const unsigned *edge_face_index;
-    const unsigned *edge_face_offset;
-    unsigned has_edge_face;
-    const unsigned *fixed_index;
-    const unsigned *fixed_offset;
-    const float *fixed_value;
-    unsigned row_count;
-    unsigned friction_mode;
-    unsigned barrier_id;
-    float friction_eps;
-    const unsigned *memory_word0;
-    const unsigned *memory_word1;
-    const float *memory_slip;
-    unsigned memory_count;
-    unsigned *record_word0;
-    unsigned *record_word1;
-    unsigned *record_vertex;
-    float *record_float;
-    compute::atomic_uint_t *record_count;
-    unsigned record_capacity;
-    // THE LOAD THE FRICTION ANCHOR IS READ OFF, each vertex's residual before
-    // any contact plus its lagged non-friction contact load, formed once an
-    // iteration (`friction_load_prepare`), and the substep it is divided by.
-    const float *friction_load;
-    const float *friction_cone;
-    float dt;
-    compute::atomic_float_t *out_vertex_force;
-    compute::atomic_float_t *out_fixed_value;
-    compute::atomic_uint_t *dyn_claim;
-    unsigned *dyn_row;
-    unsigned *dyn_column;
-    float *dyn_block;
-    unsigned dyn_capacity;
-    compute::atomic_uint_t *statistics_contact_count;
-    unsigned statistics_contact_count_size;
-    const unsigned *statistics_object_index;
-    unsigned statistics_object_index_size;
-    // The per-query collapsed-separation slot, first writer wins per slot
-    // and a slot belongs to exactly one thread, as the CCD sweep's does.
-    CcdOverlapRecord *out_overlap;
+    compute::atomic_uint_t *claim;
+    unsigned *pair;
+    unsigned capacity;
     unsigned query_index;
-    DiagHandle diag;
-    unsigned count;
 
-    [[seam::device_fn]] bool test(const AABB &box,
-                                  const AABB &q) const {
+    [[seam::device_fn]] bool test(const AABB &box, const AABB &q) const {
         return aabb_overlap(box, q);
     }
 
+    // COUNTS PAST CAPACITY ON PURPOSE: a claim above it is the driver's
+    // signal to grow the list and walk again, before anything is embedded.
     [[seam::device_fn]] bool operator()(unsigned primitive) {
-        unsigned slot[4];
-        CcdOverlapRecord overlap;
-        overlap.flagged = 0u;
-        overlap.kind = 0u;
-        overlap.elem0 = 0u;
-        overlap.elem1 = 0u;
-        overlap.d2 = 0.0f;
-        overlap.offset = 0.0f;
-        if (contact_point_edge_at(x0, x, face, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, vertex_param, edge_param, edge_slot, edge_face_index, edge_face_offset, has_edge_face, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, query_index, primitive, slot, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, overlap, diag)) {
-            ++count;
-        }
-        if (overlap.flagged != 0u && out_overlap[query_index].flagged == 0u) {
-            out_overlap[query_index] = overlap;
+        Vec2f c;
+        Vec2f c0;
+        if (contact_point_edge_geometry(x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, vertex_param, edge_param, query_index, primitive, c, c0)) {
+            const unsigned slot = compute::atomic_add(claim, 1u);
+            if (slot < capacity) {
+                pair[2u * slot] = query_index;
+                pair[2u * slot + 1u] = primitive;
+            }
         }
         return true;
     }
 };
 
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void contact_point_edge_list(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const Vec2u *edge,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const EdgeProp *edge_prop,
+    const VertexParam *vertex_param,
+    const EdgeParam *edge_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query,
+    compute::atomic_uint_t *claim, unsigned *pair, unsigned capacity,
+    DiagHandle diag,
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
+    const AABB box = query[element];
+    if (!box.active) {
+        return;
+    }
+    ContactPointEdgeList list{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, vertex_param, edge_param, claim, pair, capacity, element};
+    aabb_query(tree_aabb, node_count, list, box, diag);
+}
+
 [[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_point_edge_traverse(
+[[seam::device_fn]] inline void contact_point_edge_pairs(
     const Vec3f *x0,
     const Vec3f *x,
     const Vec3u *face,
@@ -1733,148 +1818,101 @@ struct ContactPointEdgeEmbed {
     unsigned statistics_contact_count_size,
     const unsigned *statistics_object_index,
     unsigned statistics_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query,
+    const unsigned *pair, compute::atomic_uint_t *claim, unsigned found,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
     unsigned element) {
-    const AABB box = query[element];
-    if (!box.active) {
+    const unsigned query_index = pair[2u * element];
+    unsigned slot[4];
+    CcdOverlapRecord overlap;
+    overlap.flagged = 0u;
+    overlap.kind = 0u;
+    overlap.elem0 = 0u;
+    overlap.elem1 = 0u;
+    overlap.d2 = 0.0f;
+    overlap.offset = 0.0f;
+    const bool accepted = contact_point_edge_at(
+            x0, x, face, edge, vertex_prop, start_link_index,
+            start_link_offset, has_start_link, edge_prop, vertex_param,
+            edge_param, edge_slot, edge_face_index, edge_face_offset,
+            has_edge_face, fixed_index, fixed_offset, fixed_value, row_count,
+            friction_mode, barrier_id, friction_eps, memory_word0,
+            memory_word1, memory_slip, memory_count, record_word0,
+            record_word1, record_vertex, record_float, record_count,
+            record_capacity, friction_load, friction_cone, dt, query_index,
+            pair[2u * element + 1u], slot, out_vertex_force, out_fixed_value,
+            dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity,
+            statistics_contact_count, statistics_contact_count_size,
+            statistics_object_index, statistics_object_index_size, overlap,
+            diag);
+    // ONE OVERLAPPING PAIR REPORTS, the first to move the claim past the list's
+    // own count, because two pairs may share the query whose slot it is.
+    if (overlap.flagged != 0u && compute::atomic_add(claim, 1u) == found) {
+        out_overlap[query_index] = overlap;
+    }
+    if (!accepted) {
         return;
     }
-    ContactPointEdgeEmbed embed{x0, x, face, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, vertex_param, edge_param, edge_slot, edge_face_index, edge_face_offset, has_edge_face, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, out_overlap, element, diag, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
-    if (embed.count > 0u) {
-        compute::atomic_add(assembled, embed.count);
-    }
+    compute::atomic_add(assembled, 1u);
 }
 
-// The PAIR form, which is what the entry point dispatches: it reads this
-// pair's two indices and hands them to the body above, so a caller that
-// already HAS the two indices, such as a traversal visitor, reaches the
-// same physics without a pair array existing at all.
-//
-// A NAME OF ITS OWN, because `check-shared-wiring.py` keys a neutral body
-// on its name and cannot tell two rows apart. C++ would take both under
-// one name by resolving on arity, and the gate would refuse it.
-// The same fusion as the other three, plus the SAND grain triple. See
-// `ContactPointFaceEmbed`.
-//
-// THE GRAIN ARRAYS ARE PER-VERTEX AND ATOMIC: this visitor accumulates the
-// three straight into the per-vertex arrays rather than writing per-pair slots
-// a host pass then folds. Such a fold is what would need a pair list to exist.
-struct ContactPointPointEmbed {
+struct ContactPointPointList {
     const Vec3f *x0;
     const Vec3f *x;
-    const Vec3u *face;
-    const Vec2u *edge;
     const VertexProp *vertex_prop;
     const unsigned *start_link_index;
     const unsigned *start_link_offset;
     unsigned has_start_link;
     const VertexParam *vertex_param;
-    const unsigned *vertex_edge_index;
-    const unsigned *vertex_edge_offset;
-    unsigned has_vertex_edge;
-    const unsigned *vertex_face_index;
-    const unsigned *vertex_face_offset;
-    unsigned has_vertex_face;
-    const unsigned *fixed_index;
-    const unsigned *fixed_offset;
-    const float *fixed_value;
-    unsigned row_count;
-    unsigned friction_mode;
-    unsigned barrier_id;
-    float friction_eps;
-    const unsigned *memory_word0;
-    const unsigned *memory_word1;
-    const float *memory_slip;
-    unsigned memory_count;
-    unsigned *record_word0;
-    unsigned *record_word1;
-    unsigned *record_vertex;
-    float *record_float;
-    compute::atomic_uint_t *record_count;
-    unsigned record_capacity;
-    // THE LOAD THE FRICTION ANCHOR IS READ OFF, each vertex's residual before
-    // any contact plus its lagged non-friction contact load, formed once an
-    // iteration (`friction_load_prepare`), and the substep it is divided by.
-    const float *friction_load;
-    const float *friction_cone;
-    float dt;
-    const float *grain_inv_inertia;
-    const Vec3f *grain_omega;
-    compute::atomic_float_t *out_vertex_force;
-    compute::atomic_float_t *out_fixed_value;
-    compute::atomic_uint_t *dyn_claim;
-    unsigned *dyn_row;
-    unsigned *dyn_column;
-    float *dyn_block;
-    unsigned dyn_capacity;
-    compute::atomic_uint_t *statistics_contact_count;
-    unsigned statistics_contact_count_size;
-    const unsigned *statistics_object_index;
-    unsigned statistics_object_index_size;
-    compute::atomic_float_t *grain_torque_vertex;
-    compute::atomic_float_t *grain_stiffness_vertex;
-    compute::atomic_float_t *grain_normal_vertex;
-    unsigned grains_present;
-    // The per-query collapsed-separation slot, first writer wins per slot
-    // and a slot belongs to exactly one thread, as the CCD sweep's does.
-    CcdOverlapRecord *out_overlap;
+    compute::atomic_uint_t *claim;
+    unsigned *pair;
+    unsigned capacity;
     unsigned query_index;
-    DiagHandle diag;
-    unsigned count;
 
-    [[seam::device_fn]] bool test(const AABB &box,
-                                  const AABB &q) const {
+    [[seam::device_fn]] bool test(const AABB &box, const AABB &q) const {
         return aabb_overlap(box, q);
     }
 
+    // COUNTS PAST CAPACITY ON PURPOSE: a claim above it is the driver's
+    // signal to grow the list and walk again, before anything is embedded.
     [[seam::device_fn]] bool operator()(unsigned primitive) {
-        unsigned slot[4];
-        float torque[6];
-        float stiffness[2];
-        float normal[6];
-        CcdOverlapRecord overlap;
-        overlap.flagged = 0u;
-        overlap.kind = 0u;
-        overlap.elem0 = 0u;
-        overlap.elem1 = 0u;
-        overlap.d2 = 0.0f;
-        overlap.offset = 0.0f;
-        if (!contact_point_point_at(x0, x, face, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, vertex_param, vertex_edge_index, vertex_edge_offset, has_vertex_edge, vertex_face_index, vertex_face_offset, has_vertex_face, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, query_index, primitive, grain_inv_inertia, grain_omega, dt, slot, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, torque, stiffness, normal, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, overlap, diag)) {
-            if (overlap.flagged != 0u && out_overlap[query_index].flagged == 0u) {
-            out_overlap[query_index] = overlap;
-        }
-        return true;
-        }
-        ++count;
-        if (grains_present == 0u) {
-            return true;
-        }
-        // THE TWO ENDPOINTS, charged to their own vertices. The host fold this
-        // replaces walked `index[4k + endpoint]` for endpoint 0 and 1, which is
-        // point-point's arity, and added into the same three arrays.
-        for (unsigned e = 0; e < 2u; ++e) {
-            // `vert`, not `vertex`: MSL reserves that as a shader-stage
-            // qualifier and the generator refuses it in a neutral body.
-            const unsigned vert = slot[e];
-            for (unsigned c = 0; c < 3u; ++c) {
-                compute::atomic_add(grain_torque_vertex + 3u * vert + c,
-                                    torque[3u * e + c]);
-                compute::atomic_add(grain_normal_vertex + 3u * vert + c,
-                                    normal[3u * e + c]);
+        if (contact_point_point_geometry(x0, x, vertex_prop, start_link_index, start_link_offset, has_start_link, vertex_param, query_index, primitive)) {
+            const unsigned slot = compute::atomic_add(claim, 1u);
+            if (slot < capacity) {
+                pair[2u * slot] = query_index;
+                pair[2u * slot + 1u] = primitive;
             }
-            compute::atomic_add(grain_stiffness_vertex + vert, stiffness[e]);
         }
         return true;
     }
 };
 
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void contact_point_point_list(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const VertexParam *vertex_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query,
+    compute::atomic_uint_t *claim, unsigned *pair, unsigned capacity,
+    DiagHandle diag,
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
+    const AABB box = query[element];
+    if (!box.active) {
+        return;
+    }
+    ContactPointPointList list{x0, x, vertex_prop, start_link_index, start_link_offset, has_start_link, vertex_param, claim, pair, capacity, element};
+    aabb_query(tree_aabb, node_count, list, box, diag);
+}
+
 [[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_point_point_traverse(
+[[seam::device_fn]] inline void contact_point_point_pairs(
     const Vec3f *x0,
     const Vec3f *x,
     const Vec3u *face,
@@ -1925,35 +1963,65 @@ struct ContactPointPointEmbed {
     compute::atomic_float_t *grain_stiffness_vertex,
     compute::atomic_float_t *grain_normal_vertex,
     unsigned grains_present,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query,
+    const unsigned *pair, compute::atomic_uint_t *claim, unsigned found,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
     unsigned element) {
-    const AABB box = query[element];
-    if (!box.active) {
+    const unsigned query_index = pair[2u * element];
+    unsigned slot[4];
+    float torque[6];
+    float stiffness[2];
+    float normal[6];
+    CcdOverlapRecord overlap;
+    overlap.flagged = 0u;
+    overlap.kind = 0u;
+    overlap.elem0 = 0u;
+    overlap.elem1 = 0u;
+    overlap.d2 = 0.0f;
+    overlap.offset = 0.0f;
+    const bool accepted = contact_point_point_at(
+            x0, x, face, edge, vertex_prop, start_link_index,
+            start_link_offset, has_start_link, vertex_param,
+            vertex_edge_index, vertex_edge_offset, has_vertex_edge,
+            vertex_face_index, vertex_face_offset, has_vertex_face,
+            fixed_index, fixed_offset, fixed_value, row_count, friction_mode,
+            barrier_id, friction_eps, memory_word0, memory_word1, memory_slip,
+            memory_count, record_word0, record_word1, record_vertex,
+            record_float, record_count, record_capacity, friction_load,
+            friction_cone, query_index, pair[2u * element + 1u],
+            grain_inv_inertia, grain_omega, dt, slot, out_vertex_force,
+            out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block,
+            dyn_capacity, torque, stiffness, normal, statistics_contact_count,
+            statistics_contact_count_size, statistics_object_index,
+            statistics_object_index_size, overlap, diag);
+    // ONE OVERLAPPING PAIR REPORTS, the first to move the claim past the list's
+    // own count, because two pairs may share the query whose slot it is.
+    if (overlap.flagged != 0u && compute::atomic_add(claim, 1u) == found) {
+        out_overlap[query_index] = overlap;
+    }
+    if (!accepted) {
         return;
     }
-    ContactPointPointEmbed embed{x0, x, face, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, vertex_param, vertex_edge_index, vertex_edge_offset, has_vertex_edge, vertex_face_index, vertex_face_offset, has_vertex_face, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, grain_inv_inertia, grain_omega, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, grain_torque_vertex,
-                                 grain_stiffness_vertex, grain_normal_vertex,
-                                 grains_present, out_overlap, element, diag, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
-    if (embed.count > 0u) {
-        compute::atomic_add(assembled, embed.count);
+    compute::atomic_add(assembled, 1u);
+    if (grains_present == 0u) {
+        return;
+    }
+    // THE TWO ENDPOINTS, charged to their own vertices.
+    for (unsigned e = 0; e < 2u; ++e) {
+        // `vert`, not `vertex`: MSL reserves that as a shader-stage qualifier
+        // and the generator refuses it in a neutral body.
+        const unsigned vert = slot[e];
+        for (unsigned c = 0; c < 3u; ++c) {
+            compute::atomic_add(grain_torque_vertex + 3u * vert + c,
+                                torque[3u * e + c]);
+            compute::atomic_add(grain_normal_vertex + 3u * vert + c,
+                                normal[3u * e + c]);
+        }
+        compute::atomic_add(grain_stiffness_vertex + vert, stiffness[e]);
     }
 }
 
-// The PAIR form, which is what the entry point dispatches: it reads this
-// pair's two indices and hands them to the body above, so a caller that
-// already HAS the two indices, such as a traversal visitor, reaches the
-// same physics without a pair array existing at all.
-//
-// A NAME OF ITS OWN, because `check-shared-wiring.py` keys a neutral body
-// on its name and cannot tell two rows apart. C++ would take both under
-// one name by resolving on arity, and the gate would refuse it.
-// The same fusion as point-face, for this kind. See `ContactPointFaceEmbed`.
-struct ContactEdgeEdgeEmbed {
+struct ContactEdgeEdgeList {
     const Vec3f *x0;
     const Vec3f *x;
     const Vec2u *edge;
@@ -1963,101 +2031,63 @@ struct ContactEdgeEdgeEmbed {
     unsigned has_start_link;
     const EdgeProp *edge_prop;
     const EdgeParam *edge_param;
-    const unsigned *edge_slot;
-    const unsigned *fixed_index;
-    const unsigned *fixed_offset;
-    const float *fixed_value;
-    unsigned row_count;
-    unsigned friction_mode;
-    unsigned barrier_id;
-    float friction_eps;
-    const unsigned *memory_word0;
-    const unsigned *memory_word1;
-    const float *memory_slip;
-    unsigned memory_count;
-    unsigned *record_word0;
-    unsigned *record_word1;
-    unsigned *record_vertex;
-    float *record_float;
-    compute::atomic_uint_t *record_count;
-    unsigned record_capacity;
-    // THE LOAD THE FRICTION ANCHOR IS READ OFF, each vertex's residual before
-    // any contact plus its lagged non-friction contact load, formed once an
-    // iteration (`friction_load_prepare`), and the substep it is divided by.
-    const float *friction_load;
-    const float *friction_cone;
-    float dt;
-    compute::atomic_float_t *out_vertex_force;
-    compute::atomic_float_t *out_fixed_value;
-    compute::atomic_uint_t *dyn_claim;
-    unsigned *dyn_row;
-    unsigned *dyn_column;
-    float *dyn_block;
-    unsigned dyn_capacity;
-    compute::atomic_uint_t *statistics_contact_count;
-    unsigned statistics_contact_count_size;
-    const unsigned *statistics_object_index;
-    unsigned statistics_object_index_size;
-    // The per-query collapsed-separation slot, first writer wins per slot
-    // and a slot belongs to exactly one thread, as the CCD sweep's does.
-    CcdOverlapRecord *out_overlap;
+    compute::atomic_uint_t *claim;
+    unsigned *pair;
+    unsigned capacity;
     unsigned query_index;
-    DiagHandle diag;
-    unsigned count;
 
-    [[seam::device_fn]] bool test(const AABB &box,
-                                  const AABB &q) const {
+    [[seam::device_fn]] bool test(const AABB &box, const AABB &q) const {
         return aabb_overlap(box, q);
     }
 
+    // COUNTS PAST CAPACITY ON PURPOSE: a claim above it is the driver's
+    // signal to grow the list and walk again, before anything is embedded.
     [[seam::device_fn]] bool operator()(unsigned primitive) {
-        unsigned slot[4];
-        CcdOverlapRecord overlap;
-        overlap.flagged = 0u;
-        overlap.kind = 0u;
-        overlap.elem0 = 0u;
-        overlap.elem1 = 0u;
-        overlap.d2 = 0.0f;
-        overlap.offset = 0.0f;
-        if (contact_edge_edge_at(x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, edge_slot, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, query_index, primitive, slot, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, overlap, diag)) {
-            ++count;
-        }
-        if (overlap.flagged != 0u && out_overlap[query_index].flagged == 0u) {
-            out_overlap[query_index] = overlap;
+        SVecf<4> weight;
+        SVecf<4> start_weight;
+        if (contact_edge_edge_geometry(x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, query_index, primitive, weight, start_weight)) {
+            const unsigned slot = compute::atomic_add(claim, 1u);
+            if (slot < capacity) {
+                pair[2u * slot] = query_index;
+                pair[2u * slot + 1u] = primitive;
+            }
         }
         return true;
     }
-
-    // A pair `contact_edge_edge_geometry` already accepted, deposited exactly
-    // as the call above deposits it. A pair the geometry rejects reaches
-    // neither the writer nor the overlap slot in the call above, so a replay
-    // that never sees it changes nothing.
-    [[seam::device_fn]] void replay(unsigned primitive,
-                                    const SVecf<4> &weight,
-                                    const SVecf<4> &start_weight) {
-        unsigned slot[4];
-        CcdOverlapRecord overlap;
-        overlap.flagged = 0u;
-        overlap.kind = 0u;
-        overlap.elem0 = 0u;
-        overlap.elem1 = 0u;
-        overlap.d2 = 0.0f;
-        overlap.offset = 0.0f;
-        if (contact_edge_edge_write(x0, x, edge, vertex_prop, edge_prop, edge_param, edge_slot, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, query_index, primitive, weight, start_weight, slot, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, overlap, diag)) {
-            ++count;
-        }
-        if (overlap.flagged != 0u && out_overlap[query_index].flagged == 0u) {
-            out_overlap[query_index] = overlap;
-        }
-    }
 };
 
-// THE EDGE-EDGE PAIR CACHE's collecting visitor: the geometry half only, for
-// every primitive the walk reaches, in the walk's order. A query owns
-// `capacity` slots starting at `base` and writes no other query's.
-//
-// COUNTS PAST CAPACITY ON PURPOSE, as `AabbPairCollect` does: a count above
-// capacity is the replay's signal to walk the tree itself for that query.
+[[seam::entry(leaf)]]
+[[seam::device_fn]] inline void contact_edge_edge_list(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const Vec2u *edge,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const EdgeProp *edge_prop,
+    const EdgeParam *edge_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query,
+    compute::atomic_uint_t *claim, unsigned *pair, unsigned capacity,
+    DiagHandle diag,
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
+    const AABB box = query[element];
+    if (!box.active) {
+        return;
+    }
+    ContactEdgeEdgeList list{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, claim, pair, capacity, element};
+    aabb_query(tree_aabb, node_count, list, box, diag);
+}
+
+// THE EDGE-EDGE LIST FOR A DEVICE THAT ORDERS ITS CLAIMS, in two passes that
+// leave the list `contact_edge_edge_list` leaves. There a query that claims a
+// slot runs inside the serial part, walk and all, so the walks run first:
+// `contact_edge_edge_collect` writes only its own query's slots and runs on
+// every core, and `contact_edge_edge_gather` claims in query order. A query
+// that found more pairs than its slots hold walks again in the gather.
 struct ContactEdgeEdgeCollect {
     const Vec3f *x0;
     const Vec3f *x;
@@ -2069,7 +2099,6 @@ struct ContactEdgeEdgeCollect {
     const EdgeProp *edge_prop;
     const EdgeParam *edge_param;
     unsigned *cache_other;
-    float *cache_weight;
     unsigned base;
     unsigned capacity;
     unsigned query_index;
@@ -2093,10 +2122,6 @@ struct ContactEdgeEdgeCollect {
         if (count < capacity) {
             const unsigned at = base + count;
             cache_other[at] = primitive;
-            for (unsigned i = 0u; i < 4u; ++i) {
-                cache_weight[8u * at + i] = weight[i];
-                cache_weight[8u * at + 4u + i] = start_weight[i];
-            }
         }
         ++count;
         return true;
@@ -2104,7 +2129,76 @@ struct ContactEdgeEdgeCollect {
 };
 
 [[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_edge_edge_traverse(
+[[seam::device_fn]] inline void contact_edge_edge_collect(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const Vec2u *edge,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const EdgeProp *edge_prop,
+    const EdgeParam *edge_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query, unsigned query_base,
+    unsigned *cache_count, unsigned *cache_other,
+    unsigned cache_capacity,
+    DiagHandle diag,
+    unsigned element) {
+    const unsigned query_index = query_of_leaf(order, query_base + element);
+    const AABB box = query[query_index];
+    if (!box.active) {
+        cache_count[element] = 0u;
+        return;
+    }
+    ContactEdgeEdgeCollect collect{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, cache_other, element * cache_capacity, cache_capacity, query_index, 0u};
+    aabb_query(tree_aabb, node_count, collect, box, diag);
+    cache_count[element] = collect.count;
+}
+
+[[seam::entry(element)]]
+[[seam::device_fn]] inline void contact_edge_edge_gather(
+    const Vec3f *x0,
+    const Vec3f *x,
+    const Vec2u *edge,
+    const VertexProp *vertex_prop,
+    const unsigned *start_link_index,
+    const unsigned *start_link_offset,
+    unsigned has_start_link,
+    const EdgeProp *edge_prop,
+    const EdgeParam *edge_param,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
+    const AABB *query, unsigned query_base,
+    const unsigned *cache_count, const unsigned *cache_other,
+    unsigned cache_capacity,
+    compute::atomic_uint_t *claim, unsigned *pair, unsigned capacity,
+    DiagHandle diag,
+    unsigned element) {
+    const unsigned found = cache_count[element];
+    if (found == 0u) {
+        return;
+    }
+    const unsigned query_index = query_of_leaf(order, query_base + element);
+    if (found > cache_capacity) {
+        const AABB box = query[query_index];
+        ContactEdgeEdgeList list{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, claim, pair, capacity, query_index};
+        aabb_query(tree_aabb, node_count, list, box, diag);
+        return;
+    }
+    const unsigned first = compute::atomic_add(claim, found);
+    for (unsigned k = 0u; k < found; ++k) {
+        if (first + k < capacity) {
+            pair[2u * (first + k)] = query_index;
+            pair[2u * (first + k) + 1u] =
+                cache_other[element * cache_capacity + k];
+        }
+    }
+}
+
+[[seam::entry(element)]]
+[[seam::device_fn]] inline void contact_edge_edge_pairs(
     const Vec3f *x0,
     const Vec3f *x,
     const Vec2u *edge,
@@ -2143,135 +2237,40 @@ struct ContactEdgeEdgeCollect {
     unsigned statistics_contact_count_size,
     const unsigned *statistics_object_index,
     unsigned statistics_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query,
+    const unsigned *pair, compute::atomic_uint_t *claim, unsigned found,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
     unsigned element) {
-    const AABB box = query[element];
-    if (!box.active) {
+    const unsigned query_index = pair[2u * element];
+    unsigned slot[4];
+    CcdOverlapRecord overlap;
+    overlap.flagged = 0u;
+    overlap.kind = 0u;
+    overlap.elem0 = 0u;
+    overlap.elem1 = 0u;
+    overlap.d2 = 0.0f;
+    overlap.offset = 0.0f;
+    const bool accepted = contact_edge_edge_at(
+            x0, x, edge, vertex_prop, start_link_index, start_link_offset,
+            has_start_link, edge_prop, edge_param, edge_slot, fixed_index,
+            fixed_offset, fixed_value, row_count, friction_mode, barrier_id,
+            friction_eps, memory_word0, memory_word1, memory_slip,
+            memory_count, record_word0, record_word1, record_vertex,
+            record_float, record_count, record_capacity, friction_load,
+            friction_cone, dt, query_index, pair[2u * element + 1u], slot,
+            out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column,
+            dyn_block, dyn_capacity, statistics_contact_count,
+            statistics_contact_count_size, statistics_object_index,
+            statistics_object_index_size, overlap, diag);
+    // ONE OVERLAPPING PAIR REPORTS, the first to move the claim past the list's
+    // own count, because two pairs may share the query whose slot it is.
+    if (overlap.flagged != 0u && compute::atomic_add(claim, 1u) == found) {
+        out_overlap[query_index] = overlap;
+    }
+    if (!accepted) {
         return;
     }
-    ContactEdgeEdgeEmbed embed{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, edge_slot, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, out_overlap, element, diag, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
-    if (embed.count > 0u) {
-        compute::atomic_add(assembled, embed.count);
-    }
-}
-
-// THE EDGE-EDGE PAIR CACHE, first pass: every query of the range
-// `[query_base, query_base + count)` walks the tree and records the pairs the
-// geometry half accepts, and nothing else. It reads only inputs the deposits
-// never write and writes only its own query's slots, so its elements are
-// independent and it runs on every core.
-//
-// WHY IT EXISTS. The fused traversal above deposits through shared slots, so a
-// backend that orders those deposits runs the queries that deposit one after
-// another, and each of those repeats its whole walk and geometry inside that
-// serial order. This pass moves the walk and the geometry out of it, and
-// `contact_edge_edge_replay` hands the result to the same writer in the same
-// order, so the deposits, and every float they carry, are the fused pass's.
-[[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_edge_edge_collect(
-    const Vec3f *x0,
-    const Vec3f *x,
-    const Vec2u *edge,
-    const VertexProp *vertex_prop,
-    const unsigned *start_link_index,
-    const unsigned *start_link_offset,
-    unsigned has_start_link,
-    const EdgeProp *edge_prop,
-    const EdgeParam *edge_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query, unsigned query_base,
-    unsigned *cache_count, unsigned *cache_other, float *cache_weight,
-    unsigned cache_capacity,
-    DiagHandle diag,
-    unsigned element) {
-    const unsigned query_index = query_base + element;
-    const AABB box = query[query_index];
-    if (!box.active) {
-        cache_count[element] = 0u;
-        return;
-    }
-    ContactEdgeEdgeCollect collect{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, cache_other, cache_weight, element * cache_capacity, cache_capacity, query_index, 0u};
-    aabb_query(node, node_count, tree_aabb, root, collect, box, diag);
-    cache_count[element] = collect.count;
-}
-
-// THE EDGE-EDGE PAIR CACHE, second pass: the fused traversal's deposits, read
-// from the first pass's record instead of found by walking. A query that found
-// more pairs than its slots hold walks the tree exactly as the fused pass does.
-[[seam::entry(element)]]
-[[seam::device_fn]] inline void contact_edge_edge_replay(
-    const Vec3f *x0,
-    const Vec3f *x,
-    const Vec2u *edge,
-    const VertexProp *vertex_prop,
-    const unsigned *start_link_index,
-    const unsigned *start_link_offset,
-    unsigned has_start_link,
-    const EdgeProp *edge_prop,
-    const EdgeParam *edge_param,
-    const unsigned *edge_slot,
-    const unsigned *fixed_index,
-    const unsigned *fixed_offset,
-    const float *fixed_value,
-    unsigned row_count,
-    unsigned friction_mode,
-    unsigned barrier_id,
-    float friction_eps,
-    const unsigned *memory_word0, const unsigned *memory_word1,
-    const float *memory_slip, unsigned memory_count,
-    unsigned *record_word0, unsigned *record_word1, unsigned *record_vertex, float *record_float,
-    compute::atomic_uint_t *record_count, unsigned record_capacity,
-    const float *friction_load, const float *friction_cone, float dt,
-    compute::atomic_float_t *out_vertex_force,
-    compute::atomic_float_t *out_fixed_value,
-    compute::atomic_uint_t *dyn_claim,
-    unsigned *dyn_row,
-    unsigned *dyn_column,
-    float *dyn_block,
-    unsigned dyn_capacity,
-    compute::atomic_uint_t *statistics_contact_count,
-    unsigned statistics_contact_count_size,
-    const unsigned *statistics_object_index,
-    unsigned statistics_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
-    const AABB *query, unsigned query_base,
-    const unsigned *cache_count, const unsigned *cache_other,
-    const float *cache_weight, unsigned cache_capacity,
-    compute::atomic_uint_t *assembled,
-    CcdOverlapRecord *out_overlap, DiagHandle diag,
-    unsigned element) {
-    const unsigned query_index = query_base + element;
-    const AABB box = query[query_index];
-    if (!box.active) {
-        return;
-    }
-    ContactEdgeEdgeEmbed embed{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, edge_slot, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, barrier_id, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, out_overlap, query_index, diag, 0u};
-    const unsigned found = cache_count[element];
-    if (found <= cache_capacity) {
-        const unsigned base = element * cache_capacity;
-        for (unsigned k = 0u; k < found; ++k) {
-            const unsigned at = base + k;
-            SVecf<4> weight;
-            SVecf<4> start_weight;
-            for (unsigned i = 0u; i < 4u; ++i) {
-                weight[i] = cache_weight[8u * at + i];
-                start_weight[i] = cache_weight[8u * at + 4u + i];
-            }
-            embed.replay(cache_other[at], weight, start_weight);
-        }
-    } else {
-        aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
-    }
-    if (embed.count > 0u) {
-        compute::atomic_add(assembled, embed.count);
-    }
+    compute::atomic_add(assembled, 1u);
 }
 
 // THE STEP'S FRICTION, applied from its frozen record (`friction_memory.kernel.cpp`,
@@ -2286,12 +2285,13 @@ struct ContactEdgeEdgeCollect {
 // the iterate's contacts, so every iteration of a step assembles the same
 // friction potential. An entry whose pass applies its own friction (a grain
 // pair, `held` zero) is skipped. The count is read on the device, so the
-// dispatch covers the record's capacity.
-[[seam::entry(entry)]]
+// dispatches cover the record's capacity, from `entry_base` on.
+[[seam::entry(element)]]
 [[seam::device_fn]] inline void friction_frozen_embed(
     const Vec3f *x0, const Vec3f *x, const unsigned *record_word0,
     const unsigned *record_vertex, const float *record_float,
-    const unsigned *record_count, unsigned record_capacity, float friction_eps,
+    const unsigned *record_count, unsigned record_capacity,
+    unsigned entry_base, float friction_eps,
     const unsigned *fixed_index, const unsigned *fixed_offset,
     unsigned row_count,
     compute::atomic_float_t *out_vertex_force,
@@ -2302,7 +2302,8 @@ struct ContactEdgeEdgeCollect {
     const float *quat, const float *quat_start,
     compute::atomic_float_t *frame_gradient,
     compute::atomic_float_t *frame_self_block, float *frozen_stiffness,
-    unsigned entry) {
+    unsigned element) {
+    const unsigned entry = entry_base + element;
     if (entry >= record_count[0] || entry >= record_capacity) {
         return;
     }

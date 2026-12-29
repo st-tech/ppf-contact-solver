@@ -46,9 +46,10 @@ CONSUMERS = [
     ".github/workflows/scripts/win/run-example.ps1",
     ".github/workflows/scripts/win/run-iteration.ps1",
     # The bundler reads the DLL from here; the launcher build.bat writes puts it
-    # on PATH; fast-check-all runs against it.
+    # on PATH; fast-check-all runs against it (fast-check-all.bat only starts
+    # fast_check_all.py, which builds the PATH).
     "build-win-native/bundle.bat",
-    "build-win-native/fast-check-all.bat",
+    "build-win-native/fast_check_all.py",
     "build-win-native/TESTING.md",
 ]
 
@@ -108,6 +109,7 @@ COMMENT_PREFIXES = {
     ".rs": ("//",),
     ".ps1": ("#",),
     ".bat": ("rem ", "::"),
+    ".py": ("#",),
 }
 
 
@@ -141,9 +143,11 @@ def code_only(path, text):
 def main():
     want = canonical_lib_dir()
     # Matched separator-agnostically: these files spell the same directory with
-    # backslashes, forward slashes and doubled backslashes, and the check is
-    # about the DIRECTORY rather than the spelling.
-    pattern = re.compile(r"[\\/]+".join(re.escape(p) for p in want))
+    # backslashes, forward slashes and doubled backslashes, or as the quoted
+    # parts of an `os.path.join`, and the check is about the DIRECTORY rather
+    # than the spelling.
+    separator = r"""(?:[\\/]+|["']\s*,\s*["'])"""
+    pattern = re.compile(separator.join(re.escape(p) for p in want))
     # Any other `build/lib` under a crate is a stale sibling of this directory.
     stale = re.compile(r"crates[\\/]+[A-Za-z0-9_-]+[\\/]+src[\\/]+[A-Za-z0-9_-]+"
                        r"[\\/]+build[\\/]+lib")

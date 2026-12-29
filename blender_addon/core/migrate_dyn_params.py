@@ -25,6 +25,7 @@ _LEGACY = {
     "AIR_DENSITY": ("air_density", "scalar_value", 0),
     "AIR_FRICTION": ("air_friction", "scalar_value", 0),
     "VERTEX_AIR_DAMP": ("vertex_air_damp", "scalar_value", 0),
+    "STEP_SIZE": ("step_size", "scalar_value", 0),
 }
 
 
@@ -38,7 +39,7 @@ def count_legacy_dyn_params(scene) -> int:
     return sum(1 for item in items if len(item.keyframes) >= 2)
 
 
-def convert_legacy_dyn_params(scene) -> str:
+def convert_legacy_dyn_params(scene, *, least: int = 2) -> str:
     """Convert every legacy entry to F-curves and remove it from the list.
 
     The legacy first entry is the slider's own value in effect at the starting
@@ -47,6 +48,10 @@ def convert_legacy_dyn_params(scene) -> str:
     later keyframe at or before the starting frame has no faithful F-curve (the
     key would sort ahead of the one standing for time zero), so it is left in
     the list, where the encoder refuses it by name at Transfer.
+
+    A list entry of one keyframe never reached the solver, so an opened file's
+    is not converted. A scene profile's stands for a setting keyed once, and is
+    converted with *least* 1.
 
     Returns a human-readable summary, empty when there was nothing to do.
     """
@@ -64,7 +69,7 @@ def convert_legacy_dyn_params(scene) -> str:
     kept_indices = set()
     for item_index, item in enumerate(items):
         spec = _LEGACY.get(item.param_type)
-        if spec is None or len(item.keyframes) < 2:
+        if spec is None or len(item.keyframes) < least:
             continue
         if any(int(kf.frame) <= start_frame for kf in list(item.keyframes)[1:]):
             kept.append(item.param_type)
@@ -100,6 +105,7 @@ def convert_legacy_dyn_params(scene) -> str:
                     frame=start_frame if index == 0 else int(kf.frame),
                 )
 
+        _apply_linear_interpolation(scene, state, item, prop, start_frame)
         _apply_hold_interpolation(scene, state, item, prop)
         converted.append(item.param_type)
 
@@ -126,6 +132,23 @@ def convert_legacy_dyn_params(scene) -> str:
     return "; ".join(summary)
 
 
+def _apply_linear_interpolation(scene, state, item, prop, start_frame):
+    """The solver ramps linearly between a list's entries, so each converted
+    key is Linear rather than the preferences' default for a new key."""
+    from .utils import get_id_fcurves
+
+    props = (prop, "wind_strength") if item.param_type == "WIND" else (prop,)
+    paths = {f"zozo_contact_solver.state.{name}" for name in props}
+    frames = {start_frame} | {int(kf.frame) for kf in list(item.keyframes)[1:]}
+    for curve in get_id_fcurves(scene):
+        if curve.data_path not in paths:
+            continue
+        for point in curve.keyframe_points:
+            if int(round(point.co[0])) in frames:
+                point.interpolation = "LINEAR"
+        curve.update()
+
+
 def _apply_hold_interpolation(scene, state, item, prop):
     """Mark the keys a legacy HOLD produced as CONSTANT.
 
@@ -135,13 +158,14 @@ def _apply_hold_interpolation(scene, state, item, prop):
     """
     from .utils import get_id_fcurves
 
-    path = f"zozo_contact_solver.state.{prop}"
+    props = (prop, "wind_strength") if item.param_type == "WIND" else (prop,)
+    paths = {f"zozo_contact_solver.state.{name}" for name in props}
     holds = {int(kf.frame) for i, kf in enumerate(item.keyframes)
              if i and kf.use_hold}
     if not holds:
         return
     for curve in get_id_fcurves(scene):
-        if curve.data_path != path:
+        if curve.data_path not in paths:
             continue
         points = sorted(curve.keyframe_points, key=lambda k: k.co[0])
         for hold_frame in holds:

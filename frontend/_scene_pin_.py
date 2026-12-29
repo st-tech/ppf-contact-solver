@@ -7,7 +7,7 @@
 
 Split out of ``_scene_.py``: these classes describe pin animation
 (MoveBy, MoveTo, Spin, Scale, Torque, TransformKeyframes) and the
-``PinHolder`` user-facing builder that mirrors a Rust validator.
+``PinHolder`` user-facing builder with its argument checks in Rust.
 """
 
 from dataclasses import dataclass
@@ -356,12 +356,8 @@ class PinHolder:
     ``self._data`` (a Python :class:`PinData`) is canonical: every export
     path (``_pin_to_toml_dict``, the scene builder, the decoder) reads and
     mutates it directly, and it is the sole source for the FixedScene
-    export. ``self._rust`` is a discardable parallel validator that runs the
-    same argument checks on the subset of fields it carries: ``index``,
-    ``transition``, ``unpin_time``, ``pull_strength``, ``pin_group_id``, and
-    ``operations``. It does NOT track the Python-only fields
-    ``pull_weights`` and ``rest_shape_track`` (the Rust ``PinData`` struct has
-    no such fields), so those are validated and stored on ``_data`` alone.
+    export. ``self._rust`` runs the argument checks and stores nothing but the
+    pinned vertex count they are made against.
     """
 
     _pin_counter = 0
@@ -381,28 +377,18 @@ class PinHolder:
             operations=[],
             pin_group_id=pin_group_id,
         )
-        # Parallel Rust validator for the fields it carries (index,
-        # transition, unpin_time, pull_strength, pin_group_id, operations).
-        # It is NOT a full lockstep mirror: the Python-only fields
-        # (pull_weights, rest_shape_track) have no
-        # counterpart in the Rust PinData and are validated on
-        # `self._data` alone. Builder methods route the mirrored fields
-        # through the validator first; downstream callers (decoder, scene
-        # builder) read the canonical Python `PinData` dataclass, never the
-        # mirror, so the mirror is discardable after validation.
-        self._rust = _rust.PinHolder(list(indices), pin_group_id)
+        # The Rust argument checks. Builder methods call them before they
+        # record anything on `self._data`, which is the only copy of the pin.
+        self._rust = _rust.PinHolder(list(indices))
 
     def __getstate__(self) -> dict:
-        # The Rust mirror is not picklable. _data is canonical; the
-        # mirror is a parallel validator for builder calls. After
-        # unpickle the holder is read-only (loaded as part of a frozen
-        # FixedSession), so __setstate__ rebuilds an empty mirror.
+        # The Rust checker is not picklable; __setstate__ rebuilds it.
         return {"obj": self._obj, "data": self._data}
 
     def __setstate__(self, state: dict) -> None:
         self._obj = state["obj"]
         self._data = state["data"]
-        self._rust = _rust.PinHolder(self._data.index, self._data.pin_group_id)
+        self._rust = _rust.PinHolder(self._data.index)
 
     def interp(self, transition: str) -> "PinHolder":
         """Set the transition type for the pinning.
@@ -544,7 +530,7 @@ class PinHolder:
                     f"transform_keyframes segment {i}: unsupported "
                     f"interpolation '{interp}'. Supported: {sorted(allowed)}"
                 )
-            # A BEZIER segment needs both control handles.  The Rust mirror
+            # A BEZIER segment needs both control handles.  The Rust checker
             # rejects a handle-less BEZIER rather than fabricating handles
             # (which would silently change the interpolated motion), so we
             # reject up front here too to keep the contract consistent.
@@ -610,7 +596,7 @@ class PinHolder:
             # Singleton-target: resolve against the object's current
             # position. This depends on `self._obj`, which lives only
             # on the Python side, so we expand here before forwarding
-            # the resolved (N, 3) array to the Rust mirror.
+            # the resolved (N, 3) array to the Rust checker.
             initial_vertices = self._obj.vertex(False)[self._data.index]
             current_center = np.array(self._obj.position)
             delta = target_pos[0] - current_center
@@ -692,8 +678,7 @@ class PinHolder:
         side (exported as ``pin-pullw-{i}.bin``). Keep a positive scalar
         ``pull()`` too: it stays the holder's classification marker (soft
         pull vs hard fix) for the velocity set. ``pull_weights`` is a
-        Python-only field: the Rust validator does not carry it, so the
-        mirror is left on the scalar and only ``self._data`` is updated
+        Python-only field with no Rust check: only ``self._data`` is updated
         here (and ``self._data`` is what feeds the FixedScene export).
         """
         w = np.asarray(weights, dtype=np.float32).reshape(-1)

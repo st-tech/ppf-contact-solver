@@ -33,6 +33,15 @@ use ppf_cts_server::{DefaultExecutor, EffectExecutor, ServerEngine};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// An engine whose solver scans see this test process's descendants only, as
+/// CI and the gate run these tests: a scan of the whole host sees another test
+/// process's stand-in solvers, or a real run.
+pub fn engine(cfg: EngineConfig) -> ServerEngine {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("PPF_SOLVER_SCAN_DESCENDANTS", "1"));
+    ServerEngine::new(cfg)
+}
+
 /// Spin up an in-process server on an ephemeral 127.0.0.1 port and
 /// return its bound address plus a oneshot cancel handle. The caller
 /// drops the cancel handle (or sends `()` on it) to stop the server.
@@ -65,7 +74,7 @@ pub async fn spawn_server_with_data_root(
         data_root,
         ..Default::default()
     };
-    let engine = ServerEngine::new(cfg);
+    let engine = engine(cfg);
     let executor: Arc<dyn EffectExecutor> = Arc::new(DefaultExecutor::new());
     let (listener, addr) = bind_listener("127.0.0.1:0".parse().unwrap()).await.unwrap();
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
@@ -110,12 +119,23 @@ pub async fn send_tcmd(stream: &mut TcpStream, args: &[u8]) {
     stream.flush().await.unwrap();
 }
 
-/// Drain `stream` to EOF with a 2 s timeout and return the bytes.
-/// Used by tests that send a request and expect the server to reply
-/// then close the connection.
+/// How long a test waits for the server's answer. It only ends a hung test:
+/// how fast an answer comes is not what these tests check, and on a loaded
+/// host one takes seconds (every server of a test binary scans the process
+/// table, and their status answers take turns for the scan).
+pub const REPLY_WAIT: Duration = Duration::from_secs(60);
+
+/// Drain `stream` to EOF and return the bytes. Used by tests that send a
+/// request and expect the server to reply then close the connection. A
+/// server that does not close within [`REPLY_WAIT`], or a read that fails,
+/// fails the test here: a partial or empty answer handed on reads as a
+/// malformed one.
 pub async fn read_to_eof(stream: &mut TcpStream) -> Vec<u8> {
     let mut buf = Vec::with_capacity(2048);
-    let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut buf)).await;
+    tokio::time::timeout(REPLY_WAIT, stream.read_to_end(&mut buf))
+        .await
+        .unwrap_or_else(|_| panic!("no end of the answer within {REPLY_WAIT:?}; got {buf:?}"))
+        .expect("reading the answer");
     buf
 }
 

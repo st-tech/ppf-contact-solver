@@ -27,10 +27,13 @@
 # kept here the same way.
 
 import hashlib
+import math
+
 import numpy as np
 
 import gpu  # pyright: ignore
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
+from ....i18n.text import iface_
 from .primitives import _arrows
 
 # A preview never draws more arrows than this, whatever the resolution says.
@@ -40,8 +43,10 @@ _MAX_ARROWS = 48 * 48 * 48
 # Why each field left out of the last drawing was left out, each message
 # naming its field.
 _preview_errors: list = []
-# The script's arrows under the key they were evaluated for: (key, vectors).
-_script_memo: list = [None, None]
+# The script's arrows under the key they were evaluated for: (key, vectors, notes).
+_script_memo: list = [None, None, []]
+# Microseconds a redraw may spend evaluating the script.
+_SCRIPT_BUDGET_US = 2_000_000.0
 
 
 def preview_errors() -> list:
@@ -85,9 +90,37 @@ def _drawn_time(scene, state) -> float:
                          resolve_start_frame(state))
 
 
-def _script_vectors(state, points, t, digest):
-    """The exact script at ``points`` at time ``t``, or ``None`` without one
-    or on error. ``digest`` names the points, for the memo."""
+def _script_arrows(fn, weight, points, t, name, notes):
+    """``fn`` at ``points``, NaN where it is not drawn, or ``None``; why some
+    or all are missing is appended to ``notes``."""
+    # A costly script is drawn at fewer points, so a redraw stays short.
+    stride = max(1, math.ceil(len(points) * weight / _SCRIPT_BUDGET_US))
+    if stride > 1:
+        notes.append(iface_("Script '{name}': too costly to draw at every point").format(name=name))
+    out = np.full_like(points, np.nan)
+    undefined = 0
+    for i in range(0, len(points), stride):
+        p = points[i]
+        try:
+            v = fn(float(p[0]), float(p[1]), float(p[2]), t)
+            out[i] = (v[0], v[1], v[2])
+        except (ArithmeticError, ValueError):
+            # A division by zero or a domain error. The solver stops the run
+            # at such a point.
+            undefined += 1
+        except (NameError, TypeError):
+            notes.append(iface_("Script '{name}': a variable is read before it is assigned, "
+                                "or a path returns nothing").format(name=name))
+            return None
+    if undefined:
+        notes.append(iface_("Script '{name}': no value at {count} points").format(name=name, count=undefined))
+    return out
+
+
+def _script_vectors(state, points, t, digest, errors):
+    """The exact script at ``points`` at time ``t``, or ``None`` without one.
+    Why it is not drawn, or not at every point, is appended to ``errors``.
+    ``digest`` names the points, for the memo."""
     from ....core import force_field as ff
 
     text = state.force_field_script
@@ -96,23 +129,19 @@ def _script_vectors(state, points, t, digest):
     source = text.as_string()
     key = (source, digest, t)
     if _script_memo[0] == key:
+        errors += _script_memo[2]
         return _script_memo[1]
+    out, notes = None, []
     try:
-        fn = ff.local_script(source)
-    except Exception as e:  # the script's own top level failed
-        print(f"[ppf] force field script cannot be drawn: {e}")
-        return None
-    out = np.zeros_like(points)
-    for i, p in enumerate(points):
-        try:
-            v = fn(float(p[0]), float(p[1]), float(p[2]), t)
-            out[i] = (float(v[0]), float(v[1]), float(v[2]))
-        except Exception:
-            # A point the formula has no value at (a division by zero, a
-            # domain error) is left undrawn; the solver would stop the run
-            # there, which Compile and Check and the run itself report.
-            out[i] = np.nan
-    _script_memo[:] = [key, out]
+        fn, weight = ff.local_script(source)
+    except ValueError as e:
+        line = getattr(e, "lineno", None)
+        where = iface_("Line {line}: ").format(line=line) if line else ""
+        notes.append(iface_("Script '{name}': {why}").format(name=text.name, why=f"{where}{e}"))
+    else:
+        out = _script_arrows(fn, weight, points, t, text.name, notes)
+    _script_memo[:] = [key, out, notes]
+    errors += notes
     return out
 
 
@@ -149,9 +178,9 @@ def preview_fields(scene, state):
         if len(errors) < len(objs):
             fields.append((acc, ff.COLOR_ACCELERATION))
             fields.append((air, ff.COLOR_AIR))
-    _preview_errors[:] = errors
     digest = hashlib.sha1(np.ascontiguousarray(pts, dtype=np.float64).tobytes()).hexdigest()
-    script = _script_vectors(state, pts, time, digest)
+    script = _script_vectors(state, pts, time, digest, errors)
+    _preview_errors[:] = errors
     if script is not None:
         fields.append((script, ff.COLOR_SCRIPT))
     return pts, cell, fields

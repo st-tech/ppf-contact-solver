@@ -107,8 +107,8 @@ mat3_transpose_mul(const float *matrix,
 // curvature that truncated before is fatal now. A genuine defect, a Rayleigh
 // quotient of order one, still clears it by orders.
 //
-// THE CANCELLATION BETWEEN BLOCKS IS STILL CAPTURED, as in the reference
-// (`solver.cu:826-890`): magnitudes accumulate componentwise in `abssum` and
+// THE CANCELLATION BETWEEN BLOCKS IS STILL CAPTURED, as in the reference:
+// magnitudes accumulate componentwise in `abssum` and
 // are contracted against `|x_row|` once, at the end.
 //
 
@@ -176,7 +176,7 @@ mat3_transpose_mul(const float *matrix,
 }
 
 // THE ROW'S CURVATURE TERM AND ITS ROUND-OFF BOUND, formed once from the
-// finished row. `solver.cu` runs exactly this loop in its head lane.
+// finished row. The reference runs exactly this loop in its head lane.
 [[seam::device_fn]] inline void spmv_row_bound(
     const Vec3f &sum, const Vec3f &abssum,
     const float *x, unsigned row,
@@ -264,7 +264,7 @@ mat3_transpose_mul(const float *matrix,
 // supposed to be one implementation.
 //
 // ONE THING HERE IS NOT YET THE REFERENCE'S, AND SAYING SO IS THE POINT OF THIS
-// PARAGRAPH. The reference (`csrmat.cu`) carries a SINGLE running sum across
+// PARAGRAPH. The reference carries a SINGLE running sum across
 // all four of its loops, giving `((((0 + d1) + d2) + f1) + f2) + C`. This
 // composition folds the fixed half separately: `fixed_csr_apply_row` starts its
 // own accumulator at zero and the finished sub-total is added, giving
@@ -279,7 +279,7 @@ mat3_transpose_mul(const float *matrix,
 // permutes edge ids per process. Closing it means a seeded
 // `fixed_csr_accumulate_row(seed, ...)` with `fixed_csr_apply_row` restated as
 // a one-line call passing a zero, which is a change to a neutral
-// body and therefore owes a `--features cuda-abi` build and a
+// body and therefore owes a CUDA build and a
 // displacement-judged scene sweep. Worth taking opportunistically when someone
 // is already running those gates; not worth a commit of its own.
 //
@@ -306,7 +306,7 @@ mat3_transpose_mul(const float *matrix,
 // reference's order either way, and it is only the bracketing that differs.
 // THE SAME TWO WALKS, STRIDED ACROSS THE LANES THAT SHARE A ROW.
 //
-// `solver.cu`'s `cg_apply_dot_walk_kernel` splits a row over `CG_ROW_LANES`
+// The reference's `cg_apply_dot_walk_kernel` splits a row over `CG_ROW_LANES`
 // lanes and strides each list by that count, which is what these reproduce:
 // `start` is the lane's index within its row group and `stride` the group's
 // width. At `start = 0, stride = 1` they are the unstrided walks above, entry
@@ -372,22 +372,27 @@ mat3_transpose_mul(const float *matrix,
     return result;
 }
 
+// `removed` SAYS THE ROW'S MOTION IS GIVEN. The Dirichlet pass has zeroed every
+// block that names such a row and made its diagonal the identity, so the walks
+// would add zeros and are skipped: the same sum, without reading the blocks. A
+// garment on an animated figure has most of its rows in the figure.
 [[seam::device_fn]] inline Vec3f spmv_apply_row_finish(
     const Vec3f &partial,
     const unsigned *index,
     const unsigned *offset,
     const float *value,
     const unsigned *transpose_pair,
-    const unsigned *transpose_offset,
+    const unsigned *transpose_offset, bool removed,
     const float *diagonal_block, float diagonal_shift,
     const float *x, unsigned row,
     Vec3f &abssum) {
     Vec3f sum = partial;
-    sum += fixed_csr_apply_row(index, offset, value, transpose_pair,
-                                   transpose_offset, x, row, abssum);
+    if (!removed) {
+        sum += fixed_csr_apply_row(index, offset, value, transpose_pair,
+                                       transpose_offset, x, row, abssum);
+    }
     // THE DIAGONAL IS ONE TERM, as it is in the reference, which forms
-    // `v = C[i] * xi` and folds `|v[c]|` into `abssum` once
-    // (`solver.cu:884-890`). The shift rides in the same vector rather than
+    // `v = C[i] * xi` and folds `|v[c]|` into `abssum` once. The shift rides in the same vector rather than
     // becoming a second term: it is part of the same diagonal block, and it is
     // zero on every path that reads this bound.
     Vec3f diagonal = mat3_mul(diagonal_block, x + 3 * row);
@@ -412,15 +417,16 @@ mat3_transpose_mul(const float *matrix,
     const unsigned *offset,
     const float *value,
     const unsigned *transpose_pair,
-    const unsigned *transpose_offset,
+    const unsigned *transpose_offset, bool removed,
     const float *diagonal_block, float diagonal_shift,
     const float *x, unsigned row,
     Vec3f &abssum) {
-    const Vec3f partial = dynamic_csr_apply_row(
+    const Vec3f zero = Vec3f::Zero();
+    const Vec3f partial = removed ? zero : dynamic_csr_apply_row(
         direct_index, direct_value, direct_count, reference_index,
         reference_value, reference_count, global_value, x, abssum);
     return spmv_apply_row_finish(partial, index, offset, value,
-                                     transpose_pair, transpose_offset,
+                                     transpose_pair, transpose_offset, removed,
                                      diagonal_block, diagonal_shift, x, row,
                                      abssum);
 }
@@ -445,6 +451,7 @@ mat3_transpose_mul(const float *matrix,
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x, float *result,
     float *absolute, float *curvature,
@@ -455,6 +462,7 @@ mat3_transpose_mul(const float *matrix,
     Vec3f abssum = Vec3f::Zero();
     const Vec3f row_sum = spmv_apply_row_finish(
         zero, index, offset, value, transpose_pair, transpose_offset,
+        removed[row] != 0u,
         diagonal + 9 * row, diagonal_shift, x, row, abssum);
     map<Vec3f>(result + 3 * row) = row_sum;
     spmv_row_bound(row_sum, abssum, x, row, signed_sum, magnitude);
@@ -476,6 +484,7 @@ mat3_transpose_mul(const float *matrix,
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x, float *result,
     float *absolute, float *curvature,
@@ -492,6 +501,7 @@ mat3_transpose_mul(const float *matrix,
         dyn_reference_value + reference_begin,
         dyn_reference_offset[row + 1] - reference_begin, dyn_global_value,
         index, offset, value, transpose_pair, transpose_offset,
+        removed[row] != 0u,
         diagonal + 9 * row, diagonal_shift, x, row, abssum);
     map<Vec3f>(result + 3 * row) = row_sum;
     spmv_row_bound(row_sum, abssum, x, row, signed_sum, magnitude);
@@ -518,8 +528,7 @@ mat3_transpose_mul(const float *matrix,
 // a group-wide operation and a lane that returned early would leave the others
 // waiting on a partial that never arrives.
 //
-// THE TWO FOLDS TAKE SEPARATE SCRATCH HALVES, for the reason
-// `vec_block_sum_pair_cooperative` states: `compute::block_sum` stores into the
+// THE TWO FOLDS TAKE SEPARATE SCRATCH HALVES: `compute::block_sum` stores into the
 // scratch and reads it back, a second call over the same slots could store
 // before every lane of the first has read, and a neutral body has no barrier to
 // put between them.
@@ -529,6 +538,7 @@ mat3_transpose_mul(const float *matrix,
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x, float *result,
     float *scratch,
@@ -553,6 +563,7 @@ mat3_transpose_mul(const float *matrix,
         Vec3f abssum = Vec3f::Zero();
         const Vec3f row_sum = spmv_apply_row_finish(
             zero, index, offset, value, transpose_pair, transpose_offset,
+            removed[row] != 0u,
             diagonal + 9 * row, diagonal_shift, x, row, abssum);
         map<Vec3f>(result + 3 * row) = row_sum;
         spmv_row_bound(row_sum, abssum, x, row, signed_sum, magnitude);
@@ -573,6 +584,7 @@ mat3_transpose_mul(const float *matrix,
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal,
     float diagonal_shift,
     const float *x,
@@ -591,7 +603,7 @@ mat3_transpose_mul(const float *matrix,
 // well. The two exist for the reason the element pair does: whether a scene
 // carries a DYNAMIC matrix is a driver configuration and a record field has no
 // spelling for absent.
-// EIGHT LANES PER ROW, which is what `solver.cu` does and this tree did not.
+// EIGHT LANES PER ROW, which is what the reference does and this tree did not.
 //
 // `cg_apply_dot_walk_kernel` sets `CG_ROW_LANES = 8` and walks a row with eight
 // lanes; the body below walked it with ONE THREAD. Measured on `trapped`, this
@@ -618,6 +630,7 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x, float *result,
     float *scratch,
@@ -640,7 +653,7 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
     float signed_sum = 0.0f;
     Vec3f row_sum = Vec3f::Zero();
     Vec3f abssum = Vec3f::Zero();
-    if (row < rows) {
+    if (row < rows && removed[row] == 0u) {
         const unsigned direct_begin = dyn_offset[row];
         const unsigned reference_begin = dyn_reference_offset[row];
         row_sum = dynamic_csr_apply_row_strided(
@@ -653,6 +666,8 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
         row_sum += fixed_csr_apply_row_strided(
             index, offset, value, transpose_pair, transpose_offset, x, row,
             row_lane, SPMV_ROW_LANES, abssum);
+    }
+    if (row < rows) {
         // THE DIAGONAL IS ONE BLOCK, so it belongs to one lane rather than to
         // the stride. Added before the reduction so it reaches the total and
         // the magnitude bound exactly as `spmv_apply_row_finish` adds it.
@@ -749,6 +764,7 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x, float *result,
     float *scratch,
@@ -787,11 +803,13 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
             lane_abssum[l] = compute::lane4_splat(0.0f);
         }
         compute::lane4 c0, c1, c2;
+        const bool given = removed[row] != 0u;
         const unsigned direct_begin = dyn_offset[row];
-        const unsigned direct_count = dyn_offset[row + 1] - direct_begin;
+        const unsigned direct_count =
+            given ? 0u : dyn_offset[row + 1] - direct_begin;
         const unsigned reference_begin = dyn_reference_offset[row];
         const unsigned reference_count =
-            dyn_reference_offset[row + 1] - reference_begin;
+            given ? 0u : dyn_reference_offset[row + 1] - reference_begin;
         for (unsigned entry = 0; entry < direct_count; ++entry) {
             const unsigned l = entry % SPMV_ROW_LANES;
             const unsigned at = direct_begin + entry;
@@ -814,7 +832,8 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
                              compute::lane4_block_magnitude(c0, c1, c2, right);
         }
         const unsigned fixed_begin = offset[row];
-        const unsigned fixed_count = offset[row + 1] - fixed_begin;
+        const unsigned fixed_count =
+            given ? 0u : offset[row + 1] - fixed_begin;
         for (unsigned entry = 0; entry < fixed_count; ++entry) {
             const unsigned l = entry % SPMV_ROW_LANES;
             const unsigned slot = fixed_begin + entry;
@@ -827,7 +846,7 @@ enum : unsigned { SPMV_ROW_LANES = 8 };
         }
         const unsigned transpose_begin = transpose_offset[row];
         const unsigned transpose_count =
-            transpose_offset[row + 1] - transpose_begin;
+            given ? 0u : transpose_offset[row + 1] - transpose_begin;
         for (unsigned entry = 0; entry < transpose_count; ++entry) {
             const unsigned l = entry % SPMV_ROW_LANES;
             const unsigned at = transpose_begin + entry;
@@ -910,6 +929,7 @@ operator_apply_dynamic_folded(
     const float *value,
     const unsigned *transpose_pair,
     const unsigned *transpose_offset,
+    const unsigned *removed,
     const float *diagonal,
     float diagonal_shift,
     const float *x,
@@ -924,12 +944,12 @@ operator_apply_dynamic_folded(
     unsigned block,
     unsigned count);
 
-// THE SYMMETRIC APPLY, `solver.cu`'s `cg_apply_dot_sym_kernel`.
+// THE SYMMETRIC APPLY, the reference's `cg_apply_dot_sym_kernel`.
 //
 // The walk above reads every block TWICE, once from the row that stores it and
 // once from the mirror list that names it for the other row. This reads each
 // stored block ONCE and scatters both ways: `H p_j` into this row's sum and
-// `H^T p_i` atomically into the other row's slot. `solver.cu` measures the
+// `H^T p_i` atomically into the other row's slot. The reference measures the
 // crossover at `CG_SYM_SPMV_MIN_ROWS = 100000` rows, walk being cheaper below it
 // where the mirror reads are L2-served and the atomic traffic dominates instead.
 //
@@ -940,8 +960,8 @@ operator_apply_dynamic_folded(
 // THE SUMMATION ORDER IS NOT FIXED, and that is the same tolerance this tree
 // already accepts everywhere it deposits with `compute::atomic_add`: the contact
 // assembly, the CSR push and the element force scatters are all atomic, so the
-// solve is already order-independent rather than order-fixed. `solver.cu` says
-// the same of this kernel in its own words.
+// solve is already order-independent rather than order-fixed. The reference
+// says the same of this kernel in its own words.
 [[seam::device_fn]] inline void
 operator_apply_symmetric_folded(
     const unsigned *dyn_index,
@@ -950,6 +970,7 @@ operator_apply_symmetric_folded(
     const unsigned *index,
     const unsigned *offset,
     const float *value,
+    const unsigned *removed,
     const float *diagonal, float diagonal_shift,
     const float *x,
     compute::atomic_float_t *result,
@@ -972,7 +993,9 @@ operator_apply_symmetric_folded(
     float magnitude = 0.0f;
     float signed_sum = 0.0f;
     Vec3f row_sum = Vec3f::Zero();
-    if (row < rows) {
+    // A removed row stores only zero blocks (`spmv_apply_row_finish`), so there
+    // is nothing to add here or to send to another row.
+    if (row < rows && removed[row] == 0u) {
         const float *own = x + 3 * row;
         // THE DYNAMIC MATRIX'S DIRECT LIST ONLY. The walk above reads this row's
         // own blocks AND the mirror list that names the blocks other rows store
@@ -1076,6 +1099,7 @@ operator_apply_symmetric_folded(
     const unsigned *index,
     const unsigned *offset,
     const float *value,
+    const unsigned *removed,
     const float *diagonal,
     float diagonal_shift,
     const float *x,

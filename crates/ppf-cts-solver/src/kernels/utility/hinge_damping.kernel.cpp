@@ -72,29 +72,3 @@
     }
 }
 
-// THE ENTRY POINT'S FORM, whose four positions and four start-of-step poses
-// arrive as eight arguments rather than as two arrays. `[[seam::through]]`
-// expands into the N elements its index list names, in slot order, so a body
-// reached that way spells them one by one; the body above takes two arrays of
-// four, which is what its other call sites already hand it, so this rebuilds the
-// arrays rather than changing a signature those call sites read.
-//
-// THE LAGGED HESSIAN STAYS LAST, as the body takes it. It is a separate input
-// evaluated at the start-of-step pose, not a second view of `hessian`, and the
-// two are the same type: exchanging them would compile and would damp against
-// the iterate's own operator, which is the form this body exists to avoid.
-[[seam::device_fn]] inline void hinge_damping(
-    const Vec3f &x0, const Vec3f &x1,
-    const Vec3f &x2, const Vec3f &x3,
-    const Vec3f &current0,
-    const Vec3f &current1,
-    const Vec3f &current2,
-    const Vec3f &current3, float beta, float dt,
-    Mat3x4f &gradient, Mat12x12f &hessian,
-    const Mat12x12f &lagged) {
-    const Vec3f x[4] = {x0, x1, x2, x3};
-    const Vec3f current[4] = {current0, current1, current2, current3};
-    hinge_add_stiffness_damping_lagged(x, current, beta, dt, gradient,
-                                           hessian, lagged);
-}
-

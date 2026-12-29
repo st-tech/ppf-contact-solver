@@ -166,6 +166,23 @@ try:
          property_name="strain_limit_percent", frame=5, value=3.0)
     holds("strain_limit_written_with_switch",
           group("SHELL").enable_strain_limit, True)
+    # The skin's own strain limit is drawn inside the skin box, so it is
+    # offered only while both switches are on.
+    refused("skin_strain_limit_without_limit_switch", "enable_skin_strain_limit",
+            "set_group_material_properties", group_uuid=V,
+            properties={"enable_skin": True, "skin_strain_limit_percent": 7.0})
+    must("set_group_material_properties", group_uuid=V,
+         properties={"enable_skin": True, "enable_skin_strain_limit": True,
+                     "skin_strain_limit_percent": 7.0})
+    must("set_group_material_properties", group_uuid=V,
+         properties={"enable_skin": False})
+    refused("skin_strain_limit_with_skin_off", "enable_skin",
+            "set_group_material_properties", group_uuid=V,
+            properties={"skin_strain_limit_percent": 9.0})
+    must("set_group_material_properties", group_uuid=V,
+         properties={"enable_skin": True, "skin_strain_limit_percent": 9.0})
+    holds("skin_strain_limit_written_with_both_switches",
+          group("SOLID").skin_strain_limit_percent, 9.0)
     refused("allowance_list_off", "allow_self_intersection",
             "set_intersection_allowance_objects", group_uuid=S,
             allowance="self", object_names=["Cloth"])

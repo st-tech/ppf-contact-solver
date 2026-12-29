@@ -11,17 +11,21 @@ The three repairs that change the vertex count require ``acknowledge=True``, lik
 ``scan_meshes`` reports what each object would invalidate under ``dependents``.
 """
 
+import array
 import contextlib
+import functools
 from typing import Optional
 
 import bpy  # pyright: ignore
+from ...core.op_reports import hearing
 from ...core.selection import mode as context_mode, set_mode
+from ...core.stepped import Job, drain
 
 from ...mesh_ops.cleaning_ops import (
     MemberLookup,
-    find_surface_defects,
     get_scan_report,
     mesh_users,
+    surface_defect_steps,
     vertex_count_dependents,
 )
 from ..decorators import (
@@ -29,8 +33,11 @@ from ..decorators import (
     ValidationError,
     mcp_handler,
 )
+from ..deferred import Press
 from ..undo_steps import mark_written
 from ...core.edit_modes import objects_sharing_mode, reenter_mode
+from ...core.utils import objects_by_name
+from ...core.uuid_registry import object_index
 
 
 def _resolve_meshes(object_names: list[str]) -> list:
@@ -50,8 +57,9 @@ def _resolve_meshes(object_names: list[str]) -> list:
         raise ValidationError("object_names must name at least one mesh object")
 
     objects, missing, wrong_type = [], [], []
+    by_name = objects_by_name()
     for name in dict.fromkeys(object_names):
-        obj = bpy.data.objects.get(name)
+        obj = by_name.get(name)
         if obj is None:
             missing.append(name)
         elif obj.type != "MESH" or obj.data is None:
@@ -186,8 +194,9 @@ def _selected_exactly(objects):
                 reenter_mode(sharing, saved_mode)
 
 
-def _counts(objects) -> dict[str, dict[str, int]]:
+def _counts_steps(objects):
     """Element counts: the quantities a repair that adds or removes geometry moves."""
+    yield
     return {
         obj.name: {
             "vertices": len(obj.data.vertices),
@@ -197,19 +206,23 @@ def _counts(objects) -> dict[str, dict[str, int]]:
     }
 
 
-def _winding(objects) -> dict[str, dict[str, int]]:
-    """Inconsistently wound edges: the quantity a rewind moves.
+def _winding_steps(objects):
+    """Inconsistently wound edges and the faces' corner order.
 
     ``recalc_face_normals`` reorders each face's loops and leaves both element
     counts alone, so the count of manifold edges whose two faces traverse them
-    in the same direction is what records the repair. It is the same quantity
-    ``MESH_OT_PPFRecalcNormals.repair`` returns, so the tool's report and the
-    operator's own verdict are computed from one measurement.
+    in the same direction is reported. A surface wound consistently inward has
+    none and is still turned outward, so the corner order is compared too
+    (a ``_`` field: it marks a mesh changed and is not reported).
     """
-    return {
-        obj.name: {"bad_winding": find_surface_defects(obj.data)["bad_winding"]}
-        for obj in objects
-    }
+    measured = {}
+    for obj in objects:
+        found = yield from surface_defect_steps(obj.data)
+        corners = array.array("i", bytes(4 * len(obj.data.loops)))
+        obj.data.loops.foreach_get("vertex_index", corners)
+        measured[obj.name] = {"bad_winding": found["bad_winding"],
+                              "_corners": corners.tobytes()}
+    return measured
 
 
 def _dependents(objects) -> dict[str, list[str]]:
@@ -226,11 +239,11 @@ def _dependents(objects) -> dict[str, list[str]]:
     }
 
 
-def _apply(op, objects, *, verb: str, measure=_counts, **kwargs) -> dict:
+def _apply(op, objects, *, verb: str, measure=_counts_steps, **kwargs) -> dict:
     """Run one repair operator over *objects* and report what moved.
 
-    *measure* names the quantities this repair is able to move and reads them
-    per object; an object where any of them differs across the call lands in
+    *measure* names, as steps run with the operator's, the quantities this
+    repair is able to move and reads them per object; an object where any of them differs across the call lands in
     ``changed``, carrying every measured quantity as a ``<name>_before`` /
     ``<name>_after`` pair. It is measured here rather than read out of the
     operator's status report, which bpy.ops does not hand back to a caller. A
@@ -245,10 +258,30 @@ def _apply(op, objects, *, verb: str, measure=_counts, **kwargs) -> dict:
     the difference between the two would land in the report as a change this
     repair made.
     """
+    before: dict = {}
+    after: dict = {}
+
+    def read(into):
+        into.update((yield from measure(objects)))
+
     with _selected_exactly(objects):
-        before = measure(objects)
-        status = op("EXEC_DEFAULT", **kwargs)
-        after = measure(objects)
+        try:
+            status = yield Press(
+                op, before=functools.partial(read, before),
+                after=functools.partial(read, after), **kwargs)
+        except RuntimeError:
+            # An ERROR report raises even when the operator repaired: the
+            # repair is there to take back, so the call leaves its step.
+            now = drain(measure(objects))
+            if any(now[name][key] != value
+                   for name, fields in before.items() for key, value in fields.items()):
+                from ..undo_steps import mark_written
+
+                mark_written()
+            raise
+        if "FINISHED" not in status:
+            # Nothing was done, so nothing moved.
+            after = before
 
     changed = []
     for name, fields in before.items():
@@ -256,6 +289,8 @@ def _apply(op, objects, *, verb: str, measure=_counts, **kwargs) -> dict:
             continue
         entry = {"object_name": name}
         for key, value in fields.items():
+            if key.startswith("_"):
+                continue
             entry[f"{key}_before"] = value
             entry[f"{key}_after"] = after[name][key]
         changed.append(entry)
@@ -299,7 +334,7 @@ def _apply_count_changing(op, objects, *, verb: str, **kwargs) -> dict:
     inside the selection block to agree with each other.
     """
     before = _dependents(objects)
-    result = _apply(op, objects, verb=verb, **kwargs)
+    result = yield from _apply(op, objects, verb=verb, **kwargs)
     after = _dependents(objects)
     result["cleared_caches"] = [
         f"{name}: {dep}"
@@ -360,7 +395,8 @@ def scan_meshes(
 
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.
-    Holds Blender until done: about ten seconds for a million-vertex mesh.
+    Takes about ten seconds for a million-vertex mesh; the interface keeps running meanwhile.
+    Pressing Esc there, or cancelling this call, stops it with no report kept.
 
     Args:
         object_names: Mesh objects to scan; a repeated name is scanned once
@@ -374,10 +410,13 @@ def scan_meshes(
     """
     objects = _resolve_meshes(object_names)
 
+    # The scan adds, removes and renames no object, so its lookups of group
+    # members share one walk of the file.
     with _selected_exactly(objects):
         try:
-            status = bpy.ops.object.scan_mesh_defects(
-                "EXEC_DEFAULT",
+            status = yield Press(
+                bpy.ops.object.scan_mesh_defects,
+                inline=object_index,
                 merge_threshold=merge_threshold,
                 area_eps=area_eps,
             )
@@ -391,7 +430,7 @@ def scan_meshes(
     reports, n_errors, n_notes = [], 0, 0
     unscanned = []
     for obj in objects:
-        report = get_scan_report(obj.name)
+        report = get_scan_report(obj.name, obj)
         if report is None:
             unscanned.append(obj.name)
             continue
@@ -441,6 +480,7 @@ def merge_by_distance(
 
     A tiny gap between vertices ruins the conditioning of the solver's fp32 Newton matrix.
 
+    Refused if it would renumber a mesh holding vertex keyframes (pin keyframes).
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.
     Holds Blender until done: about ten seconds for a million-vertex mesh.
@@ -457,14 +497,14 @@ def merge_by_distance(
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
-    return _apply_count_changing(
+    return (yield from _apply_count_changing(
         bpy.ops.object.merge_by_distance,
         objects,
         verb="Merged vertices",
         merge_threshold=merge_threshold,
         acknowledge=True,
         clear_stale_caches=clear_stale_caches,
-    )
+    ))
 
 
 # [feature] tool:remove_loose_vertices
@@ -480,6 +520,7 @@ def remove_loose_vertices(
     A Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
     A Rod edge mesh has no faces, so only its vertices on no edge are deleted.
 
+    Refused if it would renumber a mesh holding vertex keyframes (pin keyframes).
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.
     Holds Blender until done: about ten seconds for a million-vertex mesh.
@@ -495,13 +536,13 @@ def remove_loose_vertices(
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
-    return _apply_count_changing(
+    return (yield from _apply_count_changing(
         bpy.ops.object.remove_loose_vertices,
         objects,
         verb="Removed loose vertices",
         acknowledge=True,
         clear_stale_caches=clear_stale_caches,
-    )
+    ))
 
 
 # [feature] tool:dissolve_degenerate_faces
@@ -516,6 +557,7 @@ def dissolve_degenerate_faces(
 
     A face with no area has no normal, which contact and bending need.
 
+    Refused if it would renumber a mesh holding vertex keyframes (pin keyframes).
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.
     Holds Blender until done: about ten seconds for a million-vertex mesh.
@@ -532,14 +574,14 @@ def dissolve_degenerate_faces(
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
-    return _apply_count_changing(
+    return (yield from _apply_count_changing(
         bpy.ops.object.dissolve_degenerate,
         objects,
         verb="Dissolved degenerate faces",
         merge_threshold=merge_threshold,
         acknowledge=True,
         clear_stale_caches=clear_stale_caches,
-    )
+    ))
 
 
 # [feature] tool:delete_duplicate_faces
@@ -558,11 +600,11 @@ def delete_duplicate_faces(object_names: list[str]):
         object_names: Mesh objects to repair
     """
     objects = _resolve_meshes(object_names)
-    return _apply(
+    return (yield from _apply(
         bpy.ops.object.delete_duplicate_faces,
         objects,
         verb="Deleted duplicate faces",
-    )
+    ))
 
 
 # [feature] tool:triangulate_for_solver
@@ -582,11 +624,11 @@ def triangulate_for_solver(object_names: list[str]):
         object_names: Mesh objects to triangulate
     """
     objects = _resolve_meshes(object_names)
-    return _apply(
+    return (yield from _apply(
         bpy.ops.object.triangulate_for_solver,
         objects,
         verb="Triangulated",
-    )
+    ))
 
 
 # [feature] tool:recalculate_normals_outside
@@ -597,6 +639,7 @@ def recalculate_normals_outside(object_names: list[str]):
     The contact and inflate terms read face normals.
     The vertex count is unchanged, so no cache is invalidated.
     The result reports ``bad_winding_before`` and ``bad_winding_after`` edge counts.
+    Both are 0 for a surface that was consistently inward and was turned outward.
 
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.
@@ -606,12 +649,12 @@ def recalculate_normals_outside(object_names: list[str]):
         object_names: Mesh objects to repair
     """
     objects = _resolve_meshes(object_names)
-    return _apply(
+    return (yield from _apply(
         bpy.ops.object.recalc_normals_outside,
         objects,
         verb="Recalculated normals",
-        measure=_winding,
-    )
+        measure=_winding_steps,
+    ))
 
 
 # [feature] tool:symmetric_triangulate
@@ -632,11 +675,11 @@ def symmetric_triangulate(object_names: list[str]):
         object_names: Mesh objects to triangulate
     """
     objects = _resolve_meshes(object_names)
-    return _apply(
+    return (yield from _apply(
         bpy.ops.object.symmetric_triangulate,
         objects,
         verb="Symmetric-triangulated",
-    )
+    ))
 
 
 @contextlib.contextmanager
@@ -758,22 +801,26 @@ def resolve_intersections(
     _refuse_while_running()
 
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
-    if object_names is None:
-        with _object_mode():
-            status = bpy.ops.object.resolve_intersections(
-                "EXEC_DEFAULT", selected_only=False, **arguments
-            )
-    else:
-        with _selected_exactly(_resolve_meshes(object_names)):
-            status = bpy.ops.object.resolve_intersections(
-                "EXEC_DEFAULT", selected_only=True, **arguments
-            )
+    with hearing() as said:
+        if object_names is None:
+            with _object_mode():
+                status = yield Press(
+                    bpy.ops.object.resolve_intersections,
+                    selected_only=False, **arguments
+                )
+        else:
+            with _selected_exactly(_resolve_meshes(object_names)):
+                status = yield Press(
+                    bpy.ops.object.resolve_intersections,
+                    selected_only=True, **arguments
+                )
     report = get_last_report()
     if report is None:
-        raise MCPError(
+        raise MCPError(said.refusal(
+            "Nothing to resolve",
             "Nothing to resolve: this needs two or more closed objects in "
-            "active SOLID or PDRD groups, at least one of them free to move."
-        )
+            "active SOLID or PDRD groups, at least one of them free to move.",
+        ))
 
     return {**_rigid_report_result(report), "operator_status": sorted(status)}
 
@@ -803,7 +850,7 @@ def _all_report_result(report: dict) -> dict:
     """The Resolve All Intersections report as the tool and the panel's Last
     run box give it: what the run did, not how the operator ended."""
     rigid, shell = report["rigid"], report["shell"]
-    result = {}
+    result = {"warnings": list(report.get("warnings", ()))}
     parts = []
     if rigid is not None:
         left = rigid["remaining_pairs"]
@@ -858,6 +905,7 @@ def _all_report_result(report: dict) -> dict:
     return result
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_resolve_intersections_report
 @mcp_handler
 def get_resolve_intersections_report():
@@ -868,6 +916,7 @@ def get_resolve_intersections_report():
     Each entry has its tool's fields (``resolve_intersections`` or ``resolve_all_intersections``), without ``operator_status``.
     It is null when no run was made on this file, or the last press was refused.
     A Resolve All Intersections run drops the Resolve Intersections report, and opening a file drops both.
+    An undo or redo step that puts back an object a run moved drops both.
     ``running`` is true during the panel's background run; reports are then from the run before.
     """
     from ...mesh_ops.intersection_ops import get_busy, get_last_report
@@ -888,6 +937,7 @@ def get_resolve_intersections_report():
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_mesh_scan_reports
 @mcp_handler
 def get_mesh_scan_reports(object_names: list[str]):
@@ -907,7 +957,7 @@ def get_mesh_scan_reports(object_names: list[str]):
     objects = _resolve_meshes(object_names)
     reports, unscanned = [], []
     for obj in objects:
-        report = get_scan_report(obj.name)
+        report = get_scan_report(obj.name, obj)
         if report is None:
             unscanned.append(obj.name)
         else:
@@ -964,6 +1014,7 @@ def resolve_all_intersections(
     Existing intersection allowances are ignored.
 
     ``rigid.clearance_scale`` is the fraction of the clearance the rigid step used.
+    ``warnings`` holds the status bar warnings, else it is empty.
 
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while frames are fetched or applied, or a simulation runs or starts.
@@ -988,16 +1039,17 @@ def resolve_all_intersections(
 
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
     try:
-        if object_names is None:
-            with _object_mode():
-                status = bpy.ops.object.resolve_all_intersections(
-                    "EXEC_DEFAULT", selected_only=False, **arguments
-                )
-        else:
-            with _selected_exactly(_resolve_meshes(object_names)):
-                status = bpy.ops.object.resolve_all_intersections(
-                    "EXEC_DEFAULT", selected_only=True, **arguments
-                )
+        with hearing() as said:
+            if object_names is None:
+                with _object_mode():
+                    status = bpy.ops.object.resolve_all_intersections(
+                        "EXEC_DEFAULT", selected_only=False, **arguments
+                    )
+            else:
+                with _selected_exactly(_resolve_meshes(object_names)):
+                    status = bpy.ops.object.resolve_all_intersections(
+                        "EXEC_DEFAULT", selected_only=True, **arguments
+                    )
     finally:
         # A run that moved the rigid objects and then could not read or
         # solve the shells keeps those moves.
@@ -1005,11 +1057,12 @@ def resolve_all_intersections(
             mark_written()
     report = get_last_report()
     if report is None:
-        raise MCPError(
+        raise MCPError(said.refusal(
+            "Nothing to resolve",
             "Nothing to resolve: this needs a SHELL object that may deform, "
             "or two or more closed objects in active SOLID or PDRD groups, "
-            "at least one of them free to move."
-        )
+            "at least one of them free to move.",
+        ))
 
     return {"operator_status": sorted(status), **_all_report_result(report)}
 
@@ -1131,12 +1184,24 @@ def triangulate_degenerate_faces():
 
         group_types = _assigned_group_types()
         polygons_before = {obj.data: len(obj.data.polygons) for obj, _ in before}
-        status = bpy.ops.ssh.triangulate_degenerate_faces("EXEC_DEFAULT")
+        rescan: list = []
+
+        def read():
+            from ...ui.geometry_cleanup_ops import (
+                _degenerate_tessellation_offenders_steps,
+            )
+
+            rescan[:] = yield from _degenerate_tessellation_offenders_steps(
+                bpy.context, Job(""))
+
+        status = yield Press(
+            bpy.ops.ssh.triangulate_degenerate_faces, after=read)
         polygons_after = {obj.data: len(obj.data.polygons) for obj, _ in before}
         # Keyed by DATABLOCK, as the scan itself is: two objects sharing a mesh
         # produce one entry, and which of their names it carries is not fixed,
         # so a lookup by name would read the repaired mesh as untouched.
-        after = {obj.data: found for obj, found in _degenerate_offenders()}
+        after = {obj.data: found for obj, found in (
+            rescan if "FINISHED" in status else before)}
 
     objects, repaired_total, added_total, still = [], 0, 0, []
     for obj, found in before:

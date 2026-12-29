@@ -3,6 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 import json
+import math
 import os
 import sys
 
@@ -51,6 +52,7 @@ from .state_types import (
     SaveCheckpointFrameItem,
     FetchedFrameItem,
     MergePairItem,
+    TackItem,
     DynParamKeyframe,
     DynParamItem,
     InvisibleColliderKeyframe,
@@ -59,6 +61,8 @@ from .state_types import (
     IntersectionAllowanceObject,
     ForceFieldGroupRef,
     ForceFieldTarget,
+    FluidEmitterItem,
+    FluidSimItem,
     MaterialMapItem,
     MaterialMapSample,
     PinOperation,
@@ -68,6 +72,7 @@ from .state_types import (
     CollisionWindowEntry,
 )
 from .object_group import ObjectGroup
+from ..core.gpu_devices import MAX_DEVICE_INDEX
 from ..core.limits import MAX_INTERSECTION_CLEARANCE, MAX_STEP_SIZE, MAX_TIMELINE_FRAME
 from ..core.utils import stored_json_record
 
@@ -75,7 +80,9 @@ from ..core.utils import stored_json_record
 def _sync_scene_timeline_to_sim(self, context):
     from ..core.animation import sync_scene_timeline_to_sim
 
-    scene = context.scene if context is not None else bpy.context.scene
+    # The scene that owns this state: a script setting the frame count of
+    # another scene moved the active scene's timeline from that state.
+    scene = self.id_data
     sync_scene_timeline_to_sim(scene, self)
 
 
@@ -98,9 +105,17 @@ def switch_scene_project(state, name: str) -> str:
         state.clear_fetched_frames()
         # The statistics of the frames the record held are the old project's
         # too; the statistics tools read them until a fetch replaces them.
+        # So is their air.
+        from ..core.fluid_cache import clear_fluid_cache
         from ..core.statistics_cache import clear_statistics_cache
 
         clear_statistics_cache()
+        clear_fluid_cache()
+        # So is the ending of the last Fetch All, which the status tools
+        # report as the new project's until another fetch starts.
+        from .dynamics.job_outcomes import FETCH, clear_outcome
+
+        clear_outcome(FETCH)
     return refusal
 
 
@@ -272,6 +287,7 @@ def _on_server_type(self, _context):
 
 
 class SSHState(PropertyGroup):
+    # [node] action.load_profile
     # [feature] prop:SSHState.profile_path
     profile_path: StringProperty(
         name="Profile",
@@ -279,6 +295,7 @@ class SSHState(PropertyGroup):
         default="",
         description="Path to a TOML connection profile file",
     )  # pyright: ignore
+    # [node] action.load_profile
     # [feature] prop:SSHState.profile_selection
     profile_selection: EnumProperty(
         name="Profile",
@@ -288,23 +305,28 @@ class SSHState(PropertyGroup):
         description="Select a connection profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] connection.host
     # [feature] prop:SSHState.host
     host: StringProperty(name="Host", default="")  # pyright: ignore
+    # [node] connection.port
     # [feature] prop:SSHState.port
     port: IntProperty(  # pyright: ignore
         name="Port", default=22, min=1, max=65535, options=NOT_ANIMATABLE
     )
+    # [node] connection.username
     # [feature] prop:SSHState.username
     username: StringProperty(name="User", default="")  # pyright: ignore
     default_key_path = os.path.expanduser("~/.ssh/id_ed25519")
     if not os.path.exists(default_key_path):
         default_key_path = os.path.expanduser("~/.ssh/id_rsa")
+    # [node] connection.key_path
     # [feature] prop:SSHState.key_path
     key_path: StringProperty(
         name="SSH Key",
         subtype="FILE_PATH",
         default=default_key_path,
     )  # pyright: ignore
+    # [node] connection.server_idle_timeout
     # [feature] prop:SSHState.server_idle_timeout
     server_idle_timeout: IntProperty(
         name="Stop Idle Server After (s)",
@@ -318,6 +340,7 @@ class SSHState(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] connection.ping_interval
     # [feature] prop:SSHState.ping_interval
     ping_interval: IntProperty(
         name="Ping Interval (s)",
@@ -332,6 +355,7 @@ class SSHState(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] connection.proxy_jump
     # [feature] prop:SSHState.proxy_jump
     proxy_jump: StringProperty(
         name="Proxy Jump",
@@ -349,6 +373,7 @@ class SSHState(PropertyGroup):
     # docker run. It carries a default rather than a blank because the path
     # exists only inside the container: no public instruction prints it, and
     # from outside it can be read only by entering the running container.
+    # [node] connection.docker_path
     # [feature] prop:SSHState.docker_path
     docker_path: StringProperty(
         name="Container Path",
@@ -383,6 +408,7 @@ class SSHState(PropertyGroup):
     #
     # THE DEFAULT IS THIS PLATFORM'S NATIVE TYPE (`_THIS_PLATFORM_NATIVE`),
     # chosen when the add-on loads.
+    # [node] connection.server_type
     # [feature] prop:SSHState.server_type
     server_type: EnumProperty(  # pyright: ignore
         name="Type",
@@ -424,6 +450,7 @@ class SSHState(PropertyGroup):
         update=_on_server_type,
         options=NOT_ANIMATABLE,
     )
+    # [node] connection.command
     # [feature] prop:SSHState.command
     command: StringProperty(name="SSH Command", default="ssh -p xxx root@zzz")  # pyright: ignore
     # The default names the container the project's own public instructions
@@ -432,6 +459,7 @@ class SSHState(PropertyGroup):
     # `ppf-dev`, is the name of this project's internal development container
     # and appears in no public instruction, so it matched nothing a community
     # user had and every first connection failed on it.
+    # [node] connection.container
     # [feature] prop:SSHState.container
     container: StringProperty(
         name="Container",
@@ -442,10 +470,12 @@ class SSHState(PropertyGroup):
             "stopped one but does not create one"
         ),
     )  # pyright: ignore
+    # [node] connection.ssh_remote_path
     # [feature] prop:SSHState.ssh_remote_path
     ssh_remote_path: StringProperty(
         name="Remote Path", default=""
     )  # pyright: ignore
+    # [node] connection.win_native_path
     # [feature] prop:SSHState.win_native_path
     win_native_path: StringProperty(
         name="Solver Path",
@@ -453,6 +483,7 @@ class SSHState(PropertyGroup):
         default="",
         description="Root directory where ppf-cts-server.exe is located",
     )  # pyright: ignore
+    # [node] connection.mac_native_path
     # [feature] prop:SSHState.mac_native_path
     mac_native_path: StringProperty(
         name="Solver Path",
@@ -460,6 +491,7 @@ class SSHState(PropertyGroup):
         default="",
         description="Root directory where ppf-cts-server is located",
     )  # pyright: ignore
+    # [node] connection.linux_native_path
     # [feature] prop:SSHState.linux_native_path
     linux_native_path: StringProperty(
         name="Solver Path",
@@ -483,6 +515,7 @@ class SSHState(PropertyGroup):
     # GPU IS SLOT 0 AND THE DEFAULT, so every `.blend` saved before this
     # property existed reads as GPU, which is what those files were built
     # against.
+    # [node] connection.native_device
     # [feature] prop:SSHState.native_device
     native_device: EnumProperty(
         name="Compute Device",
@@ -531,6 +564,7 @@ class SSHState(PropertyGroup):
     #
     # EXPLICIT NUMERIC IDs, as every saved enum in this file must have, and a
     # retired value keeps its slot.
+    # [node] connection.native_gpu_backend
     # [feature] prop:SSHState.native_gpu_backend
     native_gpu_backend: EnumProperty(
         name="GPU Backend",
@@ -573,20 +607,24 @@ class SSHState(PropertyGroup):
     # The index is retained for display and backward compatibility. UUID is
     # the stable saved identity used for launch; ``solver_gpu`` is only the
     # dropdown view and carries no saved value of its own.
+    # [node] action.set_solver_gpu
     # [feature] prop:SSHState.solver_gpu_index
     solver_gpu_index: IntProperty(
         name="GPU Index",
         default=-1,
         min=-1,
+        max=MAX_DEVICE_INDEX,
         description="CUDA device index for the solver server, or -1 to set no CUDA_VISIBLE_DEVICES",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.set_solver_gpu
     # [feature] prop:SSHState.solver_gpu_uuid
     solver_gpu_uuid: StringProperty(
         name="GPU UUID",
         default="",
         description="Stable UUID of the selected solver GPU",
     )  # pyright: ignore
+    # [node] action.set_solver_gpu
     # [feature] prop:SSHState.solver_gpu
     solver_gpu: EnumProperty(
         name="GPU",
@@ -596,6 +634,7 @@ class SSHState(PropertyGroup):
         description="Which CUDA device on the solver host the server runs the solver on",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] connection.docker_port
     # [feature] prop:SSHState.docker_port
     docker_port: IntProperty(
         name="Docker Port",
@@ -624,10 +663,11 @@ def get_snap_objects(self=None, context=None):
     ten times, and each read listed every object of the file with its
     tooltip (4 ms for 600 objects). The listing is kept with the key it was
     built from, and an unchanged key hands it back: the scene, each object's
-    name, UUID and type, the UUIDs of the rod groups' objects, and the
+    name, UUID, type and whether it is only drawn, the UUIDs of the rod groups' objects, and the
     templates as translated (the only way a language or English mode changes
     the text).
     """
+    from ..core.utils import drawn_only_refusal
     from ..core.uuid_registry import get_object_uuid, index_memo
 
     scene = context.scene if context is not None else None
@@ -649,7 +689,7 @@ def get_snap_objects(self=None, context=None):
                         rod_curve_uuids.add(assigned.uuid)
         return (
             frozenset(rod_curve_uuids),
-            tuple((obj.name, get_object_uuid(obj), obj.type)
+            tuple((obj.name, get_object_uuid(obj), obj.type, bool(drawn_only_refusal(obj)))
                   for obj in bpy.data.objects),
         )
 
@@ -676,7 +716,7 @@ def get_snap_objects(self=None, context=None):
     items = [("NONE", none_label, none_tip)]
     for obj in bpy.data.objects:
         uid = get_object_uuid(obj)
-        if not uid:
+        if not uid or drawn_only_refusal(obj):
             continue
         if obj.type == "MESH":
             items.append((uid, obj.name, mesh_tip.format(name=obj.name)))
@@ -716,6 +756,14 @@ def _on_direction_preview_changed(self, context):
     from ..models.groups import invalidate_overlays
 
     invalidate_overlays()
+
+
+def _on_flow_view_changed(self, context):
+    # The Flow View compares its settings itself, so the other overlays need
+    # not be built again.
+    from ..core.utils import redraw_all_windows
+
+    redraw_all_windows("VIEW_3D")
 
 
 def _on_hide_overlay_colors_changed(self, context):
@@ -763,6 +811,7 @@ BACKEND_STATE_PROPS = frozenset({
     "show_scene_info",
     "show_mcp",
     "show_jupyter",
+    "show_passes",
 })
 
 
@@ -779,6 +828,9 @@ BACKEND_RECORD_PROPS = frozenset({
     "pending_mesh_hash_json",
     "transfer_world_json",
     "pending_transfer_world_json",
+    "transfer_edits_json",
+    "pending_transfer_edits_json",
+    "start_not_sent",
 })
 
 
@@ -834,11 +886,13 @@ def blender_frame_to_checkpoint(frame: int, start: int) -> int:
 
 
 class State(PropertyGroup):
+    # [node] none: a record of a migration
     # [feature] prop:State.uuid_migration_result
     uuid_migration_result: StringProperty(
         name="UUID Migration Result",
         default="",
     )  # pyright: ignore
+    # [node] action.load_profile
     # [feature] prop:State.scene_profile_path
     scene_profile_path: StringProperty(
         name="Scene Profile",
@@ -846,6 +900,7 @@ class State(PropertyGroup):
         default="",
         description="Path to a TOML scene parameter profile file",
     )  # pyright: ignore
+    # [node] action.load_profile
     # [feature] prop:State.scene_profile_selection
     scene_profile_selection: EnumProperty(
         name="Scene Profile",
@@ -855,6 +910,7 @@ class State(PropertyGroup):
         description="Select a scene parameter profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.step_size
     # [feature] prop:State.step_size
     step_size: FloatProperty(
         name="Step Size",
@@ -869,26 +925,114 @@ class State(PropertyGroup):
         soft_max=MAX_STEP_SIZE,
         description="Simulation step size",
     )  # pyright: ignore
+    # [node] scene_settings.min_newton_steps
     # [feature] prop:State.min_newton_steps
     min_newton_steps: IntProperty(
         name="Min Newton Steps",
         default=1,
         min=1,
         max=64,
-        description="Minimum number of Newton steps",
+        description="Minimum number of Newton steps. A step whose pose has settled may end sooner",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.air_density
     # [feature] prop:State.air_density
     air_density: FloatProperty(
-        name="Air Density (kg/m\u00b3)",
+        # The name in scripts and files says density; the value is the drag
+        # for each m/s of speed, whatever the density of the air.
+        name="Air Drag",
         default=0.001,
         min=0.0,
         max=0.01,
         precision=3,
         soft_min=0.001,
         soft_max=0.01,
-        description="Air density for the simulation",
+        description=(
+            "Drag of the air. A surface facing the flow feels 100 x this "
+            "value, in newtons per square meter for each m/s of relative speed, "
+            "at any step size. About 0.007 is like real air for cloth that moves "
+            "at 1 m/s"
+        ),
     )  # pyright: ignore
+    # [node] scene_settings.real_air
+    # [feature] prop:State.real_air
+    real_air: BoolProperty(  # pyright: ignore
+        name="Real Air",
+        default=False,
+        description=(
+            "Let the air brake the cloth as real air does: with the square of "
+            "the speed, so that a light cloth floats and a heavy one falls. Air "
+            "Drag, Air Friction and their keyframes are kept for when this is "
+            "turned off"
+        ),
+        options=NOT_ANIMATABLE,
+    )
+    # [node] scene_settings.real_air_density
+    # [feature] prop:State.real_air_density
+    real_air_density: FloatProperty(  # pyright: ignore
+        name="Air Density (kg/m\u00b3)",
+        default=1.2,
+        min=0.01,
+        max=100.0,
+        soft_max=2.0,
+        precision=2,
+        description="How heavy the air is. 1.2 is the air of a room",
+        options=NOT_ANIMATABLE,
+    )
+    # [node] scene_settings.real_air_drag
+    # [feature] prop:State.real_air_drag
+    real_air_drag: FloatProperty(  # pyright: ignore
+        name="Drag Coefficient",
+        default=1.2,
+        min=0.1,
+        max=3.0,
+        precision=2,
+        description=(
+            "How much of the air a surface facing the flow takes along: it feels "
+            "1/2 x density x this value x speed squared, in newtons per square "
+            "meter. 1.1 to 1.3 is a flat sheet"
+        ),
+        options=NOT_ANIMATABLE,
+    )
+    # [node] scene_settings.real_air_low_speed
+    # [feature] prop:State.real_air_low_speed
+    real_air_low_speed: FloatProperty(  # pyright: ignore
+        name="Low Speed Drag",
+        default=0.65,
+        min=0.0,
+        max=10.0,
+        soft_max=2.0,
+        precision=2,
+        description=(
+            "More drag for slow cloth, so that a hem comes to rest and does not "
+            "tremble. A surface facing the flow feels this value for each m/s, in "
+            "newtons per square meter"
+        ),
+        options=NOT_ANIMATABLE,
+    )
+    # [node] scene_settings.real_air_friction
+    # [feature] prop:State.real_air_friction
+    real_air_friction: FloatProperty(  # pyright: ignore
+        name="Air Friction",
+        default=0.03,
+        min=0.0,
+        max=1.0,
+        precision=2,
+        description=(
+            "Drag along the surface, as a share of the drag of a surface facing "
+            "the flow. Cloth has about 0.02 to 0.05, from experience"
+        ),
+        options=NOT_ANIMATABLE,
+    )
+    # [node] none: which box is folded open
+    # [feature] prop:State.show_real_air
+    show_real_air: BoolProperty(  # pyright: ignore
+        name="Show Values",
+        default=False,
+        description="Show the values of Real Air",
+        options=set(),
+    )
+    # [node] scene_settings.gravity
     # [feature] prop:State.gravity_3d
     gravity_3d: FloatVectorProperty(
         name="Gravity (m/s\u00b2)",
@@ -899,6 +1043,7 @@ class State(PropertyGroup):
         description="Gravity acceleration vector (m/s\u00b2)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [node] scene_settings.use_scene_gravity
     # [feature] prop:State.use_scene_gravity
     use_scene_gravity: BoolProperty(  # pyright: ignore
         name="Take Gravity from Scene",
@@ -913,6 +1058,7 @@ class State(PropertyGroup):
     # READ-ONLY: what Take Gravity from Scene uses, shown in place of the field
     # and read by the encoder (`encoder.resolve_gravity_3d`), so the panel and
     # the solve cannot disagree.
+    # [node] none: shows Blender's own gravity
     # [feature] prop:State.scene_gravity_display
     scene_gravity_display: FloatVectorProperty(  # pyright: ignore
         name="Gravity (m/s\u00b2)",
@@ -925,6 +1071,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] visualization.preview_gravity_direction
     # [feature] prop:State.preview_gravity_direction
     preview_gravity_direction: BoolProperty(
         name="Preview Direction",
@@ -933,6 +1080,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_wind
     show_wind: BoolProperty(
         name="Wind",
@@ -940,6 +1088,7 @@ class State(PropertyGroup):
         description="Toggle visibility of wind parameters",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.wind_direction
     # [feature] prop:State.wind_direction
     wind_direction: FloatVectorProperty(
         name="Direction",
@@ -948,6 +1097,7 @@ class State(PropertyGroup):
         description="Wind direction vector (XYZ)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [node] scene_settings.wind_strength
     # [feature] prop:State.wind_strength
     wind_strength: FloatProperty(
         name="Strength (m/s)",
@@ -958,6 +1108,7 @@ class State(PropertyGroup):
         description="Wind strength (m/s)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [node] visualization.preview_wind_direction
     # [feature] prop:State.preview_wind_direction
     preview_wind_direction: BoolProperty(
         name="Preview Direction",
@@ -971,6 +1122,7 @@ class State(PropertyGroup):
     # Every one of these is read ONCE per Transfer and so NOT_ANIMATABLE: a
     # keyframe on one would be ignored by the solve. The fields themselves
     # animate through their own objects.
+    # [node] none: which box is open
     # [feature] prop:State.show_force_field
     show_force_field: BoolProperty(
         name="Force Fields",
@@ -978,6 +1130,7 @@ class State(PropertyGroup):
         description="Toggle visibility of the force field settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field.collection
     # [feature] prop:State.force_field_collection
     force_field_collection: PointerProperty(
         name="Collection",
@@ -988,6 +1141,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field.script_text
     # [feature] prop:State.force_field_script
     force_field_script: PointerProperty(
         name="Script",
@@ -999,10 +1153,12 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field_target
     # [feature] prop:State.force_field_targets
     force_field_targets: CollectionProperty(
         type=ForceFieldTarget, options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field_target.groups
     # [feature] prop:State.force_field_script_all
     force_field_script_all: BoolProperty(
         name="Apply to All Groups",
@@ -1010,12 +1166,14 @@ class State(PropertyGroup):
         description="The script pushes every simulated group; turn off to choose the groups",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field_target.groups
     # [feature] prop:State.force_field_script_groups
     force_field_script_groups: CollectionProperty(
         type=ForceFieldGroupRef, options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # [feature] prop:State.force_field_script_groups_index
     force_field_script_groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] force_field.visualize
     # [feature] prop:State.force_field_visualize
     force_field_visualize: BoolProperty(
         name="Visualize",
@@ -1024,6 +1182,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] force_field.preview_resolution
     # [feature] prop:State.force_field_preview_resolution
     force_field_preview_resolution: IntVectorProperty(
         name="Preview Resolution",
@@ -1038,6 +1197,13 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # --- Fluid simulators ---
+    # [node] fluid_sim
+    # [feature] prop:State.fluid_sims
+    fluid_sims: CollectionProperty(type=FluidSimItem, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:State.fluid_sims_index
+    fluid_sims_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] scene_settings.air_friction
     # [feature] prop:State.air_friction
     air_friction: FloatProperty(
         name="Air Friction",
@@ -1047,6 +1213,7 @@ class State(PropertyGroup):
         precision=2,
         description="Ratio of tangential friction to normal friction for air drag/lift",
     )  # pyright: ignore
+    # [node] scene_settings.world_scaling
     # [feature] prop:State.world_scaling
     world_scaling: FloatProperty(
         name="World Scaling",
@@ -1066,6 +1233,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.use_scene_unit_scale
     # [feature] prop:State.use_scene_unit_scale
     use_scene_unit_scale: BoolProperty(  # pyright: ignore
         name="Take Unit Scale from Scene",
@@ -1077,6 +1245,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] scene_settings.friction_mode
     # [feature] prop:State.friction_mode
     friction_mode: EnumProperty(
         name="Friction Mode",
@@ -1089,6 +1258,7 @@ class State(PropertyGroup):
         description="How to combine friction coefficients of two contacting elements",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.precond
     # [feature] prop:State.precond
     precond: EnumProperty(
         name="Preconditioner",
@@ -1114,6 +1284,7 @@ class State(PropertyGroup):
         description="Preconditioner for the PCG linear solver",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.schwarz_levels
     # [feature] prop:State.schwarz_levels
     schwarz_levels: EnumProperty(
         name="Schwarz Levels",
@@ -1135,6 +1306,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.inactive_momentum_frames
     # [feature] prop:State.inactive_momentum_frames
     inactive_momentum_frames: IntProperty(
         name="Inactive Momentum Frames",
@@ -1146,6 +1318,21 @@ class State(PropertyGroup):
         # (see NOT_ANIMATABLE in state_types.py).
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.sew_first_frames
+    # [feature] prop:State.sew_first_frames
+    sew_first_frames: IntProperty(
+        name="Sew First",
+        default=0,
+        min=0,
+        max=600,
+        description=(
+            "Frames in which the seams draw together while the cloth keeps still. Gravity, wind and force "
+            "fields wait until then, and their keyframes stay as they are (0 to disable). Parts joined "
+            "into one mesh are sewn from the start"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] scene_settings.save_state_on_finish
     # [feature] prop:State.save_state_on_finish
     save_state_on_finish: BoolProperty(
         name="Save State on Finish",
@@ -1159,6 +1346,7 @@ class State(PropertyGroup):
     # "Save and Checkpoints" UI box: a collapsible group above Wind that
     # collects Save State on Finish, the Auto Save sub-box, and the
     # per-frame Save Checkpoints list.
+    # [node] none: which box is open
     # [feature] prop:State.show_save_and_checkpoints
     show_save_and_checkpoints: BoolProperty(
         name="Save and Checkpoints",
@@ -1166,6 +1354,7 @@ class State(PropertyGroup):
         description="Toggle visibility of the save and checkpoint settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_auto_save
     show_auto_save: BoolProperty(
         name="Auto Save",
@@ -1173,6 +1362,7 @@ class State(PropertyGroup):
         description="Toggle visibility of the auto-save interval settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_checkpoints
     show_checkpoints: BoolProperty(
         name="Save Checkpoints",
@@ -1185,6 +1375,7 @@ class State(PropertyGroup):
     # encoder converts these to solver 0-based indices. Distinct from
     # ``checkpoint_frames`` below, which lists states the solver has
     # already saved (the Resume-From dialog reads that one).
+    # [node] checkpoints.frames
     # [feature] prop:State.save_checkpoint_frames
     save_checkpoint_frames: CollectionProperty(type=SaveCheckpointFrameItem)  # pyright: ignore
     # [feature] prop:State.save_checkpoint_frames_index
@@ -1217,6 +1408,7 @@ class State(PropertyGroup):
             blender_frame_to_checkpoint(item.frame, start)
             for item in self.save_checkpoint_frames
         })
+    # [node] scene_settings.frame_start
     # [feature] prop:State.frame_start
     frame_start: IntProperty(
         name="Starting Frame",
@@ -1234,6 +1426,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.use_scene_frame_start
     # [feature] prop:State.use_scene_frame_start
     use_scene_frame_start: BoolProperty(  # pyright: ignore
         name="Take Starting Frame from Scene",
@@ -1245,6 +1438,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] scene_settings.frame_count
     # [feature] prop:State.frame_count
     frame_count: IntProperty(
         name="Frame Count",
@@ -1258,6 +1452,7 @@ class State(PropertyGroup):
         description="Number of frames for simulation",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.frame_rate
     # [feature] prop:State.frame_rate
     frame_rate: IntProperty(
         name="FPS",
@@ -1274,16 +1469,46 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.use_scene_fps
     # [feature] prop:State.use_scene_fps
     use_scene_fps: BoolProperty(  # pyright: ignore
         name="Take FPS from Scene",
         default=False,
         description=(
-            "Run the simulation at the Blender scene's frame rate instead of "
-            "the FPS field, so simulated time matches the scene timeline"
+            "Solve at the Blender scene's frame rate instead of FPS, so that the "
+            "cloth moves at its real speed when the scene plays"
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] action.run_simulation
+    # [feature] prop:State.run_passes
+    run_passes: IntProperty(
+        name="Passes",
+        default=1,
+        min=1,
+        max=10,
+        description=(
+            "How many times to simulate. Before each new pass, the cloth gets "
+            "more triangles where the last one showed it needs them"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [feature] prop:State.refine_objects_index
+    refine_objects_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] action.run_simulation
+    # [feature] prop:State.run_max_increase
+    run_max_increase: FloatProperty(
+        name="Max Increase",
+        default=3.0,
+        min=1.0,
+        max=1000.0,
+        soft_max=10.0,
+        precision=1,
+        step=50,
+        description="How many times the original triangles the cloth may have in the last pass. 2 is twice",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] scene_settings.time_scale
     # [feature] prop:State.time_scale
     time_scale: FloatProperty(  # pyright: ignore
         name="Time Scale",
@@ -1303,6 +1528,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] none: which box is open
     # [feature] prop:State.show_advanced_parameters
     show_advanced_parameters: BoolProperty(
         name="Advanced Params",
@@ -1310,6 +1536,7 @@ class State(PropertyGroup):
         description="Toggle visibility of advanced parameters",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.line_search_max_t
     # [feature] prop:State.line_search_max_t
     line_search_max_t: FloatProperty(
         name="Line Search Max T",
@@ -1320,6 +1547,7 @@ class State(PropertyGroup):
         description="Factor to extend TOI for CCD to avoid possible solver divergence",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.constraint_ghat
     # [feature] prop:State.constraint_ghat
     constraint_ghat: FloatProperty(
         name="Constraint Gap",
@@ -1330,6 +1558,7 @@ class State(PropertyGroup):
         description="Gap distance to activate boundary condition barriers",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.cg_max_iter
     # [feature] prop:State.cg_max_iter
     cg_max_iter: IntProperty(
         name="PCG Max Iterations",
@@ -1339,6 +1568,7 @@ class State(PropertyGroup):
         description="Maximum number of PCG iterations before divergence",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.cg_tol
     # [feature] prop:State.cg_tol
     cg_tol: FloatProperty(
         name="PCG Tolerance",
@@ -1349,6 +1579,7 @@ class State(PropertyGroup):
         description="Relative tolerance for PCG solver termination",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.include_face_mass
     # [feature] prop:State.include_face_mass
     include_face_mass: BoolProperty(
         name="Include Face Mass",
@@ -1356,6 +1587,7 @@ class State(PropertyGroup):
         description="Include shell mass for surface elements of volume solids",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.repeatable
     # [feature] prop:State.repeatable
     repeatable: BoolProperty(
         name="Repeatable Runs",
@@ -1366,6 +1598,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.disable_contact
     # [feature] prop:State.disable_contact
     disable_contact: BoolProperty(
         name="Disable Contact",
@@ -1373,6 +1606,7 @@ class State(PropertyGroup):
         description="Disable all contact detection in the simulation",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.auto_save
     # [feature] prop:State.auto_save
     auto_save: BoolProperty(  # pyright: ignore
         name="Auto Save",
@@ -1380,6 +1614,7 @@ class State(PropertyGroup):
         description="Enable auto-saving of the simulation state",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.auto_save_interval
     # [feature] prop:State.auto_save_interval
     auto_save_interval: IntProperty(  # pyright: ignore
         name="Auto Save Interval",
@@ -1388,6 +1623,7 @@ class State(PropertyGroup):
         description="Interval for auto-saving the simulation state",
         options=NOT_ANIMATABLE,
     )
+    # [node] scene_settings.keep_states
     # [feature] prop:State.keep_states
     keep_states: IntProperty(  # pyright: ignore
         name="Keep Saved States",
@@ -1399,6 +1635,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] scene_settings.vertex_air_damp
     # [feature] prop:State.vertex_air_damp
     vertex_air_damp: FloatProperty(  # pyright: ignore
         name="Vertex Air Damping",
@@ -1407,8 +1644,12 @@ class State(PropertyGroup):
         max=1.0,
         precision=6,
         step=1,
-        description="Damping factor for air resistance",
+        description=(
+            "Damping force of the air on every vertex: 100 x this value, in "
+            "newtons for each m/s of speed, at any step size"
+        ),
     )
+    # [node] scene_settings.fix_xz
     # [feature] prop:State.fix_xz
     fix_xz: FloatProperty(  # pyright: ignore
         name="Fix XZ Above Height",
@@ -1422,6 +1663,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [node] none: which box is open
     # [feature] prop:State.show_statistics
     show_statistics: BoolProperty(
         name="Statistics",
@@ -1429,6 +1671,7 @@ class State(PropertyGroup):
         description="Toggle visibility of simulation statistics",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_scene_info
     show_scene_info: BoolProperty(
         name="Scene Info",
@@ -1436,6 +1679,7 @@ class State(PropertyGroup):
         description="Toggle visibility of scene information",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_hardware
     show_hardware: BoolProperty(
         name="Remote Hardware",
@@ -1443,6 +1687,7 @@ class State(PropertyGroup):
         description="Toggle visibility of remote hardware info",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: shows the Debug panel
     # [feature] prop:State.debug_mode
     debug_mode: BoolProperty(
         name="Debug Options",
@@ -1450,18 +1695,21 @@ class State(PropertyGroup):
         description="Enable or disable debug mode",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.execute_server_command
     # [feature] prop:State.server_script
     server_script: StringProperty(
         name="Args",
         default="",
         description="Arguments to the ppf-cts-server binary",
     )  # pyright: ignore
+    # [node] action.execute_shell_command
     # [feature] prop:State.shell_command
     shell_command: StringProperty(
         name="Command",
         default="",
         description="Shell command to execute",
     )  # pyright: ignore
+    # [node] none: the MCP server's own setting
     # [feature] prop:State.mcp_port
     mcp_port: IntProperty(
         name="MCP Port",
@@ -1471,6 +1719,7 @@ class State(PropertyGroup):
         description="Port number for MCP server communication",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: developer reload tooling
     # [feature] prop:State.reload_port
     reload_port: IntProperty(
         name="Reload Port",
@@ -1480,6 +1729,7 @@ class State(PropertyGroup):
         description="TCP port for addon reload server",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] scene_settings.jupyter_port
     # [feature] prop:State.jupyter_port
     jupyter_port: IntProperty(
         name="JupyterLab Port",
@@ -1489,6 +1739,7 @@ class State(PropertyGroup):
         description="Port number for JupyterLab server",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_connection
     show_connection: BoolProperty(
         name="Connection",
@@ -1496,6 +1747,7 @@ class State(PropertyGroup):
         description="Toggle visibility of connection settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_connection_advanced
     show_connection_advanced: BoolProperty(
         name="Advanced",
@@ -1503,6 +1755,7 @@ class State(PropertyGroup):
         description="Toggle visibility of advanced connection settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_mcp
     show_mcp: BoolProperty(
         name="MCP Settings",
@@ -1510,6 +1763,15 @@ class State(PropertyGroup):
         description="Toggle visibility of MCP settings panel",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which box is folded open
+    # [feature] prop:State.show_passes
+    show_passes: BoolProperty(
+        name="Multi-Pass Cloth",
+        default=False,
+        description="Show the settings that simulate cloth more than once, with more triangles each time",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_jupyter
     show_jupyter: BoolProperty(
         name="JupyterLab",
@@ -1517,18 +1779,21 @@ class State(PropertyGroup):
         description="Toggle visibility of JupyterLab export panel",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: a record of the last export
     # [feature] prop:State.jupyter_last_export
     jupyter_last_export: StringProperty(
         name="Last Export Path",
         default="",
         description="Path of the last exported JupyterLab notebook",
     )  # pyright: ignore
+    # [node] none: a record of the last export
     # [feature] prop:State.jupyter_last_export_server
     jupyter_last_export_server: StringProperty(
         name="Last Export Server",
         default="",
         description="The server the last exported JupyterLab notebook was written through",
     )  # pyright: ignore
+    # [node] action.set_console_max_lines
     # [feature] prop:State.max_console_lines
     max_console_lines: IntProperty(
         name="Max Console Lines",
@@ -1538,6 +1803,7 @@ class State(PropertyGroup):
         description="Maximum number of lines to keep in the console",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.execute_shell_command
     # [feature] prop:State.use_shell
     use_shell: BoolProperty(
         name="Run as Shell",
@@ -1545,6 +1811,7 @@ class State(PropertyGroup):
         description="Execute commands using a shell",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.debug_data_send
     # [feature] prop:State.data_size
     data_size: IntProperty(
         name="Data Size (MB)",
@@ -1554,6 +1821,7 @@ class State(PropertyGroup):
         description="Size of data to transfer in MB",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.set_console_log_path
     # [feature] prop:State.log_file_path
     log_file_path: StringProperty(
         name="Log Path",
@@ -1564,6 +1832,7 @@ class State(PropertyGroup):
             "enable it."
         ),
     )  # pyright: ignore
+    # [node] scene_settings.project_name
     # [feature] prop:State.project_name
     project_name: StringProperty(
         name="Project Name",
@@ -1574,6 +1843,7 @@ class State(PropertyGroup):
         ),
         update=_on_project_name_changed,
     )  # pyright: ignore
+    # [node] none: a record of what was fetched
     # [feature] prop:State.fetched_frame
     fetched_frame: CollectionProperty(
         type=FetchedFrameItem,
@@ -1663,6 +1933,7 @@ class State(PropertyGroup):
     # frames. Populated on the operator's invoke from
     # ``com.saved_state_frames()`` and drawn through
     # ``SOLVER_UL_CheckpointFrames``.
+    # [node] action.list_checkpoint_frames
     # [feature] prop:State.checkpoint_frames
     checkpoint_frames: CollectionProperty(type=CheckpointFrameItem)  # pyright: ignore
     # [feature] prop:State.checkpoint_frames_index
@@ -1673,6 +1944,7 @@ class State(PropertyGroup):
         return [item.frame for item in self.checkpoint_frames]
 
     # Group management
+    # [node] none: which group the panel shows
     # [feature] prop:State.current_group_uuid
     current_group_uuid: StringProperty(
         name="Current Group UUID",
@@ -1680,6 +1952,7 @@ class State(PropertyGroup):
         description="UUID of the currently selected group",
     )  # pyright: ignore
     # Snap to vertices properties
+    # [node] merge.a
     # [feature] prop:State.snap_object_a
     snap_object_a: EnumProperty(
         name="Object A",
@@ -1687,6 +1960,7 @@ class State(PropertyGroup):
         description="Object to move (will snap to Object B)",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [node] merge.b
     # [feature] prop:State.snap_object_b
     snap_object_b: EnumProperty(
         name="Object B",
@@ -1696,31 +1970,198 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Merge pairs (auto-populated by Snap A to B)
+    # [node] merge
     # [feature] prop:State.merge_pairs
     merge_pairs: CollectionProperty(type=MergePairItem)  # pyright: ignore
     # [feature] prop:State.merge_pairs_index
     merge_pairs_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
-    # Global (not per-pair) toggle: when on, fetched frames snap every
-    # stitched source vertex exactly onto its target so seams read as
+    # What is picked in the running Tailor Mode (TailorSession.picks), kept in
+    # the scene so that undo and redo step through the picks too.
+    # [node] none: the picks of an interactive mode
+    # [feature] prop:State.tailor_picks
+    tailor_picks: StringProperty(default="", options={"HIDDEN"})  # pyright: ignore
+
+    # [feature] prop:State.tacks
+    tacks: CollectionProperty(type=TackItem)  # pyright: ignore
+    # [feature] prop:State.tacks_index
+    tacks_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+
+    # Global (not per-pair) toggle: when on, fetched frames show the
+    # stitches closed (client._apply_post_snap_closure) so seams read as
     # joined; when off, the raw simulated soft-stitch gap is shown.
+    # [node] scene_settings.post_snap_exactly
     # [feature] prop:State.post_snap_exactly
     post_snap_exactly: BoolProperty(
         name="Post Snap Exactly",
         default=True,
         description=(
-            "On fetch, move every stitched vertex exactly onto its stitch "
-            "target so seams appear joined. Applies to all stitch pairs. "
-            "Turn off to keep the raw simulated gap between stitched parts"
+            "On fetch, show stitched parts joined. In a snapped pair, every "
+            "stitched vertex moves exactly onto its target. In a sewn seam, "
+            "both edges meet halfway; a seam still open, or a piece sewn onto "
+            "the middle of another, stays as simulated. Turn off to keep the "
+            "raw simulated gap"
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
 
+    # [node] fold_lines.angle
+    # [feature] prop:State.fold_line_angle
+    fold_line_angle: FloatProperty(
+        name="Angle",
+        subtype="ANGLE",
+        default=math.radians(170.0),
+        min=-math.pi,
+        max=math.pi,
+        step=500,
+        precision=1,
+        description=(
+            "The angle the selected edges will rest at. 0 is no fold, 180 lays "
+            "the cloth on itself. Positive folds toward the front, where the "
+            "face normals point"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # The look the next finished view starts with, when there is none (mesh_ops/finished_ops.py).
+    # [node] finished_view.smoothness
+    # [feature] prop:State.finished_smoothness
+    finished_smoothness: IntProperty(
+        name="Smoothness",
+        default=1,
+        min=0,
+        max=3,
+        description=(
+            "How often the finished view divides each face to smooth the cloth. "
+            "The render divides once more. 0 shows the simulated faces"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] finished_view.thickness
+    # [feature] prop:State.finished_thickness
+    finished_thickness: FloatProperty(
+        name="Thickness",
+        default=0.002,
+        min=0.0,
+        soft_max=0.01,
+        max=1000.0,
+        step=0.01,
+        precision=4,
+        subtype="DISTANCE",
+        description=(
+            "How thick the finished view shows the cloth. It does not change "
+            "the simulation. 0 shows a single surface"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.seam_lines
+    # [feature] prop:State.finished_seam_lines
+    finished_seam_lines: BoolProperty(
+        name="Seam Lines",
+        default=False,
+        description="Press the closed seams of the finished view into a shallow groove, as where two rolled edges meet",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.handmade
+    # [feature] prop:State.finished_handmade
+    finished_handmade: FloatProperty(
+        name="Handmade",
+        default=0.0,
+        min=0.0,
+        max=1.0,
+        step=5,
+        precision=2,
+        subtype="FACTOR",
+        description=(
+            "How much the stitches and round buttons look sewn by hand: uneven stitches, "
+            "a row that wanders, buttons a little turned. 0 shows a machine's work"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.stitch_dents
+    # [feature] prop:State.finished_stitch_dents
+    finished_stitch_dents: FloatProperty(
+        name="Stitch Dents",
+        default=1.0,
+        min=0.0,
+        max=1.0,
+        step=5,
+        precision=2,
+        subtype="FACTOR",
+        description=(
+            "How deep rows of stitches draw the cloth in. "
+            "It shows on materials with the node group Stitch Dents before their Normal"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.wear
+    # [feature] prop:State.finished_wear
+    finished_wear: FloatProperty(
+        name="Wear",
+        default=0.0,
+        min=0.0,
+        max=1.0,
+        step=5,
+        precision=2,
+        subtype="FACTOR",
+        description=(
+            "How worn the cloth looks. Ridges of creases, seams and edges pale, and valleys stay dark. "
+            "It is measured on the fetched frames. Materials read it from the attribute ppf_wear"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.fuzz
+    # [feature] prop:State.finished_fuzz
+    finished_fuzz: FloatProperty(
+        name="Fuzz",
+        default=0.0,
+        min=0.0,
+        max=1.0,
+        step=5,
+        precision=2,
+        subtype="FACTOR",
+        description="How much loose fiber stands off the cloth, as real curves. It shows in the render only",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.lining
+    # [feature] prop:State.finished_lining
+    finished_lining: PointerProperty(
+        name="Lining",
+        type=bpy.types.Material,
+        description="Material of the inside of the finished view. Empty shows the same cloth on both sides",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] finished_view.facing
+    # [feature] prop:State.finished_facing
+    finished_facing: StringProperty(
+        name="Facing",
+        default="",
+        description="Vertex group of the pieces where the inside shows the outer cloth, as along a front edge, a vent or a hem",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # [node] finished_view.edge
+    # [feature] prop:State.finished_edge
+    finished_edge: PointerProperty(
+        name="Edge",
+        type=bpy.types.Material,
+        description="Material of the cut edges of the finished view, as painted leather has. Turned edges keep the cloth. Empty shows the cloth",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
     # Dynamic scene parameters
+    # [node] dynamic_parameter
     # [feature] prop:State.dyn_params
     dyn_params: CollectionProperty(type=DynParamItem)  # pyright: ignore
     # [feature] prop:State.dyn_params_index
     dyn_params_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_dyn_params
     show_dyn_params: BoolProperty(
         name="Dynamic Parameters",
@@ -1730,10 +2171,12 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Invisible colliders
+    # [node] wall, sphere
     # [feature] prop:State.invisible_colliders
     invisible_colliders: CollectionProperty(type=InvisibleColliderItem)  # pyright: ignore
     # [feature] prop:State.invisible_colliders_index
     invisible_colliders_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which box is open
     # [feature] prop:State.show_invisible_colliders
     show_invisible_colliders: BoolProperty(
         name="Invisible Colliders",
@@ -1742,6 +2185,7 @@ class State(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
 
+    # [node] none: which box is open
     # [feature] prop:State.show_linear_system_solver
     show_linear_system_solver: BoolProperty(
         name="Linear System Solver",
@@ -1752,6 +2196,7 @@ class State(PropertyGroup):
 
     # Mesh Repair > Intersection Correction. Settings of a tool, read when
     # its button is pressed; nothing here reaches the encoder.
+    # [node] action.resolve_intersections
     # [feature] prop:State.intersection_fix_iterations
     intersection_fix_iterations: IntProperty(
         name="Max Iterations",
@@ -1765,6 +2210,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.resolve_intersections
     # [feature] prop:State.intersection_fix_clearance
     intersection_fix_clearance: FloatProperty(
         name="Clearance",
@@ -1779,6 +2225,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] action.resolve_intersections
     # [feature] prop:State.intersection_fix_selected_only
     intersection_fix_selected_only: BoolProperty(
         name="Selected Only",
@@ -1791,6 +2238,7 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Visualization master toggles
+    # [node] visualization.hide_pins
     # [feature] prop:State.hide_pins
     hide_pins: BoolProperty(
         name="Hide all pins",
@@ -1799,6 +2247,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] visualization.hide_arrows
     # [feature] prop:State.hide_arrows
     hide_arrows: BoolProperty(
         name="Hide all directional arrows",
@@ -1807,6 +2256,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] visualization.hide_overlay_colors
     # [feature] prop:State.hide_overlay_colors
     hide_overlay_colors: BoolProperty(
         name="Hide all overlaid colors",
@@ -1815,6 +2265,7 @@ class State(PropertyGroup):
         update=_on_hide_overlay_colors_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] visualization.hide_snaps
     # [feature] prop:State.hide_snaps
     hide_snaps: BoolProperty(
         name="Hide all snaps",
@@ -1823,6 +2274,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] visualization.hide_pin_operations
     # [feature] prop:State.hide_pin_operations
     hide_pin_operations: BoolProperty(
         name="Hide all pin operations",
@@ -1831,6 +2283,234 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+
+    # [node] flow_view.show_grid
+    # [feature] prop:State.fluid_grid_show
+    fluid_grid_show: BoolProperty(
+        name="Show Grid",
+        default=False,
+        description=(
+            "Draw the cells the picked simulator would start with, for the objects where they are "
+            "now. Needs no simulation. Slice Across and Slice Position move the cut"
+        ),
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] none: which box is open
+    # [feature] prop:State.show_fluid_grid_expert
+    show_fluid_grid_expert: BoolProperty(
+        name="Advanced",
+        default=False,
+        description="Show how the grid of the Fluid Simulator refines",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] none: which box is open
+    # [feature] prop:State.show_fluid_pressure
+    show_fluid_pressure: BoolProperty(
+        name="Pressure Solver",
+        default=False,
+        description="Show how exactly the Fluid Simulator solves for the pressure of the air",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] none: which box is open
+    # [feature] prop:State.show_fluid_work
+    show_fluid_work: BoolProperty(
+        name="Last Run",
+        default=False,
+        description="Show what the fetched frames of the Fluid Simulator took: iterations, residuals, cells, memory and time",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+
+    # Flow View: how the fetched frames of the Fluid Simulator are drawn.
+    # None of it reaches the solver.
+    # [node] flow_view.show
+    # [feature] prop:State.flow_view_show
+    flow_view_show: BoolProperty(
+        name="Show Flow",
+        default=True,
+        description="Draw the moving air of the fetched frames in the viewport",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.kind
+    # [feature] prop:State.flow_view_kind
+    flow_view_kind: EnumProperty(
+        name="Draw",
+        items=[
+            ("STREAMLINES", "Streamlines", "Lines the air follows, fading in from behind and colored by speed", "NONE", 1),
+            ("ARROWS", "Arrows", "The air's direction and speed on a flat slice", "NONE", 2),
+            ("SLICE", "Colors", "One quantity as colors on a flat slice", "NONE", 3),
+            ("CELLS", "Cells", "The simulator's cells cut by a flat slice, colored by size", "NONE", 4),
+            ("TRACERS", "Tracers", "Points that go with the air, with the way each came as a line, colored by speed", "NONE", 5),
+        ],
+        default="STREAMLINES",
+        description="How the flow is drawn",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.quantity
+    # [feature] prop:State.flow_view_quantity
+    flow_view_quantity: EnumProperty(
+        name="Color By",
+        items=[
+            ("SPEED", "Speed", "How fast the air moves", "NONE", 1),
+            # 2 and 3 were smoke and heat (core.migrate_renames).
+            ("PRESSURE", "Pressure", "Pressure above or below that of the air around", "NONE", 4),
+            ("VORTICITY", "Vorticity", "How fast the air spins", "NONE", 5),
+        ],
+        default="SPEED",
+        description="What the colors on the slice show",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.axis
+    # [feature] prop:State.flow_view_axis
+    flow_view_axis: EnumProperty(
+        name="Slice Across",
+        items=[
+            ("X", "X", "The slice faces along X", "NONE", 1),
+            ("Y", "Y", "The slice faces along Y", "NONE", 2),
+            ("Z", "Z", "The slice faces along Z", "NONE", 3),
+        ],
+        default="Y",
+        description="The axis the slice faces along",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.position
+    # [feature] prop:State.flow_view_position
+    flow_view_position: FloatProperty(
+        name="Slice Position",
+        default=0.5,
+        min=0.0,
+        max=1.0,
+        subtype="FACTOR",
+        description="Where the slice cuts the simulated air, from one side (0) to the other (1)",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.density
+    # [feature] prop:State.flow_view_density
+    flow_view_density: FloatProperty(
+        name="Density",
+        default=1.0,
+        min=0.1,
+        max=5.0,
+        description="How many lines or arrows are drawn. 2 draws about twice as many",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.opacity
+    # [feature] prop:State.flow_view_opacity
+    flow_view_opacity: FloatProperty(
+        name="Opacity",
+        default=1.0,
+        min=0.0,
+        max=1.0,
+        subtype="FACTOR",
+        description="How solid the colors on the slice are. Lower it to see the scene behind them",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.auto_range
+    # [feature] prop:State.flow_view_auto_range
+    flow_view_auto_range: BoolProperty(
+        name="Automatic Range",
+        default=True,
+        description=(
+            "Let the last color stand for the largest value of the fetched frames"
+        ),
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.largest_value
+    # [feature] prop:State.flow_view_top
+    flow_view_top: FloatProperty(
+        name="Largest Value",
+        default=1.0,
+        min=1e-6,
+        soft_max=100.0,
+        description=(
+            "What the last color stands for: m/s for speed, Pa for pressure, 1/s for vorticity"
+        ),
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_release
+    # [feature] prop:State.flow_tracer_release
+    flow_tracer_release: EnumProperty(
+        name="Release From",
+        items=[
+            ("OBJECTS", "Around Objects", "All around the objects that move in the air, up to four cells from them", "NONE", 1),
+            ("SLICE", "Slice", "The part of a flat slice around the objects", "NONE", 2),
+            ("BOX", "Object's Box", "The box around an object, such as an empty or a flat plane", "NONE", 3),
+        ],
+        default="OBJECTS",
+        description="Where the tracers start",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_object
+    # [feature] prop:State.flow_tracer_object
+    flow_tracer_object: StringProperty(
+        name="Box Of",
+        default="",
+        description="The object whose box the tracers start in. It must stay where it is",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_steady
+    # [feature] prop:State.flow_tracer_steady
+    flow_tracer_steady: BoolProperty(
+        name="Release Steadily",
+        default=True,
+        description="Release new tracers as others end. Off releases all of them at one frame",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_frame
+    # [feature] prop:State.flow_tracer_frame
+    flow_tracer_frame: IntProperty(
+        name="Release Frame",
+        default=1,
+        description="The frame at which all tracers are released",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_count
+    # [feature] prop:State.flow_tracer_count
+    flow_tracer_count: IntProperty(
+        name="Count",
+        default=1000,
+        min=1,
+        max=5000,
+        description="How many tracers each simulator has at a time. More take longer to follow",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_life
+    # [feature] prop:State.flow_tracer_life
+    flow_tracer_life: IntProperty(
+        name="Life",
+        default=60,
+        min=1,
+        soft_max=500,
+        description="How many frames a tracer lives. It ends sooner where it leaves the simulated air",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] flow_view.tracer_trail
+    # [feature] prop:State.flow_tracer_trail
+    flow_tracer_trail: IntProperty(
+        name="Trail",
+        default=12,
+        min=0,
+        max=120,
+        description="How many frames of its way each tracer leaves behind it as a line",
+        update=_on_flow_view_changed,
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [node] action.get_object_statistics
     # [feature] prop:State.statistics_object_uuid
     statistics_object_uuid: StringProperty(
         name="Statistics Object",
@@ -1845,6 +2525,7 @@ class State(PropertyGroup):
     # the engine's session_id changes; compared on reconnect to decide
     # whether a running remote sim belongs to this project or should be
     # flagged as orphan / adoptable.
+    # [node] none: a record of the last transfer
     # [feature] prop:State.last_session_id
     last_session_id: StringProperty(
         name="Last Session",
@@ -1854,6 +2535,7 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Stored topology summary for validation across transfer/run/fetch.
+    # [node] none: a record of the last transfer
     # [feature] prop:State.mesh_hash_json
     mesh_hash_json: StringProperty(
         name="Mesh Hash JSON",
@@ -1863,6 +2545,7 @@ class State(PropertyGroup):
     # Held from the geometry encode until the upload is accepted, so a
     # Transfer refused after that encode does not record its topology as
     # transferred and silence the stale-topology warning.
+    # [node] none: a record of a transfer under way
     # [feature] prop:State.pending_mesh_hash_json
     pending_mesh_hash_json: StringProperty(
         name="Pending Mesh Hash JSON",
@@ -1874,16 +2557,47 @@ class State(PropertyGroup):
     # solver returns world positions placed by THESE matrices, so a fetch
     # carries them along by however far each object has moved since: moving a
     # parent after a run then moves the fetched result with it (issue #167).
+    # [node] none: a record of the last transfer
     # [feature] prop:State.transfer_world_json
     transfer_world_json: StringProperty(
         name="Transfer World Matrices JSON",
         default="{}",
         options={"HIDDEN"},
     )  # pyright: ignore
+    # [node] none: a record of a transfer under way
     # [feature] prop:State.pending_transfer_world_json
     pending_transfer_world_json: StringProperty(
         name="Pending Transfer World Matrices JSON",
         default="",
+        options={"HIDDEN"},
+    )  # pyright: ignore
+
+    # A short digest of what the artist can edit on each simulated object, as
+    # the last accepted upload sent it (`core.edit_record`): the Run button
+    # shows a sign once the scene differs.
+    # [node] none: a record of the last transfer
+    # [feature] prop:State.transfer_edits_json
+    transfer_edits_json: StringProperty(
+        name="Transfer Edits JSON",
+        default="{}",
+        options={"HIDDEN"},
+    )  # pyright: ignore
+    # [node] none: a record of a transfer under way
+    # [feature] prop:State.pending_transfer_edits_json
+    pending_transfer_edits_json: StringProperty(
+        name="Pending Transfer Edits JSON",
+        default="",
+        options={"HIDDEN"},
+    )  # pyright: ignore
+
+    # Start From This Frame or Back to the First Start moved cloth that the
+    # solver has at its old start. The topology is the same, so the summary
+    # above does not tell. The next accepted upload clears it.
+    # [node] none: a record of what the solver has not got yet
+    # [feature] prop:State.start_not_sent
+    start_not_sent: BoolProperty(
+        name="Start Not Sent",
+        default=False,
         options={"HIDDEN"},
     )  # pyright: ignore
 
@@ -1909,26 +2623,42 @@ class State(PropertyGroup):
         """
         self.pending_transfer_world_json = json.dumps(matrices)
 
+    def set_pending_transfer_edits(self, digests: dict):
+        """Hold the objects' edit digests until the upload lands, as above."""
+        self.pending_transfer_edits_json = json.dumps(digests)
+
     def pending_transfer_stamp(self) -> tuple:
         """What the geometry encode holds for the upload being sent: the
-        topology summary and the world matrices, as they are now. An upload
+        topology summary, the world matrices and the edit digests, as they are now. An upload
         keeps its own, so a later encode, made before the report of the
         upload arrives, cannot stamp the scene with its matrices."""
-        return (self.pending_mesh_hash_json, self.pending_transfer_world_json)
+        return (self.pending_mesh_hash_json, self.pending_transfer_world_json,
+                self.pending_transfer_edits_json)
 
     def commit_transfer(self, stamp: tuple):
         """Record the scene as transferred with *stamp* (``pending_transfer_stamp``):
-        the topology summary and the world matrices the objects were sent
-        with. A pending value a later encode replaced stays pending."""
-        mesh_hash, world = stamp
+        the topology summary, and the world matrices and edit digests the
+        objects were sent with. A pending value a later encode replaced stays pending."""
+        mesh_hash, world, edits = stamp
         if mesh_hash:
             self.mesh_hash_json = mesh_hash
+            self.start_not_sent = False
             if self.pending_mesh_hash_json == mesh_hash:
                 self.pending_mesh_hash_json = ""
         if world:
             self.transfer_world_json = world
             if self.pending_transfer_world_json == world:
                 self.pending_transfer_world_json = ""
+        if edits:
+            self.transfer_edits_json = edits
+            if self.pending_transfer_edits_json == edits:
+                self.pending_transfer_edits_json = ""
+
+    def get_transfer_edits(self) -> dict:
+        """``{object uuid: [name, digest]}`` as the last accepted upload has
+        them (``core.edit_record``). Empty for a scene transferred before this
+        was recorded; a record that is not JSON raises ``ValueError``."""
+        return stored_json_record(self.transfer_edits_json, "transfer_edits_json")
 
     def get_transfer_world(self) -> dict:
         """``{object uuid: 16 floats}``, each object's solver-space world
@@ -1956,6 +2686,8 @@ class State(PropertyGroup):
         message if the topology has diverged (vertex count / triangle
         count / pin membership changed) since transfer, or an empty
         string if the hash was never stored or matches."""
+        if self.start_not_sent:
+            return iface_("The cloth has a new start since the last Transfer. Transfer again")
         stored = self.get_mesh_hash()
         if not stored:
             return ""
@@ -1981,6 +2713,7 @@ class SceneRoot(PropertyGroup):
 
 
 for _i in range(N_MAX_GROUPS):
+    # [node] group
     # [feature] prop:SceneRoot.object_group_*
     SceneRoot.__annotations__[f"object_group_{_i}"] = bpy.props.PointerProperty(type=ObjectGroup)
 
@@ -1996,12 +2729,15 @@ classes = [
     IntersectionAllowanceObject,
     ForceFieldGroupRef,
     ForceFieldTarget,
+    FluidEmitterItem,
+    FluidSimItem,
     PinOperation,
     PinVertexGroupItem,
     MaterialMapSample,
     MaterialMapItem,
     ObjectGroup,
     MergePairItem,
+    TackItem,
     DynParamKeyframe,
     DynParamItem,
     InvisibleColliderKeyframe,
@@ -2020,7 +2756,8 @@ classes = [
 # skips them, Bake accepts them) or an upload the server never got last. Each
 # is carried across the step unchanged.
 _OUTSIDE_RECORDS = (
-    "dropped_caches", "mesh_hash_json", "transfer_world_json", "last_session_id",
+    "dropped_caches", "mesh_hash_json", "transfer_world_json", "transfer_edits_json",
+    "last_session_id",
 )
 _carried: dict[int, tuple] = {}
 
@@ -2052,7 +2789,8 @@ def _carry_scene_records():
         if has_addon_data(scene):
             state = get_addon_data(scene).state
             _carried[scene.session_uid] = (
-                [(i.value, i.project, i.run) for i in state.fetched_frame],
+                [(i.value, i.project, i.run, i.upload)
+                 for i in state.fetched_frame],
                 [getattr(state, name) for name in _OUTSIDE_RECORDS],
             )
 
@@ -2071,9 +2809,10 @@ def _restore_records(*_args):
             continue
         frames, values = kept
         state.fetched_frame.clear()
-        for value, project, run in frames:
+        for value, project, run, upload in frames:
             item = state.fetched_frame.add()
             item.value, item.project, item.run = value, project, run
+            item.upload = upload
         for name, value in zip(_OUTSIDE_RECORDS, values):
             setattr(state, name, value)
     _carried.clear()
@@ -2085,6 +2824,8 @@ def _undo_handlers():
         (handlers.undo_pre, _carry_records), (handlers.redo_pre, _carry_records),
         (handlers.undo_post, _restore_records), (handlers.redo_post, _restore_records),
         (handlers.load_post, profile_selection.forget_selection_records),
+        (handlers.undo_post, profile_selection.forget_selection_records),
+        (handlers.redo_post, profile_selection.forget_selection_records),
     )
 
 

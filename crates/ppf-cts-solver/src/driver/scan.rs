@@ -14,22 +14,20 @@
 //! array scanned dispatches this instead: O(n) work in O(log n) dispatches,
 //! against the O(n) serial device steps such a pass would take.
 //!
-//! # Why the intra-block scan is not cooperative
+//! # Why the intra-block scan uses no warp shuffle
 //!
-//! A warp shuffle and a threadgroup barrier are DEVICE-ONLY.
-//! `crates/ppf-cts-solver/src/kernels/primitives/scan.kernel.cpp` carries that
-//! shape and names `compute::shuffle_up` and `compute::threadgroup_barrier`,
-//! neither of which `seam_host.h` defines, so a `[[seam::group]]` entry over one
-//! of its bodies would render on CUDA and on Metal and not on the host. Rule
-//! (1a) is that the driver is written once: a phase the CPU backend cannot run
-//! is a fork of the step loop rather than a slower port. The three entries this
-//! module dispatches are in `scan_levels.kernel.cpp`, which names no warp or
-//! threadgroup primitive at all.
+//! A warp shuffle is DEVICE-ONLY: `seam_host.h` defines neither a lane
+//! shuffle nor `compute::simd_width`, so a body built on them
+//! would render on CUDA and on Metal and not on the host. Rule (1a) is that the
+//! driver is written once: a phase the CPU backend cannot run is a fork of the
+//! step loop rather than a slower port. The three entries this module
+//! dispatches are in `scan_levels.kernel.cpp`, whose lanes cooperate through
+//! `compute::block_sum` and a threadgroup scratch array, and whose
+//! `scan_block_apply` carries the serial twin the host renders.
 //!
-//! So the cooperative layer is what comes out, and nothing else does. The
-//! structure is a multi-level block scan: sum each block, scan the block sums,
-//! add each block's base back down. What is free is how one block's elements
-//! are spread over a group's lanes.
+//! The structure is a multi-level block scan: sum each block, scan the block
+//! sums, add each block's base back down. What is free is how one block's
+//! elements are spread over a group's lanes.
 //!
 //! **That distribution does not change the result, and that is what makes it a
 //! performance choice rather than a numerical one.** The values are `unsigned`
@@ -41,36 +39,19 @@ use ppf_cts_compute::{AllocLabel, Buffer, Device, EncoderExt, Fault, Handle};
 
 use super::kernels::{ScanBlockApplyArgs, ScanBlockTotalArgs, ScanZeroArgs};
 
-/// The width one thread walks, and the branching factor of the recursion.
+/// The elements one group scans, and the branching factor of the recursion.
 ///
-/// CHOSEN FOR PARALLELISM, WHICH IS WHAT THIS KERNEL IS SHORT OF. One thread
-/// walks one block serially, so `BLOCK` sets BOTH the serial depth per thread
-/// and the thread count, `ceil(n / BLOCK)`, and the two trade against each
-/// other directly.
+/// EACH BLOCK IS SCANNED BY ONE GROUP of `SCAN_LANES` lanes: the group strides
+/// its `BLOCK` elements, so each lane sums `BLOCK / SCAN_LANES` of them and
+/// `compute::block_sum` folds the lanes. `BLOCK` therefore sets the group count,
+/// `ceil(n / BLOCK)`, and each lane's serial run; the recursion covers
+/// `BLOCK^k` rows in `k` levels, so 256 needs a third level only past 65,536
+/// rows, and that level is one dispatch over a few hundred elements.
 ///
-/// AT 4096 IT WAS MEASURED AS THE SECOND LARGEST COST IN THE SOLVE. `nsys` over
-/// a 10-frame `plastic` put `scan_block_apply` at 253.8 us per call and 15.8
-/// percent of all GPU time. At 4096 a million rows get 245 threads, which is
-/// not a GPU's worth of work however much it beats a single-lane pass: judging
-/// it against that pass sets the bar in the wrong place.
-///
-/// At 256 the same array gets 3907 threads and each walks 256 elements. The
-/// recursion goes one level deeper, since two levels now cover 65,536 rows
-/// rather than 16.7 million, and a third level is one dispatch over a few
-/// hundred elements. That is a good trade: the extra level is negligible and
-/// the parallelism is 16x.
-///
-/// MEASURED, on the same 10-frame `plastic` profile that found it
-/// `[L40S, 2026-08-29]`: `scan_block_apply` went 253.8 us to 22.4 us
-/// per call and `scan_block_total` 86.9 us to 10.0 us, taking the two together
-/// from 21.2 percent of all GPU time to 2.4 percent. That is about 81 ms of
-/// roughly 422 ms removed by one constant.
-///
-/// THE BLOCK IS SCANNED BY A GROUP RATHER THAN BY ONE THREAD, which is what
-/// makes this a parallel scan. `BLOCK` sets only the serial DEPTH: a group of
-/// `SCAN_LANES` lanes strides its
-/// `BLOCK` elements, so each lane sums `BLOCK / SCAN_LANES` of them and
-/// `compute::block_sum` folds the lanes.
+/// MEASURED when a block was still walked by one thread, on a 10-frame
+/// `plastic` profile `[L40S, 2026-08-29]`: going from 4096 to 256 took
+/// `scan_block_apply` from 253.8 us to 22.4 us per call and `scan_block_total`
+/// from 86.9 us to 10.0 us, about 81 ms of roughly 422 ms.
 const BLOCK: u32 = 256;
 
 /// THE LANES PER BLOCK, matching `[[seam::scratch(64)]]` on the entry and the
@@ -101,12 +82,15 @@ impl ScanScratch {
     /// array up front may call it early so the allocation lands with the rest
     /// of a step's sizing rather than inside the step.
     ///
-    /// The sum over levels of `ceil(n / BLOCK^(d + 1))` is under
-    /// `ceil(n / BLOCK) * BLOCK / (BLOCK - 1)`, so one more block than the
-    /// first level needs covers every level below it.
+    /// The levels lie one after another, `ceil(n / BLOCK)` sums and down to one,
+    /// so the scratch holds them all.
     pub fn size<D: Device>(&mut self, device: &mut D, longest: u32) -> Result<(), Fault> {
-        let first = longest.div_ceil(BLOCK);
-        let span = (first + first.div_ceil(BLOCK) + 2) as usize;
+        let mut level = longest.div_ceil(BLOCK);
+        let mut span = level as usize;
+        while level > 1 {
+            level = level.div_ceil(BLOCK);
+            span += level as usize;
+        }
         self.totals
             .size(device, span.max(2), AllocLabel("scan.totals"))
     }
@@ -289,6 +273,24 @@ mod tests {
     use super::*;
     use crate::driver::launch::host_device;
     use ppf_cts_compute::ReadbackBuffer;
+
+    /// The widths on both sides of 256^3, where a fourth level begins.
+    #[test]
+    fn a_scan_has_room_for_every_level() {
+        let mut device = host_device();
+        for count in [BLOCK * BLOCK * BLOCK, BLOCK * BLOCK * BLOCK + 1] {
+            let mut array = Buffer::<u32>::default();
+            array.size(&mut device, count as usize + 1, AllocLabel("test.array")).unwrap();
+            array.write(&mut device, 0, &vec![1u32; count as usize]).unwrap();
+            let mut scratch = ScanScratch::default();
+            // Safety: the array holds one more slot than `count`.
+            unsafe { scratch.exclusive(&mut device, "t", array.handle(), count) }.unwrap();
+            for at in [0, 1, count / 2, count - 1, count] {
+                assert_eq!(array.read_one(&mut device, at as usize).unwrap(), at);
+            }
+            array.free(&mut device).unwrap();
+        }
+    }
 
     /// The scan against a host oracle, at the sizes that exercise every level.
     ///

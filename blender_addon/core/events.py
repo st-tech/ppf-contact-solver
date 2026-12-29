@@ -49,6 +49,9 @@ class Connected(Event):
     # an empty record, or one saved before runs were named), read with
     # ``saved_session_id``.
     saved_run_id: str = ""
+    # The upload the scene's record of fetched frames was taken under, as
+    # ``saved_run_id`` is read.
+    saved_upload_id: str = ""
 
 
 @dataclass(frozen=True)

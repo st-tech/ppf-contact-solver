@@ -122,10 +122,9 @@ With a saved `.blend` and an empty or `unnamed` **Project Name**, a copy icon
 | No connection attempt is running and you are not connected | While connecting, the button reads **Connecting...**; once connected, it is grayed out | Wait, press **Cancel**, or press **Disconnect** | <!-- [feature] op:ssh.cancel_connect --> <!-- [feature] op:ssh.cancel_start_server --> <!-- [feature] op:solver.encode_cancel -->
 
 - Spaces, parentheses, quotes and other punctuation are allowed.
-- A leading `~` is not expanded in **SSH Key**, **Remote Path**,
-  **Container Path**, or **Solver Path**. Write full paths.
-- A `~` in **Remote Path** can pass **Connect** and still fail at **Start
-  Server on Remote**.
+- A leading `~` is expanded in **Remote Path** (the SSH host expands it).
+- It is not expanded in **SSH Key**, **Container Path**, or **Solver Path**.
+  Write full paths there.
 
 ### Canceling
 
@@ -143,7 +142,7 @@ During **Connect** or **Start Server on Remote**, the button reads
 
 <!-- [feature] op:object.resolve_all_intersections_abort --> <!-- [feature] op:ssh.abort --> <!-- [feature] op:solver.bake_abort --> <!-- [feature] op:solver.pin_capture_abort --> <!-- [feature] op:solver.capture_abort --> <!-- [feature] op:solver.terminate -->
 - **Disconnect** closes the connection and leaves the server running, on every
-  type. The next **Connect** reaches it again.
+  type. The next **Connect** reaches it again, unless it has since idle-stopped.
 - **Stop Server on Remote** ends the server. An unused server also stops itself
   (see [Idle Server Stop](#idle-server-stop)).
 - On Linux or macOS hosts, stopping the server does not end a running
@@ -205,7 +204,7 @@ is refused wherever the panel refuses the button.
 | **Stop Server on Remote**, and **Cancel** while the server starts | `stop_remote_server` |
 | **Force Terminate Process** | `force_terminate_server` |
 | **Cancel** and **Abort** of a transfer | `abort_operation` | <!-- [feature] tool:abort_operation -->
-| **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds | <!-- [feature] tool:list_solver_builds -->
+| **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds. A CUDA or ROCm `gpu_backend` is refused while the device is CPU. | <!-- [feature] tool:list_solver_builds -->
 | **GPU** dropdown and refresh button | `list_solver_gpus`, `set_solver_gpu`, `refresh_solver_gpus` | <!-- [feature] tool:list_solver_gpus --> <!-- [feature] tool:set_solver_gpu -->
 | **Open Profile**, **Save Profile** and **Clear Profile** | `list_profiles`, `load_profile`, `save_profile` and `clear_profile_path` with `kind="CONNECTION"` | <!-- [feature] op:ssh.clear_profile -->
 | Status and error lines | `get_connection_info`, `get_remote_status`, `get_latest_error` | <!-- [feature] tool:get_connection_info -->
@@ -247,7 +246,15 @@ The **Port** field of **SSH** and **Docker over SSH** is the SSH login port
 ### Publishing the Port for Docker
 
 All three Docker types need the server port published with the same number on
-both sides (`-p 9090:9090`). The add-on refuses to continue otherwise.
+both sides (`-p 9090:9090`). The add-on connects to that number on the Docker
+host.
+
+The add-on checks only that the container port is published:
+
+- Not published: it refuses, as below.
+- Published under another host number (`-p 9190:9090`): the check passes.
+  **Start Server on Remote** then fails with *Server reached SERVER_READY but
+  the client cannot reach it*.
 
 | Type | When it checks | Message | <!-- [feature] prop:SOLVER_OT_DegenerateTessellationDialog.message -->
 | ---- | -------------- | ------- |
@@ -307,6 +314,7 @@ One line under the button says what it would act on:
 | ---- | ----- | ------- |
 | *A solver server is listening on port N* | Native | A `ppf-cts-server` answers on that port of this machine. |
 | *Port N is held by another program* | Native | Something else has the port. |
+| *The program on port N has not answered* | Native | A busy server, or something else. The line updates when it answers. |
 | *Nothing is listening on port N* | Native | The port is free; the error is about something else. |
 | *A solver server is listening on port N of the solver host* | Remote | The add-on has a running server on this connection. |
 | *Cannot check port N from here: ...* | Remote | No server is running on this connection, so the port cannot be inspected. The button ends a matching `ppf-cts-server`. |
@@ -427,8 +435,9 @@ On native types, the last row appears at **Start Server on Remote**.
 
 ### Attaching to a running server
 
-Native servers keep running after disconnect, so the next **Connect** attaches
-to them. A server running a different build from your selection is refused:
+A server keeps running after disconnect until its
+[idle stop](#idle-server-stop), so the next **Connect** attaches to it. A server
+running a different build from your selection is refused. Native example:
 
 > A solver server is already running on port 9090, and its runs use the
 > build in `/home/alice/ppf/target/release` (its solver reports cuda).
@@ -439,6 +448,10 @@ to them. A server running a different build from your selection is refused:
 
 The check compares build directories, so another folder is refused even with
 the same device.
+
+Remote types refuse it too: *A solver server is already running on port N of the
+solver host, and its runs use ...*. Press **Force Terminate Process**, then
+**Start Server on Remote**.
 
 (gpu-picker)=
 

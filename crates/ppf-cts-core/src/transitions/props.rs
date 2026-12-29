@@ -140,6 +140,7 @@ fn event() -> impl Strategy<Value = Event> {
             has_app_on_disk: a,
         }),
         (1..4u32).prop_map(|n| Event::ErrorOccurred { error: format!("x{n}") }),
+        (1..4u32).prop_map(|n| Event::ErrorWithdrawn { error: format!("x{n}") }),
     ]
 }
 
@@ -507,6 +508,9 @@ fn failed_build_verdict_is_held(
         Event::DeleteRequested => delete_accepted(s),
         Event::BuildRequested { .. } => build_accepted(s),
         Event::ProjectSelected { name, .. } => switches(s, name),
+        // Takes back the message it names, which a tick told over a verdict
+        // since dismissed; no build's own message is ever withdrawn.
+        Event::ErrorWithdrawn { error } => *error == s.error,
         // A crash of a run found running beside the failed build replaced
         // its message; these drop that crash's report. A Terminate also ends
         // the refusal over an ended run's exiting solver, which it stops.

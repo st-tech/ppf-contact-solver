@@ -144,6 +144,7 @@ try:
             runner._anim_map = {"rig-uuid": numpy.zeros(1, dtype=numpy.int64)}
             runner._anim_upload_id = "u2"
             runner._anim_statistics_manifest = b""
+            runner._ensure_fluid_scene = lambda *_: b""
         polled(answer(protocol.STATUS_BUSY, 2, upload="u2"))
         deadline = time.monotonic() + 3.0
         while runner.commands_pending() and time.monotonic() < deadline:

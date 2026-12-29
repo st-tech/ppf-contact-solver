@@ -19,6 +19,7 @@ blender_addon/
 ├── protocol_version.toml    # Protocol version the server must report
 ├── core/                    # Connection, state machine, encoding, fetch and playback
 ├── ui/                      # Panels, operators, property groups, viewport overlays
+├── nodes/                   # Node interface: node editor, evaluator, Apply and actions
 ├── ops/                     # Python API and the generated bpy.ops.zozo_contact_solver.*
 ├── models/                  # Data access helpers and defaults
 ├── mesh_ops/                # Snap, merge, mesh repair and intersection correction
@@ -65,7 +66,7 @@ Some group defaults and limits:
 
 | Property | Default | Limits and unit |
 |----------|---------|-----------------|
-| `solid_density` / `shell_density` / `rod_density` | 100 / 1 / 1 | 0.01 to 10000 (kg/m^3, kg/m^2, kg/m) |
+| `solid_density` / `shell_density` / `rod_density` | 100 / 1 / 1 | 0.01 to 10000 (kg/m^3, kg/m^2), 0.000001 to 10000 (kg/m) |
 | `solid_young_modulus` / `shell_young_modulus` / `rod_young_modulus` | 500 / 1000 / 10000 | 0.01 to 1e9 |
 | `friction` | 0.5 | 0 to 1 |
 | `contact_gap_rat` / `contact_offset_rat` | 0.001 / 0 | ratio of each object's bounding box diagonal (the default mode) |
@@ -185,6 +186,7 @@ An event-driven state machine drives the connection:
 | `services.py`, `mutation.py`, `script_api.py` | Logic shared by the panel, MCP and the Python API |
 | `profile.py`, `profile_gate.py`, `material_presets.py` | TOML profiles and presets |
 | `force_field.py`, `field_eval.py`, `noise.py` | Force fields |
+| `fluid_sim.py` | The fluid simulators as Transfer sends them |
 | `intersection_correction.py`, `shell_untangle.py` | Intersection correction |
 | `stepped.py`, `stepped_op.py`, `sliced_run.py`, `async_op.py`, `frame_pump.py` | Long work run in slices so Blender stays responsive |
 | `migrate*.py` | Carrying older `.blend` files forward |
@@ -203,6 +205,7 @@ The sidebar panels, in order:
 | Snap and Merge | `SNAPMERGE_PT_SnapAndMerge` | `ui/dynamics/panels.py` |
 | Mesh Repair | `UTILITY_PT_UtilityTools` | `ui/dynamics/panels.py` |
 | Examples | `EXAMPLES_PT_Examples` | `ui/examples.py` |
+| Contact Solver Setup (node editor) | `NODES_PT_ppf_setup` | `nodes/editor.py` |
 | Visualization | `VISUALIZATION_PT_Visualization` | `ui/dynamics/panels.py` |
 | Object Statistics | `STATISTICS_PT_Statistics` | `ui/dynamics/statistics.py` |
 
@@ -287,7 +290,7 @@ A thread-safe bridge:
 | Handler | Parameters | Description |
 |---------|-----------|-------------|
 | `run_python_script` | code: str | Execute arbitrary Python code in Blender with access to bpy, bmesh, and mathutils modules |
-| `capture_viewport_image` | filepath: str, max_size: int=800 | Capture a screenshot of the current 3D viewport and save it to specified file path |
+| `capture_viewport_image` | filepath: str, max_size: int=800 | Save a picture of the 3D viewport to a file, without what the add-on draws (`save_flow_pictures` has the flow) |
 | `create_curve` | name: str, bevel_depth: float=0.0, bevel_resolution: int=2, resolution_u: int=4, dimensions: Literal['3D', '2D']='3D', clear_existing: bool=True | Create a pending curve builder for ROD-scene authoring |
 | `add_curve_spline` | name: str, points: list[list[float]], closed: bool=False | Append a Bezier spline to a pending curve builder |
 | `set_curve_material` | name: str, spline_index: int, material_name: str, create_if_missing: bool=False | Bind a Blender material to a spline on a pending curve builder |
@@ -311,9 +314,13 @@ One file per panel area. Parameters, units and refusals are in `tools/list` or t
 
 **examples.py** (2 handlers): `list_examples`, `populate_example`.
 
+**flow_view.py** (4 handlers): `get_flow_view_settings`, `set_flow_view_settings`, `look_at_flow_slice`, `save_flow_pictures`.
+
 **force_field.py** (4 handlers): `get_force_field_settings`, `set_force_field_settings`, `check_force_field_script`, `set_force_field_targets`.
 
-**group.py** (30 handlers): Groups: `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group`, `get_group`, `get_active_groups`, `set_group_type`, `set_group_overlay_color`. Objects and bake: `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_object_included`, `rename_group_object`, `bake_group_animation`, `bake_group_single_frame`, `set_intersection_allowance_objects`. Pins and vertices: `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`. Material: `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`.
+**fluid_sim.py** (10 handlers): `list_fluid_sims`, `get_fluid_grid`, `add_fluid_sim`, `set_fluid_sim`, `remove_fluid_sim`, `set_fluid_emitter`, `add_air_nozzle`, `aim_air_nozzle`, `resize_air_nozzle`, `remove_fluid_emitter`.
+
+**group.py** (31 handlers): Groups: `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group`, `get_group`, `get_active_groups`, `set_group_type`, `set_group_overlay_color`. Objects and bake: `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_object_included`, `set_object_refine_in_passes`, `rename_group_object`, `bake_group_animation`, `bake_group_single_frame`, `set_intersection_allowance_objects`. Pins and vertices: `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`. Material: `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`.
 
 **jupyter.py** (2 handlers): `export_jupyter_notebook`, `delete_jupyter_notebook`.
 
@@ -323,7 +330,9 @@ One file per panel area. Parameters, units and refusals are in `tools/list` or t
 
 **mesh_cleaning.py** (13 handlers): Scan and repair: `scan_meshes`, `get_mesh_scan_reports`, `merge_by_distance`, `remove_loose_vertices`, `dissolve_degenerate_faces`, `delete_duplicate_faces`. Triangles and normals: `triangulate_for_solver`, `recalculate_normals_outside`, `symmetric_triangulate`, `triangulate_degenerate_faces`. Intersections: `resolve_intersections`, `resolve_all_intersections`, `get_resolve_intersections_report`.
 
-**object_ops.py** (46 handlers): Pins: `set_pin_settings`, `refresh_full_pin_state`, `add_pin_operation`, `remove_pin_operation`, `set_pin_operation`, `move_pin_operation`, `list_pin_operations`, `clear_pin_operations`, `add_pin_keyframe`, `delete_pin_keyframes`. Static: `add_static_op`, `remove_static_op`, `set_static_op`, `move_static_op`, `list_static_ops`, `clear_static_ops`. Object settings: `set_pdrd_hinge`, `set_object_locks`, `set_bend_reference`, `set_bend_reference_shape_key`, `set_bend_reference_shape_key_mix`, `set_rest_shape_source`. Velocity: `add_velocity_keyframe`, `remove_velocity_keyframe`, `set_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`. Collision windows: `set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `set_collision_window`, `list_collision_windows`, `clear_collision_windows`. Capture: `capture_static_deformation`, `clear_static_deformation`, `get_static_deformation_status`, `capture_pin_deformation`, `clear_pin_deformation`, `get_pin_deformation_status`. Other: `set_object_tet_settings`, `detect_isolated_static_vertices`, `remove_isolated_static_vertices`, `convert_to_particle_mesh`, `recapture_all_deformations`, `clear_all_deformations`, `set_pin_animation`.
+**nodes.py** (20 handlers): Read: `list_node_types`, `get_node_type`, `list_node_graphs`, `get_node_graph`. Edit: `create_node_graph`, `delete_node_graph`, `rename_node_graph`, `set_node_graph`, `edit_node_graph`, `set_node_graph_auto_apply`, `node_graph_from_scene`, `detach_node_graph`. Maps: `list_map_recipes`, `get_node_maps`, `show_node_map`. Apply and run: `check_node_graph`, `apply_node_graph`, `run_node_actions`, `stop_node_actions`, `get_node_actions_status`.
+
+**object_ops.py** (47 handlers): Pins: `set_pin_settings`, `refresh_full_pin_state`, `add_pin_operation`, `remove_pin_operation`, `set_pin_operation`, `move_pin_operation`, `list_pin_operations`, `clear_pin_operations`, `add_pin_keyframe`, `delete_pin_keyframes`. Static: `add_static_op`, `remove_static_op`, `set_static_op`, `move_static_op`, `list_static_ops`, `clear_static_ops`. Object settings: `set_pdrd_hinge`, `set_object_locks`, `set_bend_reference`, `set_bend_reference_shape_key`, `set_bend_reference_shape_key_mix`, `set_rest_shape_source`, `set_grain_angle`. Velocity: `add_velocity_keyframe`, `remove_velocity_keyframe`, `set_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`. Collision windows: `set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `set_collision_window`, `list_collision_windows`, `clear_collision_windows`. Capture: `capture_static_deformation`, `clear_static_deformation`, `get_static_deformation_status`, `capture_pin_deformation`, `clear_pin_deformation`, `get_pin_deformation_status`. Other: `set_object_tet_settings`, `detect_isolated_static_vertices`, `remove_isolated_static_vertices`, `convert_to_particle_mesh`, `recapture_all_deformations`, `clear_all_deformations`, `set_pin_animation`.
 
 **presets.py** (12 handlers): Presets and profiles: `list_material_presets`, `apply_material_preset`, `list_profiles`, `save_profile`, `load_profile`, `clear_profile_path`. Copy and paste: `copy_material_parameters`, `paste_material_parameters`, `copy_pin_operations`, `paste_pin_operations`, `copy_velocity_keyframes`, `paste_velocity_keyframes`.
 
@@ -331,9 +340,17 @@ One file per panel area. Parameters, units and refusals are in `tools/list` or t
 
 **remote.py** (10 handlers): `abort_operation`, `install_paramiko`, `install_docker`, `set_scene_parameters`, `get_scene_parameters`, `set_save_checkpoint_frames`, `clear_save_checkpoint_frames`, `list_save_checkpoint_frames`, `install_cbor2`, `get_install_status`.
 
-**scene.py** (18 handlers): Scene and colliders: `clear_solver`, `get_scene_info`, `add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`. Merges: `add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`, `snap_to_vertices`, `set_merge_pair_properties`, `resnap_merge_pair`. Bake and view: `bake_all_animation`, `bake_all_single_frame`, `get_visualization_settings`, `set_visualization_settings`.
+**scene.py** (19 handlers): Scene and colliders: `clear_solver`, `get_scene_info`, `set_current_frame`, `add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`. Merges: `add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`, `snap_to_vertices`, `set_merge_pair_properties`, `resnap_merge_pair`. Bake and view: `bake_all_animation`, `bake_all_single_frame`, `get_visualization_settings`, `set_visualization_settings`.
 
-**simulation.py** (23 handlers): Run: `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `terminate_simulation`, `kill_other_solvers`, `save_and_quit_simulation`, `update_params`, `delete_remote_data`. Results: `fetch_animation`, `clear_local_animation`, `get_fetch_status`, `list_checkpoint_frames`, `export_usd`, `export_alembic`. Abort, jobs, cache: `abort_bake`, `abort_static_deformation_capture`, `abort_pin_deformation_capture`, `abort_resolve_intersections`, `get_modal_job_status`, `get_cache_status`, `remove_stale_caches`, `migrate_pc2_cache`.
+**seam.py** (31 handlers): Tailoring seams: `get_edge_run`, `sew_seam`, `list_seams`, `update_seam`, `remove_seam`, `rebuild_seams`, `suggest_seams`, `bring_pieces_together`, `arrange_on`, `add_finished_view`, `remove_finished_view`, `fasten`, `sew_trimming`, `unfasten`, `list_fastened`, `topstitch`, `bar_tack`, `buttonhole`, `turn_edge`, `list_turned_edges`, `tack`, `remove_tack`, `list_tacks`, `hold_edge`, `release_edge`, `list_held_edges`, `start_from_frame`, `back_to_first_start`, `set_fold_lines`, `list_fold_lines`, `flatten_to_pattern`.
+
+**angle_maps.py** (5 handlers): Rest angle maps of a shell: `add_rest_angle_map`, `set_rest_angle_map`, `key_rest_angle_map`, `remove_rest_angle_map`, `list_rest_angle_maps`.
+
+**refine.py** (2 handlers): refined shell meshes: `refine_shells`, `restore_original_meshes`.
+
+**stitch_lines.py** (4 handlers): Lines of thread on a shell: `add_stitch_line`, `set_stitch_line`, `remove_stitch_line`, `list_stitch_lines`.
+
+**simulation.py** (24 handlers): Run: `check_start_pose`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `terminate_simulation`, `kill_other_solvers`, `save_and_quit_simulation`, `update_params`, `delete_remote_data`. Results: `fetch_animation`, `clear_local_animation`, `get_fetch_status`, `list_checkpoint_frames`, `export_usd`, `export_alembic`. Abort, jobs, cache: `abort_bake`, `abort_static_deformation_capture`, `abort_pin_deformation_capture`, `abort_resolve_intersections`, `get_modal_job_status`, `get_cache_status`, `remove_stale_caches`, `migrate_pc2_cache`.
 
 **statistics.py** (4 handlers): `list_statistics_objects`, `get_object_statistics`, `get_object_statistics_series`, `export_statistics_csv`.
 
@@ -389,7 +406,7 @@ solver.param.dyn("gravity").time(60).hold().time(61).change((0, 0, 9.8))
 # Start wind at frame 30
 solver.param.dyn("wind").time(30).hold().time(31).change((0, 1, 0), strength=5.0)
 
-# Dynamic air density
+# Dynamic air drag
 solver.param.dyn("air_density").time(100).change(0.005)
 
 # Remove a dynamic param

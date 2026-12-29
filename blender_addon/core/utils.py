@@ -22,6 +22,14 @@ def get_category_name():
     return "ZOZO's Contact Solver"
 
 
+def ui_scale(context) -> float:
+    """The interface scale a text width is divided by.
+
+    Blender reads it as 0 with no window drawn (seen in background mode on
+    Windows), which is the unscaled interface."""
+    return context.preferences.system.ui_scale or 1.0
+
+
 # WHAT A CONNECTION PATH MAY HOLD: anything its filesystem allows. Every place
 # a path reaches a shell quotes it (`remote_shell` for the remote types, the
 # session launcher `scripts.rs` for every solve), so the refusals here are only
@@ -346,7 +354,30 @@ class DegenerateTessellationError(ValueError):
         self.repairable = bool(repairable)
 
 
-def triangulate_degenerate_faces(obj, found=None) -> tuple[int, int]:
+def write_staged_meshes(staged: list) -> None:
+    """Write every ``(mesh, bmesh)`` of *staged* into its data-block, then
+    free them all.
+
+    For a repair of several objects: each is prepared first, so one that fails
+    leaves every mesh as it was, and the writes then follow each other with
+    nothing in between.
+    """
+    try:
+        for me, bm in staged:
+            bm.to_mesh(me)
+            me.update()
+    finally:
+        free_staged_meshes(staged)
+
+
+def free_staged_meshes(staged: list) -> None:
+    """Drop what was prepared and not written."""
+    for _, bm in staged:
+        bm.free()
+    del staged[:]
+
+
+def triangulate_degenerate_faces(obj, found=None, staged=None) -> tuple[int, int]:
     """Triangulate exactly the polygons of *obj* whose tessellation has no
     usable rest shape, leaving every other face of the mesh alone.
 
@@ -368,6 +399,9 @@ def triangulate_degenerate_faces(obj, found=None) -> tuple[int, int]:
     caller that has already scanned does not pay for the pass twice. That scan
     measures the BASE cage, deliberately: re-splitting a polygon is all this
     can change, and a deform-evaluated pose is not something a split moves.
+
+    With a *staged* list the split mesh is appended to it, unwritten, for
+    :func:`write_staged_meshes`; without one it is written here.
     """
     import bmesh
 
@@ -388,15 +422,21 @@ def triangulate_degenerate_faces(obj, found=None) -> tuple[int, int]:
     # the artist's mesh and still leave a degenerate triangle behind.
     splittable = [bm.faces[i] for i in found["repairable_polygons"] if 0 <= i < n]
     unrepairable = len(found["polygons"]) - len(found["repairable_polygons"])
-    if splittable:
-        bmesh.ops.triangulate(
-            bm, faces=splittable, quad_method="BEAUTY", ngon_method="BEAUTY"
-        )
-        bm.to_mesh(me)
-    bm.free()
-    if splittable:
-        me.update()
+    if not splittable:
+        bm.free()
+        return 0, unrepairable
+    bmesh.ops.triangulate(
+        bm, faces=splittable, quad_method="BEAUTY", ngon_method="BEAUTY"
+    )
+    stage_or_write(me, bm, staged)
     return len(splittable), unrepairable
+
+
+def stage_or_write(me, bm, staged) -> None:
+    if staged is None:
+        write_staged_meshes([(me, bm)])
+    else:
+        staged.append((me, bm))
 
 
 def min_rest_condition() -> float:
@@ -673,6 +713,21 @@ def degenerate_tessellation_steps(obj, local_verts=None, conditioning=True):
     }
 
 
+# On the object that shows sewn pieces as a finished garment
+# (``mesh_ops/finished_ops.py``): a picture of the cloth, never cloth itself.
+FINISHED_VIEW_MARK = "ppf_finished_view"
+# On each piece it shows: how the piece was before.
+FINISHED_PIECE_MARK = "ppf_finished_piece"
+# On the node group that fastens a trimming to a piece (``mesh_ops/fasten_ops.py``).
+FASTENED_MARK = "ppf_fastened"
+# On the node group of a drawn part that follows a simulated trimming.
+CARRIED_MARK = "ppf_carried"
+# On an object that is a simulated trimming: its record.
+SIMULATED_TRIM_KEY = "ppf_simulated_trim"
+# Where such a trimming first started, once it starts from a solved frame.
+TRIM_FIRST_KEY = "ppf_first_place"
+
+
 def accepts_object_type(obj, object_type: str) -> bool:
     """Whether a group of *object_type* takes objects of *obj*'s type.
 
@@ -689,16 +744,37 @@ def assignment_refusal(obj, object_type: str):
     return drain(assignment_refusal_steps(obj, object_type))
 
 
+def is_fastened(obj) -> bool:
+    """Whether *obj* is a trimming that sits on a piece, never cloth either."""
+    return any(m.type == "NODES" and m.node_group is not None
+               and (FASTENED_MARK in m.node_group or CARRIED_MARK in m.node_group) for m in obj.modifiers)
+
+
+def drawn_only_refusal(obj) -> str:
+    """Why *obj* takes no part in a simulation, "" for one that can: the
+    finished view and what is fastened to a piece are only drawn."""
+    if obj.get(FINISHED_VIEW_MARK):
+        return iface_("'{name}' is the finished view of sewn pieces, not cloth. Name the piece itself").format(name=obj.name)
+    if is_fastened(obj):
+        return iface_("'{name}' is fastened to a piece and is never simulated. Unfasten it first").format(name=obj.name)
+    return ""
+
+
 def assignment_refusal_steps(obj, object_type: str):
     """Why a group of *object_type* refuses *obj*, or None.
 
-    Returns ``("not_particle_mesh", None)``, ``("linked_duplicate", sibling)``
-    or ``("duplicate_faces", count)``, tested in that order. The Add Objects
+    Returns ``("finished_view", None)``, ``("fastened", None)``, ``("not_particle_mesh", None)``,
+    ``("linked_duplicate", sibling)`` or ``("duplicate_faces", count)``, tested
+    in that order. The Add Objects
     operator and the MCP ``add_objects_to_group`` tool both decide with this,
     and each words the refusal for its own reader.
     """
     from ..mesh_ops.cleaning_ops import is_particle_mesh
 
+    if obj.get(FINISHED_VIEW_MARK):
+        return ("finished_view", None)
+    if is_fastened(obj):
+        return ("fastened", None)
     if object_type == "SAND" and not is_particle_mesh(obj):
         return ("not_particle_mesh", None)
     siblings = find_linked_duplicate_siblings(obj)
@@ -736,6 +812,19 @@ def find_linked_duplicate_siblings(obj) -> list[str]:
         for o in bpy.data.objects
         if o is not obj and o.data is obj.data
     ]
+
+
+def objects_by_name() -> dict:
+    """``bpy.data.objects.get(name)`` for every name, from one walk of the file.
+
+    A lookup by name searches the object list, so a call that looks up each of
+    many names grows with the square of the file. Two objects can share a name
+    (a linked one and a local one): the first listed is the one a lookup finds.
+    """
+    found: dict = {}
+    for obj in bpy.data.objects:
+        found.setdefault(obj.name, obj)
+    return found
 
 
 def get_timer_wait_time():
@@ -1061,7 +1150,7 @@ def _evaluates_to_base_mesh(obj, excluded) -> bool:
 
 
 def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
-                                exclude_modifier_names=()):
+                                exclude_modifier_names=(), cut=None):
     """Return ``(N, 3)`` float32 local-space vertex positions of *obj* in the
     pose the solver starts from, evaluated at the current frame, or ``None``
     when no such pose keeps the base mesh's vertex count.
@@ -1088,6 +1177,9 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
     is for the cache placement.
 
     A Hair Curves object is read the same way, point for vertex.
+
+    A list given as *cut* receives the modifiers of a mesh that were hidden for
+    this read, for a caller that reads many frames and hides them once.
 
     Returns ``None`` in two cases: *obj* is neither a mesh nor Hair Curves,
     or the cut stack still changes the vertex count, which takes a modifier in front of the
@@ -1154,6 +1246,8 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
         if co is None:
             hide(modifiers_after_cache_boundary(obj))
             co = evaluate()
+        if cut is not None:
+            cut.extend(toggled)
         return co
     finally:
         for m in toggled:
@@ -1915,15 +2009,29 @@ def get_vertices_in_group(obj, vg) -> list[int]:
         return pin_indices(obj, vg.name)
     if not hasattr(obj.data, "vertices"):
         return []
-    index = vg.index
+    return list(_mesh_group_members(obj, {vg.index})[vg.index])
+
+
+def _mesh_group_members(obj, indices) -> dict[int, list[int]]:
+    """The vertices of each vertex group of *indices* of the mesh *obj*, in
+    vertex order: one walk over the vertices, or none when
+    ``vertex_group_reads`` already holds them."""
     if _group_reads is None:
-        return _read_vertex_groups(obj, {index})[index]
+        return _read_vertex_groups(obj, indices)
     held = _group_reads.setdefault(obj.as_pointer(), {})
-    if index not in held:
-        wanted = _pinned_group_indices(obj) - held.keys()
-        wanted.add(index)
+    missing = set(indices) - held.keys()
+    if missing:
+        wanted = (_pinned_group_indices(obj) | missing) - held.keys()
         held.update(_read_vertex_groups(obj, wanted))
-    return list(held[index])
+    return {index: held[index] for index in indices}
+
+
+def vertices_in_any_group(obj, indices) -> set[int]:
+    """The vertices of the mesh *obj* that lie in at least one vertex group of
+    *indices*, from one walk over the vertices (none inside
+    ``vertex_group_reads`` once the groups were read)."""
+    members = _mesh_group_members(obj, indices)
+    return {v for listed in members.values() for v in listed}
 
 
 def pin_covers_all_vertices(obj, vg_name) -> bool:
@@ -1962,9 +2070,45 @@ def set_linear_interpolation(id_block):
     action shared with another ID holds that ID's curves under its own slot,
     and their interpolation is that ID's own.
     """
-    for fc in get_id_fcurves(id_block):
-        for kp in fc.keyframe_points:
-            kp.interpolation = "LINEAR"
+    drain(set_linear_interpolation_steps(id_block))
+
+
+# Keys written between two yields of :func:`set_linear_interpolation_steps`.
+_LINEAR_KEYS = 100_000
+
+
+def set_linear_interpolation_steps(id_block):
+    """:func:`set_linear_interpolation` as steps."""
+    yield
+    yield from set_linear_curves_steps(get_id_fcurves(id_block))
+
+
+def set_linear_curves_steps(fcurves):
+    """Set LINEAR on every key of *fcurves* in steps."""
+    pending = 0
+    for fc in fcurves:
+        pending += set_linear_keys(fc)
+        if pending >= _LINEAR_KEYS:
+            pending = 0
+            yield
+
+
+def set_linear_keys(fcurve) -> int:
+    """Set LINEAR interpolation on every key of *fcurve* and return a count to
+    pace steps by.
+
+    One bulk write: a Python loop over the keyframe points costs about 0.55 us
+    a key, and a baked rod has tens of millions, which froze the window for
+    20 s when the bake ended.
+    """
+    import numpy as np
+
+    points = fcurve.keyframe_points
+    count = len(points)
+    linear = bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items["LINEAR"].value
+    points.foreach_set("interpolation", np.full(count, linear, dtype=np.int32))
+    # A curve costs some hundred keys on top of its own.
+    return count + 200
 
 
 def get_moving_vertex_indices(obj, exclude=None) -> list[int]:
@@ -2060,6 +2204,20 @@ def id_fcurve_bags(id_block) -> list:
     if ad is None:
         return []
     return slot_fcurve_bags(ad.action, ad.action_slot)
+
+
+def keyframe_frames(fcurve):
+    """The frame of every key of *fcurve*, as a float32 array.
+
+    One bulk read: a Python loop over the keyframe points costs about 0.3 us a
+    key, and an object whose vertices are keyed has millions.
+    """
+    import numpy as np
+
+    points = fcurve.keyframe_points
+    co = np.empty(2 * len(points), dtype=np.float32)
+    points.foreach_get("co", co)
+    return co[0::2]
 
 
 def get_id_fcurves(id_block) -> list:

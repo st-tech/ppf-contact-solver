@@ -37,6 +37,8 @@ GUARDS = (
     "poll_mesh_edit", "mesh_edit_refusal", "populate_refusal", "can_clean", "_no_scene_job",
     "capture_refusal", "scene_job_refusal", "_bake_poll_refused",
     "solver_cache_delete_refusal",
+    # Start From This Frame reads the solver too, so it waits for that as well.
+    "start_frame_refusal",
     # Run and Fetch All put back each object's shape (Run once the server
     # takes it up), and refuse under every job that reads or moves the
     # meshes, a Resolve run included.

@@ -456,6 +456,9 @@ try:
     over, over_error, over_message = call(
         "get_object_statistics_series",
         {"object_name": probe.name, "channel": "SPEED", "limit": max_rows + 1}, 192)
+    none_listed, _e3, _m3 = call(
+        "get_object_statistics_series",
+        {"object_name": probe.name, "channel": "SPEED", "offset": 1, "limit": 0}, 193)
     mcp_check(
         result, "G2_series_pages_and_refuses_a_page_over_the_cap",
         [i.get("frame") for i in page1.get("samples", [])] == [expected_start + 1]
@@ -463,8 +466,12 @@ try:
         and [i.get("frame") for i in page2.get("samples", [])] == [expected_start + 3]
         and page2.get("next_offset") is None and page2.get("matching_count") == 3
         and whole.get("next_offset") is None
+        # A page of none has no next page: the same offset again would loop.
+        and none_listed.get("samples") == [] and none_listed.get("matching_count") == 3
+        and "next_offset" in none_listed and none_listed["next_offset"] is None
         and over_error and str(max_rows) in over_message and "samples" not in over,
-        {"page1": page1, "page2": page2, "over": over_message},
+        {"page1": page1, "page2": page2, "none": none_listed,
+         "over": over_message},
     )
 
     # ----- H. targets that name nothing ---------------------------

@@ -132,8 +132,9 @@ def NAMED():
                     return True
         return False
 
-    def wind():
-        return next(d for d in AD().state.dyn_params if d.param_type == "WIND")
+    def wind_frames():
+        schedule = __import__(pkg + ".core.scene_schedule", fromlist=["key_frames"])
+        return schedule.key_frames(bpy.context.scene, "WIND")
 
     pin_args = {"group_uuid": CTX["shell"], "vertex_group_identifier": "Cloth::pinA"}
     static_args = {"group_uuid": CTX["static"], "object_name": "Floor"}
@@ -153,7 +154,7 @@ def NAMED():
         ("dyn_param_key", "add_dynamic_param_keyframe",
          lambda f: {"param_type": "WIND", "frame": f, "wind_strength": 1.0,
                     "wind_direction": [0, 1, 0]},
-         lambda: any(k.frame == LAST for k in wind().keyframes), "frame"),
+         lambda: LAST in wind_frames(), "frame"),
         ("collider_key", "add_collider_keyframe",
          lambda f: {"index": 0, "frame": f, "position": [0, 0, -1]},
          lambda: any(k.frame == LAST for k in AD().state.invisible_colliders[0].keyframes), "frame"),

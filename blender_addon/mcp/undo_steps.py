@@ -30,11 +30,11 @@ from collections.abc import Callable
 
 # Writes nothing the file holds. No step.
 READS = frozenset({
-    "capture_viewport_image", "detect_isolated_static_vertices",
+    "capture_viewport_image", "check_start_pose", "detect_isolated_static_vertices",
     "get_active_groups", "get_average_edge_length", "get_cache_status",
     "get_connection_info", "get_connection_settings", "get_console_lines",
-    "get_debug_operation_results", "get_fetch_status",
-    "get_force_field_settings", "get_group", "get_group_material_properties",
+    "get_debug_operation_results", "get_edge_run", "get_fetch_status",
+    "get_flow_view_settings", "get_fluid_grid", "get_force_field_settings", "get_group", "get_group_material_properties",
     "get_group_objects", "get_install_status", "get_latest_error", "get_mesh_scan_reports",
     "get_modal_job_status", "get_object_bounding_box_diagonal",
     "get_object_statistics", "get_object_statistics_series",
@@ -47,11 +47,15 @@ READS = frozenset({
     "list_collision_windows", "list_dynamic_params", "list_examples",
     "list_group_material_keyframes", "list_invisible_colliders",
     "list_material_maps", "list_material_presets", "list_merge_pairs",
-    "list_pin_operations", "list_pins", "list_profiles",
+    "list_fastened", "list_fluid_sims", "list_fold_lines", "list_held_edges", "list_tacks", "list_turned_edges", "list_pin_operations", "list_pins",
+    "list_profiles", "list_rest_angle_maps", "list_seams",
     "list_save_checkpoint_frames", "list_scene_keyframes",
     "list_solver_builds", "list_solver_gpus", "list_static_ops",
-    "list_statistics_objects", "list_velocity_keyframes",
+    "list_statistics_objects", "list_stitch_lines", "list_velocity_keyframes",
     "list_vertex_groups", "refresh_ui",
+    "check_node_graph", "get_node_actions_status", "get_node_graph",
+    "get_node_maps", "get_node_type", "list_map_recipes", "list_node_graphs",
+    "list_node_types",
 })
 
 # Acts on the connection, the solver, files on disk, the clipboard or the
@@ -85,6 +89,9 @@ NO_STEP: dict[str, str] = {
     "export_usd": "solver.export_usd",
     "export_alembic": "solver.export_alembic",
     "export_statistics_csv": "solver.export_statistics_csv",
+    "save_flow_pictures": "flow.save_pictures",
+    # Turns the 3D view only.
+    "look_at_flow_slice": "flow.look_at_slice",
     # Stopping a background job.
     "abort_bake": "solver.bake_abort",
     "abort_static_deformation_capture": "solver.capture_abort",
@@ -100,6 +107,8 @@ NO_STEP: dict[str, str] = {
     "debug_transfer_without_build": "debug.transfer_without_build",
     "build_remote_scene": "debug.build",
     "render_animation": "debug.render_animation",
+    # The timeline. Scrubbing it is no edit of the file.
+    "set_current_frame": "",
     # Console, notebooks, clipboard, selection, profile files.
     "show_console": "solver.show_console",
     "export_jupyter_notebook": "solver.jupyter_export",
@@ -112,6 +121,11 @@ NO_STEP: dict[str, str] = {
     "scan_meshes": "object.scan_mesh_defects",
     "save_profile": "object.save_material_profile",
     "select_pin_vertices": "object.select_pin_vertices",
+    # Each action's own call records its step.
+    "run_node_actions": "ppf_nodes.run_actions",
+    "stop_node_actions": "ppf_nodes.stop_actions",
+    # Colors the 3D View only.
+    "show_node_map": "ppf_nodes.show_map",
     # A pending curve is not part of the scene until finalize_curve, whose
     # step holds everything these two put on it.
     "add_curve_spline": "",
@@ -125,8 +139,9 @@ NO_STEP: dict[str, str] = {
 NO_STEP_WAITS = frozenset({
     "clear_local_animation", "debug_transfer_without_build", "export_alembic",
     "export_usd", "fetch_animation", "render_animation", "resume_simulation",
-    "resume_simulation_from", "run_simulation", "scan_meshes",
-    "select_pin_vertices", "transfer_data", "update_params",
+    "resume_simulation_from", "run_simulation", "save_flow_pictures", "scan_meshes",
+    "select_pin_vertices", "set_current_frame", "transfer_data",
+    "update_params",
 })
 
 # The rest touch none of that and answer at any moment, the stop buttons among
@@ -142,8 +157,9 @@ NO_STEP_ANYTIME = frozenset({
     "disconnect", "export_jupyter_notebook", "export_statistics_csv",
     "force_terminate_server", "git_pull_local", "git_pull_remote",
     "install_cbor2", "install_docker", "install_paramiko",
-    "kill_other_solvers", "refresh_solver_gpus", "save_and_quit_simulation",
-    "save_profile", "set_curve_material", "show_console",
+    "kill_other_solvers", "look_at_flow_slice", "refresh_solver_gpus", "save_and_quit_simulation",
+    "save_profile", "set_curve_material", "show_console", "show_node_map",
+    "run_node_actions", "stop_node_actions",
     "stop_remote_server", "stop_render_animation", "terminate_simulation",
     "update_remote_status",
 })
@@ -156,6 +172,7 @@ JOB: dict[str, str] = {
     "capture_pin_deformation": "object.capture_pin_deformation",
     "capture_static_deformation": "object.capture_static_deformation",
     "recapture_all_deformations": "solver.recapture_all_deformations",
+    "start_from_frame": "object.start_from_frame",
 }
 
 # Writes panel fields and then presses the button that reads them. A step only
@@ -182,12 +199,18 @@ NEW_CURVE = frozenset({"create_curve"})
 # Edits the file: one step for a call that succeeded, and for one that failed
 # after it wrote (``mark_written``).
 EDITS = frozenset({
+    "add_stitch_line", "remove_stitch_line", "set_stitch_line",
+    "refine_shells", "restore_original_meshes",
+    "add_rest_angle_map", "key_rest_angle_map", "remove_rest_angle_map", "set_rest_angle_map",
     "add_collider_keyframe", "add_collision_window", "add_dynamic_param",
     "add_dynamic_param_keyframe", "add_invisible_sphere", "add_invisible_wall",
     "add_material_map", "add_material_map_sample", "add_merge_pair",
     "add_objects_to_group", "add_pin_keyframe", "add_pin_operation",
     "add_pin_vertex_group", "add_static_op", "add_velocity_keyframe",
-    "apply_material_preset", "bake_all_single_frame",
+    "apply_material_preset", "apply_node_graph", "create_node_graph",
+    "delete_node_graph", "detach_node_graph", "edit_node_graph", "node_graph_from_scene",
+    "add_fluid_sim", "set_fluid_sim", "remove_fluid_sim", "add_air_nozzle", "aim_air_nozzle", "resize_air_nozzle", "set_fluid_emitter", "remove_fluid_emitter",
+    "set_node_graph", "set_node_graph_auto_apply", "rename_node_graph", "bake_all_single_frame",
     "bake_group_single_frame", "clear_all_deformations",
     "clear_collision_windows", "clear_invisible_colliders",
     "clear_merge_pairs", "clear_pin_deformation", "clear_pin_operations",
@@ -208,27 +231,28 @@ EDITS = frozenset({
     "remove_loose_vertices", "remove_material_map",
     "remove_material_map_sample", "remove_merge_pair",
     "remove_object_from_group", "remove_pin_operation",
-    "remove_pin_vertex_group", "remove_scene_keyframe", "remove_stale_caches",
+    "remove_pin_vertex_group", "remove_scene_keyframe", "remove_seam", "remove_stale_caches",
     "remove_static_op", "remove_velocity_keyframe", "rename_group",
-    "rename_group_object", "rename_pin_vertex_group", "resnap_merge_pair",
+    "rebuild_seams", "add_finished_view", "remove_finished_view", "fasten", "sew_trimming", "unfasten", "topstitch", "bar_tack", "buttonhole", "turn_edge", "tack", "remove_tack", "hold_edge", "release_edge", "back_to_first_start", "bring_pieces_together", "arrange_on", "flatten_to_pattern", "suggest_seams", "rename_group_object", "rename_pin_vertex_group", "resnap_merge_pair",
     "resolve_all_intersections", "resolve_intersections",
     "run_uuid_migration", "set_bend_reference",
     "set_bend_reference_shape_key", "set_bend_reference_shape_key_mix",
     "set_collider_properties", "set_collision_window",
     "set_connection_settings", "set_console_log_path",
-    "set_console_max_lines", "set_force_field_settings",
+    "set_console_max_lines", "set_fold_lines", "set_force_field_settings", "set_grain_angle",
     "set_force_field_targets", "set_group_material_keyframe",
     "set_group_material_locks", "set_group_material_properties",
     "set_group_overlay_color", "set_group_type",
     "set_intersection_allowance_objects", "set_material_map",
     "set_merge_pair_properties", "set_object_included", "set_object_locks",
+    "set_object_refine_in_passes",
     "set_object_tet_settings", "set_pdrd_hinge", "set_pin_animation",
     "set_pin_operation", "set_pin_settings", "set_rest_shape_source",
     "set_save_checkpoint_frames", "set_scene_keyframe",
     "set_scene_parameters", "set_solver_gpu", "set_static_op",
     "set_use_collision_windows", "set_velocity_keyframe",
-    "set_viewport_preview", "set_visualization_settings", "snap_to_vertices", "symmetric_triangulate",
-    "triangulate_degenerate_faces", "triangulate_for_solver",
+    "set_flow_view_settings", "set_viewport_preview", "set_visualization_settings", "sew_seam", "snap_to_vertices", "symmetric_triangulate",
+    "triangulate_degenerate_faces", "triangulate_for_solver", "update_seam",
 })
 
 # Counts the undos, redos and file loads since the add-on was registered.
@@ -397,8 +421,15 @@ def _restore_identifiers(stamps) -> None:
 def _record_undo_step(tool: str) -> None:
     import bpy  # pyright: ignore
 
+    from ..core.uuid_registry import refresh_edited_pin_hashes
+
     window = bpy.context.window or bpy.context.window_manager.windows[0]
     with bpy.context.temp_override(window=window):
+        # A tool that edited vertex groups leaves its pins' content hashes
+        # current in the step, and in a file saved next; the settle timer may
+        # not run before either.
+        bpy.context.view_layer.update()
+        refresh_edited_pin_hashes()
         bpy.ops.ed.undo_push(message=f"MCP: {tool}")
 
 
@@ -489,15 +520,10 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
     removes = tool in NEW_CURVE and _removes_an_object(args)
     moves = _history_moves
     _wrote = False
-    result = None
-    raised = None
     stamps = _identifiers(tool)
-    try:
-        result = handler(args)
-    except BaseException as exc:
-        raised = exc
-        raise
-    finally:
+
+    def record(result, raised):
+        """Record what the call changed, once it has ended."""
         # A refused edit gives back the identifiers it stamped on objects
         # while it checked them: it leaves no undo step to take them back.
         if stamps is not None and not _wrote and (
@@ -510,8 +536,6 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
         # redo side.
         unrecorded = None
         if _history_moves == moves:
-            # A call that answers later is one of no class that records a
-            # step here, so its reply is not read.
             succeeded = isinstance(result, dict) and result.get("status") != "error"
             if tool in EDITS:
                 changed = succeeded or _wrote
@@ -542,4 +566,16 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
                 ) from raised
             else:
                 raised.add_note(unrecorded)
-    return result
+        return result
+
+    try:
+        result = handler(args)
+    except BaseException as exc:
+        record(None, exc)
+        raise
+    # A call that answers later (``deferred.Deferred``, told by its ``map`` so
+    # this module loads alone) is recorded when its work has ended; the pump
+    # runs no other call meanwhile (``task_system``).
+    if hasattr(result, "map"):
+        return result.map(lambda reply: record(reply, None))
+    return record(result, None)

@@ -77,6 +77,7 @@ BUTTONS = {
     "solver.kill_other_solvers": ("kill_other_solvers", {}),
     "solver.save_quit": ("save_and_quit_simulation", {}),
     "solver.terminate": ("terminate_simulation", {}),
+    "solver.check_start_pose": ("check_start_pose", {}),
     "solver.transfer": ("transfer_data", {}),
     "solver.update_params": ("update_params", {}),
     "solver.run": ("run_simulation", {}),

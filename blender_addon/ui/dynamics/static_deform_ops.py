@@ -36,6 +36,7 @@ from ...core.pc2 import (
     suspend_mesh_cache_display,
     write_static_deform_pc2,
 )
+from ...core.op_reports import told
 from ...core.transform import zup_to_yup
 from ...core.utils import (
     attach_modal,
@@ -200,7 +201,9 @@ def scene_job_refusal() -> str:
     their MCP tools. So does another encode, which uploads in its place. An
     operator running in slices may be between two objects it rewrites.
     """
-    refusal = stepped.refusal() or _scene_readers_refusal()
+    from ...nodes import passes
+
+    refusal = passes.step_refusal("transfer_data") or stepped.refusal() or _scene_readers_refusal()
     if refusal:
         return refusal
     if encode_progress.is_active():
@@ -368,12 +371,15 @@ def _max_keyframe_of(id_block) -> int | None:
     shared with another ID holds that ID's keys under its own slot, and they
     do not move this one. Returns ``None`` when it has no keyframes.
     """
-    from ...core.utils import get_id_fcurves
+    from ...core.utils import get_id_fcurves, keyframe_frames
 
     max_f = None
     for fc in get_id_fcurves(id_block):
-        for kp in fc.keyframe_points:
-            f = int(kp.co[0])
+        frames = keyframe_frames(fc)
+        if len(frames):
+            # Truncation never reorders, so the largest frame truncates to the
+            # largest of the truncated frames.
+            f = int(frames.max())
             if max_f is None or f > max_f:
                 max_f = f
     return max_f
@@ -831,11 +837,11 @@ class _ModalCaptureBase:
         scene_entries = _build_entries(context.scene, entries, errors)
         if not scene_entries:
             msg = errors[0] if errors else iface_("No deforming STATIC objects to capture")
-            self.report({"WARNING"}, msg)
+            told(self).report({"WARNING"}, msg)
             return {"CANCELLED"}
         ok, err = _start_job(context, scene_entries)
         if not ok:
-            self.report({"WARNING"}, err)
+            told(self).report({"WARNING"}, err)
             return {"CANCELLED"}
         clear_outcome(STATIC_CAPTURE)
         try:
@@ -912,6 +918,7 @@ class _ModalCaptureBase:
 
 # Credit: Animated character colliders were requested by poomnatt and
 # carlosedubarreto, who supplied a test animation (GitHub discussion #15).
+# [node] action.capture_static_deformation
 # [feature] op:object.capture_static_deformation
 @refuse_when_unavailable
 class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
@@ -957,6 +964,7 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+# [node] action.clear_static_deformation
 # [feature] op:object.clear_static_deformation
 @refuse_when_unavailable
 class OBJECT_OT_ClearStaticDeformation(Operator):
@@ -1018,6 +1026,7 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+# [node] action.abort_static_deformation_capture
 # [feature] op:solver.capture_abort
 @refuse_when_unavailable
 class SOLVER_OT_CaptureAbort(Operator):

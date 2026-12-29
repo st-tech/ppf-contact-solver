@@ -9,6 +9,7 @@ import bpy  # pyright: ignore
 from ...models.groups import get_addon_data
 from .._api_markers import blender_api
 from .pin import _Pin
+from ...core.availability import require_editable_scene
 
 
 # ---------------------------------------------------------------------------
@@ -26,21 +27,26 @@ _PARAM_PROPS = {
     "contact_offset", "contact_offset_rat",
     "contact_gap_limit_percent",
     "allow_rest_proximity", "rest_proximity_distance",
-    "enable_strain_limit", "strain_limit_percent",
+    "enable_strain_limit", "strain_limit_percent", "shear_limit_degrees", "ease_in",
     "enable_inflate", "inflate_pressure",
     "enable_skin", "skin_young_modulus", "skin_poisson_ratio",
     "enable_skin_strain_limit", "skin_strain_limit_percent",
     "force_field_weight",
+    "fluid_sim", "strand_diameter",
     "enable_plasticity", "plasticity", "plasticity_threshold",
     "enable_bend_plasticity", "bend_plasticity", "bend_plasticity_threshold",
     "bend_recovery", "bend_creep_max_speed",
+    "keep_folds", "fold_radius", "fold_share", "bend_friction",
+    "bend_friction_range",
     "bend_rest_angle_source",
     "bend", "shrink", "shrink_x", "shrink_y", "length_factor",
-    "stitch_stiffness",
+    "stitch_stiffness", "stitch_weld",
     # Per-group damping and the warp/weft bend split: set_group_material_properties
     # takes them, and so do the panel's fields.
     "deformation_damping", "bending_damping", "young_mod_density_normalized",
     "bend_warp", "bend_weft",
+    # Factors on the membrane along the threads and in shear (Shell).
+    "warp_scale", "weft_scale", "enable_shear_ratio", "shear_ratio",
     # Intersection allowances: each key and the switch that makes it reach
     # every object of the group (the tool's own names).
     "allow_self_intersection", "allow_self_intersection_all_objects",
@@ -85,6 +91,15 @@ def _refuse_unwritable(group, group_uuid: str, key: str, value) -> None:
                 "property still stores that identifier, so a `.blend` holding "
                 "it keeps loading, but the transfer refuses a group holding it."
             )
+    if key == "fluid_sim" and value:
+        from ...models.fluid_sims import INFLUENCED_TYPES, influence_name, no_such_sim, sim_by_name
+
+        if group.object_type not in INFLUENCED_TYPES:
+            raise ValueError(
+                f"A {group.object_type} group has no surface for a fluid simulator to push on")
+        state = get_addon_data(group.id_data).state
+        if value != influence_name(group) and sim_by_name(state, value) is None:
+            raise ValueError(no_such_sim(value))
     if is_locked(group, key):
         raise ValueError(
             f"Locked on group {group_uuid}: {key}. The padlock guards the "
@@ -128,7 +143,10 @@ class _ParamProxy:
       (not Sand; 1 to 50, default 25) caps the gap at that share of the room
       between mesh neighbors.  The room is the smallest nearby triangle
       altitude or rod segment, less twice the contact offset.
-    - **Strain limit**: ``enable_strain_limit``, ``strain_limit_percent``
+    - **Strain limit**: ``enable_strain_limit``, ``strain_limit_percent``,
+      ``shear_limit_degrees`` (Shell).
+      ``ease_in`` (Shell cut from a flat pattern) lets the cloth start past
+      the limit and draw in over the first frames
     - **Inflation**: ``enable_inflate``, ``inflate_pressure``
     - **Skin** (Solid): ``enable_skin``, ``skin_young_modulus`` (Pa, not
       density-normalized), ``skin_poisson_ratio``: surface stretch stiffness.
@@ -136,6 +154,11 @@ class _ParamProxy:
       bound on the skin's stretch. It works with a stiffness of 0.
     - **Force fields**: ``force_field_weight`` (not Static): scales force
       fields and script; 1.0 as authored, 0.0 off
+    - **Fluid Simulator**: ``fluid_sim`` (not Sand): name
+      of the simulator whose air pushes the group and is pushed by it; ``""``
+      for none. See :meth:`Solver.add_fluid_sim`.
+      ``strand_diameter`` (Rod, meters): how thick one strand is. A heavier rod
+      stands for as many strands as weigh the same; give a rope its own.
     - **Plasticity**: ``enable_plasticity``, ``plasticity``,
       ``plasticity_threshold``
     - **Bend plasticity**: ``enable_bend_plasticity``, ``bend_plasticity``,
@@ -144,11 +167,17 @@ class _ParamProxy:
     - **Bend stiffness**: ``bend`` (Shell, Rod)
     - **Rest-shape scale**: ``shrink_x`` / ``shrink_y`` (Shell), ``shrink``
       (Solid), ``length_factor`` (Rod rest length, the panel's **Shrink**)
-    - **Stitch**: ``stitch_stiffness`` (Solid and Shell)
+    - **Stitch**: ``stitch_stiffness`` (Solid and Shell), ``stitch_weld``
+      (Shell)
     - **Damping**: ``deformation_damping`` (Solid, Shell, Rod),
       ``bending_damping`` (Shell, Rod) and ``young_mod_density_normalized``
       (``False`` reads Young's modulus as pascals)
     - **Bend split**: ``bend_warp`` and ``bend_weft`` (Shell)
+    - **Woven membrane**: ``warp_scale``, ``weft_scale``, and
+      ``enable_shear_ratio`` with ``shear_ratio``, shear stiffness over stretch
+      stiffness (Shell, Baraff-Witkin)
+    - **Folds**: ``keep_folds``, ``fold_radius``, ``fold_share``,
+      ``bend_friction``, ``bend_friction_range`` (Shell)
     - **Intersection allowances**: ``allow_self_intersection``,
       ``allow_inter_object_intersection``, ``allow_inter_group_intersection``,
       ``allow_existing_intersection``, each with an ``..._all_objects`` switch
@@ -230,6 +259,7 @@ class _ParamProxy:
         object.__setattr__(self, "_group_proxy", group_proxy)
 
     def __setattr__(self, key, value):
+        require_editable_scene()
         if key not in _PARAM_PROPS:
             raise AttributeError(f"Unknown material parameter '{key}'")
         gp = object.__getattribute__(self, "_group_proxy")
@@ -618,6 +648,8 @@ class _Group:
             pin.move_by(delta=(0, 0, 0.2), frame_start=1, frame_end=60)
 
             # Curve: define and bind in one call.
+            rod_group = solver.create_group("Rods", type="ROD")
+            rod_group.add("WovenCylinder", "Hair")
             rod_pin = rod_group.create_pin(
                 "WovenCylinder", "left", indices=[0, 7, 14, 21],
             )

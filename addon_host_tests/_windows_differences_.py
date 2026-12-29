@@ -168,13 +168,6 @@ _OEM = {"fr": "cp850", "de": "cp850", "ja": "cp932", "ja-chcp65001": "cp932"}
 # with chcp, whose bytes the OEM codec does not all hold.
 _WRITTEN = {**_OEM, "ja-chcp65001": "utf-8"}
 
-_TASKKILL_SAID = {
-    "fr": "Opération réussie : le processus avec PID {pid} a été arrêté.",
-    "de": "ERFOLGREICH: Der Prozess mit PID {pid} wurde beendet. Größe: ü",
-    "ja": "成功: PID {pid} のプロセスは強制終了されました。",
-}
-_TASKKILL_SAID["ja-chcp65001"] = _TASKKILL_SAID["ja"]
-
 _LISTENING_SAID = {"fr": "ÉCOUTE", "de": "ABHÖREN", "ja": "LISTENING",
                    "ja-chcp65001": "LISTENING"}
 _ESTABLISHED_SAID = {"fr": "ÉTABLI", "de": "HERGESTELLT", "ja": "ESTABLISHED",
@@ -192,14 +185,13 @@ def _localized_console(monkeypatch, kill, language):
 
     def run(args, **kwargs):
         ran.append(list(args))
+        first = False
         if args[0] == "netstat":
             first = sum(1 for cmd in ran if cmd[0] == "netstat") == 1
-            text = _NETSTAT.format(
-                listening=_LISTENING_SAID[language],
-                established=_ESTABLISHED_SAID[language],
-            ) if first else "\nActive Connections\n"
-        else:
-            text = _TASKKILL_SAID[language].format(pid=args[-1])
+        text = _NETSTAT.format(
+            listening=_LISTENING_SAID[language],
+            established=_ESTABLISHED_SAID[language],
+        ) if first else "\nActive Connections\n"
         raw = text.encode(_WRITTEN[language])
         encoding = kwargs.get("encoding")
         if encoding is None and not (kwargs.get("text") or kwargs.get("universal_newlines")):
@@ -212,10 +204,13 @@ def _localized_console(monkeypatch, kill, language):
 
     monkeypatch.setattr(kill.os, "name", "nt")
     monkeypatch.setattr(kill.subprocess, "run", run)
+    # The kill itself is Win32 calls; the pid is recorded as one "command".
+    monkeypatch.setattr(kill, "_windows_kill_tree",
+                        lambda pid: ran.append(["kill-tree", str(pid)]) or [])
     return ran
 
 
-def test_localized_netstat_and_taskkill_are_read(monkeypatch):
+def test_localized_netstat_is_read_and_no_taskkill_is_spawned(monkeypatch):
     kill = load_addon_module("core.server_kill")
     for language in ("fr", "de", "ja", "ja-chcp65001"):
         ran = _localized_console(monkeypatch, kill, language)
@@ -224,7 +219,8 @@ def test_localized_netstat_and_taskkill_are_read(monkeypatch):
         assert report.killed == (4321, 4322), (language, report)
         assert report.survivors == (), (language, report)
         assert report.error == "", (language, report)
-        assert ["taskkill", "/F", "/T", "/PID", "4321"] in ran, language
+        assert ["kill-tree", "4321"] in ran, language
+        assert not [c for c in ran if c[0] == "taskkill"], ran
 
 
 def test_install_reads_a_python_child_that_prints_a_non_ascii_path(

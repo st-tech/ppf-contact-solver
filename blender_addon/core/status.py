@@ -7,6 +7,7 @@
 
 import time
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -19,14 +20,18 @@ from ..models.defaults import DEFAULT_SERVER_PORT
 class BytesPerSecondCalculator:
     def __init__(self, window_seconds: float = 3.0):
         self.window_seconds = window_seconds
-        self.samples = []
+        self.samples = deque()
 
     def add_sample(self, bytes_processed: int):
+        # Called once per chunk of a transfer, thousands of times a second.
+        # The samples are in time order, so the ones that left the window are
+        # at the front: dropping those costs one step per sample dropped,
+        # where filtering the whole window each time cost its length.
         now = time.time()
-        self.samples.append((now, bytes_processed))
-        self.samples = [
-            (t, b) for t, b in self.samples if now - t <= self.window_seconds
-        ]
+        samples = self.samples
+        samples.append((now, bytes_processed))
+        while now - samples[0][0] > self.window_seconds:
+            samples.popleft()
 
     def get_bytes_per_second(self) -> float:
         if len(self.samples) <= 1:

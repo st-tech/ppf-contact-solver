@@ -3,7 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# Share 2 of 7 of ``bl_blender_examples``: the same build, run and fetch, for the
+# Share 2 of 29 of ``bl_blender_examples``: the same build, run and fetch, for the
 # example script at position 2 of the sorted list of ``examples/blender``.
 # See ``bl_blender_examples`` for what it checks.
 
@@ -16,7 +16,7 @@ NEEDS_BLENDER = True
 BACKENDS = ("real",)
 ON_DEMAND = True
 
-SHARD = (1, 7)
+SHARD = (1, 29)
 
 
 def build_driver(ctx: r.ScenarioContext) -> str:

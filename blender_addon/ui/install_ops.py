@@ -30,6 +30,7 @@ def _report_install_failure(op) -> None:
             error=get_install_error_message()))
 
 
+# [node] action.install_cbor2
 # [feature] op:ssh.install_cbor2
 @refuse_when_unavailable
 class REMOTE_OT_InstallCbor2(AsyncOperator):
@@ -67,6 +68,7 @@ class REMOTE_OT_InstallCbor2(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [node] action.install_paramiko
 # [feature] op:ssh.install_paramiko
 @refuse_when_unavailable
 class REMOTE_OT_InstallParamiko(AsyncOperator):
@@ -96,6 +98,7 @@ class REMOTE_OT_InstallParamiko(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [node] action.install_docker
 # [feature] op:ssh.install_docker
 @refuse_when_unavailable
 class REMOTE_OT_InstallDocker(AsyncOperator):

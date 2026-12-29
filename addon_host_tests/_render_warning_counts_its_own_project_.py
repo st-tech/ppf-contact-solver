@@ -18,7 +18,7 @@ groups = load_addon_module("models.groups")
 
 
 def _scene(project, fetched):
-    state = SimpleNamespace(project_name=project,
+    state = SimpleNamespace(project_name=project, fetched_frame=[],
                             convert_fetched_frames_to_list=lambda: list(fetched))
     return SimpleNamespace(state=state)
 
@@ -45,6 +45,14 @@ def _run(monkeypatch, scene_project, connection_project):
 
 def test_a_render_of_the_connections_project_still_warns(monkeypatch):
     assert len(_run(monkeypatch, "p", "p")) == 1
+
+
+def test_a_scene_holding_the_projects_frames_counts_under_another_name(monkeypatch):
+    state = SimpleNamespace(project_name="",
+                            fetched_frame=[SimpleNamespace(project="p")])
+    com = facade.communicator
+    monkeypatch.setattr(type(com), "project_name", property(lambda self: "p"))
+    assert pc2.answer_counts_for_record(state)
 
 
 def test_a_render_of_another_project_does_not_count_the_connections_frames(monkeypatch):

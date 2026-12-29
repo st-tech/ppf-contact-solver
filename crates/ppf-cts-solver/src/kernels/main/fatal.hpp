@@ -37,8 +37,7 @@
 // Fatal-exit reason code. Mirrors `ppf_cts_formats::status::error_code`;
 // declared here and defined by whoever drives, which is
 // ppf-cts-compute/cuda/backend/backend.cu for the shipped CUDA library. A test
-// binary links no driver, so it supplies the storage itself, as
-// ppf-cts-compute/cuda/tests/backend_globals.cu does.
+// binary links no driver, so it supplies the storage itself.
 extern "C" unsigned char g_ppf_fatal_code;
 
 // First line of the fatal report, for the one-line crash detail the addon

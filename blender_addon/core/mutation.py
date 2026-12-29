@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import threading
 from typing import Any
+from ..mcp.deferred import Press, run_inline
+from .availability import require_editable_scene
 
 
 class MutationError(Exception):
@@ -67,27 +69,43 @@ def _resolve_writable(name: str) -> tuple[Any, str]:
 # pointed at the same gate.
 
 
+def _refuse_self_pair(name: str) -> None:
+    """A pair of an object with itself holds the seams sewn within it, which
+    only cloth has."""
+    import bpy  # pyright: ignore
+
+    from ..mesh_ops.snap_ops import _get_group_type_by_obj
+
+    if _get_group_type_by_obj(bpy.context.scene, bpy.data.objects.get(name)) != "SHELL":
+        raise MutationError(
+            f"cannot merge '{name}' with itself: only a mesh in a Shell group "
+            "has seams within it"
+        )
+
+
 def add_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
     """Add a merge pair between two named objects in the active scene.
 
     Validations applied identically on every surface:
     * both names non-empty
     * both refer to existing objects
-    * not a self-merge
+    * an object with itself only for cloth, whose seams it then holds
     * both of a kind the Snap pulldowns list (a mesh, or the curve of a ROD
       group): a camera, an empty or a light can never carry a stitch, and
       the call must not stamp one with an identity
     * not two group types no snap can stitch (an object in no group yet is
       taken, and Transfer checks the pair once it is)
     """
+    require_editable_scene()
     if not object_a or not object_b:
         raise MutationError("object_a and object_b are both required")
-    if object_a == object_b:
-        raise MutationError("cannot merge an object with itself")
     refuse_unsnappable(object_a, "stitched")
     refuse_unsnappable(object_b, "stitched")
 
     with _mutation_lock:
+        # Ahead of the identities, so a refused call gives no object one.
+        if object_a == object_b:
+            _refuse_self_pair(object_a)
         _, uuid_a = _resolve_writable(object_a)
         _, uuid_b = _resolve_writable(object_b)
         _refuse_unstitchable(uuid_a, uuid_b)
@@ -156,6 +174,7 @@ def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
 
     A pair naming a deleted object is removed by the names it lists.
     """
+    require_editable_scene()
     import bpy  # pyright: ignore
 
     if not object_a or not object_b:
@@ -189,6 +208,7 @@ def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
 
 def clear_merge_pairs() -> dict[str, Any]:
     """Drop every merge pair from the active scene."""
+    require_editable_scene()
     with _mutation_lock:
         _raw_clear_merge_pairs()
         return {"cleared": True}
@@ -204,11 +224,15 @@ def refuse_unsnappable(name: str, verb: str = "snapped") -> None:
     ``verb`` names what was asked of it in the refusal."""
     import bpy  # pyright: ignore
 
+    from .utils import drawn_only_refusal
     from .uuid_registry import get_object_uuid
 
     obj = bpy.data.objects.get(name)
     if obj is None:
         raise MutationError(f"object '{name}' not found in scene")
+    refusal = drawn_only_refusal(obj)
+    if refusal:
+        raise MutationError(refusal)
     if obj.type == "MESH":
         return
     if obj.type == "CURVE" and get_object_uuid(obj):
@@ -221,6 +245,13 @@ def refuse_unsnappable(name: str, verb: str = "snapped") -> None:
 
 def snap_to_vertices(object_a: str, object_b: str) -> dict[str, Any]:
     """Snap *object_a* to the nearest vertices of *object_b*."""
+    return run_inline(snap_to_vertices_steps(object_a, object_b))
+
+
+def snap_to_vertices_steps(object_a: str, object_b: str):
+    """:func:`snap_to_vertices` as a generator that yields the operator's
+    ``mcp.deferred.Press``, for a tool that may wait for its run."""
+    require_editable_scene()
     if not object_a or not object_b:
         raise MutationError("object_a and object_b are both required")
     if object_a == object_b:
@@ -228,16 +259,18 @@ def snap_to_vertices(object_a: str, object_b: str) -> dict[str, Any]:
     refuse_unsnappable(object_a)
     refuse_unsnappable(object_b)
 
+    # The lock is not held over the operator, which may run across ticks of
+    # the event loop.
     with _mutation_lock:
         _, uuid_a = _resolve_writable(object_a)
         _, uuid_b = _resolve_writable(object_b)
-        _raw_snap(object_a, uuid_a, object_b, uuid_b)
-        return {
-            "object_a": object_a,
-            "object_b": object_b,
-            "object_a_uuid": uuid_a,
-            "object_b_uuid": uuid_b,
-        }
+    yield from _raw_snap(object_a, uuid_a, object_b, uuid_b)
+    return {
+        "object_a": object_a,
+        "object_b": object_b,
+        "object_a_uuid": uuid_a,
+        "object_b_uuid": uuid_b,
+    }
 
 
 # -- invisible colliders -------------------------------------------------
@@ -260,6 +293,7 @@ def wall_normal_refusal(normal) -> str | None:
 
 def add_invisible_wall(position, normal) -> dict[str, Any]:
     """Add an infinite-plane invisible collider."""
+    require_editable_scene()
     from .utils import check_vec3
     pos = check_vec3("position", position, MutationError)
     nrm = check_vec3("normal", normal, MutationError)
@@ -280,6 +314,7 @@ def add_invisible_sphere(
     """Add a sphere invisible collider.  ``invert=True`` flips the
     contact direction so the sphere acts as a cavity; ``hemisphere=True``
     keeps the lower half plus a cylinder above it."""
+    require_editable_scene()
     from .utils import check_vec3
     pos = check_vec3("position", position, MutationError)
     from ..mcp.decorators import number_argument
@@ -300,6 +335,7 @@ def add_invisible_sphere(
 
 def remove_invisible_collider(index: int) -> dict[str, Any]:
     """Remove a single invisible collider by its zero-based list index."""
+    require_editable_scene()
     import bpy  # pyright: ignore
 
     try:
@@ -321,6 +357,7 @@ def remove_invisible_collider(index: int) -> dict[str, Any]:
 
 def clear_invisible_colliders() -> dict[str, Any]:
     """Drop every invisible collider."""
+    require_editable_scene()
     with _mutation_lock:
         _raw_clear_invisible_colliders()
         return {"cleared": True}
@@ -340,6 +377,7 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
     that name, or the name must be ``Roots``, which holds the first segment
     of every curve and needs no attribute.
     """
+    require_editable_scene()
     import bpy  # pyright: ignore
 
     if not group_uuid:
@@ -405,9 +443,9 @@ def _raw_add_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) 
     item.object_a_uuid = uuid_a
     item.object_b_uuid = uuid_b
     state.merge_pairs_index = len(state.merge_pairs) - 1
-    return True
     from ..ui.dynamics.overlay import apply_object_overlays
     apply_object_overlays()
+    return True
 
 
 def _raw_remove_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
@@ -418,9 +456,10 @@ def _raw_remove_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: st
     i = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
     if i >= 0:
         state.merge_pairs.remove(i)
-        state.merge_pairs_index = safe_update_index(
-            state.merge_pairs_index, len(state.merge_pairs)
-        )
+        # The row removed is the row selected, as the panel's Remove leaves
+        # it; the selection used to stay on whatever row it held, which after
+        # an earlier row went was the pair that followed the one it named.
+        state.merge_pairs_index = safe_update_index(i, len(state.merge_pairs))
         from ..ui.dynamics.overlay import apply_object_overlays
         apply_object_overlays()
 
@@ -443,7 +482,7 @@ def _raw_get_merge_pairs() -> list[tuple[str, str]]:
     return [(p.object_a, p.object_b) for p in state.merge_pairs]
 
 
-def _raw_snap(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
+def _raw_snap(object_a: str, uuid_a: str, object_b: str, uuid_b: str):
     import bpy  # pyright: ignore
     from ..models.groups import get_addon_data
     from ..ui.state import get_snap_objects
@@ -461,7 +500,7 @@ def _raw_snap(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
     with selected_row(state, "snap_object_a", uuid_a), selected_row(
         state, "snap_object_b", uuid_b
     ):
-        bpy.ops.object.snap_to_vertices()
+        yield Press(bpy.ops.object.snap_to_vertices)
 
 
 def _raw_add_wall(position, normal) -> None:
@@ -484,8 +523,9 @@ def _raw_remove_invisible_collider(index: int) -> None:
     from ..models.collection_utils import safe_update_index
     state = get_addon_data(bpy.context.scene).state
     state.invisible_colliders.remove(index)
+    # The row removed is the row selected, as the panel's Remove leaves it.
     state.invisible_colliders_index = safe_update_index(
-        state.invisible_colliders_index, len(state.invisible_colliders)
+        index, len(state.invisible_colliders)
     )
     invalidate_overlays()
 

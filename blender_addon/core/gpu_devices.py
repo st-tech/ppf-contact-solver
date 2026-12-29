@@ -45,6 +45,9 @@ NVIDIA_SMI_ARGS = ("nvidia-smi", _QUERY, _FORMAT)
 NVIDIA_SMI_COMMAND = " ".join(NVIDIA_SMI_ARGS)
 PROBE_TIMEOUT_SECONDS = 5.0
 STALE_SELECTION_ID = 2_147_483_646
+# The largest device index a selection may store: the dropdown's ID is the
+# index plus one, which must stay below STALE_SELECTION_ID.
+MAX_DEVICE_INDEX = STALE_SELECTION_ID - 2
 
 
 class GpuProbeError(RuntimeError):
@@ -210,8 +213,11 @@ def selection_token(index: int, uuid: str = "") -> str:
     return uuid or str(int(index))
 
 
-def describe_launch(index: int, launched: bool, uuid: str = "") -> str:
-    """One console line recording which GPU a server start used.
+def describe_launch(
+    index: int, launched: bool, uuid: str = "", cpu: bool = False,
+) -> str:
+    """One console line recording which GPU a server start used, or that it
+    started the CPU build (*cpu*), which uses none.
 
     A run's GPU is otherwise only visible while the panel is open, so a session
     read back later has no way to tell which device produced it. *launched* is
@@ -225,6 +231,8 @@ def describe_launch(index: int, launched: bool, uuid: str = "") -> str:
             "GPU is the one it started with. Remote Hardware in the panel "
             "names it."
         )
+    if cpu:
+        return "Solver server started on the CPU build."
     if index == AUTOMATIC and not uuid:
         return (
             "Solver server started with GPU Automatic, so it keeps whatever "

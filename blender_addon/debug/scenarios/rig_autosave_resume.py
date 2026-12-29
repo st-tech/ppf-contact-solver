@@ -48,7 +48,7 @@
 # scenarios fell into.
 #
 # Subtests, per case `<c>` in cloth_friction, cosserat_rod, plastic_shell,
-# tet_solid:
+# tet_solid, rigid_bounce:
 #   <c>_A_uninterrupted_finishes   both from-start runs record `finished`.
 #   <c>_B_checkpoints_at_cadence   the `state_<N>.bin.gz` set on disk is
 #                                  exactly the auto-save cadence plus the
@@ -86,6 +86,12 @@
 #                                  same kept set again: checkpoints above K
 #                                  were dropped and rewritten, not stacked.
 
+#
+# save_quit_resume_matches: a run told to save and quit BETWEEN two frames
+# resumes from the pose of the step it stopped after. The checkpoint once
+# carried that step's time with the last frame's pose, so the resumed run lost
+# the steps in between.
+
 from __future__ import annotations
 
 import json
@@ -107,6 +113,7 @@ _PROBE = r'''
 import json
 import os
 import sys
+import time
 
 import cbor2
 import numpy as np
@@ -148,7 +155,12 @@ def status(session):
     if not os.path.isfile(path):
         return {"launch_id": None, "kind": "absent", "outcome": None}
     with open(path, "rb") as handle:
-        record_ = cbor2.load(handle)
+        try:
+            record_ = cbor2.load(handle)
+        except cbor2.CBORDecodeError:
+            # A running solver rewrites its progress record in place, so a
+            # read can land mid-write. No subtest accepts this kind.
+            return {"launch_id": None, "kind": "torn", "outcome": None}
     payload = record_.get("payload") or {}
     outcome = payload.get("outcome") or {}
     return {
@@ -343,11 +355,27 @@ def tet_solid(app):
     return scene, {}
 
 
+def rigid_bounce(app):
+    """A rigid cube with a restitution, tilted, dropped onto another one on a
+    wall: under a restitution the velocity a body carries is not the difference
+    of its last two poses, and an open impact and the energy it is held to
+    outlive a step too."""
+    V, F = app.mesh.box(0.1, 0.1, 0.1)
+    app.asset.add.tri("cube", V, F)
+    scene = app.scene.create()
+    scene.add("cube").at(0.0, 0.1, 0.0).as_pdrd().param.set("restitution", 0.7)
+    (scene.add("cube").at(0.03, 0.25, 0.01).rotate(15.0, "x").rotate(25.0, "z")
+        .as_pdrd().param.set("restitution", 0.7))
+    scene.add.invisible.wall([0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+    return scene, {"dt": 5e-3}
+
+
 SCENES = {
     "cloth_friction": (cloth_friction, {"friction"}),
     "cosserat_rod": (cosserat_rod, {"runstate"}),
     "plastic_shell": (plastic_shell, {"plastic"}),
     "tet_solid": (tet_solid, {"friction"}),
+    "rigid_bounce": (rigid_bounce, {"runstate"}),
 }
 
 
@@ -381,8 +409,9 @@ def run_case(case):
     states = listed(first, "state_", ".bin.gz")
     side = {kind: listed(first, kind + "_", ".bin.gz")
             for kind in ("friction", "plastic", "runstate", "statstate")}
-    # Every scene built through the frontend records timeline statistics.
-    side_ok = all((side[kind] == kept) if kind in sidecars | {"statstate"} else (side[kind] == [])
+    # Every checkpoint carries its friction memory and crept rest shape, and
+    # every scene built through the frontend records timeline statistics.
+    side_ok = all((side[kind] == kept) if kind in sidecars | {"statstate", "friction", "plastic"} else (side[kind] == [])
                   for kind in side)
     record(case + "_B_checkpoints_at_cadence", states == kept and side_ok,
            {"state_frames": states, "expected": kept, "sidecars": side,
@@ -455,7 +484,14 @@ def run_case(case):
     # above this.
     extent = max(float(np.abs(positions(uninterrupted[n])).max()) for n in window)
     step = float(np.spacing(np.float32(extent)))
-    allowed = 2.0 * max(bound, step) if bound > 0.0 else 0.0
+    # NOISE IS A PROPERTY OF THE BACKEND, NOT OF ONE VALUE: a position control
+    # that reads zero while a statistic's control differs is a sample that
+    # landed on zero, so the positions get the rounding-step floor too.
+    stats_resumed = statistics_of(first, stats_window)
+    stat_diff, stat_channels = statistics_difference(stats_resumed, stats_uninterrupted)
+    stat_bound, control_channels = statistics_difference(stats_control, stats_uninterrupted)
+    noisy = bound > 0.0 or any(v > 0.0 for v in stat_bound.values())
+    allowed = 2.0 * max(bound, step) if noisy else 0.0
     record(case + "_D_resume_matches", resume_diff <= allowed and motion > allowed,
            {"resume_from": resume_from, "largest_resume_difference_m": resume_diff,
             "control_bound_m": bound, "rounding_step_m": step, "allowed_m": allowed,
@@ -463,9 +499,6 @@ def run_case(case):
             "worst_frame": max(window, key=lambda n: float(np.abs(
                 positions(resumed[n]) - positions(uninterrupted[n])).max()))})
 
-    stats_resumed = statistics_of(first, stats_window)
-    stat_diff, stat_channels = statistics_difference(stats_resumed, stats_uninterrupted)
-    stat_bound, control_channels = statistics_difference(stats_control, stats_uninterrupted)
     # Per value. The statistics are made from the positions (a speed from two
     # of them over a frame), so where the backend is not deterministic a
     # resume within the positions' noise (D) differs here by that noise
@@ -486,7 +519,6 @@ def run_case(case):
     # step of a value near 1.3) against a control of 0.0 while the control's
     # speed and velocity differed by 5e-8. Only a run whose every control is
     # zero must match to the bit.
-    noisy = bound > 0.0 or any(v > 0.0 for v in stat_bound.values())
     stat_allowed, stat_over = {}, {}
     for key in STAT_KEYS:
         values = [abs(stat_value(obj, key)) for frame_ in stats_uninterrupted.values()
@@ -518,6 +550,63 @@ def run_case(case):
     record(case + "_E_resume_prunes", after == kept, {"state_frames": after, "expected": kept})
 
 
+def save_quit_between_frames():
+    """The solver looks for the request before every step. A tiny scene spends
+    most of a run writing frames, and a request that arrives during a write is
+    taken at that frame, so dt makes some 55 steps a frame: most requests are
+    then taken between two frames, and an attempt that was not is repeated."""
+    name, stop = "save_quit_resume_matches", 6
+    app = App.create("rig_autosave_resume_save_quit")
+    scene, _ = tet_solid(app)
+    fixed = scene.build(quiet=True)
+    extra = {"dt": 3e-4, "auto-save": 0}
+    whole = session_for(app, fixed, "whole", extra)
+    raised = start(whole)
+    expected = frames_of(whole, range(FRAMES + 1))
+    if status(whole)["kind"] != "finished" or len(expected) != FRAMES + 1:
+        record(name, False, {"reason": "the uninterrupted run did not finish", "raised": raised,
+                             "log": log_tail(whole)})
+        return
+    seen = []
+    for _attempt in range(8):
+        cut = session_for(app, fixed, "cut", extra)
+        cut.start(force=True, blocking=False)
+        out, deadline = output_dir(cut), time.time() + 300.0
+        while not os.path.isfile(os.path.join(out, "vert_{}.bin".format(stop))):
+            if time.time() > deadline or status(cut)["kind"] == "finished":
+                break
+            time.sleep(0.0005)
+        cut.save_and_quit()
+        while cut.is_running() and time.time() < deadline:
+            time.sleep(0.05)
+        saved = listed(cut, "state_", ".bin.gz")
+        # When the last step began, against the time of the last frame.
+        with open(os.path.join(out, "data", "advance.out")) as handle:
+            began = float(handle.read().split("\n")[-2].split()[0])
+        seen.append({"saved": saved, "last_step_began_s": began})
+        if len(saved) == 1 and saved[0] < FRAMES and began > saved[0] / FPS:
+            break
+    else:
+        record(name, False, {"reason": "no attempt stopped between two frames", "attempts": seen})
+        return
+    n = saved[0]
+    try:
+        cut.resume(frame=n, blocking=True)
+    except Exception as error:
+        raised = "{}: {}".format(type(error).__name__, str(error))[:600]
+    resumed = frames_of(cut, [n + 1])
+    if n + 1 not in resumed:
+        record(name, False, {"reason": "the resumed run wrote no next frame", "raised": raised,
+                             "log": log_tail(cut)})
+        return
+    # One lost step is a 55th of a frame's motion; round-off is far below 1 %.
+    off = float(np.abs(positions(resumed[n + 1]) - positions(expected[n + 1])).max())
+    motion = float(np.abs(positions(expected[n + 1]) - positions(expected[n])).max())
+    record(name, off <= 0.01 * motion and motion > 0.0,
+           {"resumed_from": n, "next_frame_difference_m": off, "motion_over_that_frame_m": motion,
+            "attempts": seen, "raised": raised})
+
+
 SUBTESTS = ("A_uninterrupted_finishes", "B_checkpoints_at_cadence", "C_resume_starts",
             "D_resume_matches", "F_statistics_resume", "E_resume_prunes")
 
@@ -538,6 +627,13 @@ for case in SCENES:
         cases.setdefault(case + "_" + name, {
             "ok": False, "details": {"not_reached": "{}_{} failed".format(case, failed_first)}})
 
+if ONLY is None or "save_quit" in ONLY:
+    try:
+        save_quit_between_frames()
+    except Exception as error:
+        import traceback
+        record("save_quit_resume_matches", False, {"probe_raised": traceback.format_exc()[-1500:]})
+
 print("PPFRESULT" + json.dumps(cases))
 '''
 
@@ -553,7 +649,7 @@ def run(ctx: r.ScenarioContext) -> dict:
         encoding="utf-8",
         errors="replace",
         env=env,
-        # Twelve real solves of tiny scenes, 24 or 10 frames each.
+        # Some fifteen real solves of tiny scenes, 24 or 10 frames each.
         timeout=max(ctx.timeout, 1800.0),
     )
     marker = [

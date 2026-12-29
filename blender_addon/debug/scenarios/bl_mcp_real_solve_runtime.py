@@ -115,7 +115,8 @@ try:
                 "answered": bool(envelope),
                 "payload": mcp_tool_payload(envelope) if "result" in envelope else {},
                 "text": ((res.get("content") or [{}])[0].get("text", "")
-                         if res else str(envelope.get("error")))[:400]}
+                         if res else str(envelope.get("error")
+                                         or (box.get("resp") or {}).get("error")))[:400]}
     call.n = 100
 
     def remote():
@@ -178,12 +179,11 @@ try:
         if not after:
             return frames_before == []
         # The live fetch takes the newest frame on its own cadence, so on a
-        # loaded box the frames applied BEFORE the reload can skip some
-        # (2, 4); those are kept as they were. Only what lands after them
-        # continues without a gap.
-        tail = after[max(len(frames_before) - 1, 0):]
+        # loaded box it skips some, before the reload is asked for and
+        # between then and the unregister (2, 3, 4, 6). The list only has
+        # to keep what it had and grow in frame order.
         return (after[:len(frames_before)] == frames_before
-                and tail == list(range(tail[0], tail[0] + len(tail)))
+                and after == sorted(set(after))
                 and caches_after["payload"].get("missing_pc2_paths") == [])
 
     def session():
@@ -211,15 +211,34 @@ try:
         while not outcome and waited < 30.0:
             waited += 0.1
             yield 0.1
+
+        # The main thread is held past the server restart register() put off,
+        # so this driver's next tick finds both due: the worst order, taken
+        # every time and not only on a loaded box.
+        def hold_main_thread():
+            time.sleep(1.5)
+            return None
+
+        bpy.app.timers.register(hold_main_thread, first_interval=0.0)
         yield 1.0
+        yield from mcp_wait_reload_settled(pkg)
+        # Asked on the main thread, in the tick the wait ended on: a restart
+        # still to run cannot run before this answers.
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=5.0).close()
+            listening = True
+        except OSError:
+            listening = False
         mark("reloaded %r" % (outcome,))
         after = yield from remote()
         info = yield from call("get_connection_info")
         fetch_after = yield from call("get_fetch_status")
         caches_after = yield from call("get_cache_status")
         dh.record("A_reload_mid_run_keeps_the_mcp_url",
-                  outcome.get("done") and info["answered"] and info["ok"],
-                  {"outcome": outcome, "info": info["text"][:300]})
+                  outcome.get("done") and listening
+                  and info["answered"] and info["ok"],
+                  {"outcome": outcome, "listening": listening,
+                   "info": info["text"][:300]})
         connected = (info["payload"].get("connection_status") or {}).get("connected")
         dh.record("B_reload_mid_run_reports_offline",
                   after["status"] not in ENDED + RUNNING and connected is False

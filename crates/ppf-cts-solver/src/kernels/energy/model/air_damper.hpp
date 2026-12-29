@@ -7,10 +7,8 @@
 #define air_DAMP_HPP
 
 // Shared device source: compiled by nvcc as CUDA, by clang as host C++ and by
-// the Metal shader compiler as MSL, from these exact bytes. The Metal driver
-// hands the shader compiler one concatenated string with no filesystem behind
-// it, so an #include is a compile error there and the host splices this file in
-// itself, in dependency order.
+// the Metal shader compiler as MSL, from these exact bytes. MSL cannot read
+// data.hpp, so the two includes stay behind the role marker.
 #ifndef SM_MSL_CONCAT
 #include "../../data.hpp"
 #include "../../float_math.hpp"
@@ -33,10 +31,6 @@
 #define SM_THREAD
 #define AIR_DAMPER_UNDEF_THREAD
 #endif
-#ifndef SM_DIV
-#define SM_DIV(a, b) ((a) / (b))
-#define AIR_DAMPER_UNDEF_DIV
-#endif
 // Sine of an argument of any size. The wind ramp's argument grows with the
 // simulation clock, so it leaves the range a special-function unit resolves and
 // has to be reduced first; each backend meets that contract its own way, which
@@ -47,6 +41,21 @@
 #endif
 
 namespace air_damper {
+
+// The fixed time, in seconds, that turns a drag parameter into a drag rate:
+// the force is the parameter times the velocity over this time. It once was
+// the step itself, which made the drag twice as strong at half the step and
+// let a cut step or a slowed playback change it within a run. 0.01 s is the
+// step most scenes use, so they keep the drag they were set up with.
+SM_INLINE float drag_time() { return 0.01f; }
+
+// The drag parameter, in the unit of `drag_time`, whose linear drag is at this
+// speed that of real air on a surface facing the flow, 1/2 density coefficient
+// speed^2 per area. The speed is the one the step starts at, so within a step
+// the drag stays linear in the velocity and its Hessian positive semidefinite.
+SM_INLINE float quadratic_drag(float density, float coefficient, float speed) {
+    return 0.5f * density * coefficient * speed * drag_time();
+}
 
 // The wind's strength over time: a quarter-amplitude gust riding on a constant
 // three quarters, so the field never reverses and never stalls.
@@ -60,27 +69,17 @@ SM_INLINE Mat3x3f get_proj_op(SM_THREAD const Vec3f &normal) {
     return Mat3x3f::Identity() - normal * normal.transpose();
 }
 
-// THE ONE FIELD ALL THREE OF THESE READ IS `air_friction`, AND EACH IS SPELLED
+// THE ONE FIELD BOTH OF THESE READ IS `air_friction`, AND EACH IS SPELLED
 // AGAINST THAT FLOAT BECAUSE THIS HEADER MAY NOT NAME `ParamSet` AT ALL.
-// `ParamSet` opens with an `f64` that MSL has no type for, so the only device
-// spelling of it is a hand-written mirror that lives with the backend
-// assembling the shader, and a declaration here naming the type compiles only
-// where that mirror is spliced ahead of this file. The offline entry check
-// compiles a neutral body against the neutral vocabulary alone and splices no
-// mirror, so a parameter of that type is `unknown type name 'ParamSet'` there
-// however well the assembled shader builds. A caller holding one passes
+// `ParamSet` opens with an `f64` that MSL has no type for, so a Metal entry
+// compile has no declaration of it and a parameter of that type is
+// `unknown type name 'ParamSet'` there. A caller holding one passes
 // `param.air_friction`.
-SM_INLINE float face_energy(float dt, SM_THREAD const Vec3f &x1,
-                             SM_THREAD const Vec3f &x0,
-                             SM_THREAD const Vec3f &normal,
-                             SM_THREAD const Vec3f &wind, float air_friction) {
-    Vec3f z = (x1 - x0) - dt * wind;
-    Mat3x3f P = get_proj_op(normal);
-    float f = normal.dot(z);
-    Vec3f g = P * z;
-    return SM_DIV(0.5f * (f * f + air_friction * g.squaredNorm()), dt * dt);
-}
-
+//
+// The gradient, in x1 and with the normal held, of
+//   (n.z^2 + air_friction |P z|^2) / (2 dt drag_time),   z = x1 - x0 - dt wind,
+// which is the velocity relative to the wind over `drag_time`, whatever dt is.
+// The caller scales it by the vertex's area and the air density.
 SM_INLINE Vec3f face_gradient(float dt, SM_THREAD const Vec3f &x1,
                                SM_THREAD const Vec3f &x0,
                                SM_THREAD const Vec3f &normal,
@@ -88,18 +87,21 @@ SM_INLINE Vec3f face_gradient(float dt, SM_THREAD const Vec3f &x1,
                                float air_friction) {
     Vec3f z = (x1 - x0) - dt * wind;
     Mat3x3f P = get_proj_op(normal);
-    return normal * normal.dot(z) / (dt * dt) +
-           air_friction * P * z / (dt * dt);
+    const float denominator = dt * drag_time();
+    return normal * normal.dot(z) / denominator +
+           air_friction * P * z / denominator;
 }
 
 // PSD by construction at any air_friction >= 0: a positive multiple of the
 // rank-1 n n^T plus a positive multiple of the complementary projection P,
-// which share eigenvectors and have eigenvalues 1/dt^2 and air_friction/dt^2.
+// which share eigenvectors and have eigenvalues 1 / (dt drag_time)
+// and air_friction / (dt drag_time).
 SM_INLINE Mat3x3f face_hessian(float dt, SM_THREAD const Vec3f &normal,
                                 float air_friction) {
     Mat3x3f P = get_proj_op(normal);
-    return normal * normal.transpose() / (dt * dt) +
-           air_friction * P / (dt * dt);
+    const float denominator = dt * drag_time();
+    return normal * normal.transpose() / denominator +
+           air_friction * P / denominator;
 }
 
 } // namespace air_damper
@@ -111,10 +113,6 @@ SM_INLINE Mat3x3f face_hessian(float dt, SM_THREAD const Vec3f &normal,
 #ifdef AIR_DAMPER_UNDEF_SIN_PERIODIC
 #undef SM_SIN_PERIODIC
 #undef AIR_DAMPER_UNDEF_SIN_PERIODIC
-#endif
-#ifdef AIR_DAMPER_UNDEF_DIV
-#undef SM_DIV
-#undef AIR_DAMPER_UNDEF_DIV
 #endif
 #ifdef AIR_DAMPER_UNDEF_THREAD
 #undef SM_THREAD

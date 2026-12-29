@@ -4,14 +4,10 @@
 // License: Apache v2.0
 //
 // Objective-C++ half of metal_context.hpp. Owns the MTLDevice, the single
-// MTLCommandQueue, the one compile-options helper, and the command-buffer
-// lifecycle.
+// MTLCommandQueue, library loading and the command-buffer lifecycle.
 //
-// Three properties of this API are silent-failure paths on Metal, so each is
+// Two properties of this API are silent-failure paths on Metal, so each is
 // converted here into a loud one at the earliest point:
-//   * A compile with fast math (the DEFAULT) deletes Kahan compensation and
-//     damages the eigenvalue-floored inverse. One helper sets mathMode Safe,
-//     reads it back, and refuses to hand out options that do not read Safe.
 //   * setBytes past 32752 B kills the process with SIGABRT and prints
 //     nothing at all, so the length is checked before the call.
 //   * A command buffer that was killed still reports status Completed and
@@ -22,10 +18,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
-#include "pipeline_cache.hpp"
-
-#include <CommonCrypto/CommonDigest.h>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,17 +46,6 @@ constexpr size_t kSetBytesPortableContractBytes = 4096;
 // 31 in release with no exception, so the two halves of a 32-slot API
 // disagree. The usable range is the one both halves accept.
 constexpr unsigned kMaxBufferIndex = 30;
-
-// MTLMathMode, from MTLLibrary.h. Spelled numerically because the enum is
-// macOS 15 and later, while the KVC path below works on any SDK.
-constexpr NSInteger kMathModeSafe = 0;
-
-// What make_compile_options reports when it had to reach the setting through
-// the deprecated fastMathEnabled property instead of mathMode. It is a
-// DIFFERENT compiler configuration reached through a different API, so it must
-// key the pipeline archive differently; any value outside the MTLMathMode enum
-// would do, and a negative one cannot collide with a future enumerator.
-constexpr long long kMathModeLegacyFastMathOff = -1;
 
 // A command-buffer id packs a 16-bit slot index (1-based, 0 reserved for
 // "invalid") and a 16-bit generation. Slots are recycled, and the generation
@@ -147,21 +128,11 @@ struct Context {
     id<MTLCommandQueue> queue = nil;
     std::string device_name;
 
-    // Where non-fatal messages go. Required at construction, because the
-    // alternative default, stderr, is read by the frontend as a crashed run.
-    void (*log)(const char *message) = nullptr;
-
     // Element 0 of each table is the reserved invalid id, so a zeroed field
     // can never name a real object.
     std::vector<id<MTLLibrary>> libraries;
     std::vector<id<MTLComputePipelineState>> pipelines;
     std::vector<id<MTLBuffer>> buffers;
-
-    // One pipeline archive per library, indexed by library id. An entry is
-    // null when this library has no usable cache, which every reader tolerates.
-    std::vector<PipelineCache *> library_caches;
-
-    ShaderCacheReport cache_report = {};
 
     std::vector<CommandSlot> commands;
     std::vector<unsigned> free_commands;
@@ -224,207 +195,17 @@ void retire_command(Context *ctx, unsigned index) {
     ctx->free_commands.push_back(index);
 }
 
-// The single place compile options are built. Every library in the backend
-// comes through here, because fast math is Metal's compile DEFAULT and it
-// deletes exactly the compensated arithmetic this solver's accuracy rests
-// on. The value is read BACK rather than assumed: a setter that silently
-// did nothing would leave every kernel compiled fast with no other symptom.
-//
-// 'math_mode' receives the value that was read back, and it is what keys the
-// pipeline archive. A binary archive stores compiled ISA, so an archive written
-// under one math mode must never be loadable under another; taking the key
-// component from the READ-BACK value rather than from a literal makes that hold
-// by construction instead of by review.
-MTLCompileOptions *make_compile_options(std::string *err,
-                                        long long *math_mode) {
-    if (math_mode) {
-        *math_mode = 0;
-    }
-    MTLCompileOptions *options = [MTLCompileOptions new];
-    if (!options) {
-        set_err(err, "MTLCompileOptions allocation failed");
-        return nil;
-    }
-
-    // mathMode is macOS 15 and later. Reaching it by name rather than by
-    // selector literal keeps this file compilable against an older SDK,
-    // where the fastMathEnabled fallback below is the only switch there is.
-    SEL setter = NSSelectorFromString(@"setMathMode:");
-    if ([options respondsToSelector:setter]) {
-        @try {
-            [options setValue:@(kMathModeSafe) forKey:@"mathMode"];
-        } @catch (NSException *ex) {
-            set_err(err, std::string("setting mathMode = Safe threw: ") +
-                             [[ex reason] UTF8String]);
-            return nil;
-        }
-        NSNumber *readback = nil;
-        @try {
-            readback = [options valueForKey:@"mathMode"];
-        } @catch (NSException *ex) {
-            set_err(err, std::string("reading mathMode back threw: ") +
-                             [[ex reason] UTF8String]);
-            return nil;
-        }
-        if (![readback isKindOfClass:[NSNumber class]] ||
-            [readback integerValue] != kMathModeSafe) {
-            set_err(err,
-                    std::string("mathMode did not read back as Safe (0); got ") +
-                        (readback ? [[readback description] UTF8String] : "nil") +
-                        ". Compiling in any other mode reassociates float "
-                        "arithmetic and drops Kahan compensation.");
-            return nil;
-        }
-        if (math_mode) {
-            *math_mode = static_cast<long long>([readback integerValue]);
-        }
-        return options;
-    }
-
-// Older SDK or older OS. fastMathEnabled is the same setting under its
-// previous name, so NO here means Safe.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    options.fastMathEnabled = NO;
-    const BOOL fast_readback = options.fastMathEnabled;
-#pragma clang diagnostic pop
-    if (fast_readback != NO) {
-        set_err(err, "fastMathEnabled did not read back as NO, and the "
-                     "mathMode property is unavailable on this SDK, so there "
-                     "is no way to compile with safe math on this host");
-        return nil;
-    }
-    if (math_mode) {
-        *math_mode = kMathModeLegacyFastMathOff;
-    }
-    return options;
-}
-
-double now_ms() {
-    using clock = std::chrono::steady_clock;
-    return std::chrono::duration<double, std::milli>(
-               clock::now().time_since_epoch())
-        .count();
-}
-
-// ---------------------------------------------------------------------------
-// THE PRE-COMPILED LIBRARY, AND WHY IT IS A LOOKUP RATHER THAN A REPLACEMENT.
-//
-// newLibraryWithSource is the only way to get an MTLLibrary out of MSL text,
-// and on a cold machine it is 6.5 s for this backend's solver library. An
-// offline `.metallib`, compiled by `xcrun metal` at BUILD time, is the same
-// program in AIR form, and newLibraryWithURL loads one in about 4 ms. That is
-// what makes the Metal backend pre-compiled rather than compiled at run time.
-//
-// It is an ADDITION and never a replacement. The Metal Toolchain that produces
-// a `.metallib` is a separate downloadable component, absent on some machines
-// with full Xcode installed, so a build that required it would put a download
-// between a contributor and their first build. Every failure below therefore
-// falls back to compiling the source, which is why this function returns nil
-// rather than an error on every path.
-//
-// STALENESS IS THE HAZARD, NOT SPEED. A `.metallib` that does not match the
-// kernels now in the tree is a wrong answer, not a slow start, and unlike the
-// OS shader cache this one is ours to key. The file is NAMED by a hash of
-// everything that decides what the AIR contains, so an edited kernel names a
-// file that is not there and the run compiles from source. Three components,
-// each load-bearing:
-//
-//   source          the assembled translation unit, byte for byte. This is the
-//                   component an edited kernel moves.
-//   math mode       read BACK out of the compile options, never a literal, so
-//                   the value that keys the file cannot drift from the value
-//                   the source would have been compiled under. mathMode Safe is
-//                   a correctness setting for this solver: fast math deletes
-//                   Kahan compensation outright, so a `.metallib` built fast
-//                   must never load into a safe-math run.
-//   language ver    read back out of the same options. The offline compiler
-//                   and the runtime front end each have a DEFAULT standard, and
-//                   they agree today (both Metal 4.0, measured); if an OS
-//                   update moves either, the key moves and the artifact misses
-//                   rather than loading a program compiled to other rules.
-//
-// The DEVICE is deliberately NOT in the key. A `.metallib` holds AIR, which is
-// device-independent; the ISA half is the pipeline archive's problem, and that
-// one is keyed on the device, the registry id and the OS build. One artifact
-// therefore serves every Apple GPU. A driver that will not accept the AIR at
-// all returns nil from newLibraryWithURL, which falls back like any other miss.
-//
-// WHERE THE FILE LIVES. $PPF_METAL_LIBRARY_DIR if set, otherwise the directory
-// holding this dylib, which is where the build installs it and where a bundle
-// keeps it next to the backend it belongs to. It is a BUILD ARTIFACT and must
-// never be written under crates/ppf-cts-solver/src: two build scripts watch
-// that tree recursively and cargo reads a directory in rerun-if-changed as
-// "rerun if any descendant changes", so an artifact anywhere inside costs a
-// measured 48.3 s rebuild of two crates on every later build.
-//
-// PPF_METAL_LIBRARY=0 disables the lookup, which is the A/B lever for measuring
-// what it buys.
-constexpr char kLibraryKeyRecipeVersion[] =
-    "ppf-cts metal offline library key v1";
-constexpr char kLibrarySuffix[] = ".metallib";
-
-// Every component is length-prefixed so that no two different tuples can
-// concatenate to the same bytes.
-void hash_library_component(CC_SHA256_CTX *ctx, const char *label,
-                            const void *data, size_t length) {
-    const unsigned long long label_len = std::strlen(label);
-    const unsigned long long data_len = length;
-    CC_SHA256_Update(ctx, &label_len, sizeof(label_len));
-    CC_SHA256_Update(ctx, label, static_cast<CC_LONG>(label_len));
-    CC_SHA256_Update(ctx, &data_len, sizeof(data_len));
-    const unsigned char *bytes = static_cast<const unsigned char *>(data);
-    size_t remaining = length;
-    while (remaining > 0) {
-        const size_t chunk = remaining < (1u << 30) ? remaining : (1u << 30);
-        CC_SHA256_Update(ctx, bytes, static_cast<CC_LONG>(chunk));
-        bytes += chunk;
-        remaining -= chunk;
-    }
-}
-
-std::string compute_library_key(const char *source, long long math_mode,
-                                long long language_version) {
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    hash_library_component(&ctx, "recipe", kLibraryKeyRecipeVersion,
-                           std::strlen(kLibraryKeyRecipeVersion));
-    hash_library_component(&ctx, "mathmode", &math_mode, sizeof(math_mode));
-    hash_library_component(&ctx, "langver", &language_version,
-                           sizeof(language_version));
-    hash_library_component(&ctx, "source", source, std::strlen(source));
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &ctx);
-    static const char *const hex = "0123456789abcdef";
-    std::string out;
-    out.reserve(sizeof(digest) * 2);
-    for (unsigned char byte : digest) {
-        out.push_back(hex[byte >> 4]);
-        out.push_back(hex[byte & 0x0F]);
-    }
-    return out;
-}
-
-// The directory pre-compiled libraries are read from, resolved once. Empty
-// means the lookup is off, which is never an error.
+// The directory this dylib was loaded from, resolved once, and empty when the
+// loader cannot name it. Taking it from the loader rather than from a
+// build-time string is what makes a relocated bundle find its own entry
+// library: the backend is loaded by @rpath, so several build directories can
+// each hold a copy and only the one the loader actually resolved is the right
+// neighbor to read.
 const std::string &library_directory() {
     static const std::string dir = []() -> std::string {
-        const char *disable = std::getenv("PPF_METAL_LIBRARY");
-        if (disable && std::strcmp(disable, "0") == 0) {
-            return std::string();
-        }
-        const char *override_dir = std::getenv("PPF_METAL_LIBRARY_DIR");
-        if (override_dir && override_dir[0] != '\0') {
-            return std::string(override_dir);
-        }
-        // The directory this dylib was loaded from. Taking it from the loader
-        // rather than from a build-time string is what makes a relocated
-        // bundle find its own artifact: the backend is loaded by @rpath, so
-        // several build directories can each hold a copy and only the one the
-        // loader actually resolved is the right neighbor to read.
         Dl_info info;
         std::memset(&info, 0, sizeof(info));
-        if (dladdr(reinterpret_cast<const void *>(&compute_library_key),
+        if (dladdr(reinterpret_cast<const void *>(&library_directory),
                    &info) == 0 ||
             !info.dli_fname || info.dli_fname[0] == '\0') {
             return std::string();
@@ -438,133 +219,9 @@ const std::string &library_directory() {
     return dir;
 }
 
-// Loads the pre-compiled library for 'source', or nil when there is not one to
-// load. Never an error: a miss is the ordinary case on a machine whose build
-// had no Metal Toolchain, and on an edited kernel.
-id<MTLLibrary> load_prebuilt_library(id<MTLDevice> device,
-                                     const std::string &key,
-                                     void (*log)(const char *message),
-                                     double *load_ms) {
-    if (load_ms) {
-        *load_ms = 0.0;
-    }
-    const std::string &dir = library_directory();
-    if (dir.empty()) {
-        return nil;
-    }
-    const std::string path = dir + "/" + key + kLibrarySuffix;
-    const double started = now_ms();
-    NSString *ns = [NSString stringWithUTF8String:path.c_str()];
-    if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) {
-        return nil;
-    }
-    NSError *load_error = nil;
-    id<MTLLibrary> library =
-        [device newLibraryWithURL:[NSURL fileURLWithPath:ns] error:&load_error];
-    if (load_ms) {
-        *load_ms = now_ms() - started;
-    }
-    if (!library && log) {
-        // Through the log sink and never stderr: in this process stderr is the
-        // crash channel, and a run that recovers by compiling its source did
-        // not crash.
-        const std::string message =
-            "[metal] the pre-compiled library " + path +
-            " is present but did not load (" + ns_error_text(load_error) +
-            "); compiling the shader source instead";
-        log(message.c_str());
-    }
-    return library;
-}
-
-// The build-side half: writes what an offline compilation needs, and nothing
-// that would let it be performed under the wrong settings.
-//
-// $PPF_METAL_LIBRARY_DUMP_DIR receives, per library, `<key>.metal` (the
-// assembled unit, byte for byte what this run compiled) and `<key>.flags` (the
-// arguments `xcrun metal` must be given to produce AIR matching this run's
-// compile options). The producing script reads the flags rather than restating
-// them: mathMode is a correctness setting here, so a build that hardcoded
-// `-fmetal-math-mode=safe` would be one edit away from silently shipping fast
-// math, while a build that copies what the runtime read back cannot be.
-//
-// The key names the file, so the artifact the build produces lands under
-// exactly the name the run-time lookup will ask for.
-void dump_library_source(const char *source, const std::string &key,
-                         long long math_mode, long long language_version,
-                         void (*log)(const char *message)) {
-    const char *dir = std::getenv("PPF_METAL_LIBRARY_DUMP_DIR");
-    if (!dir || dir[0] == '\0' || key.empty()) {
-        return;
-    }
-    auto complain = [&](const std::string &what) {
-        if (log) {
-            const std::string message =
-                "[metal] PPF_METAL_LIBRARY_DUMP_DIR is set but " + what;
-            log(message.c_str());
-        }
-    };
-
-    const std::string base = std::string(dir) + "/" + key;
-    FILE *f = std::fopen((base + ".metal").c_str(), "wb");
-    if (!f) {
-        complain("the shader could not be written to " + base + ".metal");
-        return;
-    }
-    const size_t n = std::strlen(source);
-    const bool wrote = (n == 0) || (std::fwrite(source, 1, n, f) == n);
-    const bool closed = (std::fclose(f) == 0);
-    if (!wrote || !closed) {
-        complain("writing " + base + ".metal failed part way");
-        return;
-    }
-
-    // MTLMathMode: 0 Safe, 1 Relaxed, 2 Fast. kMathModeLegacyFastMathOff (-1)
-    // means the setting was reached through the deprecated fastMathEnabled
-    // property, which is Safe under its previous name.
-    const char *math_flag = nullptr;
-    switch (math_mode) {
-    case 0:
-    case kMathModeLegacyFastMathOff:
-        math_flag = "-fmetal-math-mode=safe";
-        break;
-    case 1:
-        math_flag = "-fmetal-math-mode=relaxed";
-        break;
-    case 2:
-        math_flag = "-fmetal-math-mode=fast";
-        break;
-    default:
-        break;
-    }
-    if (!math_flag) {
-        complain("the math mode read back as " + std::to_string(math_mode) +
-                 ", which has no offline flag; no flags file was written, so "
-                 "no artifact can be built for this library");
-        return;
-    }
-    // MTLLanguageVersion packs (major << 16) | minor.
-    const long long major = (language_version >> 16) & 0xFFFF;
-    const long long minor = language_version & 0xFFFF;
-
-    f = std::fopen((base + ".flags").c_str(), "wb");
-    if (!f) {
-        complain("the flags could not be written to " + base + ".flags");
-        return;
-    }
-    std::fprintf(f, "%s -std=metal%lld.%lld\n", math_flag, major, minor);
-    if (std::fclose(f) != 0) {
-        complain("writing " + base + ".flags failed part way");
-    }
-}
-
 }  // namespace
 
-Context *context_create(void (*log)(const char *message), std::string *err) {
-    if (!log) {
-        fatal("context_create: a log sink is required. Non-fatal messages must "
-              "not reach stderr, which the frontend reads as a crashed run.");
-    }
+Context *context_create(std::string *err) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device) {
@@ -580,11 +237,9 @@ Context *context_create(void (*log)(const char *message), std::string *err) {
         Context *ctx = new Context();
         ctx->device = device;
         ctx->queue = queue;
-        ctx->log = log;
         NSString *name = [device name];
         ctx->device_name = name ? [name UTF8String] : "(unnamed Metal device)";
         ctx->libraries.push_back(nil);
-        ctx->library_caches.push_back(nullptr);
         ctx->pipelines.push_back(nil);
         ctx->buffers.push_back(nil);
         return ctx;
@@ -596,24 +251,6 @@ void context_destroy(Context *ctx) {
         return;
     }
     @autoreleasepool {
-        // Teardown persists what is still pending, so this function releases
-        // nothing a caller would have to remember to save first. It is not the
-        // path that writes an archive today: nothing calls context_destroy
-        // (the solver process exits and the OS reclaims), and main.mm flushes
-        // explicitly once the last pipeline exists. Clean caches write
-        // nothing, so a flush that has already happened costs one predicate
-        // per library.
-        std::string flush_err;
-        if (!context_archive_flush(ctx, &flush_err) && !flush_err.empty() &&
-            ctx->log) {
-            ctx->log((flush_err + " (the next run recompiles its pipelines)")
-                         .c_str());
-        }
-        for (PipelineCache *cache : ctx->library_caches) {
-            pipeline_cache_close(cache);
-        }
-        ctx->library_caches.clear();
-
         // An open command buffer at teardown holds encoded work that was
         // never committed, which is what an error return between begin and
         // commit leaves behind. Dropping it is the correct outcome (the work
@@ -649,103 +286,9 @@ unsigned long long context_max_buffer_length(Context *ctx) {
     return static_cast<unsigned long long>([ctx->device maxBufferLength]);
 }
 
-unsigned context_max_threads_per_threadgroup(Context *ctx) {
-    require_context(ctx, "context_max_threads_per_threadgroup");
-    return static_cast<unsigned>([ctx->device maxThreadsPerThreadgroup].width);
-}
-
 unsigned context_max_threadgroup_memory(Context *ctx) {
     require_context(ctx, "context_max_threadgroup_memory");
     return static_cast<unsigned>([ctx->device maxThreadgroupMemoryLength]);
-}
-
-unsigned context_compile_library(Context *ctx, const char *source,
-                                 std::string *err) {
-    require_context(ctx, "context_compile_library");
-    if (!source) {
-        set_err(err, "context_compile_library: null source");
-        return 0;
-    }
-    @autoreleasepool {
-        long long math_mode = 0;
-        MTLCompileOptions *options = make_compile_options(err, &math_mode);
-        if (!options) {
-            return 0;
-        }
-        NSString *text = [NSString stringWithUTF8String:source];
-        if (!text) {
-            set_err(err, "shader source is not valid UTF-8");
-            return 0;
-        }
-
-        // The pre-compiled library first. The language version is read off the
-        // same options object the source compile would use, so the artifact is
-        // keyed on the standard this run would actually have compiled to.
-        const long long language_version =
-            static_cast<long long>([options languageVersion]);
-        const std::string library_key =
-            compute_library_key(source, math_mode, language_version);
-        double load_ms = 0.0;
-        id<MTLLibrary> library =
-            load_prebuilt_library(ctx->device, library_key, ctx->log, &load_ms);
-        const bool prebuilt = (library != nil);
-        if (library) {
-            ctx->cache_report.libraries_prebuilt += 1u;
-            ctx->cache_report.prebuilt_load_ms += load_ms;
-        } else {
-            const double compile_started = now_ms();
-            NSError *compile_error = nil;
-            library = [ctx->device newLibraryWithSource:text
-                                                options:options
-                                                  error:&compile_error];
-            ctx->cache_report.compile_ms += now_ms() - compile_started;
-            if (!library) {
-                set_err(err,
-                        "MSL compilation failed: " + ns_error_text(compile_error));
-                return 0;
-            }
-        }
-
-        // The shader dump, when asked for. It writes the assembled unit under
-        // its own key together with the exact compiler arguments this run's
-        // options amount to, which is what a build step compiles offline. The
-        // flags are DERIVED from the options object rather than restated, so
-        // the artifact cannot be built under settings the runtime would not
-        // have used.
-        dump_library_source(source, library_key, math_mode, language_version,
-                            ctx->log);
-        if (ctx->libraries.size() > 0xFFFFFFFFull - 1ull) {
-            set_err(err, "library id space exhausted");
-            return 0;
-        }
-
-        // The library's pipeline archive. Keyed on the same source bytes, on
-        // the math mode just read back, and on which route produced this
-        // library, so an edited kernel names a file that does not exist rather
-        // than loading one that no longer describes it, and the two routes do
-        // not each miss on the other's file.
-        double open_ms = 0.0;
-        bool loaded = false;
-        const std::string archive_origin =
-            prebuilt ? ("metallib:" + library_key) : std::string("source");
-        PipelineCache *cache =
-            pipeline_cache_open(ctx->device, source, math_mode,
-                                archive_origin.c_str(), ctx->log, &open_ms,
-                                &loaded);
-        ctx->cache_report.archive_open_ms += open_ms;
-        ctx->cache_report.libraries += 1u;
-        if (cache) {
-            if (loaded) {
-                ctx->cache_report.archives_loaded += 1u;
-            } else {
-                ctx->cache_report.archives_started += 1u;
-            }
-        }
-
-        ctx->libraries.push_back(library);
-        ctx->library_caches.push_back(cache);
-        return static_cast<unsigned>(ctx->libraries.size() - 1);
-    }
 }
 
 unsigned context_load_library(Context *ctx, const char *path,
@@ -777,12 +320,7 @@ unsigned context_load_library(Context *ctx, const char *path,
             set_err(err, "library id space exhausted");
             return 0;
         }
-        // No pipeline archive: that cache is keyed on source bytes and there
-        // are none. The slot is still pushed so the two vectors stay index
-        // aligned, which every resolve below depends on.
-        ctx->cache_report.libraries += 1u;
         ctx->libraries.push_back(library);
-        ctx->library_caches.push_back(nullptr);
         return static_cast<unsigned>(ctx->libraries.size() - 1);
     }
 }
@@ -808,69 +346,23 @@ unsigned context_make_pipeline(Context *ctx, unsigned library,
                              std::to_string(library));
             return 0;
         }
-        const double pipeline_started = now_ms();
-        PipelineCacheOutcome outcome = PipelineCacheOutcome::Unavailable;
+        MTLComputePipelineDescriptor *descriptor =
+            [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = function;
+        NSError *pipeline_error = nil;
         id<MTLComputePipelineState> pipeline =
-            pipeline_cache_make(ctx->library_caches[library], ctx->device,
-                                function, fn_name, ctx->log, &outcome, err);
-        ctx->cache_report.pipeline_ms += now_ms() - pipeline_started;
-        switch (outcome) {
-        case PipelineCacheOutcome::Hit:
-            ctx->cache_report.pipeline_hits += 1u;
-            break;
-        case PipelineCacheOutcome::Miss:
-            ctx->cache_report.pipeline_misses += 1u;
-            break;
-        case PipelineCacheOutcome::Unavailable:
-            ctx->cache_report.pipelines_uncached += 1u;
-            break;
-        }
+            [ctx->device newComputePipelineStateWithDescriptor:descriptor
+                                                       options:MTLPipelineOptionNone
+                                                    reflection:NULL
+                                                         error:&pipeline_error];
         if (!pipeline) {
+            set_err(err, std::string("pipeline creation for '") + fn_name +
+                             "' failed: " + ns_error_text(pipeline_error));
             return 0;
         }
         ctx->pipelines.push_back(pipeline);
         return static_cast<unsigned>(ctx->pipelines.size() - 1);
     }
-}
-
-bool context_archive_flush(Context *ctx, std::string *err) {
-    require_context(ctx, "context_archive_flush");
-    if (err) {
-        err->clear();
-    }
-    bool wrote_any = false;
-    for (PipelineCache *cache : ctx->library_caches) {
-        if (!cache) {
-            continue;
-        }
-        double ms = 0.0;
-        std::string flush_err;
-        const bool wrote = pipeline_cache_flush(cache, &ms, &flush_err);
-        ctx->cache_report.serialize_ms += ms;
-        if (wrote) {
-            ctx->cache_report.archives_written += 1u;
-            wrote_any = true;
-        } else if (!flush_err.empty()) {
-            // First failure wins the message; the loop still tries the rest,
-            // because one unwritable archive says nothing about another.
-            if (err && err->empty()) {
-                *err = flush_err;
-            }
-        }
-    }
-    return wrote_any;
-}
-
-void context_shader_cache_report(Context *ctx, ShaderCacheReport *out) {
-    require_context(ctx, "context_shader_cache_report");
-    if (out) {
-        *out = ctx->cache_report;
-    }
-}
-
-const char *context_shader_cache_dir(Context *ctx) {
-    require_context(ctx, "context_shader_cache_dir");
-    return pipeline_cache_directory().c_str();
 }
 
 const char *context_prebuilt_library_dir(Context *ctx) {
@@ -912,12 +404,6 @@ void *context_buffer_contents(Context *ctx, unsigned buffer_id) {
     require_context(ctx, "context_buffer_contents");
     id<MTLBuffer> buffer = resolve_buffer(ctx, buffer_id);
     return [buffer contents];
-}
-
-unsigned long long context_buffer_length(Context *ctx, unsigned buffer_id) {
-    require_context(ctx, "context_buffer_length");
-    id<MTLBuffer> buffer = resolve_buffer(ctx, buffer_id);
-    return static_cast<unsigned long long>([buffer length]);
 }
 
 bool context_fill_buffer(Context *ctx, unsigned buffer_id,
@@ -1211,136 +697,6 @@ unsigned context_live_commands(Context *ctx) {
     // the table and the difference is the number of slots still open.
     return static_cast<unsigned>(ctx->commands.size() -
                                  ctx->free_commands.size());
-}
-
-namespace {
-
-// Both sentinels in one kernel. Every operand is read from device memory and
-// the trip count is a runtime value, so a correct compiler cannot fold
-// either result: the only thing that can remove the compensation term is the
-// reassociation that fast math is allowed to perform.
-const char *const kMathModeSentinelSource = R"MSL(
-#include <metal_stdlib>
-using namespace metal;
-
-kernel void sentinel_math_mode(device const float *src [[buffer(0)]],
-                                   device float *out [[buffer(1)]],
-                                   constant uint &n [[buffer(2)]],
-                                   uint gid [[thread_position_in_grid]]) {
-    if (gid != 0u) {
-        return;
-    }
-
-    // Kahan sum of src[0..n-1] = [1e8, 1.0 x (n-1)]. Safe math keeps the
-    // compensation and returns 100004096; fast math deletes it and returns
-    // the naive 100000000, because 1e8 + 1.0 rounds back to 1e8.
-    float sum = 0.0f;
-    float comp = 0.0f;
-    for (uint i = 0u; i < n; ++i) {
-        float y = src[i] - comp;
-        float t = sum + y;
-        comp = (t - sum) - y;
-        sum = t;
-    }
-    out[0] = sum;
-
-    // Reassociation, with a = 1e8, b = -1e8, c = 1. In IEEE order
-    // (a + b) + c is 1 and a + (b + c) is 0. Equal outputs mean the compiler
-    // reassociated the two into one expression.
-    float a = src[0];
-    float b = -a;
-    float c = src[1];
-    out[1] = (a + b) + c;
-    out[2] = a + (b + c);
-}
-)MSL";
-
-constexpr unsigned kSentinelCount = 4096;
-constexpr float kSentinelKahanExpected = 100004096.0f;
-constexpr float kSentinelKahanNaive = 100000000.0f;
-
-std::string format_float(float value) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "%.9g", static_cast<double>(value));
-    return std::string(text);
-}
-
-}  // namespace
-
-bool context_check_math_mode(Context *ctx, std::string *err) {
-    require_context(ctx, "context_check_math_mode");
-
-    const unsigned library = context_compile_library(ctx, kMathModeSentinelSource, err);
-    if (library == 0) {
-        return false;
-    }
-    const unsigned pipeline =
-        context_make_pipeline(ctx, library, "sentinel_math_mode", err);
-    if (pipeline == 0) {
-        return false;
-    }
-
-    const unsigned src_buffer =
-        context_new_buffer(ctx, sizeof(float) * kSentinelCount, err);
-    if (src_buffer == 0) {
-        return false;
-    }
-    const unsigned out_buffer = context_new_buffer(ctx, sizeof(float) * 4, err);
-    if (out_buffer == 0) {
-        return false;
-    }
-
-    float *src = static_cast<float *>(context_buffer_contents(ctx, src_buffer));
-    src[0] = 1.0e8f;
-    for (unsigned i = 1; i < kSentinelCount; ++i) {
-        src[i] = 1.0f;
-    }
-    float *out = static_cast<float *>(context_buffer_contents(ctx, out_buffer));
-    // A pattern the kernel cannot produce, so a kernel that writes nothing
-    // fails the comparison below instead of inheriting a plausible zero.
-    std::memset(out, 0xCD, sizeof(float) * 4);
-
-    const unsigned cmd = context_begin_command_buffer(ctx);
-    context_bind_buffer(ctx, cmd, 0, src_buffer, 0);
-    context_bind_buffer(ctx, cmd, 1, out_buffer, 0);
-    const unsigned count = kSentinelCount;
-    if (!context_set_bytes(ctx, cmd, 2, &count, sizeof(count), err)) {
-        // RETIRE THE SLOT ON THE WAY OUT. A return between beginning a command
-        // buffer and committing it leaves the slot live for the process, and
-        // `context_live_commands` is read by `be_host_ptr`, so a leak here
-        // would answer every later host view with a refusal naming a cause
-        // that is not the one that happened. This path fails `be_open`, so no
-        // host view can follow it today, and it is retired anyway because the
-        // reason it would mislead does not depend on that.
-        context_abandon_command(ctx, cmd);
-        return false;
-    }
-    context_dispatch(ctx, cmd, pipeline, 1, 1);
-    if (!context_commit_and_wait(ctx, cmd, err)) {
-        return false;
-    }
-
-    if (out[0] != kSentinelKahanExpected) {
-        std::string msg = "math-mode sentinel (Kahan) returned " +
-                          format_float(out[0]) + ", expected " +
-                          format_float(kSentinelKahanExpected);
-        if (out[0] == kSentinelKahanNaive) {
-            msg += "; that is exactly the naive sum, so the compensation term "
-                   "was optimized away and the library was compiled with fast "
-                   "math rather than mathMode Safe";
-        }
-        set_err(err, msg);
-        return false;
-    }
-    if (out[1] == out[2]) {
-        set_err(err, "math-mode sentinel (reassociation) returned the same "
-                     "value " + format_float(out[1]) +
-                     " for (a+b)+c and a+(b+c) with a = 1e8, b = -1e8, c = 1; "
-                     "float addition is not associative, so the compiler "
-                     "reassociated, which mathMode Safe forbids");
-        return false;
-    }
-    return true;
 }
 
 }  // namespace metal_backend

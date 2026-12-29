@@ -25,7 +25,6 @@ REM                         empty where only the CPU backend ships
 REM   PPF_WIN_MSVC_ARCH     the host and target portable-msvc.py installs; its
 REM                         environment script is msvc\setup_<this>.bat
 REM   PPF_WIN_RUST_HOST     the host triple `rustc -vV` must report
-REM   PPF_WIN_PE_MACHINE    the PE Machine field of every binary that ships, in hex
 REM   PPF_WIN_DIST_SUFFIX   the suffix of the distribution's archive name
 REM   URL_<BASE>, FILE_<BASE>, SHA256_<BASE>
 REM                         for each per-architecture download below, copied from
@@ -69,14 +68,12 @@ if "!PPF_WIN_OS_ARCH_CODE!"=="9" (
     set "PPF_WIN_ARCH_KEY=X64"
     set "PPF_WIN_MSVC_ARCH=x64"
     set "PPF_WIN_RUST_HOST=x86_64-pc-windows-msvc"
-    set "PPF_WIN_PE_MACHINE=8664"
     set "_PPF_NATIVE_PROCESS=AMD64"
 ) else if "!PPF_WIN_OS_ARCH_CODE!"=="12" (
     set "PPF_WIN_ARCH=arm64"
     set "PPF_WIN_ARCH_KEY=ARM64"
     set "PPF_WIN_MSVC_ARCH=arm64"
     set "PPF_WIN_RUST_HOST=aarch64-pc-windows-msvc"
-    set "PPF_WIN_PE_MACHINE=AA64"
     set "_PPF_NATIVE_PROCESS=ARM64"
 ) else (
     echo ERROR: this build supports x64 and ARM64 Windows, and WMI reports processor

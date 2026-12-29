@@ -6,10 +6,9 @@
 // Implementation of the arena-plus-offset allocator declared in arena.hpp.
 //
 // Each arena is one MTLBuffer. Space inside an arena is handed out by a bump
-// pointer plus a coalescing free list, because both halves are needed:
-// schwarz.cu's ensure() does free-then-reallocate against grow_cap today, and
-// the CUDA-side allocator that mirrors this design has to support the same
-// operations.
+// pointer plus a coalescing free list, because both halves are needed: a
+// grow is free-then-reallocate, and the CUDA-side allocator that mirrors this
+// design supports the same operations.
 //
 // Storage mode is MTLResourceStorageModeShared, so the host reads and writes
 // an arena through a plain pointer with no blit. Measured aside, recorded so
@@ -19,6 +18,7 @@
 // Nothing here relies on that.
 
 #include "arena.hpp"
+#include "env_options.hpp"
 #include "metal_context.hpp"
 
 #include <cassert>
@@ -41,7 +41,6 @@ namespace metal_backend {
 //   unsigned context_new_buffer(Context *, unsigned long long length,
 //                               std::string *err);
 //   void    *context_buffer_contents(Context *, unsigned buffer_id);
-//   unsigned long long context_buffer_length(Context *, unsigned buffer_id);
 //   unsigned long long context_max_buffer_length(Context *);
 //   bool     context_fill_buffer(Context *, unsigned buffer_id,
 //                                unsigned long long offset,
@@ -143,7 +142,7 @@ PoisonMode poison_mode() {
     // shell's idiom for not setting it, and getenv returns a non-null pointer
     // to an empty string for that, which a bare null check would take as on.
     static const PoisonMode mode = [] {
-        const char *env = std::getenv("PPF_METAL_POISON_ALLOC");
+        const char *env = metal_env::poison_alloc();
         if (!env || env[0] == '\0') {
             return PoisonMode::Off;
         }
@@ -243,13 +242,11 @@ struct Allocator {
     Context *ctx = nullptr;
     std::vector<Arena> arenas;
     std::map<u64, Block> live;
-    u64 bytes_used = 0;
     u64 next_reserve = kFirstArenaReserve;
     // The one dedicated (non-arena) reservation, see alloc_reserve_dedicated.
     // Empty until it is taken; the name is kept so a second request can say
     // which channel already holds the slot.
     std::string dedicated_name;
-    unsigned dedicated_buffer_id = 0;
     u64 dedicated_bytes = 0;
 };
 
@@ -493,7 +490,6 @@ bool alloc_reserve_dedicated(Allocator *a, const char *name, size_t bytes,
     }
 
     a->dedicated_name = name;
-    a->dedicated_buffer_id = buffer_id;
     a->dedicated_bytes = static_cast<u64>(bytes);
 
     *out_buffer_id = buffer_id;
@@ -552,7 +548,6 @@ bool allocator_alloc(Allocator *a, size_t count, size_t elem_size, size_t align,
     blk.elem_size = elem_size;
     blk.align = align;
     a->live[block_key(arena, off)] = blk;
-    a->bytes_used += bytes;
 
     // The debug fill, off unless PPF_METAL_POISON_ALLOC is set. See the block
     // beside kPoisonByte above for what it is and why this backend needs one.
@@ -640,7 +635,6 @@ bool allocator_grow(Allocator *a, ArenaHandle *h, size_t new_count,
 
     a->live.erase(block_key(old_arena, old_off));
     free_in_arena(a->arenas[old_arena], old_off, old_bytes);
-    a->bytes_used -= old_bytes;
 
     grown.size = h->size;
     *h = grown;
@@ -671,60 +665,8 @@ bool allocator_free(Allocator *a, ArenaHandle *h, std::string *err) {
     const u64 bytes = blk->bytes;
     a->live.erase(block_key(arena, off));
     free_in_arena(a->arenas[arena], off, bytes);
-    a->bytes_used -= bytes;
 
     *h = ArenaHandle{0, 0, 0, 0};
-    return true;
-}
-
-bool allocator_write(Allocator *a, const ArenaHandle &h, const void *src,
-                     size_t bytes, std::string *err) {
-    if (!a) {
-        return fail(err, "allocator is null");
-    }
-    if (bytes == 0) {
-        return true;
-    }
-    if (!src) {
-        return fail(err, "source pointer is null");
-    }
-    Block *blk = find_block(a, h, err);
-    if (!blk) {
-        return false;
-    }
-    // Metal checks nothing here: a write past the end of a binding is silently
-    // dropped and a write 1 GiB past the end completes with status Completed
-    // and no error, so this bound is the only one there is.
-    if (static_cast<u64>(bytes) > blk->bytes) {
-        return fail(err, fmt("write of %zu bytes exceeds the %llu byte capacity "
-                             "of the block at (arena %u, off %u)",
-                             bytes, blk->bytes, h.arena, h.off));
-    }
-    std::memcpy(a->arenas[blk->arena].host + blk->off, src, bytes);
-    return true;
-}
-
-bool allocator_read(Allocator *a, const ArenaHandle &h, void *dst, size_t bytes,
-                    std::string *err) {
-    if (!a) {
-        return fail(err, "allocator is null");
-    }
-    if (bytes == 0) {
-        return true;
-    }
-    if (!dst) {
-        return fail(err, "destination pointer is null");
-    }
-    Block *blk = find_block(a, h, err);
-    if (!blk) {
-        return false;
-    }
-    if (static_cast<u64>(bytes) > blk->bytes) {
-        return fail(err, fmt("read of %zu bytes exceeds the %llu byte capacity "
-                             "of the block at (arena %u, off %u)",
-                             bytes, blk->bytes, h.arena, h.off));
-    }
-    std::memcpy(dst, a->arenas[blk->arena].host + blk->off, bytes);
     return true;
 }
 
@@ -903,10 +845,6 @@ void allocator_bind_all(Allocator *a, Context *ctx, unsigned command) {
         context_bind_buffer(ctx, command, slot,
                             allocator_buffer_id(a, arena), 0);
     }
-}
-
-unsigned long long allocator_bytes_used(Allocator *a) {
-    return a ? a->bytes_used : 0ull;
 }
 
 unsigned long long allocator_bytes_reserved(Allocator *a) {

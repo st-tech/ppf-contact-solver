@@ -23,6 +23,11 @@
 #   E. edits_end_it: an object moved between two slices ends the call.
 #   F. file_load_ends_it: a file loaded mid-encode answers the call and frees
 #      the queue.
+#   G. refusal_outlasts_the_error_line: a refused encode stays readable as
+#      prepare_refusal after a status answer cleared the error line, until the
+#      next staged run or a file load; a cancel leaves none.
+#   H. fluid_volumes_name_what_was_sent: transfer_data and update_params list
+#      each Fluid Flow volume they sent, and none without one.
 
 from __future__ import annotations
 
@@ -135,6 +140,8 @@ def state():
 
 
 def online(solver=stm.Solver.READY):
+    # A file load puts the real backend back.
+    runner._backend = stub
     stub.status = (protocol.STATUS_RESUMABLE if solver == stm.Solver.RESUMABLE
                    else protocol.STATUS_READY)
     state().project_name = PROJECT
@@ -197,7 +204,7 @@ def setup_scene():
         ran.append(1), not refuse_run[0])[-1]
     com.resume = lambda context=None, from_frame=None: (
         resumed.append(from_frame), True)[-1]
-    utils.count_duplicate_faces = slowed("geometry", utils.count_duplicate_faces)
+    utils.duplicate_face_steps = slowed("geometry", utils.duplicate_face_steps)
     for name in ("_encode_scene_params", "_encode_group_params",
                  "_encode_pin_config", "encode_param_anim",
                  "_encode_invisible_colliders"):
@@ -443,7 +450,140 @@ def script():
     )
 
 
-_steps = script()
+def refusals():
+    def read():
+        yield from answer(post("get_latest_error", {}))
+        latest = got[0]
+        yield from answer(post("get_remote_status", {}))
+        return {"latest": latest.get("prepare_refusal"),
+                "has_errors": latest.get("has_errors"),
+                "status": got[0].get("prepare_refusal"),
+                "error": got[0].get("error")}
+
+    def refuse():
+        prepare("transfer_data")
+        fail_in[:] = ["geometry", 2]
+        yield from answer(post("transfer_data", {}))
+        fail_in[0] = ""
+
+    rows = {}
+    online()
+    yield from refuse()
+    rows["refused"] = yield from read()
+    # The next status answer of the server, which clears the error line.
+    com.query()
+    start = time.monotonic()
+    while com.error and time.monotonic() - start < 10.0:
+        facade.tick()
+        yield
+    rows["after_answer"] = yield from read()
+
+    def cancel(label):
+        with bpy.context.temp_override(
+                window=bpy.context.window_manager.windows[0]):
+            bpy.ops.solver.encode_cancel()
+        return True
+
+    prepare("transfer_data")
+    yield from answer(post("transfer_data", {}), at=cancel)
+    rows["cancelled"] = yield from read()
+    yield from refuse()
+    prepare("transfer_data")
+    yield from answer(post("transfer_data", {}))
+    rows["sent"] = yield from read()
+    yield from refuse()
+    with bpy.context.temp_override(
+            window=bpy.context.window_manager.windows[0]):
+        bpy.ops.wm.open_mainfile(filepath=bpy.data.filepath)
+    for _ in range(5):
+        yield
+    online()
+    rows["loaded"] = yield from read()
+
+    def why(row):
+        return "rig: refused in geometry" in (row["latest"] or "")
+
+    dh.record(
+        "G_refusal_outlasts_the_error_line",
+        why(rows["refused"]) and why(rows["after_answer"])
+        and rows["after_answer"]["has_errors"] is True
+        and not rows["after_answer"]["error"]
+        and rows["after_answer"]["status"] == rows["after_answer"]["latest"]
+        and all(rows[k]["latest"] is None and rows[k]["status"] is None
+                for k in ("cancelled", "sent", "loaded")),
+        rows,
+    )
+
+
+def add_fluid_flow():
+    import os
+    import numpy as np
+    import openvdb
+
+    folder = os.path.join(PROBE_DIR, "staged_vdb")
+    os.makedirs(folder, exist_ok=True)
+    velocity = np.full((8, 8, 8, 3), 0.5, dtype=np.float32)
+    grid = openvdb.Vec3SGrid()
+    grid.name = "vel"
+    grid.transform = openvdb.createLinearTransform(voxelSize=0.25)
+    grid.copyFromArray(velocity)
+    path = os.path.join(folder, "vel.vdb")
+    openvdb.write(path, grids=[grid])
+    volume = bpy.data.volumes.new("RigVel")
+    volume.filepath = path
+    volume.grids.load()
+    volume.velocity_unit = "SECOND"
+    holder = bpy.data.objects.new("RigVel", volume)
+    bpy.context.scene.collection.objects.link(holder)
+    with bpy.context.temp_override(
+            window=bpy.context.window_manager.windows[0]):
+        bpy.ops.object.effector_add(type="FLUID", location=(0.0, 0.0, 0.0))
+    flow = bpy.context.object
+    flow.name = "RigFlow"
+    flow.field.source_object = holder
+    bpy.context.view_layer.update()
+    return flow
+
+
+def volumes():
+    def send(tool):
+        prepare(tool)
+        yield from answer(post(tool, {}))
+        return got[0]
+
+    online()
+    rows = {}
+    for tool in ("transfer_data", "update_params"):
+        rows["without " + tool] = yield from send(tool)
+    flow = add_fluid_flow()
+    for tool in ("transfer_data", "update_params"):
+        rows["with " + tool] = yield from send(tool)
+    bpy.data.objects.remove(flow)
+    rows["removed"] = yield from send("transfer_data")
+
+    def lines(name):
+        return (rows[name] or {}).get("fluid_volumes")
+
+    dh.record(
+        "H_fluid_volumes_name_what_was_sent",
+        lines("without transfer_data") == []
+        and lines("without update_params") == []
+        and lines("removed") == []
+        and all(len(lines(k) or []) == 1
+                and lines(k)[0].startswith("Fluid Flow 'RigFlow': ")
+                and "'RigVel'" in lines(k)[0]
+                for k in ("with transfer_data", "with update_params")),
+        rows,
+    )
+
+
+def whole():
+    yield from script()
+    yield from refusals()
+    yield from volumes()
+
+
+_steps = whole()
 
 
 def DEFERRED():
@@ -490,8 +630,11 @@ def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
         d1 = body.index("    # E. An edit between two slices.")
         body = body[:d0] + body[d1:]
         f0 = body.index("    # F. A file loaded while a call encodes.")
-        f1 = body.index("_steps = script()")
+        f1 = body.index("def refusals():")
         body = body[:f0] + "\n\n" + body[f1:]
+        # Nor do G and H, which are generators of their own after it.
+        assert body.count("_steps = whole()") == 1
+        body = body.replace("_steps = whole()", "_steps = script()")
     return body
 
 

@@ -3,10 +3,14 @@
 Use the MCP tools to build a scene before **Transfer** and **Run**. This page
 gives the tools, their order and the numbers to check.
 
-The order is: connect, create a group, assign objects, constrain, set
-parameters, build, solve, fetch (see
-[Instructions and Prompts](mcp.md#instructions-and-prompts)). Connect first.
-Connecting and the last three steps are in
+The order is below (see
+[Instructions and Prompts](mcp.md#instructions-and-prompts)):
+
+1. Connect.
+2. Create a group, assign objects, constrain and set parameters.
+3. Build, solve and fetch.
+
+Steps 1 and 3 are in
 [Connect, Transfer, Solve, Fetch](#connect-transfer-solve-fetch).
 
 Group, pin, collider and parameter tools need no connection. Host tools such as
@@ -61,6 +65,8 @@ takes both.
 
 Use `run_python_script` only for what no dedicated tool covers:
 
+### Groups and materials
+
 | Task | Tools |
 | --- | --- |
 | Create, delete, type a group | `create_group`, `delete_group`, `set_group_type` | <!-- [feature] tool:delete_group --> <!-- [feature] tool:set_group_type -->
@@ -68,17 +74,63 @@ Use `run_python_script` only for what no dedicated tool covers:
 | Material parameters | `get_group_material_properties`, `set_group_material_properties` | <!-- [feature] tool:get_group_material_properties --> <!-- [feature] tool:set_group_material_properties -->
 | Padlocks, material keyframes | `set_group_material_locks`, `set_group_material_keyframe`, `remove_group_material_keyframe`, `list_group_material_keyframes` | <!-- [feature] tool:set_group_material_locks --> <!-- [feature] tool:list_group_material_keyframes --> <!-- [feature] tool:set_group_material_keyframe --> <!-- [feature] tool:remove_group_material_keyframe -->
 | Presets | see [Material Parameters](#material-parameters-dont-invent-defaults) |
+
+### Scene, connection and view
+
+| Task | Tools |
+| --- | --- |
 | Scene parameters | `set_scene_parameters`, `set_scene_keyframe`, `list_scene_keyframes`, `remove_scene_keyframe` ([Keyframing](#keyframing-scene-settings)) | <!-- [feature] tool:list_scene_keyframes --> <!-- [feature] tool:set_scene_keyframe --> <!-- [feature] tool:remove_scene_keyframe -->
+| Current frame, as the timeline sets it (refusals below) | `set_current_frame`, `get_scene_info` | <!-- [feature] tool:set_current_frame -->
 | Connection settings (including **Compute Device**, **Stop Idle Server After**, **Ping Interval**) | `get_connection_settings`, `set_connection_settings` |
 | Viewport drawing (**Visualization** panel, gravity and wind previews) | `get_visualization_settings`, `set_visualization_settings` | <!-- [feature] tool:get_visualization_settings --> <!-- [feature] tool:set_visualization_settings -->
+| Drawing of the simulated air ([Flow View](../workflow/sim/flow_view.md)) | `get_flow_view_settings`, `set_flow_view_settings`, `look_at_flow_slice`, `save_flow_pictures` |
 | Eye icons and Show checkboxes (velocity, locks, pins, operations, colliders) | `get_viewport_previews`, `set_viewport_preview` | <!-- [feature] tool:get_viewport_previews -->
-| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` | <!-- [feature] tool:get_force_field_settings --> <!-- [feature] tool:set_force_field_settings --> <!-- [feature] tool:check_force_field_script --> <!-- [feature] tool:set_force_field_targets --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script_ok --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script -->
+| Profiles | `list_profiles`, `load_profile`, `save_profile`, `clear_profile_path` ([Profiles](#profiles)) |
+
+Setting the current frame is refused:
+
+- out of range, or on a negative frame with **Allow Negative Frames** off;
+- during a bake, capture, encode, render or Resolve;
+- while a Run or Resume is unanswered.
+
+### Geometry
+
+| Task | Tools |
+| --- | --- |
 | Pins | `create_vertex_group`, `add_pin_vertex_group`, `add_pin_operation` | <!-- [feature] tool:create_vertex_group --> <!-- [feature] tool:add_pin_vertex_group --> <!-- [feature] tool:add_pin_operation -->
 | Colliders | `add_static_op` (moving static), `add_invisible_wall`, `add_invisible_sphere` | <!-- [feature] tool:add_invisible_sphere -->
-| Merges | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` | <!-- [feature] tool:add_merge_pair --> <!-- [feature] tool:remove_merge_pair --> <!-- [feature] tool:snap_to_vertices --> <!-- [feature] tool:set_merge_pair_properties --> <!-- [feature] tool:resnap_merge_pair -->
 | Rods | `create_curve`, `add_curve_spline`, `set_curve_material`, `finalize_curve` ([Rods](#building-a-rod-from-control-points)) | <!-- [feature] tool:create_curve --> <!-- [feature] tool:add_curve_spline --> <!-- [feature] tool:set_curve_material --> <!-- [feature] tool:finalize_curve -->
-| Profiles | `list_profiles`, `load_profile`, `save_profile`, `clear_profile_path` ([Profiles](#profiles)) |
 | Sand grains | `convert_to_particle_mesh` | <!-- [feature] tool:convert_to_particle_mesh -->
+| Thread and wrinkles | `add_stitch_line`, `set_stitch_line`, `remove_stitch_line`, `list_stitch_lines` ([Stitch Lines](../workflow/constraints/stitch_lines.md)); `add_rest_angle_map`, `set_rest_angle_map`, `key_rest_angle_map`, `remove_rest_angle_map`, `list_rest_angle_maps` ([Rest Angle Maps](../workflow/constraints/rest_angle_maps.md)) |
+
+### Forces and air
+
+| Task | Tools |
+| --- | --- |
+| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` | <!-- [feature] tool:get_force_field_settings --> <!-- [feature] tool:set_force_field_settings --> <!-- [feature] tool:check_force_field_script --> <!-- [feature] tool:set_force_field_targets --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script_ok --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script -->
+| Fluid simulators | `list_fluid_sims`, `get_fluid_grid`, `add_fluid_sim`, `set_fluid_sim`, `remove_fluid_sim`, `set_fluid_emitter`, `add_air_nozzle`, `aim_air_nozzle`, `resize_air_nozzle`, `remove_fluid_emitter`; a group picks one with its `fluid_sim` parameter ([Fluid Simulator](../workflow/params/fluid_simulator.md)) |
+
+### Merges, seams and finishing
+
+| Task | Tools |
+| --- | --- |
+| Snap and merge pairs | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` | <!-- [feature] tool:add_merge_pair --> <!-- [feature] tool:remove_merge_pair --> <!-- [feature] tool:snap_to_vertices --> <!-- [feature] tool:set_merge_pair_properties --> <!-- [feature] tool:resnap_merge_pair -->
+| Seams | `get_edge_run`, `sew_seam`, `list_seams`, `update_seam`, `remove_seam`, `rebuild_seams`, `suggest_seams` |
+| Placing pieces and finished views | `bring_pieces_together`, `arrange_on`, `add_finished_view`, `remove_finished_view` |
+| Fastening and stitching | `fasten`, `sew_trimming`, `unfasten`, `list_fastened`, `topstitch`, `bar_tack`, `buttonhole`, `tack`, `remove_tack`, `list_tacks` | <!-- [feature] tool:sew_trimming -->
+| Turned and held edges | `turn_edge`, `list_turned_edges`, `hold_edge`, `release_edge`, `list_held_edges` |
+| Start pose and pattern | `start_from_frame`, `back_to_first_start`, `flatten_to_pattern` |
+| Folds inside a piece | `set_fold_lines`, `list_fold_lines` |
+
+See [Tailoring Seams](../workflow/tailor.md).
+
+### Refining the mesh
+
+| Task | Tools |
+| --- | --- |
+| More triangles where the cloth needs them | `run_simulation` with `passes`, `refine_shells`, `restore_original_meshes` ([Run in Passes](../workflow/sim/refine.md)) |
+
+### Notes on merges, force fields and checks
 
 - `snap_to_vertices` is **Snap A to B**: it moves A next to B, records stitch
   points and registers the pair. If A is in a **Static** group, B moves.
@@ -353,7 +405,8 @@ Only these can be keyed: `gravity`, `wind_direction`, `wind_strength`,
   Blender frame, replacing a key there.
   - `gravity` and `wind_direction` take `vector=[x, y, z]` instead of `value`.
   - Out-of-range values are refused, and so is `gravity` while
-    `use_scene_gravity` is on.
+    `use_scene_gravity` is on, and `air_density` and
+    `air_friction` while `real_air` is on.
   - `interpolation` (`CONSTANT`, `LINEAR`, `BEZIER`, ...) sets the key's
     **Interpolation Mode**.
   - `easing` (`AUTO`, `EASE_IN`, `EASE_OUT`, `EASE_IN_OUT`) sets the key's
@@ -364,7 +417,7 @@ Only these can be keyed: `gravity`, `wind_direction`, `wind_strength`,
 
 The solver follows Blender's curve between keys. For a step, key the standing
 value with `interpolation="CONSTANT"`, or again on the frame before the change.
-For keyframe-list tools such as `add_dynamic_param`, see
+For the schedule tools such as `add_dynamic_param`, see
 [Dynamic Parameters](../workflow/params/dynamic.md).
 
 ## Profiles
@@ -422,7 +475,7 @@ one call is refused.
 
 - **Rod**: absolute pair only, no switch. The ratio keys are refused.
 - **Sand**: `contact_gap` only; a grain's contact offset is its radius.
-- `contact_gap_limit_percent` (every type but **Sand**): works with either
+- `contact_gap_limit_percent` (every type but **Sand** and **PDRD**): works with either
   mode, range 1 to 50, default 25. It caps each element's gap at that
   percentage of the room its mesh neighbors leave. The solved gap can be
   smaller than reported. Change it only if asked
@@ -469,10 +522,13 @@ preconditions refuse with an error naming the action.
    `connection_status.connected` is `true`.
 2. If `is_remote_server_running` returns `server_running: false`, call
    `start_remote_server`. Poll until `server_running` is `true`. <!-- [feature] tool:is_remote_server_running -->
-3. Call `transfer_data`; poll `get_remote_status` until `current_status` is
+3. Optional: go to **Starting Frame** (`set_current_frame`) and call
+   `check_start_pose`. It lists what **Transfer** would refuse
+   ([Check Start Pose](../workflow/sim/simulating.md#check-start-pose)).
+4. Call `transfer_data`; poll `get_remote_status` until `current_status` is
    `Ready to Run`. Otherwise read `error`.
-4. Call `run_simulation`; poll `get_remote_status` for progress.
-5. Call `fetch_animation`; poll `get_fetch_status`.
+5. Call `run_simulation`; poll `get_remote_status` for progress.
+6. Call `fetch_animation`; poll `get_fetch_status`.
 
 **Compute device:**
 

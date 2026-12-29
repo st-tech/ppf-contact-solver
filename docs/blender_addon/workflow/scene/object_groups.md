@@ -15,24 +15,17 @@ The **Dynamics Groups** panel is in the 3D viewport sidebar (`N`). A top row
 holds **Create Group** and **Delete All Groups**, with one **group box** per
 group below. Each box contains, in order:
 
-1. A **header row**: collapse triangle, type icon, name, duplicate button.
-2. **Name** field with type dropdown, then **Overlay Color** checkbox and
-   swatch.
-3. The object list, each row with an **Include** checkbox. Below it: **Add
-   Selected Objects** and **Remove Object**.
-4. **Bake Animation** and **Bake Single Frame**, for the selected object once it
-   has fetched animation. They remove the baked object from the group (see
-   [Baking Animation](../sim/baking.md)).
-5. **Static** only: **Capture Deformation** / **Clear Deformation Cache** and a
-   status line (see [Static Objects](static_objects.md)). **Sand** only:
-   **Convert To Solid Particle Mesh** (see
-   [Sand-Specific](../params/material.md#sand-specific)). Buttons gray out until
-   usable.
-6. **Delete Group**.
-7. **Pins** section (see [Pins and Operations](../constraints/pins.md)). It reads
-   **Transform** on **Static** and **Pins & Motion** on **PDRD**.
-8. **Stats**: vertex (**#Vert**) and face (**#Face**) counts per included mesh.
-9. **Material Params** (see [Material Parameters](../params/material.md)).
+| Order | Part | What it holds |
+| --- | --- | --- |
+| 1 | **Header row** | Collapse triangle, type icon, name, duplicate button. |
+| 2 | **Name** and color | **Name** field with type dropdown, then **Overlay Color** checkbox and swatch. |
+| 3 | Object list | Each row has an **Include** checkbox. Below it: **Add Selected Objects** and **Remove Object**. |
+| 4 | **Bake Animation**, **Bake Single Frame** | For the selected object once it has fetched animation. They remove the baked object from the group (see [Baking Animation](../sim/baking.md)). |
+| 5 | Type-specific buttons | **Static** only: **Capture Deformation** / **Clear Deformation Cache** and a status line (see [Static Objects](static_objects.md)). **Sand** only: **Convert To Solid Particle Mesh** (see [Sand-Specific](../params/material.md#sand-specific)). Buttons gray out until usable. |
+| 6 | **Delete Group** | |
+| 7 | **Pins** section | See [Pins and Operations](../constraints/pins.md). It reads **Transform** on **Static** and **Pins & Motion** on **PDRD**. |
+| 8 | **Stats** | Vertex (**#Vert**) and face (**#Face**) counts per included mesh. |
+| 9 | **Material Params** | See [Material Parameters](../params/material.md). |
 
 ```{figure} ../../images/object_groups/panel_overview.png
 :alt: Dynamics Groups panel with the Create Group and Delete All Groups buttons on the top row, then one group box with its header row and duplicate icon, Name field and Solid type dropdown, red Overlay Color row, an empty object list, the Add Selected Objects, Remove Object, Bake Animation, Bake Single Frame and Delete Group buttons, and collapsed Pins, Stats and Material Params sections
@@ -43,7 +36,7 @@ The **Dynamics Groups** panel with one new group.
 
 ## Creating a Group
 
-<!-- [feature] msg:OBJECT_OT_CreateGroup.maximum_number_of_groups_reached --> <!-- [feature] msg:OBJECT_OT_DuplicateGroup.maximum_number_of_groups_reached -->
+<!-- [feature] msg:OBJECT_OT_CreateGroup.maximum_number_of_groups_reached --> <!-- [feature] msg:_MakeMembers.maximum_number_of_groups_reached --> <!-- [feature] msg:OBJECT_OT_DuplicateGroup.maximum_number_of_groups_reached -->
 Click **Create Group**. A **Solid** group with default materials appears, headed
 **Group 1** (then **Group 2**, and so on) until you type a **Name**. It takes
 the lowest free slot, so it can appear above existing boxes. With all 32 slots
@@ -63,10 +56,14 @@ and material into one group.
 
 The type sets which material parameters and models appear.
 
+### Static
+
 A **Static** group shows **Friction**, **Apply Soft Constraints**, **Contact**
 rows and **Allow Intersections**. In place of pins it has a **Transform** box of
 per-object **Move By** / **Spin** / **Scale** ops. See
 [Static Objects](static_objects.md).
+
+### PDRD
 
 **PDRD** (Painless Differentiable Rotation Dynamics) moves a surface mesh as one
 exactly rigid body: translation plus rotation. Use it for furniture, plates and
@@ -82,16 +79,22 @@ hard parts of a rig.
   rest.
 - It collides and takes pins (**Pins & Motion**), but never bends or stretches.
 - Its rows are **Density**, **Restitution**, **Friction**, a **Hinge** box, contact
-  rows and [collision windows](#active-collision-windows). Below them are **Velocity
-  (free launch)**, **Lock Translation**, **Allow Intersections** and **Force Field Weight**.
+  rows and [collision windows](#active-collision-windows).
+- Below them are **Velocity (free launch)**, **Lock Translation**,
+  **Allow Intersections** and **Force Field Weight**.
+
+### Rod
 
 **Rod** groups accept meshes, curves and Hair Curves.
 
-- A **mesh** gives one rod element per edge; faces are ignored. Assignment adds
-  a **Wireframe** modifier (**Even Thickness** off) at the top of the stack,
-  unless one exists. **Fetch All Animation** turns **Even Thickness** off on
-  every **Wireframe** modifier of a Rod mesh. **Remove Object** and **Delete
-  Group** keep the modifier; delete it in the **Modifiers** tab.
+- A **mesh** gives one rod element per edge; faces are ignored. Its
+  **Wireframe** modifier is handled like this:
+  - Assignment adds one (**Even Thickness** off) at the top of the stack,
+    unless one exists.
+  - **Fetch All Animation** turns **Even Thickness** off on every **Wireframe**
+    modifier of a Rod mesh.
+  - **Remove Object** and **Delete Group** keep the modifier; delete it in the
+    **Modifiers** tab.
 - A **Bezier** curve gives one rod vertex per control point. Add or remove
   points to set resolution.
 - A **Poly** spline gives one rod vertex per point.
@@ -99,13 +102,17 @@ hard parts of a rig.
   **Order** minus one points. **Transfer** refuses a spline with points past its
   last whole arc. **NURBS Circle** (order 3, eight points, cyclic) is fine. See
   [Pins on a Curve Rod](../constraints/pins.md#pins-on-a-curve-rod).
-- A **Hair Curves** object (from Blender's hair tools or **Quick Fur**) gives one vertex per point and one segment per
-  neighboring pair. Joining pins surface-attached roots; a group's first object
-  also sets **Rest Angle** and **Contact Offset**. See [Hair Curves](hair_curves.md).
+- A **Hair Curves** object (from Blender's hair tools or **Quick Fur**) gives
+  one vertex per point and one segment per neighboring pair.
+  Joining pins surface-attached roots; a group's first object also sets **Rest Angle** and **Contact Offset**. See [Hair Curves](hair_curves.md).
+
+### Sand
 
 **Sand** groups take only particle meshes, made with **Convert To Solid Particle
 Mesh**. The conversion fixes the grain radius. See
 [Sand-Specific](../params/material.md#sand-specific) for mass and friction.
+
+### Material Rows
 
 [Rows by Group Type](../params/material.md#rows-by-group-type) lists the
 **Material Params** rows. Note:
@@ -217,7 +224,7 @@ Contact is muted outside an object's windows.
 - **Invisible colliders are not affected.** The box says *Invisible colliders always active*. <!-- [feature] hint:_draw_collision_windows.invisible_colliders_always_active --> They have their own **Active
   Duration** (see [Invisible Colliders](../constraints/colliders.md)).
 - **Static groups have no collision windows.** Use **Transform** ops instead
-  (see [Static Objects](./static_objects.md)).
+  (see [Static Objects](static_objects.md)).
 
 <!-- [feature] msg:OBJECT_OT_AddCollisionWindow.maximum_collision_windows_per_object -->
 Unticking the toggle keeps the windows but ignores them. A ninth window gives
@@ -390,7 +397,7 @@ so the display number is not the slot index.
 
 **Library-linked rejection**
 
-<!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_library_linked_and_cannot -->
+<!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_library_linked_and_cannot --> <!-- [feature] msg:_MakeMembers.object_is_library_linked_and_cannot -->
 The add-on stamps a UUID on each assigned object, which linked objects cannot
 store.
 

@@ -108,7 +108,7 @@ try:
     for group, proxy, names in (
         (shell_group, shell, [
             "deformation_damping", "bending_damping", "young_mod_density_normalized",
-            "bend_warp", "bend_weft",
+            "bend_warp", "bend_weft", "warp_scale", "weft_scale",
             "allow_self_intersection", "allow_self_intersection_all_objects",
             "allow_inter_object_intersection", "allow_inter_object_intersection_all_objects",
             "allow_inter_group_intersection", "allow_inter_group_intersection_all_objects",
@@ -127,7 +127,7 @@ try:
             wrote[name] = [exc, msg[:80], value, stored, same and read == stored]
     bad = {k: v for k, v in wrote.items() if v[0] is not None or not v[4]}
     record("A_group_param_takes_every_material_parameter",
-           not missing and not bad and len(wrote) == 15,
+           not missing and not bad and len(wrote) == 17,
            {"missing_from_whitelist": missing, "bad_writes": bad, "count": len(wrote)})
 
     # B: curve builder.

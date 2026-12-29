@@ -7,6 +7,8 @@
 // than per-sub-file) to avoid splitting risk; references items via the
 // flattened re-exports in `scene_build::mod`.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 fn make_obj<'a>(
@@ -29,7 +31,7 @@ fn make_obj<'a>(
 fn single_tri_assigns_sequential_globals() {
     let faces: [[u32; 3]; 1] = [[0, 1, 2]];
     let o = make_obj("sheet", 3, None, Some(&faces), None);
-    let r = build_index_map(&[o]).unwrap();
+    let r = build_index_map(&[o], None).unwrap();
     assert_eq!(r.rod_vert_range, (0, 0));
     assert_eq!(r.shell_vert_range, (0, 3));
     assert_eq!(r.concat_count, 3);
@@ -42,7 +44,7 @@ fn rod_verts_precede_shell_verts() {
     let rod = make_obj("rope", 3, Some(&edges), None, None);
     let faces: [[u32; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
     let shell = make_obj("sheet", 4, None, Some(&faces), None);
-    let r = build_index_map(&[rod, shell]).unwrap();
+    let r = build_index_map(&[rod, shell], None).unwrap();
     assert_eq!(r.rod_vert_range, (0, 3));
     assert_eq!(r.shell_vert_range, (3, 7));
     assert_eq!(r.concat_count, 7);
@@ -52,13 +54,123 @@ fn rod_verts_precede_shell_verts() {
 fn unused_vertex_finalized() {
     let f: [[u32; 3]; 1] = [[0, 1, 2]];
     let o = make_obj("sheet", 4, None, Some(&f), None);
-    let r = build_index_map(&[o]).unwrap();
+    let r = build_index_map(&[o], None).unwrap();
     let m = &r.map_by_name["sheet"];
     assert_eq!(m[0], 0);
     assert_eq!(m[1], 1);
     assert_eq!(m[2], 2);
     assert_eq!(m[3], 3);
     assert_eq!(r.concat_count, 4);
+}
+
+/// An `n` by `n` grid of vertices, two triangles a cell, with vertex `v` of the
+/// row-by-row numbering stored as `name(v)`.
+fn grid(n: u32, name: impl Fn(u32) -> u32) -> Vec<[u32; 3]> {
+    let mut faces = Vec::new();
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let v = y * n + x;
+            faces.push([v, v + 1, v + n].map(&name));
+            faces.push([v + 1, v + n + 1, v + n].map(&name));
+        }
+    }
+    faces
+}
+
+fn mean_face_spread(faces: &[[u32; 3]], map: &[i64]) -> f64 {
+    let spread = |f: &[u32; 3]| {
+        let slots = f.map(|v| map[v as usize]);
+        slots.iter().max().unwrap() - slots.iter().min().unwrap()
+    };
+    faces.iter().map(spread).sum::<i64>() as f64 / faces.len() as f64
+}
+
+#[test]
+fn a_scattered_mesh_is_renumbered_for_locality() {
+    // 1009 is prime to 40 * 40, so this names every vertex once, far from its
+    // neighbors; the faces are visited in a scattered order as well.
+    let n = 40;
+    let named = grid(n, |v| v * 1009 % (n * n));
+    let faces: Vec<_> = (0..named.len()).map(|i| named[i * 1511 % named.len()]).collect();
+    let r = build_index_map(&[make_obj("sheet", (n * n) as usize, None, Some(&faces), None)], None).unwrap();
+    let map = &r.map_by_name["sheet"];
+    let mut slots = map.clone();
+    slots.sort_unstable();
+    assert_eq!(slots, (0..(n * n) as i64).collect::<Vec<_>>());
+    assert!(mean_face_spread(&faces, map) < 2.5 * n as f64);
+}
+
+#[test]
+fn a_mesh_that_is_already_local_keeps_its_order() {
+    let faces = grid(40, |v| v);
+    let r = build_index_map(&[make_obj("sheet", 1600, None, Some(&faces), None)], None).unwrap();
+    // The order the faces first name the vertices in.
+    let mut first = Vec::new();
+    for &v in faces.iter().flatten() {
+        if !first.contains(&v) {
+            first.push(v);
+        }
+    }
+    for (slot, &v) in first.iter().enumerate() {
+        assert_eq!(r.map_by_name["sheet"][v as usize], slot as i64);
+    }
+}
+
+#[test]
+fn renumbering_keeps_the_vertices_of_every_range() {
+    // Two solids: a scattered surface grid, each vertex tied by a tet to an
+    // interior one. The surface of both must stay ahead of either interior.
+    let n = 30;
+    let m = (n * n) as usize;
+    let faces: Vec<_> = {
+        let named = grid(n, |v| v * 1009 % (n * n));
+        (0..named.len()).map(|i| named[i * 1511 % named.len()]).collect()
+    };
+    let tets: Vec<[u32; 4]> = faces.iter().map(|f| [f[0], f[1], f[2], f[0] + m as u32]).collect();
+    let inside: Vec<bool> = (0..m).map(|v| tets.iter().any(|t| t[3] as usize == v + m)).collect();
+    let solid = |name| make_obj(name, 2 * m, None, Some(&faces), Some(&tets));
+    let r = build_index_map(&[solid("a"), solid("b")], None).unwrap();
+    let (a, b) = (&r.map_by_name["a"], &r.map_by_name["b"]);
+    let mut slots: Vec<i64> = a.iter().chain(b).copied().collect();
+    slots.sort_unstable();
+    assert_eq!(slots, (0..4 * m as i64).collect::<Vec<_>>());
+    assert!(a[..m].iter().all(|&s| s < m as i64));
+    assert!(b[..m].iter().all(|&s| (m as i64..2 * m as i64).contains(&s)));
+    assert!((0..m).filter(|&v| inside[v]).all(|v| a[v + m] >= 2 * m as i64));
+    assert!(mean_face_spread(&faces, a) < 2.5 * n as f64);
+}
+
+#[test]
+fn a_kept_order_is_returned_where_the_scene_allows_it() {
+    let n = 40;
+    let count = (n * n) as usize;
+    let named = grid(n, |v| v * 1009 % (n * n));
+    let faces: Vec<_> = (0..named.len()).map(|i| named[i * 1511 % named.len()]).collect();
+    let build = |faces: &[[u32; 3]], n_verts, kept: Option<&BTreeMap<String, Vec<i64>>>| {
+        build_index_map(&[make_obj("sheet", n_verts, None, Some(faces), None)], kept).unwrap().map_by_name
+    };
+    let own = build(&faces, count, None);
+    let order = |slots: Vec<i64>| BTreeMap::from([("sheet".to_string(), slots)]);
+    let kept = order((0..count as i64).collect());
+    assert_ne!(kept, own);
+    assert_eq!(build(&faces, count, Some(&kept)), kept);
+
+    // Orders that are not one of this scene's: a slot named twice, one out of
+    // range, another vertex count, another object.
+    let mut twice = kept["sheet"].clone();
+    twice[1] = 0;
+    let mut outside = kept["sheet"].clone();
+    outside[1] = count as i64;
+    let short = kept["sheet"][1..].to_vec();
+    for bad in [order(twice), order(outside), order(short), BTreeMap::from([("rod".to_string(), kept["sheet"].clone())])] {
+        assert_eq!(build(&faces, count, Some(&bad)), own);
+    }
+    // A vertex no face names lies behind the surface; an order that has it
+    // inside would move it into the surface range.
+    let mut crossed: Vec<i64> = (0..=count as i64).collect();
+    crossed.swap(0, count);
+    let crossed = order(crossed);
+    assert_ne!(build(&faces, count + 1, Some(&crossed)), crossed);
 }
 
 #[test]
@@ -381,25 +493,6 @@ fn decompose_trs_recovers_translation_and_scale() {
     assert!((s[1] - 3.0).abs() < 1e-12);
     assert!((s[2] - 4.0).abs() < 1e-12);
     assert!((q[0] - 1.0).abs() < 1e-12);
-}
-
-#[test]
-fn bezier_progress_endpoints_and_linear() {
-    // Linear-equivalent handles: (1/3, 1/3) and (2/3, 2/3) -> y == t.
-    let h = ([1.0 / 3.0, 1.0 / 3.0], [2.0 / 3.0, 2.0 / 3.0]);
-    for &t in &[0.0, 0.25, 0.5, 0.75, 1.0] {
-        let y = bezier_progress(t, h);
-        assert!((y - t).abs() < 1e-3, "t={t}, y={y}");
-    }
-}
-
-#[test]
-fn eased_progress_smooth_matches_smoothstep() {
-    let p = eased_progress(0.5, 0.0, 1.0, "smooth", None);
-    // smoothstep(0.5) = 0.5
-    assert!((p - 0.5).abs() < 1e-12);
-    let p2 = eased_progress(0.25, 0.0, 1.0, "smooth", None);
-    assert!((p2 - 0.15625).abs() < 1e-9);
 }
 
 #[test]

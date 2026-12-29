@@ -7,13 +7,10 @@ See :mod:`blender_addon.ops.api` for the package overview.
 
 import bpy  # pyright: ignore
 
-from ...models.collection_utils import (
-    safe_update_index,
-    validate_no_duplicate_frame,
-)
 from ...models.defaults import SCENE_PARAM_ALIASES
 from ...models.groups import get_addon_data
 from .._api_markers import blender_api
+from ...core.availability import require_editable_scene
 
 
 # ---------------------------------------------------------------------------
@@ -26,6 +23,7 @@ _DYN_PARAM_KEY_MAP = {
     "air_density": "AIR_DENSITY",
     "air_friction": "AIR_FRICTION",
     "vertex_air_damp": "VERTEX_AIR_DAMP",
+    "step_size": "STEP_SIZE",
 }
 
 
@@ -35,9 +33,11 @@ class _DynParamBuilder:
     """Fluent builder for dynamic scene parameter keyframes.
 
     Like the frontend's ``session.param.dyn()``, but in **frames**.
+    The keys go on the Scene Configuration slider's curve. The first one added
+    also keys the setting's value at the Starting Frame.
     Obtained from :meth:`SceneParam.dyn`.
 
-    Keys: ``"gravity"``, ``"wind"``, ``"air_density"``, ``"air_friction"``, ``"vertex_air_damp"``.
+    Keys: ``"gravity"``, ``"wind"``, ``"air_density"``, ``"air_friction"``, ``"vertex_air_damp"``, ``"step_size"``.
 
     Frames must strictly increase within a chain.
     Call :meth:`time` before each keyframe, or ``ValueError`` is raised.
@@ -58,38 +58,9 @@ class _DynParamBuilder:
             )
         self._param_type = param_type
         self._frame = 1
-        self._cleared = False
-        # Find or create the DynParamItem. None is created for a setting the
-        # solve would not read the list for; adding a keyframe says why, and
-        # clear() still removes an entry that stands.
-        if self._find_item() is None and self._unused_reason() is None:
-            state = get_addon_data(bpy.context.scene).state
-            item = state.dyn_params.add()
-            item.param_type = param_type
-            kf = item.keyframes.add()
-            kf.frame = 1
-            state.dyn_params_index = len(state.dyn_params) - 1
+        from ...mcp.handlers import dyn_params
 
-    def _unused_reason(self) -> str | None:
-        """Why the solve would not read this entry: the setting is keyframed
-        on the timeline, or gravity is taken from the scene."""
-        from ...core.encoder.scene_anim import unused_list_entry_reason
-
-        scene = bpy.context.scene
-        return unused_list_entry_reason(
-            scene, get_addon_data(scene).state, self._param_type)
-
-    def _find_item(self):
-        """This parameter's DynParamItem, looked up on every use.
-
-        Not held: removing an entry above it moves it up a row, and an item
-        held across that names whichever parameter took its row.
-        """
-        state = get_addon_data(bpy.context.scene).state
-        for item in state.dyn_params:
-            if item.param_type == self._param_type:
-                return item
-        return None
+        self._removals = dyn_params.removals[param_type]
 
     # [feature] api:_DynParamBuilder.time
     @blender_api
@@ -169,39 +140,33 @@ class _DynParamBuilder:
 
             solver.param.dyn("wind").clear()
         """
-        state = get_addon_data(bpy.context.scene).state
-        removed = False
-        for i, item in enumerate(state.dyn_params):
-            if item.param_type == self._param_type:
-                state.dyn_params.remove(i)
-                state.dyn_params_index = safe_update_index(
-                    state.dyn_params_index, len(state.dyn_params)
-                )
-                removed = True
-                break
-        self._cleared = True
-        if removed:
-            from ...models.groups import invalidate_overlays
-            invalidate_overlays()
-        return self
-
-    def _add_keyframe(self, use_hold=False, value=None, strength=None):
-        reason = self._unused_reason()
-        if reason is not None:
-            raise ValueError(reason)
-        item = None if self._cleared else self._find_item()
-        if item is None:
-            raise ValueError("Dynamic parameter has been cleared")
-        validate_no_duplicate_frame(item.keyframes, self._frame)
-        if strength is not None and self._param_type != "WIND":
-            raise ValueError(f"A {self._param_type} keyframe takes no strength")
-        # The MCP tool's own body, add_dynamic_param_keyframe, so a value it
-        # refuses (a gravity of two numbers, a missing value, a strength on
-        # a scalar key) is refused here BEFORE a keyframe exists, and a hold
-        # stores the scene's value as Add Keyframe does.
+        from ...core.scene_schedule import key_frames
         from ...mcp.handlers import dyn_params
         from .solver import _handler_result
 
+        require_editable_scene()
+        state = get_addon_data(bpy.context.scene).state
+        if key_frames(bpy.context.scene, self._param_type) or any(
+                item.param_type == self._param_type for item in state.dyn_params):
+            _handler_result(
+                dyn_params.remove_dynamic_param, param_type=self._param_type)
+        else:
+            dyn_params.removals[self._param_type] += 1
+        return self
+
+    def _add_keyframe(self, use_hold=False, value=None, strength=None):
+        require_editable_scene()
+        if strength is not None and self._param_type != "WIND":
+            raise ValueError(f"A {self._param_type} keyframe takes no strength")
+        # The MCP tools' own bodies, so a value they refuse (a gravity of two
+        # numbers, a missing value) is refused here, and a hold repeats the
+        # value before it.
+        from ...core.scene_schedule import key_frames
+        from ...mcp.handlers import dyn_params
+        from .solver import _handler_result
+
+        if dyn_params.removals[self._param_type] != self._removals:
+            raise ValueError("Dynamic parameter has been cleared")
         fields = {}
         if not use_hold:
             if self._param_type == "GRAVITY":
@@ -211,11 +176,27 @@ class _DynParamBuilder:
                 fields["wind_strength"] = strength
             else:
                 fields["value"] = value
-        _handler_result(
-            dyn_params.add_dynamic_param_keyframe,
-            param_type=self._param_type, frame=self._frame,
-            use_hold=bool(use_hold), **fields,
-        )
+        added = not key_frames(bpy.context.scene, self._param_type)
+        removed = dyn_params.removals[self._param_type]
+        if added:
+            _handler_result(
+                dyn_params.add_dynamic_param, param_type=self._param_type)
+        try:
+            _handler_result(
+                dyn_params.add_dynamic_param_keyframe,
+                param_type=self._param_type, frame=self._frame,
+                use_hold=bool(use_hold), **fields,
+            )
+        except ValueError:
+            # A refused keyframe leaves the setting as it was.
+            if added:
+                _handler_result(
+                    dyn_params.remove_dynamic_param,
+                    param_type=self._param_type)
+                # Undoing its own first key is no removal, to this builder or
+                # any other made before the refusal.
+                dyn_params.removals[self._param_type] = removed
+            raise
 
 # ---------------------------------------------------------------------------
 # Scene proxy
@@ -275,15 +256,15 @@ class _SceneProxy:
 
         Args:
             key: One of ``"gravity"``, ``"wind"``, ``"air_density"``,
-                ``"air_friction"``, ``"vertex_air_damp"``.
+                ``"air_friction"``, ``"vertex_air_damp"``, ``"step_size"``.
 
         Returns:
             A chainable :class:`DynParam` builder.
 
         Raises:
-            ValueError: If *key* is invalid.  Adding a keyframe also raises it if
-                the solve ignores the schedule: the setting is timeline-keyframed,
-                or gravity comes from the scene.
+            ValueError: If *key* is invalid.  Adding a keyframe also raises it
+                for gravity under Take Gravity from Scene, a taken frame, or a
+                frame at or before the initial keyframe.
 
         Example::
 

@@ -9,28 +9,17 @@
 // preprocessor conditional, no macro of its own, and no spelling that only nvcc
 // or only the Metal shader compiler accepts. ppf-cts-compute/seam/kernelgen.py
 // renders it into the four forms the four targets read.
-//
-// A SEPARATE FILE FROM `scan.kernel.cpp`, AND THE SPLIT IS THE POINT. That file
-// is DEVICE-ONLY by design and the build's `KERNELS` list says so: every body in
-// it names `compute::simd_width`, `compute::shuffle_up` or
-// `compute::threadgroup_barrier`, none of which `seam_host.h` defines, so a host
-// translation unit that included it would stop on an undefined name. A
-// `.kernel.cpp` is compiled whole, so a host-runnable body cannot live beside a
-// device-only one; hence two files rather than one, and hence this one carries
-// no warp or threadgroup name at all.
 
 // ---------------------------------------------------------------------------
 // THE ELEMENT-WISE MULTI-LEVEL SCAN, which is the one the driver dispatches.
 //
-// WHY IT IS NOT THE THREE BODIES IN `scan.kernel.cpp`. Those carry the
-// cooperative intra-block scan, and they are device-only for the reason this
-// file's header states: they name `compute::simd_width`, `compute::shuffle_up`
-// and `compute::threadgroup_barrier`, and `seam_host.h` defines none of the
-// three. A `[[seam::group]]` entry over `block_exclusive_scan` would therefore
-// render on CUDA and on Metal and NOT on the host, and the driver is written
-// once: a phase the CPU backend cannot run is a fork of the step loop, not a
-// slower port. So the cooperative layer is what comes out, and nothing else
-// does.
+// WHY NO WARP SHUFFLE. A shuffle-based intra-block scan would name
+// `compute::simd_width` and a lane shuffle, which `seam_host.h` leaves
+// undefined, so it would render on CUDA and on Metal and NOT on the host, and
+// the driver is written once: a phase the CPU backend cannot run is a fork of
+// the step loop, not a slower port. The lanes below cooperate through
+// `compute::block_sum` and a threadgroup scratch array instead, and
+// `scan_block_apply` carries the serial twin the host renders.
 //
 // THE STRUCTURE IS A MULTI-LEVEL BLOCK SCAN: sum each block, scan the block
 // sums, add each block's base back down. That is exactly the three entries
@@ -66,7 +55,7 @@
 // ONE BODY, NOT A TWIN. It names only `compute::block_sum` and
 // `compute::is_block_writer`, and `seam_host.h` defines BOTH: the six names it
 // leaves undefined are `bits::popcount`, `compute::simd_ballot`,
-// `compute::threadgroup_barrier`, `compute::shuffle_down`, `compute::shuffle_up`
+// `compute::ballot_t`, `compute::threadgroup_barrier`, `compute::shuffle_down`
 // and `compute::simd_width`, and this body uses none of them. The
 // `[[seam::cooperative]]` attribute is what created the obligation to write a
 // serial twin, through the generator's refusal; the seam never required one.
@@ -96,8 +85,7 @@
 
 // The exclusive prefix within one block, seeded by that block's own base.
 //
-// IN PLACE, AND THE COUNT IS READ BEFORE THE OFFSET IS WRITTEN, which is the
-// same ordering `dynamic_csr_build_offsets` states and for the same reason: a
+// IN PLACE, AND THE COUNT IS READ BEFORE THE OFFSET IS WRITTEN, because a
 // caller scans one array in place, so writing first would overwrite the count
 // this thread has not read yet.
 // THE IN-BLOCK EXCLUSIVE SCAN, SPLIT ACROSS THE LANES. Each lane owns a
@@ -173,9 +161,8 @@
         running += value;
     }
 
-    // THE GRAND TOTAL GOES IN SLOT `count`, which is what
-    // `dynamic_csr_build_offsets` did with its `offset[row_count_size] = total`
-    // and what every caller of it reads back as the array's width. The LAST
+    // THE GRAND TOTAL GOES IN SLOT `count`, which every caller reads back as
+    // the array's width. The LAST
     // LANE of the last block is the one that knows it: its `running` has just
     // passed through every element at or below this block. It is the last lane
     // on BOTH cooperative arms rather than whichever `is_block_writer` names,

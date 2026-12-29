@@ -26,16 +26,6 @@
 // `dirichlet_lift_entry` reaches `compute::atomic_add`, which the host seam
 // spells as a plain read, add and write back. Run it serially, or partition so
 // no two ranges reach the same destination row.
-//
-// WHAT IS DELIBERATELY ABSENT FROM `momentum_embed_entry`, and why the
-// absence is safe rather than a silent gap: `embed_vertex_force_hessian`
-// (`energy/energy.cu`) also carries a TORQUE-GROUP loop, which needs the
-// per-group centroid and PCA axis that `energy::compute_torque_groups`
-// produces. That pre-pass is not ported, so torque groups are refused by name
-// in `src/driver/refusal.rs` and the driver asserts the count is zero before
-// calling this. The term is therefore unreachable rather than skipped. When the
-// pre-pass lands, the loop is added HERE and the refusal comes off in the same
-// change.
 
 #include "../src/kernels/data.hpp"
 
@@ -47,38 +37,21 @@
 // without `inline`, so a second translation unit including it is a duplicate
 // symbol at the link.
 //
-// NO ELASTIC MATERIAL IS REACHED FROM HERE EITHER. Every one of the four this solver carries
-// is reached through a GENERATED entry point instead: the three diff-table
-// models through `energy/model/material_diff_table.kernel.cpp`, and
-// BaraffWitkin, which forms no SVD, inside the fused face pass
-// (`energy/face_force.kernel.cpp`, through `energy/model/baraffwitkin.hpp`).
+// NO ELASTIC MATERIAL IS REACHED FROM HERE EITHER. Every one of the four this
+// solver carries is reached through the fused element passes
+// (`energy/tet_force.kernel.cpp` and `energy/face_force.kernel.cpp`), which are
+// generated entry points.
 
 #include <cstddef>
 #include <cstdint>
 
-// The same reinterpretation kernel_shim.cpp licenses, restated here because a
-// translation unit cannot borrow another's static helpers and a second spelling
-// of a cast is exactly what these assertions exist to prevent.
-static_assert(sizeof(Mat3x3f) == 9 * sizeof(float),
-              "SMat must be packed column-major storage with no padding");
-static_assert(alignof(Mat3x3f) == alignof(float),
-              "SMat must carry natural alignment, not a vector alignment");
-template <class M> static inline M *step_mat_mut(float *p) {
-    static_assert(sizeof(M) == sizeof(float) * M::Size,
-                  "an SMat must be exactly its elements, with no padding");
-    static_assert(alignof(M) == alignof(float),
-                  "an SMat must carry natural alignment");
-    return reinterpret_cast<M *>(p);
-}
-
 // ---------------------------------------------------------------------------
-// The step's position arithmetic: the seven bodies promoted out of main.cu.
+// The step's position arithmetic.
 // ---------------------------------------------------------------------------
 
 #include "main/dirichlet.kernel.cpp"
 #include "main/dx_norm.kernel.cpp"
 #include "main/dx_seed.kernel.cpp"
-#include "main/fix_xz_drag.kernel.cpp"
 #include "main/position_accept.kernel.cpp"
 #include "main/position_step.kernel.cpp"
 #include "main/rewind_fix.kernel.cpp"
@@ -93,10 +66,6 @@ extern "C" {
 // a second definition of the domain the step's own overflow check is judged
 // against. The magnitude relative to the ORIGIN is the entire measurement, so
 // an absolute coordinate is the right quantity here.
-//
-// Spelled as a literal rather than as `FLT_MAX`, which `common.hpp` redefines
-// to a small sentinel for this tree's own use: taking it here would report a
-// domain about thirty orders of magnitude too small.
 float position_domain_abi() {
     return 3.402823466e+38f;
 }
@@ -105,15 +74,15 @@ float position_domain_abi() {
 // squared speed and the vertex's distance from the origin are computed by
 // `velocity_terms`, which declares its own entry point beside the body
 // (`src/kernels/main/velocity.kernel.cpp`), so the range shim is rendered into
-// `entrypoints/entries.cpp`. It remains ONE pass for all three, as main.cu
-// does: they read the same two position arrays, and splitting them would read
+// `entrypoints/entries.cpp`. It remains ONE pass for all three, as the
+// reference does: they read the same two position arrays, and splitting them would read
 // those arrays three times.
 
 // B3'S PIN REWIND IS NOT HERE. `rewind_fix` declares its own entry point
 // beside its body (`src/kernels/main/rewind_fix.kernel.cpp`), where the gate on
 // a pin's `kinematic` flag belongs, and the range shim is rendered into
 // `entrypoints/entries.cpp`. It still rewrites the pin array in place, which is
-// what main.cu does and is safe for the same reason: the host hands over a
+// what the reference does and is safe for the same reason: the host hands over a
 // fresh constraint every step and this runs once per step.
 
 // B4. Seed the search direction on every prescribed row with its exact
@@ -136,25 +105,6 @@ float position_domain_abi() {
 // into `entrypoints/entries.cpp`. The gather and the scatter name one buffer,
 // which is the in-place update a launcher spells as `x[i] = f(x[i], ...)`.
 
-// THE `fix-xz` DRAG'S POSITION HALF IS NOT HERE. It runs after the Newton
-// position step and before the line search, where main.cu puts it, but the
-// whole per-vertex answer including the DOF-removed case is `fix_xz_drag`,
-// which declares its own entry point beside the body
-// (`src/kernels/main/fix_xz_drag.kernel.cpp`), so the range shim is rendered
-// into `entrypoints/entries.cpp`. The gather and the scatter name one buffer,
-// which is the in-place update a launcher spells as `x[i] = f(x[i], ...)`.
-//
-// A DOF-REMOVED VERTEX GETS NO DRAG, and that is not an optimization. Such a
-// vertex is prescribed exactly by its pin, so dragging its x and z would move it
-// off the keyframe the Dirichlet row holds it to, and the two would then
-// disagree about where it is. The predicate travels with the body rather than
-// with the launcher, which is why the range shim carries none.
-//
-// This half ships with the momentum half in `momentum_embed_entry`,
-// never alone: the momentum term is what the linear system is built from and
-// this clamp is what the accepted step does, so a backend carrying one would
-// solve a system that does not describe the step it then takes.
-
 // B31 IS NOT HERE. Accepting the line search's fraction reads one position
 // from each of two buffers and writes one back to the second, so
 // `position_accept` declares its own entry point beside the body
@@ -164,17 +114,6 @@ float position_domain_abi() {
 // `x[i] = f(y[i], x[i], ...)`.
 
 } // extern "C"
-
-// ---------------------------------------------------------------------------
-// The momentum layer: inertia, the aerodynamic term, the pull spring, the
-// isotropic drag and the `fix-xz` drag, per vertex.
-//
-// This is `embed_vertex_force_hessian` (`energy/energy.cu:92`) with the torque
-// loop absent for the reason stated at the top of this file. Every term is read
-// from its shared header in main.cu's order, and the order is load-bearing: `f`
-// and `H` are fp32 running sums, so re-ordering the accumulation changes the
-// last bits of the assembled system.
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // The Newton operator, `A + B + C`, and the PCG inner-product terms.

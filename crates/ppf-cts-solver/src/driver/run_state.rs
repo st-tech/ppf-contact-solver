@@ -230,7 +230,7 @@ impl RunState {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! A resume reproduces the uninterrupted run.
     //!
     //! A bent Cosserat chain falls under gravity with frames that start off
@@ -311,7 +311,8 @@ mod tests {
         vec![[0.0, 0.0, 0.0], [0.08, 0.06, 0.0], [0.16, 0.0, 0.0], [0.24, 0.06, 0.0], [0.32, 0.0, 0.0]]
     }
 
-    fn param() -> ParamSet {
+    /// What a step of a contact-free fixture reads, gravity on.
+    pub(crate) fn param() -> ParamSet {
         // Safety: `ParamSet` is a repr(C) record of floats, integers, bools
         // and three C-like enums whose first variant is zero.
         let mut p: ParamSet = unsafe { std::mem::zeroed() };

@@ -53,6 +53,7 @@ def _get_selected_assigned(group):
     return get_assigned_by_selection_uuid(group, "velocity_object_selection")
 
 
+# [node] velocity
 # [feature] op:object.add_velocity_keyframe
 @refuse_when_unavailable
 class OBJECT_OT_AddVelocityKeyframe(Operator):
@@ -104,7 +105,9 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [node] velocity
 # [feature] op:object.remove_velocity_keyframe
+@refuse_when_unavailable
 class OBJECT_OT_RemoveVelocityKeyframe(Operator):
     """Remove the selected velocity keyframe"""
 
@@ -114,6 +117,12 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
 
     # [feature] prop:OBJECT_OT_RemoveVelocityKeyframe.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import velocity_rows, some_row_acts
+
+        return some_row_acts(context.scene, velocity_rows)
 
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
@@ -140,6 +149,7 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [node] action.copy_velocity_keyframes
 # [feature] op:object.copy_velocity_keyframes
 class OBJECT_OT_CopyVelocityKeyframes(Operator):
     """Copy velocity keyframes of the selected object to clipboard"""
@@ -182,6 +192,7 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
         return {"FINISHED"}
 
 
+# [node] action.paste_velocity_keyframes
 # [feature] op:object.paste_velocity_keyframes
 @refuse_when_unavailable
 class OBJECT_OT_PasteVelocityKeyframes(Operator):

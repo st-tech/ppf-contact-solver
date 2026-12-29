@@ -7,23 +7,13 @@ eigenvalue-floored inverse on the large majority of threads, the worst
 returning a value nine orders out. `MTLMathModeRelaxed` is not a middle
 ground and `options:nil` is a correctness bug.
 
-WHY A GATE AND NOT A CODE REVIEW. There are THREE Metal compile paths and they
-are held together by nothing but this file:
-
-  * the run-time compile from SOURCE, which sets `mathMode` Safe on the options
-    object and errors if it does not read back as Safe
-    (`metal/metal_context.mm`),
-  * the macOS bundle's offline compile, which REFUSES to build an artifact
-    whose flags lack the exact spelling (`build-mac-native/build.sh`),
-  * and the entries compile, `xcrun metal $(METAL_ENTRY_FLAGS)`, whose `.air`
-    objects `xcrun metallib` links into `ppf_entries.metallib`, the library the
-    backend loads by path.
-
-The third one passed NO math flag, and the comment above it said the compile
-"never ships" while four lines in the same file trace its output into the
-shipped library. Nothing noticed, because a library compiled under fast math
-loads, dispatches and returns plausible numbers. Two of the three paths policed
-themselves and the third did not.
+WHY A GATE AND NOT A CODE REVIEW. The compile that ships is the entries
+compile, `xcrun metal $(METAL_ENTRY_FLAGS)`, whose `.air` objects `xcrun
+metallib` links into `ppf_entries.metallib`, the library the backend loads by
+path. It once passed NO math flag, under a comment saying the compile "never
+ships" while four lines in the same file traced its output into the shipped
+library. Nothing noticed, because a library compiled under fast math loads,
+dispatches and returns plausible numbers.
 
 WHAT THIS CANNOT DO, stated so nobody reads more into a pass than is there: it
 cannot tell you what `xcrun metal` does by DEFAULT, which is a property of the
@@ -34,7 +24,6 @@ import pathlib, re, sys
 
 ROOT = pathlib.Path(".")
 MAKEFILE = ROOT / "crates/ppf-cts-compute/metal/Makefile"
-BUNDLE = ROOT / "build-mac-native/build.sh"
 SAFE = "-fmetal-math-mode=safe"
 
 bad = []
@@ -78,16 +67,6 @@ for recipe in recipes:
     if SAFE not in text:
         bad.append(f"  {MAKEFILE}: an `xcrun metal` recipe compiles without "
                    f"{SAFE}\n      recipe flags resolved to: {text.strip()[:120]}")
-
-# The bundle's own refusal must stay a refusal. It is the other half of the
-# standard, and a gate that let it soften would be checking one path of two.
-if not BUNDLE.is_file():
-    sys.exit(f"check-metal-math-mode: no such file: {BUNDLE}")
-bundle = BUNDLE.read_text()
-checked += 1
-if SAFE not in bundle or "die" not in bundle:
-    bad.append(f"  {BUNDLE}: no longer refuses an artifact whose offline flags "
-               f"lack {SAFE}")
 
 print(f"check-metal-math-mode: {checked} shipping Metal compile paths examined")
 if bad:

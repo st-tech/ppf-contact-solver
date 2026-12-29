@@ -146,59 +146,6 @@ pub fn log_summary<'py>(
     Ok(d)
 }
 
-/// Build the "averaged" log summary as a Python dict. Each metric is
-/// optional; omitted (`None`) values are skipped.
-#[pyfunction]
-#[pyo3(signature = (
-    time_per_frame_ms_avg=None,
-    time_per_step_ms_avg=None,
-    num_contact_max=None,
-    newton_steps_avg=None,
-    pcg_iter_avg=None,
-    max_sigma_avg=None,
-    matrix_assembly_ms_avg=None,
-    pcg_linsolve_ms_avg=None,
-    toi_advanced_avg=None,
-    dyn_consumed_max=None,
-    line_search_ms_avg=None,
-    toi_avg=None,
-))]
-pub fn log_average_summary<'py>(
-    py: Python<'py>,
-    time_per_frame_ms_avg: Option<f64>,
-    time_per_step_ms_avg: Option<f64>,
-    num_contact_max: Option<f64>,
-    newton_steps_avg: Option<f64>,
-    pcg_iter_avg: Option<f64>,
-    max_sigma_avg: Option<f64>,
-    matrix_assembly_ms_avg: Option<f64>,
-    pcg_linsolve_ms_avg: Option<f64>,
-    toi_advanced_avg: Option<f64>,
-    dyn_consumed_max: Option<f64>,
-    line_search_ms_avg: Option<f64>,
-    toi_avg: Option<f64>,
-) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-    let pairs = core::format_log_average_summary(
-        time_per_frame_ms_avg,
-        time_per_step_ms_avg,
-        num_contact_max,
-        newton_steps_avg,
-        pcg_iter_avg,
-        max_sigma_avg,
-        matrix_assembly_ms_avg,
-        pcg_linsolve_ms_avg,
-        toi_advanced_avg,
-        dyn_consumed_max,
-        line_search_ms_avg,
-        toi_avg,
-    );
-    let d = pyo3::types::PyDict::new(py);
-    for (k, v) in pairs {
-        d.set_item(k, v)?;
-    }
-    Ok(d)
-}
-
 /// Read disk + format the average-summary dict in one call. `log_filenames`
 /// is a list of `(name, filename)` pairs as discovered by the docstring
 /// parser. Mirrors `read_average_summary_from_disk`.
@@ -577,13 +524,11 @@ pub fn solver_subprocess_command(
     cmd_path: &str,
     load: i64,
     which: &str,
-) -> PyResult<String> {
+) -> PyResult<(String, std::collections::HashMap<&'static str, String>)> {
     let plat = parse_platform(which)?;
-    Ok(core::solver_subprocess_command(
-        std::path::Path::new(cmd_path),
-        load,
-        plat,
-    ))
+    let (command, env) =
+        core::solver_subprocess_command(std::path::Path::new(cmd_path), load, plat);
+    Ok((command, env.into_iter().collect()))
 }
 
 /// `(stdout.log, error.log)` under a session info path. Mirrors
@@ -683,19 +628,8 @@ pub fn rstrip_newlines(lines: Vec<String>) -> Vec<String> {
 /// string.
 #[pyfunction]
 #[pyo3(signature = (ffmpeg_path, ext, vid_name))]
-pub fn ffmpeg_video_command(ffmpeg_path: &str, ext: &str, vid_name: &str) -> String {
+pub fn ffmpeg_video_command(ffmpeg_path: &str, ext: &str, vid_name: &str) -> Vec<String> {
     core::ffmpeg_video_command(std::path::Path::new(ffmpeg_path), ext, vid_name)
-}
-
-/// `os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`
-/// equivalent. Mirrors the project-root resolution in
-/// `SessionExport.animation`.
-#[pyfunction]
-#[pyo3(signature = (frontend_file))]
-pub fn project_root_from_frontend_file(frontend_file: &str) -> String {
-    core::project_root_from_frontend_file(std::path::Path::new(frontend_file))
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Read a log file as a list of `f.readlines()`-style lines (each line
@@ -836,7 +770,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze_solver_error, m)?)?;
     m.add_function(wrap_pyfunction!(convert_time, m)?)?;
     m.add_function(wrap_pyfunction!(log_summary, m)?)?;
-    m.add_function(wrap_pyfunction!(log_average_summary, m)?)?;
     m.add_function(wrap_pyfunction!(average_summary_from_disk, m)?)?;
     m.add_function(wrap_pyfunction!(read_log_numbers_squashed, m)?)?;
     m.add_function(wrap_pyfunction!(param_summary_lines, m)?)?;
@@ -868,7 +801,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(session_violations_message, m)?)?;
     m.add_function(wrap_pyfunction!(rstrip_newlines, m)?)?;
     m.add_function(wrap_pyfunction!(ffmpeg_video_command, m)?)?;
-    m.add_function(wrap_pyfunction!(project_root_from_frontend_file, m)?)?;
     m.add_function(wrap_pyfunction!(read_lines_with_newlines, m)?)?;
     m.add_function(wrap_pyfunction!(solver_failed_short_message, m)?)?;
     m.add_function(wrap_pyfunction!(solver_failed_to_start_message, m)?)?;

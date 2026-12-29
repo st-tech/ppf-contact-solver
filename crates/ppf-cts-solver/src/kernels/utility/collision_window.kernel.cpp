@@ -9,7 +9,7 @@
 // of its own; ppf-cts-compute/seam/kernelgen.py renders it for the four targets.
 //
 // THE COLLISION WINDOW MASKS, which decide whether an element may collide at
-// the current time. `main.cu:2400`'s `refresh_collision_active` runs exactly
+// the current time. The reference's `refresh_collision_active` runs exactly
 // these three passes as three DISPATCHES; this driver ran them as a host loop
 // over every vertex, face and edge and then uploaded three arrays, which is
 // the rule (1a-0) shape the port is not allowed to have.

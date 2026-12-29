@@ -238,3 +238,35 @@ def test_unusable_command_is_refused(ssh_command, command):
     connection the command did not describe."""
     with pytest.raises(ValueError):
         ssh_command.parse_ssh_command(command)
+
+
+# ---------------------------------------------------------------------------
+# The ssh command: Windows paths, -F, and a setting given twice in one block
+# ---------------------------------------------------------------------------
+
+
+def test_a_windows_path_keeps_its_backslashes(ssh_command):
+    command = r"ssh -i C:\Users\me\.ssh\id_rsa gpu-host"
+    assert ssh_command.split_command(command, windows=True) == [
+        "ssh", "-i", r"C:\Users\me\.ssh\id_rsa", "gpu-host",
+    ]
+    quoted = r'ssh -i "C:\Users\me\id rsa" gpu-host'
+    assert ssh_command.split_command(quoted, windows=True)[2] == r"C:\Users\me\id rsa"
+    assert ssh_command.split_command("ssh -p 22 host", windows=False) == ["ssh", "-p", "22", "host"]
+
+
+def test_an_ssh_config_file_option_is_refused_not_ignored(ssh_command):
+    with pytest.raises(ValueError, match="-F"):
+        ssh_command.parse_ssh_command("ssh -F /tmp/cfg gpu-host")
+
+
+def test_the_first_value_in_a_host_block_wins(ssh_config, tmp_path):
+    path = tmp_path / "config"
+    path.write_text(
+        "Host a\n    HostName first.example\n    HostName second.example\n"
+        "    Port 2201\n    Port 2202\n    User one\n    User two\n"
+        "    IdentityFile ~/.ssh/id_first\n    IdentityFile ~/.ssh/id_second\n"
+    )
+    hop = ssh_config.resolve_ssh_config("a", 22, str(path))
+    assert (hop.hostname, hop.port, hop.user) == ("first.example", 2201, "one")
+    assert hop.identity_file.endswith("id_first")

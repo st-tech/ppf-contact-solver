@@ -19,6 +19,8 @@
 #   B. cleared_parameter_refuses: a builder whose parameter was removed
 #      through another builder refuses to add a keyframe, as the builder
 #      that removed it does, rather than writing another parameter's entry.
+#   C. A first keyframe that is refused leaves the other builders of the same
+#      parameter usable.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -51,9 +53,12 @@ try:
     solver_api.param.dyn("gravity").clear()
     solver_api.param.dyn("wind").clear()
 
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["key_frames"])
+
     def rows():
-        return [(item.param_type, [int(kf.frame) for kf in item.keyframes])
-                for item in state.dyn_params]
+        return [(t, schedule.key_frames(bpy.context.scene, t))
+                for t in schedule.PARAM_FIELDS
+                if schedule.key_frames(bpy.context.scene, t)]
 
     gravity = solver_api.param.dyn("gravity")
     wind = solver_api.param.dyn("wind")
@@ -78,6 +83,24 @@ try:
            bool(refused) and after_gravity == [("WIND", [1, 30])],
            {"refused": refused, "rows": after_gravity})
     solver_api.param.dyn("wind").clear()
+
+    # A first keyframe the tool refuses is undone, which is no removal to
+    # another builder made before it.
+    first = solver_api.param.dyn("air_density")
+    other = solver_api.param.dyn("air_density")
+    refused = error = ""
+    try:
+        first.time(10).change(-1.0)
+    except ValueError as exc:
+        refused = str(exc)
+    try:
+        other.time(10).change(0.002)
+    except Exception as exc:
+        error = type(exc).__name__ + ": " + str(exc)
+    record("C_refused_first_key_leaves_other_builders",
+           bool(refused) and not error and rows() == [("AIR_DENSITY", [1, 10])],
+           {"refused": refused, "error": error, "rows": rows()})
+    solver_api.param.dyn("air_density").clear()
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

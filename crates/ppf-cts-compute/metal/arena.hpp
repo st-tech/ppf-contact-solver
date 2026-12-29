@@ -3,9 +3,8 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// The arena-plus-offset allocator for the Metal backend, answering the same
-// interface the CUDA target answers with a per-container `cudaMalloc` in
-// `cuda/cuda_vec.hpp`.
+// The arena-plus-offset allocator for the Metal backend, on the same terms as
+// `cuda/arena/arena.hpp`.
 //
 // Why it exists: DataSet carries 84 transitive device pointers (the contact
 // assembly kernel capture carries 135, about 60 after maximal flattening) and
@@ -22,11 +21,6 @@
 // allocated counter crosses intact; and handles manufactured inside device
 // memory by one kernel resolve correctly in another, which is what lets
 // DynCSRMat::Row cross a kernel boundary without a raw device address.
-//
-// This is not a foreign idea imported for Metal. cpp/solver/solver.cu:231-232
-// already addresses the PCG value buffer as base + ref_value[k], so that
-// buffer's ELEMENTS are offsets rather than pointers. This generalizes the
-// same indirection up to the container handles themselves.
 //
 // THREAD SAFETY: none. The solver drives the allocator from one thread, and a
 // lock added here would be untested code claiming a guarantee nothing
@@ -45,9 +39,7 @@ namespace metal_backend {
 struct Context;
 
 // A device allocation, addressed as (arena id, byte offset) rather than as
-// a pointer. Four fields, mirroring Vec<T> in cpp/vec/vec.hpp, whose THIRD
-// field is load-bearing: Vec<T>::alloc sets 'allocated' before the malloc
-// and schwarz.cu's ensure() reads it against grow_cap.
+// a pointer. Four fields, as `BeHandle` declares them.
 using ::ArenaHandle;
 
 // A single arena may not exceed what the handle's 32-bit 'off' field can
@@ -142,18 +134,14 @@ bool allocator_grow(Allocator *a, ArenaHandle *h, size_t new_count,
 // with allocated 0 and every bounds check below rejects it.
 bool allocator_free(Allocator *a, ArenaHandle *h, std::string *err);
 
-// Host to device and back. 'h' addresses the destination or source.
+// Host to device and back, through a window of the block 'h' names.
 //
 // Arenas use MTLResourceStorageModeShared, so both directions are a memcpy
 // through the buffer's contents pointer with no blit. Ordering is the caller's
 // responsibility: a write is visible to the device only if it completes before
 // the command buffer that reads it is committed, and a read is meaningful only
 // after waitUntilCompleted on the command buffer that produced the data.
-bool allocator_write(Allocator *a, const ArenaHandle &h, const void *src,
-                     size_t bytes, std::string *err);
-bool allocator_read(Allocator *a, const ArenaHandle &h, void *dst,
-                    size_t bytes, std::string *err);
-
+//
 // Reads 'bytes' starting 'offset' bytes INTO the block 'h' names, rather than
 // at its start. For a block that carries several arrays end to end, which is
 // how the LBVH keeps a whole tree under one handle in a 31-slot binding budget.
@@ -211,8 +199,8 @@ bool allocator_copy_at(Allocator *a, const ArenaHandle &dst, size_t dst_offset,
 // address whenever it grows or releases its own block therefore holds a valid
 // one.
 //
-// ORDERING IS THE CALLER'S, on exactly the terms allocator_write and
-// allocator_read state it. This returns an address. It performs no
+// ORDERING IS THE CALLER'S, on exactly the terms allocator_write_at and
+// allocator_read_at state it. This returns an address. It performs no
 // synchronization and it does not make one unnecessary: a host access through
 // the returned pointer is meaningful only while no command buffer that touches
 // the block is in flight.
@@ -236,7 +224,7 @@ bool allocator_block_bytes(Allocator *a, const ArenaHandle &h,
 // argued in metal_context.hpp at context_fill_buffer; the short version is that
 // it is ordered by the queue and costs no host bandwidth. Ordering against the
 // dispatches on either side is still the caller's, as it is for
-// allocator_write.
+// allocator_write_at.
 bool allocator_fill(Allocator *a, const ArenaHandle &h, unsigned char value,
                     size_t bytes, std::string *err);
 
@@ -251,8 +239,7 @@ unsigned allocator_arena_count(Allocator *a);
 // handle bounds remain governed by allocator_arena_count.
 void allocator_bind_all(Allocator *a, Context *ctx, unsigned command);
 
-// Total bytes handed out and total reserved, for diagnostics.
-unsigned long long allocator_bytes_used(Allocator *a);
+// Total bytes reserved, for diagnostics.
 unsigned long long allocator_bytes_reserved(Allocator *a);
 
 } // namespace metal_backend

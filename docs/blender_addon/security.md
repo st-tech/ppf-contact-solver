@@ -72,21 +72,28 @@ and it ignores `StrictHostKeyChecking` and `UserKnownHostsFile` in
 No setting makes the add-on reject unknown keys, and it does not show the key
 it accepted. To verify a host, use your own `ssh` client:
 
-- **Check the host from a terminal first.** `ssh` shows the fingerprint and
-  records it in `known_hosts`. Compare it with the host's own (for example
-  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, run on the host). This
-  checks the host once. It does not change what the add-on accepts later; the
-  tunnel below does.
-- **Tunnel through your own `ssh`.** Keep a forward to the solver host's SSH
-  port open in a terminal:
+### Check the Host Once
 
-  ```bash
-  ssh -L 2222:localhost:22 gpu01.example.com
-  ```
+**Check the host from a terminal first.** `ssh` shows the fingerprint and
+records it in `known_hosts`. Compare it with the host's own (for example
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`, run on the host). This
+checks the host once. It does not change what the add-on accepts later; the
+tunnel below does.
 
-  Set **Host** to `localhost` and **Port** to `2222` (Command types:
-  `ssh -p 2222 alice@localhost`). The terminal's `ssh` then verifies the solver
-  host, and the add-on reaches it through the tunnel.
+### Tunnel Through Your Own ssh
+
+Keep a forward to the solver host's SSH port open in a terminal:
+
+```bash
+ssh -L 2222:localhost:22 gpu01.example.com
+```
+
+Set **Host** to `localhost` and **Port** to `2222` (Command types:
+`ssh -p 2222 alice@localhost`). The terminal's `ssh` then verifies the solver
+host, and the add-on reaches it through the tunnel.
+
+### Bastions and Unverifiable Hosts
+
 - **Verify the bastion too, if one is the only way in.** Use
   `ssh -J bastion.example.com -L 2222:localhost:22 gpu01.internal`. A forward
   ending at the bastion
@@ -102,31 +109,42 @@ it accepted. To verify a host, use your own `ssh` client:
 `ppf-cts-server` listens on TCP, and the Docker image also runs JupyterLab.
 Deployment decides who can reach them.
 
+### SSH and Native Types
+
 - **SSH and SSH Command.** The add-on passes no `--host` flag, so the server
   binds `127.0.0.1` (check with `ss`, below). The add-on reaches it through the
   SSH session. No other machine can connect, whatever the host firewall
   allows. To expose it for another tool, run `ppf-cts-server --host 0.0.0.0`
   yourself.
-- **Docker, Docker over SSH and Docker over SSH Command.** The add-on runs
-  `ppf-cts-server --host 0.0.0.0` in the container, because Docker forwards to
-  `eth0`, not loopback. Your `-p` mapping decides who can reach it:
-  - `-p 9090:9090`, the README's form (with variables), binds **all
-    interfaces** of the Docker host. Any network reaching that host may reach
-    the solver.
-  - `-p 127.0.0.1:9090:9090` is loopback-only, and the add-on still reaches it.
-  - The add-on requires a published port; see
-    {ref}`Publishing the port for Docker <docker-port-publishing>`.
-
-  One exception: the **Docker** type accepts `--network host`, which publishes
-  nothing. The server then binds every interface of the Docker host, with no
-  `-p` to restrict it. Use a bridge network for loopback publishing.
-- **JupyterLab in the Docker image.** It has no token and no password, and
-  listens on all container interfaces. The README's `docker run` publishes its
-  port (8080 by default) on every host interface. Anyone who reaches the host
-  can then run code in the container. Publish `-p 127.0.0.1:8080:8080`, or not
-  at all. Outside Docker it listens on `127.0.0.1` only.
 - **Windows Native, macOS Native and Linux Native.** The server binds to
   loopback only.
+
+### Docker Types
+
+For **Docker**, **Docker over SSH** and **Docker over SSH Command**, the add-on
+runs `ppf-cts-server --host 0.0.0.0` in the container, because Docker forwards to
+`eth0`, not loopback. Your `-p` mapping decides who can reach it:
+
+- `-p 9090:9090`, the README's form (with variables), binds **all
+  interfaces** of the Docker host. Any network reaching that host may reach
+  the solver.
+- `-p 127.0.0.1:9090:9090` is loopback-only, and the add-on still reaches it.
+- The add-on requires a published port; see
+  {ref}`Publishing the port for Docker <docker-port-publishing>`.
+
+One exception: the **Docker** type accepts `--network host`, which publishes
+nothing. The server then binds every interface of the Docker host, with no
+`-p` to restrict it. Use a bridge network for loopback publishing.
+
+### JupyterLab in the Docker Image
+
+The image's JupyterLab has no token and no password, and listens on all
+container interfaces. The README's `docker run` publishes its
+port (8080 by default) on every host interface. Anyone who reaches the host
+can then run code in the container. Publish `-p 127.0.0.1:8080:8080`, or not
+at all. Outside Docker it listens on `127.0.0.1` only.
+
+### Check What the Server Listens On
 
 To check what the server listens on, run this on the solver host (**SSH** and
 **SSH Command**) or inside the container (Docker types):
@@ -162,19 +180,13 @@ Users of one host share its GPU, filesystem and, by default, maybe an account.
 [SSH](connections/ssh.md#multiple-users-on-one-solver-host) does not recommend
 sharing. If you must, give each user:
 
-- **Their own Linux account**, to separate files and processes.
-- **A distinct Project Name.** A source build stores data in
-  `~/.local/share/ppf-cts/git-<branch>/<Project Name>`. Users of one account
-  with the same name share it, whatever their **Remote Path**. A self-contained
-  distribution (and Windows) keeps data in its own folder, so a distinct
-  **Remote Path** separates it there.
-- **A distinct Remote Path.** Two servers from one folder overwrite each
-  other's `server.log` and `progress.log`.
-- **A distinct server port** where you can. This avoids clashes but does not
-  restrict access. **Docker Port** serves every connection type, so set
-  `docker_port` per [connection profile](connections/profiles.md). See
-  [Port usage at a glance](connections/index.md#port-usage-at-a-glance).
-- **Their own private key.** Revocation is then one line in `authorized_keys`.
+| Give each user | Why |
+| -------------- | --- |
+| **Their own Linux account** | It separates files and processes. |
+| **A distinct Project Name** | A source build stores data in `~/.local/share/ppf-cts/git-<branch>/<Project Name>`. Users of one account with the same name share it, whatever their **Remote Path**. A self-contained distribution (and Windows) keeps data in its own folder, so a distinct **Remote Path** separates it there. |
+| **A distinct Remote Path** | Two servers from one folder overwrite each other's `server.log` and `progress.log`. |
+| **A distinct server port**, where you can | This avoids clashes but does not restrict access. **Docker Port** serves every connection type, so set `docker_port` per [connection profile](connections/profiles.md). See [Port usage at a glance](connections/index.md#port-usage-at-a-glance). |
+| **Their own private key** | Revocation is then one line in `authorized_keys`. |
 
 Also:
 
@@ -212,23 +224,16 @@ Protections:
 
 What a client can do:
 
-- `run_python_script` runs inside Blender, as your account.
-- `execute_shell_command` runs on the connected solver host, as that
-  connection's account (SSH user, container, or you for native types).
-  Anything that can reach the MCP port can therefore act on the solver host
-  too, while a connection is up.
-- `delete_log_file` deletes only the file in **Console Log Export**, on
-  Blender's machine, as **Delete Log** does. But `set_console_log_path` points that field anywhere, so
-  any file you can delete is exposed. <!-- [feature] op:debug.delete_log -->
-- `git_pull_local` runs `git pull` in the add-on's folder.
-- `git_pull_remote` and `compile_project` run `git pull` and a release build in
-  the connected host's solver folder.
-- `install_paramiko`, `install_docker` and `install_cbor2` install `paramiko`,
-  `docker` and `cbor2` into Blender's Python (`pip`).
-- `force_terminate_server` ends the processes holding the server port. On a
-  native connection that can include a non-solver program.
-- Tools taking a path (`save_profile`, `capture_viewport_image`, `export_usd`,
-  `export_alembic`, `export_statistics_csv`) write anywhere your account can.
+| Tool | What it reaches |
+| ---- | --------------- |
+| `run_python_script` | Runs inside Blender, as your account. |
+| `execute_shell_command` | Runs on the connected solver host, as that connection's account (SSH user, container, or you for native types). Anything that can reach the MCP port can therefore act on the solver host too, while a connection is up. |
+| `delete_log_file` | Deletes only the file in **Console Log Export**, on Blender's machine, as **Delete Log** does. But `set_console_log_path` points that field anywhere, so any file you can delete is exposed. <!-- [feature] op:debug.delete_log --> |
+| `git_pull_local` | Runs `git pull` in the add-on's folder. |
+| `git_pull_remote`, `compile_project` | Run `git pull` and a release build in the connected host's solver folder. |
+| `install_paramiko`, `install_docker`, `install_cbor2` | Install `paramiko`, `docker` and `cbor2` into Blender's Python (`pip`). |
+| `force_terminate_server` | Ends the processes holding the server port. On a native connection that can include a non-solver program. |
+| `save_profile`, `capture_viewport_image`, `export_usd`, `export_alembic`, `export_statistics_csv`, `save_flow_pictures` | Take a path, and write anywhere your account can. |
 
 These all work with **Debug Options** off, with no confirmation or
 authentication. LLM output in `run_python_script` is effectively a shell on
@@ -246,6 +251,18 @@ inside Blender. It has no `Origin` check and no authentication.
   server.
 - **Reload Add-on Now** and **Full Reload** restart it only if it was running.
 - Stop it when you finish debugging.
+
+### Files From Someone Else
+
+A `.blend` can carry node graphs and force scripts. Read them before you use
+them.
+
+- **Run Actions** lists steps that run code, delete data or change the
+  connection, and waits for **Run**. See
+  [What It Asks First](workflow/node_editor.md#what-it-asks-first).
+- **Apply** asks before it changes where the solver runs.
+- To draw a force, Blender runs only scripts inside the
+  [script subset](workflow/params/force_fields.md#script).
 
 ### Shared Workstations
 

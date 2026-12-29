@@ -87,7 +87,7 @@ ANISO_EXE = $(OUT)/test_bend_aniso
 all: $(POLAR_EXE) $(ANISO_EXE)
 
 $(POLAR_EXE): $(TESTS)/test_pdrd_polar.cpp \
-              $(KERNEL_ROOT)/energy/model/pdrd_polar.hpp $(PDRD_RIGID_HOST) \
+              $(PDRD_RIGID_HOST) \
               $(PDRD_RIGID_DEPS_HOST)
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -o $@ $(TESTS)/test_pdrd_polar.cpp

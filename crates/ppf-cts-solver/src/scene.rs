@@ -88,6 +88,40 @@ pub struct Scene {
     /// set; a stitch without one derives its rest length from contact gaps.
     stitch_rest_length: Vec<f32>,
     stitch_has_rest_length: Vec<bool>,
+    /// Per-stitch flag asking for bending across the seam.
+    stitch_bend: Vec<u8>,
+    /// Per stitch, the seam it asks to join in and its row there: `k` for the
+    /// scene's `k`-th `cross_stitch`, counted from 1, `-k` for the stitches of
+    /// its `k`-th object, and 0 for a stitch that does not ask. Read from
+    /// `stitch_join.bin`, written only when some do.
+    stitch_join: Vec<[i32; 2]>,
+    /// How many stitches asked when the run began.
+    joins_asked: usize,
+    /// The angle the seam rests at where a stitch joined, by its vertex, in
+    /// radians and signed as `fold_lines`.
+    seam_angle: HashMap<u32, f32>,
+    /// Per-stitch rest angle of that bending, radians.
+    stitch_bend_angle: Vec<f32>,
+    /// Written only where a stitch bends beside a welded seam.
+    unwelded: Option<crate::seam_bend::Unwelded>,
+    /// Whether shells may start past their strain limit and ease onto their
+    /// rest shape (`ease_rest`). The frontend refuses such a start on every
+    /// object that does not ask for it.
+    pub ease_rest: bool,
+    /// Edges inside shells that rest folded, with their angles in radians
+    /// (`builder::apply_fold_lines`), read from `fold_edge.bin` and
+    /// `fold_angle.bin`, both written or neither.
+    pub fold_lines: Vec<([u32; 2], f32)>,
+    /// Offsets on the rest angles of hinges (`angle_map`), read from
+    /// `angle_edge.bin`, `angle_time.bin` and `angle_value.bin`, all or none.
+    pub angle_map: crate::angle_map::AngleMap,
+    /// Edges of the shells whose bending rest angle may creep, read from
+    /// `creep_edge.bin`. Their creep is written with every frame.
+    pub creep_edges: Vec<[u32; 2]>,
+    /// Edges of shells that carry a thread (`stitch_line`), read from
+    /// `line_edge.bin`, `line_id.bin`, `line_stretch.bin`, `line_bend.bin` and
+    /// `line_shorten.bin`, all written or none.
+    pub stitch_lines: Vec<crate::stitch_line::LineEdge>,
     /// Tie constraints, one held vertex per tie and `TIE_SLOTS` controllers
     /// and affine weights per tie, read from `tie_vertex.bin`, `tie_ind.bin`
     /// and `tie_w.bin`, all three written or none. Empty when the scene has
@@ -100,6 +134,8 @@ pub struct Scene {
     wall: Vec<InvisibleWall>,
     sphere: Vec<InvisibleSphere>,
     rest_vert: Option<Matrix3xX<f32>>,
+    /// See `MeshSet::rest_corner`.
+    rest_corner: std::collections::BTreeMap<usize, [Vector3<f32>; 3]>,
     rest_vert_mask: Vec<bool>,
     rest_vert_schedule: Option<RestVertSchedule>,
     /// Per-object bending reference rest shape: full per-vertex positions
@@ -489,6 +525,32 @@ struct Pin {
     allow_intersection: bool,
 }
 
+impl Pin {
+    /// The pin has been released: `time` is at or past its `unpin_time`.
+    fn unpinned_at(&self, time: f64) -> bool {
+        matches!(self.unpin_time, Some(unpin_t) if time >= unpin_t)
+    }
+
+    /// The pin carries ONLY torque operations, so its vertices are neither
+    /// fixed nor pulled: they move freely under the torque force.
+    fn torque_only(&self) -> bool {
+        !self.operations.is_empty()
+            && self
+                .operations
+                .iter()
+                .all(|op| matches!(op, PinOperation::Torque { .. }))
+    }
+
+    /// The pull weight of the pin's `i`-th vertex: the per-vertex weight when
+    /// present, else the scalar `pull_w`. Zero makes the vertex a fix.
+    fn weight(&self, i: usize) -> f32 {
+        self.pull_weights
+            .as_ref()
+            .map(|v| v[i])
+            .unwrap_or(self.pull_w)
+    }
+}
+
 struct InvisibleSphere {
     center: Matrix3xX<f32>,
     radius: Vec<f32>,
@@ -520,6 +582,46 @@ struct InvisibleWall {
     /// Maximum penetration depth (m) below the wall beyond which a vertex
     /// is considered pass-through. Must be > 0.
     thickness: f32,
+}
+
+/// The two keys `time` lies between and how far it is from the first to the
+/// second. The first and the last key hold outside them.
+fn keys_at(timing: &[f64], transition: &str, time: f64) -> (usize, usize, f32) {
+    let next = timing.partition_point(|t| *t <= time);
+    if next == 0 || next == timing.len() {
+        let held = next.saturating_sub(1);
+        return (held, held, 0.0);
+    }
+    let mut w = (time - timing[next - 1]) / (timing[next] - timing[next - 1]);
+    if transition == "smooth" {
+        w = w * w * (3.0 - 2.0 * w);
+    }
+    (next - 1, next, w as f32)
+}
+
+impl InvisibleWall {
+    fn position_at(&self, time: f64) -> Vec3f {
+        let (j, k, w) = keys_at(&self.timing, &self.transition, time);
+        self.position.column(j) * f32::from(1.0 - w) + self.position.column(k) * f32::from(w)
+    }
+
+    fn active_at(&self, time: f64) -> bool {
+        self.active_duration < 0.0 || (time as f32) < self.active_duration
+    }
+}
+
+impl InvisibleSphere {
+    fn place_at(&self, time: f64) -> (Vec3f, f32) {
+        let (j, k, w) = keys_at(&self.timing, &self.transition, time);
+        (
+            self.center.column(j) * f32::from(1.0 - w) + self.center.column(k) * f32::from(w),
+            self.radius[j] * (1.0 - w) + self.radius[k] * w,
+        )
+    }
+
+    fn active_at(&self, time: f64) -> bool {
+        self.active_duration < 0.0 || (time as f32) < self.active_duration
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -572,6 +674,7 @@ struct ClockSettings {
     target_toi: f32,
     min_newton_steps: u32,
     max_newton_steps: u32,
+    stitch_closing: f32,
 }
 
 impl ClockSettings {
@@ -584,6 +687,7 @@ impl ClockSettings {
             target_toi: args.target_toi,
             min_newton_steps: args.min_newton_steps,
             max_newton_steps: args.max_newton_steps,
+            stitch_closing: args.stitch_closing,
         }
     }
 }
@@ -626,8 +730,9 @@ fn check_repeatable(repeatable: bool, backend: &str) -> Result<(), String> {
 ///   stalls on every step).
 /// * With `max-newton-steps` bounding the loop, iteration `k` runs only while
 ///   `k < max-newton-steps` and may end the step only once
-///   `k >= min-newton-steps`, counting from 1, so a bound of 1, or a lower
-///   bound that is not below it, stalls every step.
+///   `k >= min-newton-steps`, counting from 1, or once its pose has settled.
+///   So a bound of 1 stalls every step, and a lower bound that is not below
+///   it stalls every step that does not settle.
 ///
 fn check_clock_settings(clock: &ClockSettings, dyn_args: &DynParamTable) -> Result<(), String> {
     let fps = clock.fps;
@@ -661,6 +766,14 @@ fn check_clock_settings(clock: &ClockSettings, dyn_args: &DynParamTable) -> Resu
              finite number",
             clock.playback
         ));
+    }
+    for value in [f64::from(clock.stitch_closing)].into_iter().chain(scalars("stitch-closing").into_iter().map(|e| e.1)) {
+        if !(0.0..=1.0).contains(&value) {
+            return Err(format!(
+                "stitch-closing = {value} is outside 0 to 1: it is the share of its first gap a \
+                 stitch still keeps"
+            ));
+        }
     }
     let mut playbacks = vec![clock.playback];
     for (time, value) in scalars("playback") {
@@ -706,9 +819,9 @@ fn check_clock_settings(clock: &ClockSettings, dyn_args: &DynParamTable) -> Resu
     let (min, max) = (clock.min_newton_steps, clock.max_newton_steps);
     if max > 0 && (max < 2 || min >= max) {
         return Err(format!(
-            "max-newton-steps = {max} with min-newton-steps = {min} stalls every step: a step \
-             may end only at an iteration counted from 1 that is at least min-newton-steps and \
-             below max-newton-steps (0 removes the bound)"
+            "max-newton-steps = {max} with min-newton-steps = {min} stalls steps: a step whose \
+             pose has not settled may end only at an iteration counted from 1 that is at least \
+             min-newton-steps and below max-newton-steps (0 removes the bound)"
         ));
     }
     Ok(())
@@ -760,32 +873,7 @@ fn read_mat_from_file<T, const C: usize>(path: &str) -> MatReadResult<T, C>
 where
     T: Pod + std::cmp::PartialEq + std::fmt::Debug,
 {
-    let mut file = ppf_cts_disk::File::open(path)?;
-    let mut buff = Vec::new();
-    file.read_to_end(&mut buff)?;
-    let width = std::mem::size_of::<T>();
-    if !buff.len().is_multiple_of(width) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "{path}: {} bytes is not a whole number of {width}-byte \
-                 elements ({} left over)",
-                buff.len(),
-                buff.len() % width,
-            ),
-        ));
-    }
-    // Decode per element rather than reinterpreting the byte buffer in place.
-    // `read_to_end` fills a `Vec<u8>`, aligned to 1, while `cast_slice` demands
-    // `align_of::<T>()`; whether that holds depends on the address the
-    // allocator returned, so an in-place cast reads these files correctly until
-    // one allocation lands on an odd boundary and the run dies inside bytemuck
-    // naming neither the file nor the field. The `to_vec` below always copied,
-    // so this costs the copy that was already being paid.
-    let data: Vec<T> = buff
-        .chunks_exact(width)
-        .map(bytemuck::pod_read_unaligned::<T>)
-        .collect();
+    let data = read_vec::<T>(path)?;
     if !data.len().is_multiple_of(C) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -799,6 +887,19 @@ where
             VecStorage::new(n_row, n_column, data),
         )
     })
+}
+
+/// `<dir>/bin/<file>` read as an array of `T`, or `None` when the session
+/// directory does not carry that file. One that exists and cannot be read
+/// panics with `what`.
+fn read_optional_bin<T>(dir: &str, file: &str, what: &str) -> Option<Vec<T>>
+where
+    T: bytemuck::AnyBitPattern,
+{
+    let path = format!("{dir}/bin/{file}");
+    std::path::Path::new(&path)
+        .disk_exists()
+        .then(|| read_vec::<T>(&path).expect(what))
 }
 
 /// Read a session binary as a `Vec<T>`.
@@ -844,6 +945,27 @@ where
         .collect())
 }
 
+/// Refuse a warp, weft or shear scale face `i` cannot carry. Run on every
+/// keyframe's table as well as the build's, since both take the same assembly.
+fn check_woven_face(mesh: &MeshSet, i: usize, model: Model, warp: f32, weft: f32, shear: f32) {
+    assert_gt!(warp, 0.0, "'warp-scale' must be positive");
+    assert_gt!(weft, 0.0, "'weft-scale' must be positive");
+    assert_ge!(shear, 0.0, "'shear-scale' must be non-negative");
+    if [warp, weft, shear] == [1.0; 3] {
+        return;
+    }
+    let asked = format!("face {i} sets warp-scale={warp}, weft-scale={weft}, shear-scale={shear}");
+    assert!(
+        model == Model::BaraffWitkin,
+        "{asked}, which only the 'baraff-witkin' shell model has. Use that model, or keep all \
+         three at 1.0."
+    );
+    assert!(
+        super::builder::shell_uv_direction(mesh, i).is_some(),
+        "{asked} but has no usable UV direction. Give the mesh a UV map, or keep all three at 1.0."
+    );
+}
+
 /// Material keys a `tri-` schedule may animate.
 ///
 /// Two groups. The first lands only in `FaceParam`. The second also reaches
@@ -878,10 +1000,15 @@ const ANIMATABLE_TRI_KEYS: &[&str] = &[
     "strain-limit",
     "shrink-x",
     "shrink-y",
+    "warp-scale",
+    "weft-scale",
+    "shear-scale",
     // Also re-derived into the hinge, edge and vertex tables.
     "bend",
     "bend-warp",
     "bend-weft",
+    "bend-friction",
+    "bend-friction-range",
     "bending-damping",
     "friction",
     "contact-gap",
@@ -890,6 +1017,8 @@ const ANIMATABLE_TRI_KEYS: &[&str] = &[
     "plasticity-threshold",
     "bend-plasticity",
     "bend-plasticity-threshold",
+    "bend-plasticity-curvature",
+    "bend-plasticity-share",
     "bend-recovery",
     "bend-creep-max-speed",
 ];
@@ -1112,6 +1241,7 @@ fn apply_dyn_param(title: &str, val: DynParamValue, param: &mut ParamSet) -> boo
         ("dt", DynParamValue::Scalar(v)) => param.dt = v as f32,
         ("playback", DynParamValue::Scalar(v)) => param.playback = v as f32,
         ("inactive-momentum", DynParamValue::Scalar(v)) => param.inactive_momentum = v > 0.0,
+        ("stitch-closing", DynParamValue::Scalar(v)) => param.stitch_closing = v as f32,
         _ => return false,
     }
     true
@@ -1248,6 +1378,60 @@ impl Scene {
         let stitch_rest_length_path = format!("{}/bin/stitch_rest_length.bin", args.path);
         let stitch_has_rest_length_path =
             format!("{}/bin/stitch_has_rest_length.bin", args.path);
+        let stitch_bend_path = format!("{}/bin/stitch_bend.bin", args.path);
+        // Written only when some stitch asks to bend across its seam.
+        let stitch_bend_vec = if std::path::Path::new(&stitch_bend_path).disk_exists() {
+            let flags = read_vec::<u8>(&stitch_bend_path)
+                .unwrap_or_else(|e| panic!("Failed to read stitch_bend: {e}"));
+            assert_eq!(
+                flags.len(),
+                n_stitch,
+                "stitch_bend.bin holds {} entries for {n_stitch} stitches",
+                flags.len()
+            );
+            flags
+        } else {
+            vec![0u8; n_stitch]
+        };
+        let stitch_join_vec = match read_optional_bin::<i32>(&args.path, "stitch_join.bin", "Failed to read stitch_join") {
+            Some(flags) => flags.chunks_exact(2).map(|s| [s[0], s[1]]).collect(),
+            // Written only when some stitch asks to join.
+            None => vec![[0; 2]; n_stitch],
+        };
+        assert_eq!(stitch_join_vec.len(), n_stitch, "stitch_join.bin holds another number of stitches");
+        let unwelded = read_optional_bin::<u32>(&args.path, "unwelded_face.bin", "Failed to read unwelded_face").map(|face| {
+            let path = format!("{}/bin/unwelded_stitch.bin", args.path);
+            let stitch = read_vec::<u32>(&path).expect("Failed to read unwelded_stitch");
+            assert_eq!((face.len(), stitch.len()), (3 * shell_count, 6 * n_stitch), "unwelded_face or unwelded_stitch size mismatch");
+            crate::seam_bend::Unwelded {
+                face: face.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect(),
+                stitch: stitch.chunks_exact(6).map(|s| [s[0], s[1], s[2], s[3], s[4], s[5]]).collect(),
+                joined: Vec::new(),
+            }
+        });
+        // Written only when some seam rests folded.
+        let stitch_bend_angle_path = format!("{}/bin/stitch_bend_angle.bin", args.path);
+        let stitch_bend_angle_vec =
+            if std::path::Path::new(&stitch_bend_angle_path).disk_exists() {
+                let angles = read_vec::<f32>(&stitch_bend_angle_path)
+                    .unwrap_or_else(|e| panic!("Failed to read stitch_bend_angle: {e}"));
+                assert_eq!(
+                    angles.len(),
+                    n_stitch,
+                    "stitch_bend_angle.bin holds {} entries for {n_stitch} stitches",
+                    angles.len()
+                );
+                for (i, angle) in angles.iter().enumerate() {
+                    assert!(
+                        angle.abs() <= std::f32::consts::PI,
+                        "stitch {i} rests at the seam angle {angle}; it is within half a turn \
+                         of flat"
+                    );
+                }
+                angles
+            } else {
+                vec![0.0f32; n_stitch]
+            };
 
         // Uniform world scaling: every input geometric position/length is scaled
         // by `ws` on ingest (and the per-frame output is divided back by it in
@@ -1258,16 +1442,14 @@ impl Scene {
         // velocity, keyframe translations, rest offset, and sphere radius are
         // scaled explicitly. Directions, rotations, indices, weights,
         // UVs, and physical params (gravity, absolute gaps) are NOT scaled.
-        // `args` is ProgramArgs (no sim params), so read world_scaling from
-        // param.toml now (the full Config loads again at its original site below;
-        // param.toml is tiny, so the extra parse is negligible).
-        let ws = {
-            let p = format!("{}/param.toml", args.path);
-            let c: Config =
-                toml::from_str(&ppf_cts_disk::read_to_string(&p).expect("Failed to read param.toml"))
-                    .expect("Failed to parse param.toml");
-            c.param.world_scaling as f64
-        };
+        // `args` is ProgramArgs (no sim params), so world_scaling comes from
+        // param.toml.
+        let config: Config = toml::from_str(
+            &ppf_cts_disk::read_to_string(format!("{}/param.toml", args.path))
+                .expect("Failed to read param.toml"),
+        )
+        .expect("Failed to parse param.toml");
+        let ws = config.param.world_scaling as f64;
         // ws must be strictly positive: 0 collapses the scene to the origin and a
         // negative value mirror-flips all geometry (inverting winding/normals).
         assert!(
@@ -1295,57 +1477,41 @@ impl Scene {
         // input is surfaced instead of being interpreted as a different axis.
         // The stored value is normalized once more after validation so the
         // device projector stays idempotent within float32 roundoff.
-        let translation_lock_path = format!("{}/bin/translation_lock.bin", args.path);
         let translation_lock = decode_optional_lock_axes(
-            if std::path::Path::new(&translation_lock_path).disk_exists() {
-                Some(
-                    read_vec::<f32>(&translation_lock_path)
-                        .expect("Failed to read translation_lock.bin"),
-                )
-            } else {
-                None
-            },
+            read_optional_bin::<f32>(
+                &args.path,
+                "translation_lock.bin",
+                "Failed to read translation_lock.bin",
+            ),
             displacement_mat.ncols(),
             "translation_lock.bin",
         );
         // Lock Rotation has the same displacement-group mapping and validation
         // contract as Lock Translation. It remains optional so sessions built
         // before the feature retain an all-disabled table.
-        let rotation_lock_path = format!("{}/bin/rotation_lock.bin", args.path);
         let rotation_lock = decode_optional_lock_axes(
-            if std::path::Path::new(&rotation_lock_path).disk_exists() {
-                Some(
-                    read_vec::<f32>(&rotation_lock_path).expect("Failed to read rotation_lock.bin"),
-                )
-            } else {
-                None
-            },
+            read_optional_bin::<f32>(
+                &args.path,
+                "rotation_lock.bin",
+                "Failed to read rotation_lock.bin",
+            ),
             displacement_mat.ncols(),
             "rotation_lock.bin",
         );
         // The mode table is optional for existing sessions. Its zero default
         // preserves allow-only behavior whenever a rotation axis is enabled.
-        let rotation_lock_mode_path = format!("{}/bin/rotation_lock_mode.bin", args.path);
         let rotation_lock_mode = decode_optional_rotation_lock_modes(
-            if std::path::Path::new(&rotation_lock_mode_path).disk_exists() {
-                Some(
-                    read_vec::<u32>(&rotation_lock_mode_path)
-                        .expect("Failed to read rotation_lock_mode.bin"),
-                )
-            } else {
-                None
-            },
+            read_optional_bin::<u32>(
+                &args.path,
+                "rotation_lock_mode.bin",
+                "Failed to read rotation_lock_mode.bin",
+            ),
             displacement_mat.ncols(),
             "rotation_lock_mode.bin",
         );
         // The lock-group map, optional: without it every displacement group locks alone.
-        let lock_group_path = format!("{}/bin/lock_group.bin", args.path);
         let lock_group = decode_optional_lock_group(
-            if std::path::Path::new(&lock_group_path).disk_exists() {
-                Some(read_vec::<u32>(&lock_group_path).expect("Failed to read lock_group.bin"))
-            } else {
-                None
-            },
+            read_optional_bin::<u32>(&args.path, "lock_group.bin", "Failed to read lock_group.bin"),
             displacement_mat.ncols(),
             "lock_group.bin",
         );
@@ -1353,16 +1519,12 @@ impl Scene {
         // beside it. It is optional, and its zero default is the single-axis
         // behavior, so a session directory without the file describes a scene
         // whose translation locks are all single-axis.
-        let translation_lock_mode_path = format!("{}/bin/translation_lock_mode.bin", args.path);
         let translation_lock_mode = decode_optional_translation_lock_modes(
-            if std::path::Path::new(&translation_lock_mode_path).disk_exists() {
-                Some(
-                    read_vec::<u32>(&translation_lock_mode_path)
-                        .expect("Failed to read translation_lock_mode.bin"),
-                )
-            } else {
-                None
-            },
+            read_optional_bin::<u32>(
+                &args.path,
+                "translation_lock_mode.bin",
+                "Failed to read translation_lock_mode.bin",
+            ),
             displacement_mat.ncols(),
             "translation_lock_mode.bin",
         );
@@ -1397,6 +1559,7 @@ impl Scene {
         // Time-varying rest shape (a pin tracking its captured deformation, or
         // an animated rest shape). Optional and absent on legacy payloads, so
         // the flag read must not panic.
+        let ease_rest = count.get("ease_rest").is_some() && read_bool(count, "ease_rest");
         let has_rest_vert_anim = count
             .get("has_rest_vert_anim")
             .and_then(|v| v.as_bool())
@@ -1426,6 +1589,22 @@ impl Scene {
         } else {
             None
         };
+        // The shell faces that rest on corners of their own (optional): their
+        // numbers, and three corners for each.
+        let mut rest_corner = std::collections::BTreeMap::new();
+        if let Some(faces) = read_optional_bin::<u32>(&args.path, "rest_corner_face.bin", "Failed to read rest_corner_face") {
+            let path = format!("{}/bin/rest_corner.bin", args.path);
+            let at = scale_mat(
+                read_mat_from_file::<f64, 3>(&path).expect("Failed to read rest_corner"),
+                ws,
+                "a rest-shape corner (rest_corner.bin)",
+            );
+            assert_eq!(at.ncols(), 3 * faces.len(), "rest_corner size mismatch");
+            for (k, &face) in faces.iter().enumerate() {
+                assert!((face as usize) < shell_count, "rest_corner_face names face {face} of {shell_count} shell faces");
+                rest_corner.insert(face as usize, [0, 1, 2].map(|c| at.column(3 * k + c).into_owned()));
+            }
+        }
         // Stored frame-major in rest_vert_anim.bin as (n_frames * n_vert)
         // columns of 3 rows, split here into one Matrix3xX per keyframe.
         let rest_vert_schedule = if has_rest_vert_anim {
@@ -1518,9 +1697,9 @@ impl Scene {
         // Optional: absent for a scene with no STATIC collider in the solved
         // namespace, and intentionally optional for older sessions. An empty
         // mask reads as "no colliders".
-        let collider_vert_path = format!("{}/bin/collider_vert.bin", args.path);
-        let collider_vert_mask = if std::path::Path::new(&collider_vert_path).disk_exists() {
-            let m = read_vec::<u8>(&collider_vert_path).expect("Failed to read collider_vert");
+        let collider_vert_mask = if let Some(m) =
+            read_optional_bin::<u8>(&args.path, "collider_vert.bin", "Failed to read collider_vert")
+        {
             assert_eq!(m.len(), n_vert, "collider_vert size mismatch");
             m
         } else {
@@ -1533,9 +1712,9 @@ impl Scene {
         // apply and every intersecting pair is reported. Such a session still
         // runs; a scene that actually asks for an allowance is caught in
         // `builder::build`, which refuses an allowance it cannot evaluate.
-        let object_vert_path = format!("{}/bin/object_vert.bin", args.path);
-        let object_vert_index = if std::path::Path::new(&object_vert_path).disk_exists() {
-            let m = read_vec::<u32>(&object_vert_path).expect("Failed to read object_vert");
+        let object_vert_index = if let Some(m) =
+            read_optional_bin::<u32>(&args.path, "object_vert.bin", "Failed to read object_vert")
+        {
             assert_eq!(m.len(), n_vert, "object_vert size mismatch");
             m
         } else {
@@ -1543,9 +1722,9 @@ impl Scene {
         };
         // Written only when some object asks for the inter-group allowance,
         // the one thing that reads it. Absent, every vertex is in one group.
-        let group_vert_path = format!("{}/bin/group_vert.bin", args.path);
-        let group_vert_index = if std::path::Path::new(&group_vert_path).disk_exists() {
-            let m = read_vec::<u32>(&group_vert_path).expect("Failed to read group_vert");
+        let group_vert_index = if let Some(m) =
+            read_optional_bin::<u32>(&args.path, "group_vert.bin", "Failed to read group_vert")
+        {
             assert_eq!(m.len(), n_vert, "group_vert size mismatch");
             m
         } else {
@@ -1554,9 +1733,9 @@ impl Scene {
         // Allow Existing Intersections. Written only when the build linked
         // something. Every index is checked against the two pools here, where
         // the file can still be named, rather than trusted into a device table.
-        let start_link_path = format!("{}/bin/start_link.bin", args.path);
-        let start_link = if std::path::Path::new(&start_link_path).disk_exists() {
-            let m = read_vec::<u32>(&start_link_path).expect("Failed to read start_link");
+        let start_link = if let Some(m) =
+            read_optional_bin::<u32>(&args.path, "start_link.bin", "Failed to read start_link")
+        {
             assert!(
                 m.len() % 2 == 0,
                 "start_link.bin holds {} indices, which is not a whole number of pairs",
@@ -1575,10 +1754,13 @@ impl Scene {
         };
         // Written only when some object actually asks for an allowance, so
         // absent is the common case and reads as "nothing is allowed".
-        let intersect_policy_path = format!("{}/bin/intersect_policy.bin", args.path);
-        let intersect_policy = if std::path::Path::new(&intersect_policy_path).disk_exists() {
-            let m =
-                read_vec::<u8>(&intersect_policy_path).expect("Failed to read intersect_policy");
+        let intersect_policy = if let Some(m) =
+            read_optional_bin::<u8>(
+                &args.path,
+                "intersect_policy.bin",
+                "Failed to read intersect_policy",
+            )
+        {
             assert_eq!(m.len(), n_vert, "intersect_policy size mismatch");
             m
         } else {
@@ -2155,6 +2337,77 @@ impl Scene {
         assert_eq!(stitch_rest_length_vec.len(), n_stitch);
         assert_eq!(stitch_has_rest_length_vec.len(), n_stitch);
 
+        let fold_lines = {
+            let edge = read_optional_bin::<u32>(&args.path, "fold_edge.bin", "Failed to read fold_edge");
+            let angle = read_optional_bin::<f32>(&args.path, "fold_angle.bin", "Failed to read fold_angle");
+            match (edge, angle) {
+                (None, None) => Vec::new(),
+                (Some(edge), Some(angle)) => {
+                    assert_eq!(edge.len(), 2 * angle.len(), "fold_edge.bin and fold_angle.bin disagree");
+                    edge.chunks_exact(2).map(|e| [e[0], e[1]]).zip(angle).collect()
+                }
+                _ => panic!("fold_edge.bin and fold_angle.bin must be written together"),
+            }
+        };
+        let creep_edges = read_optional_bin::<u32>(&args.path, "creep_edge.bin", "Failed to read creep_edge")
+            .map_or_else(Vec::new, |edge| edge.chunks_exact(2).map(|e| [e[0], e[1]]).collect());
+        let angle_map = {
+            let why = "Failed to read a rest angle map";
+            let edge = read_optional_bin::<u32>(&args.path, "angle_edge.bin", why);
+            let time = read_optional_bin::<f64>(&args.path, "angle_time.bin", why);
+            let value = read_optional_bin::<f32>(&args.path, "angle_value.bin", why);
+            match (edge, time, value) {
+                (None, None, None) => crate::angle_map::AngleMap::default(),
+                (Some(edge), Some(time), Some(value)) => {
+                    assert_eq!(edge.len() % 2, 0, "angle_edge.bin holds half an edge");
+                    let edge = edge.chunks_exact(2).map(|e| [e[0], e[1]]).collect();
+                    let map = crate::angle_map::AngleMap { edge, time, value };
+                    map.check();
+                    map
+                }
+                _ => panic!("the three rest angle map files must be written together"),
+            }
+        };
+        let stitch_lines = {
+            let whole = |name: &str| read_optional_bin::<u32>(&args.path, name, "Failed to read a stitch line");
+            let value = |name: &str| read_optional_bin::<f32>(&args.path, name, "Failed to read a stitch line");
+            match (
+                whole("line_edge.bin"),
+                whole("line_id.bin"),
+                value("line_stretch.bin"),
+                value("line_bend.bin"),
+                value("line_shorten.bin"),
+            ) {
+                (None, None, None, None, None) => Vec::new(),
+                (Some(edge), Some(id), Some(stretch), Some(bend), Some(shorten)) => {
+                    let n = id.len();
+                    assert_eq!(
+                        [edge.len(), stretch.len(), bend.len(), shorten.len()],
+                        [2 * n, n, n, n],
+                        "the stitch line files disagree"
+                    );
+                    (0..n)
+                        .map(|i| {
+                            let e = crate::stitch_line::LineEdge {
+                                vertex: [edge[2 * i], edge[2 * i + 1]],
+                                line: id[i],
+                                stretch: stretch[i],
+                                bend: bend[i],
+                                shorten: shorten[i],
+                            };
+                            assert!(
+                                e.stretch.is_finite() && e.stretch >= 0.0
+                                    && e.bend.is_finite() && e.bend >= 0.0
+                                    && (0.0..1.0).contains(&e.shorten),
+                                "a stitch line value is out of range: {e:?}"
+                            );
+                            e
+                        })
+                        .collect()
+                }
+                _ => panic!("the five stitch line files must be written together"),
+            }
+        };
         // Tie constraints: three files written together or not at all.
         let (tie_vertex_vec, tie_ind_vec, tie_w_vec) = {
             let vertex = read_vec::<u32>(&format!("{}/bin/tie_vertex.bin", args.path));
@@ -2181,9 +2434,6 @@ impl Scene {
             }
         };
 
-        let args_path = format!("{}/param.toml", args.path);
-        let file_content = ppf_cts_disk::read_to_string(args_path).unwrap();
-        let config: Config = toml::from_str(&file_content).unwrap();
         // THE STEP-SIZE LIMIT, refused here rather than stepped past
         // (`ppf_cts_core::datamodel::params::MAX_STEP_SIZE` says why).
         if let Err(refusal) =
@@ -2278,9 +2528,9 @@ impl Scene {
 
         // Optional PDRD inputs. Absent files are equivalent to "no
         // PDRD bodies in this scene" and the solver falls through.
-        let pdrd_body_path = format!("{}/bin/pdrd_body.bin", args.path);
-        let pdrd_body_rows = if std::path::Path::new(&pdrd_body_path).disk_exists() {
-            let mut raw = read_vec::<f32>(&pdrd_body_path).expect("Failed to read pdrd_body.bin");
+        let pdrd_body_rows = if let Some(mut raw) =
+            read_optional_bin::<f32>(&args.path, "pdrd_body.bin", "Failed to read pdrd_body.bin")
+        {
             // Row layout: PDRD_BODY_ROW_LEN floats per body (vertex_start,
             // vertex_count, volume, centroid[3], rest_gram_inv[9],
             // mass_per_vertex, joint_mode, joint_axis[3], joint_pin[3]).
@@ -2342,25 +2592,31 @@ impl Scene {
         } else {
             Vec::new()
         };
-        let pdrd_vert_index_path = format!("{}/bin/pdrd_vert_index.bin", args.path);
-        let pdrd_vert_index = if std::path::Path::new(&pdrd_vert_index_path).disk_exists() {
-            let v =
-                read_vec::<u32>(&pdrd_vert_index_path).expect("Failed to read pdrd_vert_index.bin");
+        let pdrd_vert_index = if let Some(v) =
+            read_optional_bin::<u32>(
+                &args.path,
+                "pdrd_vert_index.bin",
+                "Failed to read pdrd_vert_index.bin",
+            )
+        {
             assert_eq!(v.len(), n_vert, "pdrd_vert_index size mismatch");
             v
         } else {
             vec![0u32; n_vert]
         };
-        let pdrd_vert_list_path = format!("{}/bin/pdrd_vert_list.bin", args.path);
-        let pdrd_vert_list = if std::path::Path::new(&pdrd_vert_list_path).disk_exists() {
-            read_vec::<u32>(&pdrd_vert_list_path).expect("Failed to read pdrd_vert_list.bin")
-        } else {
-            Vec::new()
-        };
-        let pdrd_rest_centered_path = format!("{}/bin/pdrd_rest_centered.bin", args.path);
-        let pdrd_rest_centered = if std::path::Path::new(&pdrd_rest_centered_path).disk_exists() {
-            let mut v = read_vec::<f32>(&pdrd_rest_centered_path)
-                .expect("Failed to read pdrd_rest_centered.bin");
+        let pdrd_vert_list = read_optional_bin::<u32>(
+            &args.path,
+            "pdrd_vert_list.bin",
+            "Failed to read pdrd_vert_list.bin",
+        )
+        .unwrap_or_default();
+        let pdrd_rest_centered = if let Some(mut v) =
+            read_optional_bin::<f32>(
+                &args.path,
+                "pdrd_rest_centered.bin",
+                "Failed to read pdrd_rest_centered.bin",
+            )
+        {
             assert_eq!(
                 v.len(),
                 3 * pdrd_vert_list.len(),
@@ -2383,9 +2639,13 @@ impl Scene {
             Vec::new()
         };
 
-        let cosserat_edge_path = format!("{}/bin/cosserat_edge.bin", args.path);
-        let cosserat_edge = if std::path::Path::new(&cosserat_edge_path).disk_exists() {
-            let v = read_vec::<u8>(&cosserat_edge_path).expect("Failed to read cosserat_edge.bin");
+        let cosserat_edge = if let Some(v) =
+            read_optional_bin::<u8>(
+                &args.path,
+                "cosserat_edge.bin",
+                "Failed to read cosserat_edge.bin",
+            )
+        {
             assert_eq!(
                 v.len(),
                 n_rod,
@@ -2397,9 +2657,13 @@ impl Scene {
         } else {
             vec![0; n_rod]
         };
-        let cosserat_tilt_path = format!("{}/bin/cosserat_tilt.bin", args.path);
-        let cosserat_tilt = if std::path::Path::new(&cosserat_tilt_path).disk_exists() {
-            let v = read_vec::<f32>(&cosserat_tilt_path).expect("Failed to read cosserat_tilt.bin");
+        let cosserat_tilt = if let Some(v) =
+            read_optional_bin::<f32>(
+                &args.path,
+                "cosserat_tilt.bin",
+                "Failed to read cosserat_tilt.bin",
+            )
+        {
             assert_eq!(
                 v.len(),
                 n_vert,
@@ -2442,6 +2706,17 @@ impl Scene {
             stitch_stiffness: stitch_stiffness_vec,
             stitch_rest_length: stitch_rest_length_vec,
             stitch_has_rest_length: stitch_has_rest_length_vec,
+            stitch_bend: stitch_bend_vec,
+            seam_angle: HashMap::new(),
+            joins_asked: stitch_join_vec.iter().filter(|s| s[0] != 0).count(),
+            stitch_join: stitch_join_vec,
+            stitch_bend_angle: stitch_bend_angle_vec,
+            unwelded,
+            ease_rest,
+            fold_lines,
+            angle_map,
+            creep_edges,
+            stitch_lines,
             tie_vertex: tie_vertex_vec,
             tie_ind: tie_ind_vec,
             tie_w: tie_w_vec,
@@ -2450,6 +2725,7 @@ impl Scene {
             wall,
             sphere,
             rest_vert: rest_vert_mat,
+            rest_corner,
             rest_vert_mask,
             rest_vert_schedule,
             bend_rest_vert,
@@ -2509,28 +2785,8 @@ impl Scene {
             // Add mass and area statistics for shells
             if !props.face.is_empty() && !face_area.is_empty() {
                 let masses: Vec<f32> = props.face.iter().map(|p| p.mass).collect();
-                if !masses.is_empty() {
-                    let min_mass = masses.iter().cloned().fold(f32::INFINITY, f32::min);
-                    let max_mass = masses.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let sum_mass: f64 = masses.iter().map(|&v| v as f64).sum();
-                    let mean_mass = (sum_mass / masses.len() as f64) as f32;
-
-                    content.push_str(&format!(
-                        "mass: (max: {max_mass:.4e}, min: {min_mass:.4e}, mean: {mean_mass:.4e})\n"
-                    ));
-                }
-
-                let areas: Vec<f32> = face_area.to_vec();
-                if !areas.is_empty() {
-                    let min_area = areas.iter().cloned().fold(f32::INFINITY, f32::min);
-                    let max_area = areas.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let sum_area: f64 = areas.iter().map(|&v| v as f64).sum();
-                    let mean_area = (sum_area / areas.len() as f64) as f32;
-
-                    content.push_str(&format!(
-                        "area: (max: {max_area:.4e}, min: {min_area:.4e}, mean: {mean_area:.4e})\n"
-                    ));
-                }
+                push_range_line(&mut content, "mass", &masses);
+                push_range_line(&mut content, "area", face_area);
             }
             content.push('\n');
         }
@@ -2546,22 +2802,8 @@ impl Scene {
             // Add mass and volume statistics for solids
             if !props.tet.is_empty() {
                 let masses: Vec<f32> = props.tet.iter().map(|p| p.mass).collect();
-                let min_mass = masses.iter().cloned().fold(f32::INFINITY, f32::min);
-                let max_mass = masses.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let sum_mass: f64 = masses.iter().map(|&v| v as f64).sum();
-                let mean_mass = (sum_mass / masses.len() as f64) as f32;
-
-                let min_volume = tet_volume.iter().cloned().fold(f32::INFINITY, f32::min);
-                let max_volume = tet_volume.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let sum_volume: f64 = tet_volume.iter().map(|&v| v as f64).sum();
-                let mean_volume = (sum_volume / tet_volume.len() as f64) as f32;
-
-                content.push_str(&format!(
-                    "mass: (max: {max_mass:.4e}, min: {min_mass:.4e}, mean: {mean_mass:.4e})\n"
-                ));
-                content.push_str(&format!(
-                    "volume: (max: {max_volume:.4e}, min: {min_volume:.4e}, mean: {mean_volume:.4e})\n"
-                ));
+                push_range_line(&mut content, "mass", &masses);
+                push_range_line(&mut content, "volume", tet_volume);
             }
             content.push('\n');
         }
@@ -2583,14 +2825,7 @@ impl Scene {
             if rod_count > 0 {
                 let rod_props = &props.edge[0..rod_count];
                 let masses: Vec<f32> = rod_props.iter().map(|p| p.mass).collect();
-                let min_mass = masses.iter().cloned().fold(f32::INFINITY, f32::min);
-                let max_mass = masses.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let sum_mass: f64 = masses.iter().map(|&v| v as f64).sum();
-                let mean_mass = (sum_mass / masses.len() as f64) as f32;
-
-                content.push_str(&format!(
-                    "mass: (max: {max_mass:.4e}, min: {min_mass:.4e}, mean: {mean_mass:.4e})\n"
-                ));
+                push_range_line(&mut content, "mass", &masses);
             }
             content.push('\n');
         }
@@ -2645,17 +2880,7 @@ impl Scene {
                     if vals.is_empty() {
                         continue;
                     }
-
-                    let min = vals.iter().cloned().fold(f32::INFINITY, f32::min);
-                    let max = vals.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-
-                    // Use double precision for accurate mean calculation
-                    let sum: f64 = vals.iter().map(|&v| v as f64).sum();
-                    let mean = (sum / vals.len() as f64) as f32;
-
-                    content.push_str(&format!(
-                        "{name}: (max: {max:.4e}, min: {min:.4e}, mean: {mean:.4e})\n"
-                    ));
+                    push_range_line(content, name, vals);
                 }
             }
         }
@@ -3063,6 +3288,14 @@ impl Scene {
                 let mut bend_damping = None;
                 let mut bend_warp = None;
                 let mut bend_weft = None;
+                let mut warp_scale = None;
+                let mut weft_scale = None;
+                let mut shear_scale = None;
+                let mut shear_limit = None;
+                let mut bend_friction = None;
+                let mut bend_friction_range = None;
+                let mut bend_plasticity_curvature = None;
+                let mut bend_plasticity_share = None;
                 let mut skin_young_mod = None;
                 let mut skin_poiss_rat = None;
                 for (name, value) in tri_param {
@@ -3112,6 +3345,22 @@ impl Scene {
                         bend_warp = Some(as_value(value, i, name));
                     } else if name == "bend-weft" {
                         bend_weft = Some(as_value(value, i, name));
+                    } else if name == "warp-scale" {
+                        warp_scale = Some(as_value(value, i, name));
+                    } else if name == "weft-scale" {
+                        weft_scale = Some(as_value(value, i, name));
+                    } else if name == "shear-scale" {
+                        shear_scale = Some(as_value(value, i, name));
+                    } else if name == "shear-limit" {
+                        shear_limit = Some(as_value(value, i, name));
+                    } else if name == "bend-friction" {
+                        bend_friction = Some(as_value(value, i, name));
+                    } else if name == "bend-friction-range" {
+                        bend_friction_range = Some(as_value(value, i, name));
+                    } else if name == "bend-plasticity-curvature" {
+                        bend_plasticity_curvature = Some(as_value(value, i, name));
+                    } else if name == "bend-plasticity-share" {
+                        bend_plasticity_share = Some(as_value(value, i, name));
                     } else if name == "skin-young-mod" {
                         skin_young_mod = Some(as_value(value, i, name));
                     } else if name == "skin-poiss-rat" {
@@ -3146,6 +3395,40 @@ impl Scene {
                 // to exactly today's isotropic behavior.
                 let bend_warp = bend_warp.unwrap_or(0.0);
                 let bend_weft = bend_weft.unwrap_or(0.0);
+                let warp_scale = warp_scale.unwrap();
+                let weft_scale = weft_scale.unwrap();
+                let shear_scale = shear_scale.unwrap();
+                check_woven_face(mesh, i, model, warp_scale, weft_scale, shear_scale);
+                let shear_limit = shear_limit.unwrap();
+                assert!(
+                    (0.0..90.0).contains(&shear_limit),
+                    "'shear-limit' is an angle from 0 to below 90 degrees, got {shear_limit}"
+                );
+                assert!(
+                    shear_limit == 0.0 || super::builder::shell_uv_direction(mesh, i).is_some(),
+                    "face {i} sets shear-limit={shear_limit} but has no usable UV direction. Give \
+                     the mesh a UV map, or keep it at 0."
+                );
+                let bend_friction = bend_friction.unwrap();
+                let bend_friction_range = bend_friction_range.unwrap();
+                let bend_plasticity_curvature = bend_plasticity_curvature.unwrap();
+                let bend_plasticity_share = bend_plasticity_share.unwrap();
+                assert!(
+                    (0.0..=1.0).contains(&bend_plasticity_share),
+                    "'bend-plasticity-share' must be from 0 to 1, got {bend_plasticity_share}"
+                );
+                assert!(
+                    bend_friction >= 0.0 && bend_friction.is_finite(),
+                    "'bend-friction' must be non-negative and finite, got {bend_friction}"
+                );
+                assert!(
+                    bend_friction_range > 0.0 && bend_friction_range.is_finite(),
+                    "'bend-friction-range' must be positive and finite, got {bend_friction_range}"
+                );
+                assert!(
+                    bend_plasticity_curvature >= 0.0 && bend_plasticity_curvature.is_finite(),
+                    "'bend-plasticity-curvature' must be non-negative and finite, got {bend_plasticity_curvature}"
+                );
                 assert_ge!(deform_damping, 0.0, "Deformation damping must be non-negative");
                 assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative");
                 assert_gt!(density, 0.0, "Density must be positive");
@@ -3256,6 +3539,14 @@ impl Scene {
                     bend_damping,
                     bend_warp,
                     bend_weft,
+                    warp_scale,
+                    weft_scale,
+                    shear_scale,
+                    shear_limit: shear_limit.to_radians().sin(),
+                    bend_friction,
+                    bend_friction_range,
+                    bend_plasticity_curvature,
+                    bend_plasticity_share,
                     bend_recovery,
                     bend_creep_slowness,
                 };
@@ -3387,14 +3678,10 @@ impl Scene {
         self.vel.clone()
     }
 
-    /// Build the constraint set for a step that runs from `prev_time` to
-    /// `time`. Pins are evaluated at `time` (the step's target end), and a
-    /// kinematic fix pin also records the displacement it covers from
-    /// `prev_time` in `FixPair::step_delta`, so the solver can stop it partway
-    /// along that displacement when the CCD line search truncates the step.
-    /// Pass `prev_time == time` for a standalone snapshot with no step.
-    pub fn make_constraint(&self, time: f64, prev_time: f64) -> Constraint {
-        let collision_mesh = if self.static_vert.ncols() > 0 {
+    /// The static collision mesh. Nothing about it depends on the time, so it is
+    /// built once, for the dataset.
+    fn collision_mesh(&self) -> CollisionMesh {
+        if self.static_vert.ncols() > 0 {
             let mut vert = self.static_vert.clone();
             apply_displacement(&mut vert, &self.displacement, &self.static_vert_dmap);
 
@@ -3446,6 +3733,14 @@ impl Scene {
                         // (bend is 0.0 above), so these add nothing.
                         bend_warp: 0.0,
                         bend_weft: 0.0,
+                        warp_scale: 1.0,
+                        weft_scale: 1.0,
+                        shear_scale: 1.0,
+                        shear_limit: 0.0,
+                        bend_friction: 0.0,
+                        bend_friction_range: 1.0,
+                        bend_plasticity_curvature: 0.0,
+                        bend_plasticity_share: 1.0,
                         bend_recovery: 0.0,
                         bend_creep_slowness: 0.0,
                     };
@@ -3466,62 +3761,40 @@ impl Scene {
             make_collision_mesh(&vert, &self.static_tri, &face_props, &face_params)
         } else {
             CollisionMesh::new()
-        };
-        let calc_coefficient =
-            |time: f64, timings: &[f64], transition: &str| -> ([usize; 2], f32) {
-                if timings.is_empty() {
-                    ([0, 0], 1.0)
-                } else {
-                    let last_time = timings[timings.len() - 1];
-                    if time >= last_time {
-                        ([timings.len() - 1, timings.len() - 1], 1.0)
-                    } else {
-                        for i in 0..timings.len() - 1 {
-                            let t0 = timings[i];
-                            let t1 = timings[i + 1];
-                            if time >= t0 && time < t1 {
-                                let mut w = (time - t0) / (t1 - t0);
-                                if transition == "smooth" {
-                                    w = w * w * (3.0 - 2.0 * w);
-                                }
-                                return ([i, i + 1], w as f32);
-                            }
-                        }
-                        panic!("Failed to calculate coefficient")
-                    }
-                }
-            };
-        // Shared blend decision for the wall and sphere keyframe loops: a
-        // single keyframe holds at column 0 (non-kinematic), otherwise the
-        // pair (j, k) and weight w come from calc_coefficient (kinematic).
-        let blend_coeff = |timing: &[f64], transition: &str| -> (usize, usize, f32, bool) {
-            if timing.len() <= 1 {
-                assert_eq!(timing[0], 0.0);
-                (0, 0, 0.0, false)
-            } else {
-                let coeff = calc_coefficient(time, timing, transition);
-                (coeff.0[0], coeff.0[1], coeff.1, true)
-            }
-        };
+        }
+    }
+
+    /// [`Self::make_step_constraint`] with the static collision mesh, for the
+    /// dataset the run is built on.
+    pub fn make_constraint(&self, time: f64, prev_time: f64) -> Constraint {
+        Constraint {
+            mesh: self.collision_mesh(),
+            ..self.make_step_constraint(time, prev_time)
+        }
+    }
+
+    /// Build the constraint set for a step that runs from `prev_time` to
+    /// `time`. Pins are evaluated at `time` (the step's target end), and a
+    /// kinematic fix pin also records the displacement it covers from
+    /// `prev_time` in `FixPair::step_delta`, so the solver can stop it partway
+    /// along that displacement when the CCD line search truncates the step.
+    /// Pass `prev_time == time` for a standalone snapshot with no step.
+    ///
+    /// Its collision mesh is EMPTY: the mesh does not move, `update_constraint`
+    /// does not read it, and rebuilding it with its connectivity every step cost
+    /// 10 ms a step on a 5 k triangle collider.
+    pub fn make_step_constraint(&self, time: f64, prev_time: f64) -> Constraint {
         let mut fix = Vec::new();
         let mut pull = Vec::new();
 
         for pin in self.pin.iter() {
-            // Check if this pin should be active at current time
-            if let Some(unpin_t) = pin.unpin_time {
-                if time >= unpin_t {
-                    continue; // Skip this pin, it's been unpinned
-                }
+            if pin.unpinned_at(time) {
+                continue;
             }
 
             // If pin has ONLY torque operations, skip fix/pull; vertices are
             // free to move and receive force from the torque kernel instead.
-            let torque_only = !pin.operations.is_empty()
-                && pin
-                    .operations
-                    .iter()
-                    .all(|op| matches!(op, PinOperation::Torque { .. }));
-            if torque_only {
+            if pin.torque_only() {
                 continue;
             }
 
@@ -3549,11 +3822,7 @@ impl Scene {
                 // the origin cancel their leading digits, so a delta recovered
                 // downstream from an absolute pose would keep only round-off.
                 let step_delta = if kinematic {
-                    let mut start: Vector3<f32> = self.vert.column(ind).into();
-                    for op in pin.operations.iter() {
-                        let (new_pos, _) = apply_pin_op(op, start, i, prev_time);
-                        start = new_pos;
-                    }
+                    let start = apply_pin_ops(&pin.operations, self.vert.column(ind).into(), i, prev_time);
                     (position - start).map(f32::from)
                 } else {
                     // A static pin holds still, so it has nowhere to be walked
@@ -3561,16 +3830,11 @@ impl Scene {
                     Vec3f::zeros()
                 };
 
-                // Per-vertex pull weight overrides the scalar when present.
                 // The decoder drops weight-~0 verts from `index`, so every
                 // member of a per-vertex-weighted holder has w > 0 and takes
                 // the pull branch (a zero weight here would otherwise route a
                 // vertex to the hard `fix` branch and lock it).
-                let w = pin
-                    .pull_weights
-                    .as_ref()
-                    .map(|v| v[i])
-                    .unwrap_or(pin.pull_w);
+                let w = pin.weight(i);
 
                 if w > 0.0 {
                     pull.push(PullPair {
@@ -3609,10 +3873,8 @@ impl Scene {
             let mut group_info: Vec<(u32, f32, usize)> = Vec::new();
 
             for pin in self.pin.iter() {
-                if let Some(unpin_t) = pin.unpin_time {
-                    if time >= unpin_t {
-                        continue;
-                    }
+                if pin.unpinned_at(time) {
+                    continue;
                 }
                 for op in pin.operations.iter() {
                     if let PinOperation::Torque {
@@ -3677,6 +3939,9 @@ impl Scene {
                     stiffness: self.stitch_stiffness[i],
                     rest_length: self.stitch_rest_length[i],
                     has_rest_length: u32::from(self.stitch_has_rest_length[i]),
+                    start: self.stitch_start(i),
+                    bend: u32::from(self.stitch_bend[i]),
+                    bend_angle: self.stitch_bend_angle[i],
                 });
             }
             stitch
@@ -3686,32 +3951,26 @@ impl Scene {
         for wall in self.wall.iter() {
             // Drop the wall from the contact set once it passes its active
             // duration (opt-in via -1.0 sentinel).
-            if wall.active_duration >= 0.0 && (time as f32) >= wall.active_duration {
+            if !wall.active_at(time) {
                 continue;
             }
             let normal = wall.normal;
-            let (j, k, w, kinematic) = blend_coeff(&wall.timing, &wall.transition);
-            let position = wall.position.column(j) * f32::from(1.0 - w)
-                + wall.position.column(k) * f32::from(w);
             floor.push(Floor {
-                ground: position,
+                ground: wall.position_at(time),
                 ghat: wall.contact_gap,
                 friction: wall.friction,
                 thickness: wall.thickness,
                 up: normal,
-                kinematic,
+                kinematic: wall.timing.len() > 1,
             });
         }
         for s in self.sphere.iter() {
-            if s.active_duration >= 0.0 && (time as f32) >= s.active_duration {
+            if !s.active_at(time) {
                 continue;
             }
             let reverse = s.inverted;
             let bowl = s.hemisphere;
-            let (j, k, w, kinematic) = blend_coeff(&s.timing, &s.transition);
-            let center = s.center.column(j) * f32::from(1.0 - w)
-                + s.center.column(k) * f32::from(w);
-            let radius = s.radius[j] * (1.0 - w) + s.radius[k] * w;
+            let (center, radius) = s.place_at(time);
             sphere.push(Sphere {
                 center,
                 ghat: s.contact_gap,
@@ -3720,7 +3979,7 @@ impl Scene {
                 thickness: s.thickness,
                 bowl,
                 reverse,
-                kinematic,
+                kinematic: s.timing.len() > 1,
             });
         }
         Constraint {
@@ -3731,8 +3990,55 @@ impl Scene {
             sphere: CVec::from(&sphere[..]),
             floor: CVec::from(&floor[..]),
             stitch: CVec::from(&stitch[..]),
-            mesh: collision_mesh,
+            mesh: CollisionMesh::new(),
         }
+    }
+
+    /// How far apart the two points of stitch `row` are where the scene places
+    /// them.
+    fn stitch_start(&self, row: usize) -> f32 {
+        let mut apart = Vec3f::zeros();
+        for slot in 0..6 {
+            let v = self.stitch_ind[(slot, row)];
+            let at: Vec3f = self.vert.column(v) + self.displacement.column(self.vert_dmap[v] as usize);
+            let w = self.stitch_w[(slot, row)];
+            apart += at * if slot < 3 { w } else { -w };
+        }
+        f32::from(apart.norm())
+    }
+
+    /// The stitch that is most longer than its rest length at `positions`, which
+    /// are at the authored scale: by how much, 0 for none, and the vertex its
+    /// source end rests on most. `None` for a scene without stitches.
+    pub fn widest_stitch(
+        &self,
+        positions: &[[f64; 3]],
+        ghat: impl Fn(usize) -> f32,
+        inv_world: f32,
+    ) -> Option<(f64, usize)> {
+        (0..self.stitch_ind.ncols())
+            .map(|row| {
+                let (mut apart, mut gap) = ([0.0f64; 3], 0.0f64);
+                for slot in 0..6 {
+                    let v = self.stitch_ind[(slot, row)];
+                    let w = f64::from(self.stitch_w[(slot, row)]);
+                    gap += w * f64::from(ghat(v));
+                    for k in 0..3 {
+                        apart[k] += if slot < 3 { w } else { -w } * positions[v][k];
+                    }
+                }
+                let rest = if self.stitch_has_rest_length[row] {
+                    f64::from(self.stitch_rest_length[row])
+                } else {
+                    0.5 * gap
+                };
+                let length = apart.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let source = (0..3)
+                    .max_by(|&a, &b| self.stitch_w[(a, row)].total_cmp(&self.stitch_w[(b, row)]))
+                    .expect("a stitch's source has three slots");
+                ((length - rest * f64::from(inv_world)).max(0.0), self.stitch_ind[(source, row)])
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// Every dynamic-parameter key `update_param` below has an arm for.
@@ -3772,6 +4078,7 @@ impl Scene {
         "dt",
         "playback",
         "inactive-momentum",
+        "stitch-closing",
     ];
 
     pub fn update_param(&self, _: &SimArgs, time: f64, param: &mut ParamSet) {
@@ -3851,23 +4158,12 @@ impl Scene {
         self.pin
             .iter()
             .filter(|pin| pin.unpin_time.is_none_or(|ut| t0 < ut))
-            .filter(|pin| {
-                let torque_only = !pin.operations.is_empty()
-                    && pin
-                        .operations
-                        .iter()
-                        .all(|op| matches!(op, PinOperation::Torque { .. }));
-                !torque_only
-            })
+            .filter(|pin| !pin.torque_only())
             .flat_map(|pin| {
-                pin.index.iter().enumerate().filter_map(move |(i, &ind)| {
-                    let w = pin
-                        .pull_weights
-                        .as_ref()
-                        .map(|v| v[i])
-                        .unwrap_or(pin.pull_w);
-                    (w == 0.0).then_some(ind)
-                })
+                pin.index
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, &ind)| (pin.weight(i) == 0.0).then_some(ind))
             })
             .collect()
     }
@@ -3889,9 +4185,8 @@ impl Scene {
     /// Hard-pinned vertices (strict kinematic `fix` constraints) are excluded;
     /// weak pins (pull) and torque-only pins still receive the override since
     /// those vertices remain dynamic.
-    pub fn get_velocity_overrides(&self, time: f64, dt: f32) -> Vec<(Vec<u32>, f32, f32, f32)> {
+    pub fn get_velocity_overrides(&self, from: f64, until: f64) -> Vec<(Vec<u32>, f32, f32, f32)> {
         let mut result = Vec::new();
-        let time_end = time + dt as f64;
         for (title, entries) in self.dyn_args.iter() {
             if !title.starts_with("velocity:") {
                 continue;
@@ -3901,8 +4196,8 @@ impl Scene {
                 Err(_) => continue,
             };
             for (t0, v0) in entries.iter() {
-                // Fire only when this step crosses the keyframe time
-                if *t0 >= time && *t0 < time_end {
+                // Fire only when the window covers the keyframe time
+                if *t0 >= from && *t0 < until {
                     if let DynParamValue::Vec3(vel) = v0 {
                         let indices = self.override_indices(dmap_idx, *t0);
                         if !indices.is_empty() {
@@ -3922,9 +4217,8 @@ impl Scene {
     /// actual world-space spin axis is resolved by the caller from the body's
     /// live geometry so it tracks the simulated (rotated / deformed) pose.
     /// Returns `(vertex indices, pca_index, speed_rad_per_s)`.
-    pub fn get_angular_velocity_overrides(&self, time: f64, dt: f32) -> Vec<(Vec<u32>, u32, f32)> {
+    pub fn get_angular_velocity_overrides(&self, from: f64, until: f64) -> Vec<(Vec<u32>, u32, f32)> {
         let mut result = Vec::new();
-        let time_end = time + dt as f64;
         for (title, entries) in self.dyn_args.iter() {
             if !title.starts_with("angular_velocity:") {
                 continue;
@@ -3934,7 +4228,7 @@ impl Scene {
                 Err(_) => continue,
             };
             for (t0, v0) in entries.iter() {
-                if *t0 >= time && *t0 < time_end {
+                if *t0 >= from && *t0 < until {
                     if let DynParamValue::Vec3(vel) = v0 {
                         let indices = self.override_indices(dmap_idx, *t0);
                         if !indices.is_empty() {
@@ -3956,11 +4250,10 @@ impl Scene {
     /// principal-axis resolution is needed. Returns `(vertex indices, ω)`.
     pub fn get_angular_velocity_world_overrides(
         &self,
-        time: f64,
-        dt: f32,
+        from: f64,
+        until: f64,
     ) -> Vec<(Vec<u32>, [f32; 3])> {
         let mut result = Vec::new();
-        let time_end = time + dt as f64;
         for (title, entries) in self.dyn_args.iter() {
             if !title.starts_with("angular_velocity_world:") {
                 continue;
@@ -3970,7 +4263,7 @@ impl Scene {
                 Err(_) => continue,
             };
             for (t0, v0) in entries.iter() {
-                if *t0 >= time && *t0 < time_end {
+                if *t0 >= from && *t0 < until {
                     if let DynParamValue::Vec3(w) = v0 {
                         let indices = self.override_indices(dmap_idx, *t0);
                         if !indices.is_empty() {
@@ -4242,6 +4535,223 @@ impl Scene {
         &self.vert_dmap
     }
 
+    /// Make each pair of vertices one, and drop the stitches `closed` names.
+    ///
+    /// Triangles keep their order and the shape they rest in: `mesh` is the
+    /// scene's before the join, and every triangle at a joined vertex takes its
+    /// corners from there, since the vertex lies in two patterns. A joined
+    /// vertex is placed and held as the member with a pin, else as the first.
+    pub fn join(&mut self, mesh: &MeshSet, join: &crate::join::Join, closed: &[usize]) {
+        let vertices = join.new_of.len();
+        assert_eq!(vertices, self.vert.ncols(), "the join is of another scene");
+        let new = |v: usize| join.new_of[v] as usize;
+        let new32 = |v: u32| join.new_of[v as usize];
+
+        // Rest corners first, in the old numbers.
+        let mut members = vec![0u32; join.count];
+        join.new_of.iter().for_each(|&v| members[v as usize] += 1);
+        let rest = match &mesh.rest_vertex {
+            Some(rest) => rest,
+            None => &mesh.vertex,
+        };
+        for face in 0..self.shell_count {
+            if self.tri.column(face).iter().any(|&v| members[new(v)] > 1) {
+                self.rest_corner.insert(face, mesh.rest_corners(rest, face));
+            }
+        }
+
+        // A stitch that bends finds the edge that ends its own piece among the
+        // triangles as they were.
+        let kept: Vec<usize> = (0..self.stitch_ind.ncols()).filter(|row| !closed.contains(row)).collect();
+        let before = match self.unwelded.take() {
+            Some(own) => own,
+            // No seam was welded before the run: the scene's are its own.
+            None => crate::seam_bend::Unwelded {
+                face: self.shell_faces(),
+                stitch: self.stitch_ind.column_iter().map(|s| std::array::from_fn(|k| s[k] as u32)).collect(),
+                joined: Vec::new(),
+            },
+        };
+        if kept.iter().any(|&row| self.stitch_bend[row] != 0) {
+            self.unwelded = Some(crate::seam_bend::Unwelded {
+                face: before.face,
+                stitch: kept.iter().map(|&row| before.stitch[row]).collect(),
+                joined: before.joined.into_iter().chain(closed.iter().map(|&row| Stitch {
+                    index: before.stitch[row].into(),
+                    weight: Vec6f::from_iterator(self.stitch_w.column(row).iter().copied()),
+                    stiffness: 0.0,
+                    rest_length: 0.0,
+                    has_rest_length: 0,
+                    start: 0.0,
+                    bend: u32::from(self.stitch_bend[row]),
+                    bend_angle: self.stitch_bend_angle[row],
+                })).collect(),
+            });
+        }
+        self.seam_angle = self.seam_angle.iter().map(|(&v, &angle)| (new32(v), angle)).collect();
+        for &row in closed {
+            self.seam_angle.insert(new32(self.stitch_ind[(0, row)] as u32), self.stitch_bend_angle[row]);
+        }
+        self.stitch_ind = self.stitch_ind.select_columns(&kept);
+        self.stitch_w = self.stitch_w.select_columns(&kept);
+        fn pick<T: Copy>(values: &mut Vec<T>, rows: &[usize]) {
+            *values = rows.iter().map(|&row| values[row]).collect();
+        }
+        pick(&mut self.stitch_stiffness, &kept);
+        pick(&mut self.stitch_rest_length, &kept);
+        pick(&mut self.stitch_has_rest_length, &kept);
+        pick(&mut self.stitch_bend, &kept);
+        pick(&mut self.stitch_join, &kept);
+        pick(&mut self.stitch_bend_angle, &kept);
+
+        // The member each joined vertex takes its values from.
+        let mut held = vec![false; vertices];
+        self.pin.iter().flat_map(|pin| &pin.index).for_each(|&v| held[v] = true);
+        let mut from: Vec<Option<usize>> = vec![None; join.count];
+        for v in 0..vertices {
+            let slot = &mut from[new(v)];
+            if slot.is_none_or(|other| held[v] && !held[other]) {
+                *slot = Some(v);
+            }
+        }
+        let from: Vec<usize> = from.into_iter().map(|v| v.expect("every class has a member")).collect();
+        let columns = |m: &Matrix3xX<f32>| m.select_columns(&from);
+        // An empty table says that the scene has none of its kind.
+        fn per_vertex<T: Copy>(values: &mut Vec<T>, from: &[usize]) {
+            if !values.is_empty() {
+                pick(values, from);
+            }
+        }
+        self.vert = columns(&self.vert);
+        self.vel = columns(&self.vel);
+        self.rest_vert = self.rest_vert.as_ref().map(columns);
+        self.bend_rest_vert = self.bend_rest_vert.as_ref().map(columns);
+        for schedule in [&mut self.rest_vert_schedule, &mut self.bend_rest_vert_schedule].into_iter().flatten() {
+            schedule.frames.iter_mut().for_each(|frame| *frame = columns(frame));
+        }
+        per_vertex(&mut self.vert_dmap, &from);
+        per_vertex(&mut self.rest_vert_mask, &from);
+        per_vertex(&mut self.bend_rest_vert_mask, &from);
+        per_vertex(&mut self.collider_vert_mask, &from);
+        per_vertex(&mut self.object_vert_index, &from);
+        per_vertex(&mut self.group_vert_index, &from);
+        per_vertex(&mut self.pdrd_vert_index, &from);
+        per_vertex(&mut self.cosserat_tilt, &from);
+        if !self.intersect_policy.is_empty() {
+            // It takes what either of its objects allows, as in a weld made
+            // before the run.
+            let mut policy = vec![0u8; join.count];
+            for (v, allowed) in self.intersect_policy.iter().enumerate() {
+                policy[new(v)] |= allowed;
+            }
+            self.intersect_policy = policy;
+        }
+
+        self.rod.iter_mut().for_each(|v| *v = new(*v));
+        self.tri.iter_mut().for_each(|v| *v = new(*v));
+        self.tet.iter_mut().for_each(|v| *v = new(*v));
+        self.stitch_ind.iter_mut().for_each(|v| *v = new(*v));
+        self.tie_vertex.iter_mut().for_each(|v| *v = new32(*v));
+        self.tie_ind.iter_mut().for_each(|v| *v = new32(*v));
+        self.pdrd_vert_list.iter_mut().for_each(|v| *v = new32(*v));
+        for (edge, _) in &mut self.fold_lines {
+            *edge = edge.map(new32);
+        }
+        self.angle_map.edge.iter_mut().for_each(|edge| *edge = edge.map(new32));
+        self.creep_edges.iter_mut().for_each(|edge| *edge = edge.map(new32));
+        self.stitch_lines.iter_mut().for_each(|line| line.vertex = line.vertex.map(new32));
+        for pin in &mut self.pin {
+            pin.index.iter_mut().for_each(|v| *v = new(*v));
+            for op in &mut pin.operations {
+                if let PinOperation::Torque { hint_vertex, .. } = op {
+                    *hint_vertex = new(*hint_vertex);
+                }
+            }
+        }
+        // The collision mesh's vertices follow the scene's own.
+        for v in &mut self.start_link {
+            *v = if (*v as usize) < vertices { new32(*v) } else { *v - (vertices - join.count) as u32 };
+        }
+    }
+
+    /// The stitches that ask to join, `None` once none does: their rows, and
+    /// the two vertices each stands on most.
+    pub fn joining(&self) -> Option<Vec<(usize, [u32; 2])>> {
+        let rows: Vec<_> = (0..self.stitch_ind.ncols()).filter(|&row| self.stitch_join[row][0] != 0).map(|row| {
+            let most = |from: usize| {
+                let slot = (from..from + 3)
+                    .max_by(|&a, &b| self.stitch_w[(a, row)].total_cmp(&self.stitch_w[(b, row)]))
+                    .expect("a side has three slots");
+                self.stitch_ind[(slot, row)] as u32
+            };
+            (row, [most(0), most(3)])
+        }).collect();
+        (!rows.is_empty()).then_some(rows)
+    }
+
+    /// The seam and the row there of stitch `row` (`stitch_join`), and how many
+    /// stitches asked to join when the run began.
+    pub fn join_of(&self, row: usize) -> [i32; 2] {
+        self.stitch_join[row]
+    }
+
+    /// The angle a joined seam rests at along its edge `ends`: the mean of its
+    /// stitches', and of the one at a dart, whose tip no stitch names.
+    pub fn seam_angle(&self, ends: [u32; 2]) -> f32 {
+        let named: Vec<f32> = ends.iter().filter_map(|v| self.seam_angle.get(v).copied()).collect();
+        assert!(!named.is_empty(), "a bend a join made lies on a seam");
+        named.iter().sum::<f32>() / named.len() as f32
+    }
+
+    pub fn joins_asked(&self) -> usize {
+        self.joins_asked
+    }
+
+    /// The triangles that cross another triangle or a rod once `join` has been
+    /// made from the pose `x`, as pairs; a rod's is -1.
+    pub fn crossings(&self, x: &[f32], join: &crate::join::Join) -> std::collections::BTreeSet<(i32, i32)> {
+        let mut still = self.static_vert.clone();
+        apply_displacement(&mut still, &self.displacement, &self.static_vert_dmap);
+        let position = join.mean::<3>(x);
+        let moving = join.count;
+        let verts: Vec<f64> = position.iter().chain(still.iter()).map(|&x| f64::from(x)).collect();
+        let tris: Vec<i32> = self.tri.iter().map(|&v| join.new_of[v] as i32)
+            .chain(self.static_tri.iter().map(|&v| (moving + v) as i32)).collect();
+        let collider: Vec<bool> = (0..tris.len() / 3).map(|i| i >= self.tri.ncols()).collect();
+        let rods: Vec<i32> = self.rod.iter().map(|&v| join.new_of[v] as i32).collect();
+        ppf_cts_core::kernels::intersection::check_self_intersection(
+            ppf_cts_core::kernels::intersection::IntersectionInput {
+                verts: &verts,
+                tris: &tris,
+                is_collider: Some(&collider),
+                rod_edges: Some(&rods),
+                rod_is_collider: None,
+                tri_body_id: None,
+                vert_object_id: None,
+                vert_group_id: None,
+                vert_policy: None,
+                vert_pin_allow: None,
+            },
+        ).into_iter().collect()
+    }
+
+    /// The triangles of shells.
+    pub fn shell_faces(&self) -> Vec<[u32; 3]> {
+        self.tri.columns(0, self.shell_count).column_iter().map(|f| [f[0], f[1], f[2]].map(|v| v as u32)).collect()
+    }
+
+    /// The vertices some pin holds or pulls.
+    pub fn pinned(&self) -> Vec<bool> {
+        let mut held = vec![false; self.vert.ncols()];
+        self.pin.iter().flat_map(|pin| &pin.index).for_each(|&v| held[v] = true);
+        held
+    }
+
+    /// Whether `mesh` was built from this scene's elements, vertex for vertex.
+    pub fn has_elements_of(&self, mesh: &crate::mesh::MeshInfo) -> bool {
+        mesh.has_elements(&self.rod, &self.tri, &self.tet)
+    }
+
     pub fn make_mesh(&mut self) -> MeshSet {
         let vert = self.displaced_vert();
         // Capture the vertex count before `vert` is moved into the MeshSet so
@@ -4273,6 +4783,8 @@ impl Scene {
                 n_vert,
             ),
             rest_vertex,
+            rest_corner: self.rest_corner.clone(),
+            unwelded: self.unwelded.clone(),
             bend_rest_vertex,
             bend_rest_vertex_mask: self.bend_rest_vert_mask.clone(),
             collider_vertex_mask: self.collider_vert_mask.clone(),
@@ -4331,44 +4843,98 @@ impl Scene {
     /// neither small nor smooth. This mirrors, vertex for vertex, the
     /// fix/pull split in `make_constraint` (a per-vertex `pull_weights` entry
     /// overrides the scalar `pull_w`, and `w == 0` is what makes a fix). It is
-    /// only the pin evaluation, without the collision-mesh rebuild
-    /// `make_constraint` also does, because it runs per output frame rather
-    /// than per step.
+    /// only the pin evaluation, because it runs per output frame rather than per
+    /// step.
     pub fn fix_pin_positions(&self, time: f64) -> Vec<(u32, Vec3f)> {
         let mut out = Vec::new();
         for pin in self.pin.iter() {
-            if let Some(unpin_t) = pin.unpin_time {
-                if time >= unpin_t {
-                    continue;
-                }
-            }
-            let torque_only = !pin.operations.is_empty()
-                && pin
-                    .operations
-                    .iter()
-                    .all(|op| matches!(op, PinOperation::Torque { .. }));
-            if torque_only {
+            if pin.unpinned_at(time) || pin.torque_only() {
                 continue;
             }
             for (i, &ind) in pin.index.iter().enumerate() {
-                let w = pin
-                    .pull_weights
-                    .as_ref()
-                    .map(|v| v[i])
-                    .unwrap_or(pin.pull_w);
-                if w > 0.0 {
+                if pin.weight(i) > 0.0 {
                     continue;
                 }
-                let mut position: Vector3<f32> = self.vert.column(ind).into();
-                for op in pin.operations.iter() {
-                    let (new_pos, _) = apply_pin_op(op, position, i, time);
-                    position = new_pos;
-                }
+                let position = apply_pin_ops(&pin.operations, self.vert.column(ind).into(), i, time);
                 let dx = self.displacement.column(self.vert_dmap[ind] as usize);
                 out.push((ind as u32, position + dx));
             }
         }
         out
+    }
+
+    /// The times at which a held pin, a wall or a sphere starts, stops or turns
+    /// abruptly, in order.
+    ///
+    /// A step that runs past such a time carries the free vertices along one
+    /// straight line while the pin's path bends, so a frame inside that step
+    /// shows the pin off the line its contacts were solved on: a plate that
+    /// stops in mid-step was written inside the soft body it presses. The run
+    /// loop ends a step there instead (`step_to_corner`).
+    pub fn held_corner_times(&self) -> Vec<f64> {
+        let period = 1.0 / self.args.fps;
+        let mut times = Vec::new();
+        for pin in self.pin.iter() {
+            if pin.torque_only() {
+                continue;
+            }
+            let held: Vec<(usize, Vec3f)> = (pin.index.iter().enumerate())
+                .filter(|(i, _)| pin.weight(*i) <= 0.0)
+                .map(|(i, &ind)| (i, self.vert.column(ind).into()))
+                .collect();
+            times.extend(
+                path_corners(&pin.operations, &held, period)
+                    .into_iter()
+                    .filter(|t| !pin.unpinned_at(*t)),
+            );
+        }
+        for wall in &self.wall {
+            let path = |t: f64| to_arr(wall.position_at(t)).to_vec();
+            times.extend(corners(wall.timing.clone(), period, path).into_iter().filter(|t| wall.active_at(*t)));
+        }
+        for sphere in &self.sphere {
+            let path = |t: f64| {
+                let (center, radius) = sphere.place_at(t);
+                let [x, y, z] = to_arr(center);
+                vec![x, y, z, f64::from(radius)]
+            };
+            times.extend(corners(sphere.timing.clone(), period, path).into_iter().filter(|t| sphere.active_at(*t)));
+        }
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        times
+    }
+
+    /// How far the held pins and the surfaces of the walls and spheres stand at
+    /// `frame` from the straight line between where they are at `start` and at
+    /// `end`, at most.
+    pub fn held_off_line(&self, start: f64, frame: f64, end: f64) -> f32 {
+        let along = ((frame - start) / (end - start)) as f32;
+        let mut most = 0.0f32;
+        for pin in self.pin.iter() {
+            if pin.operations.is_empty() || pin.torque_only() || pin.unpinned_at(frame) {
+                continue;
+            }
+            for (i, &ind) in pin.index.iter().enumerate() {
+                if pin.weight(i) > 0.0 {
+                    continue;
+                }
+                let rest = self.vert.column(ind).into();
+                let [a, b, c] = [start, frame, end].map(|t| apply_pin_ops(&pin.operations, rest, i, t));
+                let line = a + (c - a) * along;
+                most = most.max(f32::from((b - line).norm()));
+            }
+        }
+        for wall in self.wall.iter().filter(|w| w.active_at(frame)) {
+            let [a, b, c] = [start, frame, end].map(|t| wall.position_at(t));
+            most = most.max(f32::from((b - a - (c - a) * along).dot(&wall.normal)).abs());
+        }
+        for sphere in self.sphere.iter().filter(|s| s.active_at(frame)) {
+            let [a, b, c] = [start, frame, end].map(|t| sphere.place_at(t));
+            let moved = f32::from((b.0 - a.0 - (c.0 - a.0) * along).norm());
+            most = most.max(moved + (b.1 - a.1 - (c.1 - a.1) * along).abs());
+        }
+        most
     }
 
     /// Whether the scene carries any display pins (see `DisplayPin`).
@@ -4390,11 +4956,7 @@ impl Scene {
         for pin in self.display_pin.iter() {
             active.push(pin.unpin_time.is_none_or(|ut| time < ut));
             for i in 0..pin.rest.ncols() {
-                let mut position: Vector3<f32> = pin.rest.column(i).into();
-                for op in pin.operations.iter() {
-                    let (new_pos, _) = apply_pin_op(op, position, i, time);
-                    position = new_pos;
-                }
+                let position = apply_pin_ops(&pin.operations, pin.rest.column(i).into(), i, time);
                 let dx = self.displacement.column(pin.dmap[i] as usize);
                 out.push(position + dx);
             }
@@ -4428,6 +4990,34 @@ fn from_arr(a: [f64; 3]) -> Vector3<f32> {
         check_position_domain(a[1], "a driven pin position", "component 1") as f32,
         check_position_domain(a[2], "a driven pin position", "component 2") as f32,
     )
+}
+
+/// One summary line, `name: (max: .., min: .., mean: ..)`, over `vals`. The
+/// mean is summed in double precision. An empty `vals` is not skipped here
+/// (it prints the empty fold's infinities and a NaN mean); callers that skip
+/// one test for it first.
+fn push_range_line(content: &mut String, name: &str, vals: &[f32]) {
+    let min = vals.iter().cloned().fold(f32::INFINITY, f32::min);
+    let max = vals.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f64 = vals.iter().map(|&v| v as f64).sum();
+    let mean = (sum / vals.len() as f64) as f32;
+    content.push_str(&format!(
+        "{name}: (max: {max:.4e}, min: {min:.4e}, mean: {mean:.4e})\n"
+    ));
+}
+
+/// `position` advanced through every operation of a pin, in order, as of
+/// `time`.
+fn apply_pin_ops(
+    operations: &[PinOperation],
+    mut position: Vector3<f32>,
+    vert_idx: usize,
+    time: f64,
+) -> Vector3<f32> {
+    for op in operations {
+        position = apply_pin_op(op, position, vert_idx, time).0;
+    }
+    position
 }
 
 /// Advance `position` through one pin operation as of `time`. Returns the new
@@ -4570,9 +5160,216 @@ fn apply_pin_op(
     }
 }
 
+/// The corners of one pin's path, from `held`, its held vertices with their
+/// index in the pin. The candidates are the ends of each operation and every
+/// keyframe.
+fn path_corners(operations: &[PinOperation], held: &[(usize, Vec3f)], period: f64) -> Vec<f64> {
+    const SAMPLES: usize = 64;
+    let mut times: Vec<f64> = Vec::new();
+    for op in operations {
+        match op {
+            PinOperation::MoveBy { t_start, t_end, .. }
+            | PinOperation::MoveTo { t_start, t_end, .. }
+            | PinOperation::Spin { t_start, t_end, .. }
+            | PinOperation::Scale { t_start, t_end, .. } => times.extend([*t_start, *t_end]),
+            // A force: the vertices it drives are free.
+            PinOperation::Torque { .. } => {}
+            PinOperation::TransformKeyframes { times: keys, .. } => times.extend(keys),
+        }
+    }
+    let sampled: Vec<(usize, Vec3f)> =
+        held.iter().step_by(held.len().div_ceil(SAMPLES).max(1)).copied().collect();
+    corners(times, period, |t| {
+        sampled.iter().flat_map(|&(i, rest)| to_arr(apply_pin_ops(operations, rest, i, t))).collect()
+    })
+}
+
+/// Which of `times` are corners of `path`, the numbers that place a held thing.
+///
+/// An animated path arrives with a key per output frame, so a smooth one has a
+/// key in nearly every step and a key alone is not a corner. A corner is a
+/// change of velocity that stands out: over four times the change in the same
+/// direction one frame before and one frame after, each taken over one frame.
+fn corners(mut times: Vec<f64>, period: f64, path: impl Fn(f64) -> Vec<f64>) -> Vec<f64> {
+    const STANDS_OUT: f64 = 4.0;
+    // An operation without an end has one at infinity.
+    times.retain(|t| t.is_finite());
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    // How the path's travel per frame changes at `time`.
+    let change = |time: f64| -> Vec<f64> {
+        let [a, b, c] = [-1.0, 0.0, 1.0].map(|s| path(time + s * period));
+        (0..b.len()).map(|k| a[k] - 2.0 * b[k] + c[k]).collect()
+    };
+    let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
+    times.retain(|&time| {
+        let here = change(time);
+        let size = dot(&here, &here);
+        // Below this the change is the rounding of the poses it is taken from.
+        let rounding: f64 =
+            path(time).iter().map(|x| (4.0 * f64::from(f32::EPSILON) * x).powi(2)).sum();
+        size > rounding
+            && [-1.0, 1.0]
+                .iter()
+                .all(|s| size > STANDS_OUT * dot(&here, &change(time + s * period)))
+    });
+    times
+}
+
+/// The length of the step from `time`: `dt`, or less so that a step ends at the
+/// next of the sorted `corners`. A corner between one and two steps away is
+/// reached in two equal steps, which leaves no sliver of a step behind.
+pub(crate) fn step_to_corner(time: f64, dt: f32, corners: &[f64]) -> f32 {
+    let full = f64::from(dt);
+    // A step's length is an f32, so a step ends at a corner up to rounding: one
+    // this close is the corner the last step ended at.
+    let next = corners.partition_point(|c| *c <= time + 1.0e-3 * full);
+    match corners.get(next).map(|c| c - time) {
+        Some(gap) if gap <= full => gap as f32,
+        Some(gap) if gap < 2.0 * full => (0.5 * gap) as f32,
+        _ => dt,
+    }
+}
+
+/// The length of the step from `time`: `dt`, or less so that a step ends at a
+/// frame at which `off_line(start, frame, end)`, how far the held pins stand off
+/// the line between the ends of the step the frame would fall in, is over
+/// `allowed`.
+///
+/// A frame inside a step shows a free vertex on that line and a pin on its path,
+/// and only the two ends were solved free of contact. A frame between one and
+/// two steps away is reached in two equal ones, as in `step_to_corner`.
+pub(crate) fn step_to_frame(
+    time: f64,
+    dt: f32,
+    fps: f64,
+    allowed: f32,
+    off_line: impl Fn(f64, f64, f64) -> f32,
+) -> f32 {
+    let full = f64::from(dt);
+    let mut frame = (time * fps).floor() + 1.0;
+    // As in `step_to_corner`: this close is the frame the last step ended at.
+    if frame / fps <= time + 1.0e-3 * full {
+        frame += 1.0;
+    }
+    while frame / fps - time < 2.0 * full {
+        let gap = frame / fps - time;
+        let start = if gap < full { time } else { time + full };
+        if off_line(start, frame / fps, start + full) > allowed {
+            return (if gap <= full { gap } else { 0.5 * gap }) as f32;
+        }
+        frame += 1.0;
+    }
+    dt
+}
+
 #[cfg(test)]
 mod pin_op_tests {
     use super::*;
+
+    fn slide(t_start: f64, t_end: f64, transition: &str) -> PinOperation {
+        PinOperation::MoveBy {
+            delta: Matrix3xX::from_column_slice(&[1.0, 0.0, 0.0]),
+            t_start,
+            t_end,
+            transition: transition.to_string(),
+            bezier_handles: None,
+        }
+    }
+
+    #[test]
+    fn a_path_turns_a_corner_where_it_starts_and_stops_abruptly() {
+        let held = [(0, from_arr([0.0, 0.0, 0.0]))];
+        let corners = |ops: &[PinOperation]| path_corners(ops, &held, 1.0 / 60.0);
+        assert_eq!(corners(&[slide(0.5, 1.0, "linear")]), [0.5, 1.0]);
+        // Eased, and handed on at one velocity: nothing stands out.
+        assert!(corners(&[slide(0.5, 1.5, "smooth")]).is_empty());
+        assert_eq!(
+            corners(&[slide(0.5, 1.0, "linear"), slide(1.0, 1.5, "linear")]),
+            [0.5, 1.5]
+        );
+    }
+
+    #[test]
+    fn a_keyed_wall_holds_outside_its_keys_and_turns_at_them() {
+        let wall = |transition: &str| InvisibleWall {
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            position: Matrix3xX::from_column_slice(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
+            timing: vec![0.0, 0.25, 0.75],
+            transition: transition.to_string(),
+            contact_gap: 1e-3,
+            friction: 0.0,
+            active_duration: -1.0,
+            thickness: 1.0,
+        };
+        let turns = |wall: &InvisibleWall| {
+            corners(wall.timing.clone(), 1.0 / 60.0, |t| to_arr(wall.position_at(t)).to_vec())
+        };
+        let linear = wall("linear");
+        for (time, height) in [(-1.0, 0.0), (0.1, 0.0), (0.25, 0.0), (0.5, 0.5), (0.75, 1.0), (9.0, 1.0)] {
+            assert!((to_arr(linear.position_at(time))[2] - height).abs() < 1e-6, "at {time}");
+        }
+        assert_eq!(turns(&linear), [0.25, 0.75]);
+        assert!(turns(&wall("smooth")).is_empty());
+    }
+
+    #[test]
+    fn a_spin_without_an_end_turns_a_corner_at_its_start_alone() {
+        let mut endless = spin(90.0);
+        if let PinOperation::Spin { t_end, .. } = &mut endless {
+            *t_end = f64::INFINITY;
+        }
+        let held = [(0, from_arr([1.0, 0.0, 0.0]))];
+        assert_eq!(path_corners(&[endless], &held, 1.0 / 60.0), [1.0]);
+    }
+
+    #[test]
+    fn steps_end_at_the_corners_and_leave_no_sliver() {
+        let (dt, corners) = (0.01f32, [0.0512, 0.0998, 0.2]);
+        let (mut time, mut ends, mut shortest) = (0.0f64, Vec::new(), dt);
+        while time < 0.3 {
+            let step = step_to_corner(time, dt, &corners);
+            assert!(step > 0.0 && step <= dt);
+            shortest = shortest.min(step);
+            time += f64::from(step);
+            ends.push(time);
+        }
+        for c in corners {
+            assert!(ends.iter().any(|t| (t - c).abs() < 1.0e-8), "no step ends at {c}");
+        }
+        assert!(shortest > 0.49 * dt, "a step of {shortest}");
+        assert_eq!(step_to_corner(0.3, dt, &corners), dt);
+        assert_eq!(step_to_corner(0.0, dt, &[]), dt);
+    }
+
+    #[test]
+    fn steps_end_at_the_frames_a_bent_path_passes() {
+        let (dt, fps) = (0.01f32, 60.0);
+        // Speeds up from 0.2 s to 0.3 s, and is straight before and after.
+        let path = |t: f64| {
+            let s = (t - 0.2).clamp(0.0, 0.1);
+            50.0 * s * s + 10.0 * (t - 0.3).max(0.0)
+        };
+        let off = |a: f64, f: f64, b: f64| {
+            (path(f) - path(a) - (path(b) - path(a)) * (f - a) / (b - a)).abs() as f32
+        };
+        let (mut time, mut worst, mut shortest, mut steps) = (0.0f64, 0.0f32, dt, 0);
+        while time < 0.5 {
+            let step = step_to_frame(time, dt, fps, 1.0e-5, off);
+            let end = time + f64::from(step);
+            let frame = ((time * fps).floor() + 1.0) / fps;
+            if frame < end {
+                worst = worst.max(off(time, frame, end));
+            }
+            shortest = shortest.min(step);
+            steps += 1;
+            time = end;
+        }
+        assert!(worst <= 1.0e-5, "a frame stands {worst} off its line");
+        assert!(shortest > 0.49 * dt, "a step of {shortest}");
+        assert!(steps < 55, "{steps} steps, and 50 without the bend");
+        assert_eq!(step_to_frame(0.123, dt, fps, 1.0e-5, |_, _, _| 0.0), dt);
+    }
 
     fn spin(angular_velocity: f32) -> PinOperation {
         PinOperation::Spin {
@@ -4773,6 +5570,7 @@ mod clock_settings_tests {
             target_toi: 0.25,
             min_newton_steps: 0,
             max_newton_steps: 2048,
+            stitch_closing: 0.0,
         }
     }
 

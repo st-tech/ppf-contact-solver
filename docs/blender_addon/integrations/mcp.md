@@ -13,7 +13,7 @@ The server is off until you [start it](#starting-the-server) from the
 :alt: Diagram of three ways to drive the add-on. AI agents and automation use the MCP Streamable HTTP server on localhost:9633, which carries the label "localhost only (do not expose)". A person in the Blender sidebar uses Blender operators. A Python user calls the add-on's Python API. All three end in one box labeled Add-on core, then one box labeled Transport that lists the SSH, Docker, Docker over SSH and native connection types and leads to ppf-cts-server.
 :width: 820px
 
-The MCP server, the sidebar and the [Python API](./python_api.md) drive the
+The MCP server, the sidebar and the [Python API](python_api.md) drive the
 same actions over one transport to `ppf-cts-server`. A `tools/call` that
 starts a transfer, solve or fetch runs the panel button's operator. It is
 refused when that operator's availability check fails. See
@@ -24,7 +24,7 @@ refused when that operator's availability check fails. See
 
 - A JSON interface that does not change when the panel layout changes.
 - Input checks on the tools that add pins, merge pairs and invisible colliders.
-  The [Python API](./python_api.md) applies the same checks. A refusal names
+  The [Python API](python_api.md) applies the same checks. A refusal names
   the problem, for example:
   - a missing object or vertex group
   - a merge of an object with itself
@@ -143,7 +143,7 @@ These tools also act outside the scene. All work with **Debug Options** off.
 | `render_animation` with `overwrite` | renders over the frame files at the output paths; deletes the rest after the first frame renders | <!-- [feature] tool:render_animation -->
 | `migrate_pc2_cache` | copies or moves the `.blend` file's `data/` folder | <!-- [feature] tool:migrate_pc2_cache -->
 | `populate_example` | runs an add-on example script as Python | <!-- [feature] tool:populate_example -->
-| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_statistics_csv`, `export_jupyter_notebook`, `capture_viewport_image` | write to the path you name, rewriting an existing file | <!-- [feature] tool:export_jupyter_notebook --> <!-- [feature] tool:save_profile --> <!-- [feature] tool:export_usd --> <!-- [feature] tool:export_alembic --> <!-- [feature] tool:export_statistics_csv --> <!-- [feature] tool:capture_viewport_image -->
+| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_statistics_csv`, `export_jupyter_notebook`, `capture_viewport_image`, `save_flow_pictures` | write to the path you name, rewriting an existing file | <!-- [feature] tool:export_jupyter_notebook --> <!-- [feature] tool:save_profile --> <!-- [feature] tool:export_usd --> <!-- [feature] tool:export_alembic --> <!-- [feature] tool:export_statistics_csv --> <!-- [feature] tool:capture_viewport_image -->
 
 None of these is marked open-world, and only `delete_log_file` is marked
 destructive. Keep your client's approval prompts on for them and for the
@@ -160,7 +160,7 @@ port that runs Python.
 
 ## Exposed Tools
 
-The [MCP Tool Reference](./mcp_reference.rst) lists every tool with parameters
+The [MCP Tool Reference](mcp_reference.rst) lists every tool with parameters
 and description. A running server lists them through `tools/list`, with input
 schemas; the CLI's `tools` subcommand prints that list.
 
@@ -174,28 +174,35 @@ schemas; the CLI's `tools` subcommand prints that list.
 
 For a raw HTTP `tools/call`, see **Under the hood** in [Protocol](#protocol).
 
+### Behavior Annotations
+
 `tools/list` also carries behavior annotations, which clients can use to decide
 when to ask you:
-- `get_*` and `list_*`: read-only and idempotent.
-- `remove_*`, `delete_*` and `clear_*`: destructive (`clear_*` also
-  idempotent).
-- `resolve_all_intersections`: destructive, because it rewrites vertex
-  coordinates. <!-- [feature] tool:resolve_all_intersections -->
-- `run_python_script` and `execute_shell_command`: destructive and open-world.
-- `scan_meshes` and `detect_isolated_static_vertices`: read-only. <!-- [feature] tool:scan_meshes --> <!-- [feature] tool:detect_isolated_static_vertices -->
-- Some tools that only add (`create_group`, `add_invisible_wall` and the like): not
-  destructive. <!-- [feature] tool:create_group --> <!-- [feature] tool:add_invisible_wall -->
-- Most `set_*` tools: idempotent.
-- Every other tool carries no annotation, so it may write and may destroy.
+
+| Tools | Annotation |
+| --- | --- |
+| `get_*` and `list_*` | read-only and idempotent |
+| `remove_*`, `delete_*` and `clear_*` | destructive (`clear_*` also idempotent) |
+| `resolve_all_intersections` | destructive, because it rewrites vertex coordinates <!-- [feature] tool:resolve_all_intersections --> |
+| `run_python_script` and `execute_shell_command` | destructive and open-world |
+| `scan_meshes` and `detect_isolated_static_vertices` | read-only <!-- [feature] tool:scan_meshes --> <!-- [feature] tool:detect_isolated_static_vertices --> |
+| Some tools that only add (`create_group`, `add_invisible_wall` and the like) | not destructive <!-- [feature] tool:create_group --> <!-- [feature] tool:add_invisible_wall --> |
+| Most `set_*` tools | idempotent |
+| `get_node_type`, `check_node_graph` and the like | see [Node Graphs over MCP](../workflow/node_editor.md#node-graphs-over-mcp) |
+| Every other tool | no annotation, so it may write and may destroy |
 
 ### Reading Errors and Panel State
 
 | Tool | Returns |
 | --- | --- |
-| `get_latest_error` | `local_error`, `remote_error`, `has_errors` | <!-- [feature] tool:get_latest_error -->
+| `get_latest_error` | `local_error`, `remote_error`, `prepare_refusal`, `has_errors` | <!-- [feature] tool:get_latest_error -->
 | `get_remote_status` | also `crash_kind` (solver crash cause) and `violations` (what a refused Transfer found, as the overlay draws them) | <!-- [feature] tool:get_remote_status -->
 | `get_cache_status` | the Solver panel's warnings under the bake buttons | <!-- [feature] tool:get_cache_status -->
 | `get_console_lines` | the add-on console: `console_lines`, `line_count` | <!-- [feature] tool:get_console_lines -->
+
+`prepare_refusal` is why the latest Transfer, Update Params, Run or Resume sent
+nothing while preparing the scene. It stays until the next one.
+`get_remote_status` reports it too.
 
 `get_cache_status` covers:
 
@@ -253,7 +260,8 @@ entries.
 
 The server's instructions tell an agent to read each tool's description and
 schema before calling it. They give the build order: connect, create a group,
-assign objects, constrain, set parameters, build, solve, fetch. Clients get
+assign objects, constrain, set parameters, build, solve, fetch. They also point
+to [node graphs](../workflow/node_editor.md#node-graphs-over-mcp). Clients get
 them from `server/discover`; session-bound clients also from `initialize`.
 
 `prompts/list` and `prompts/get` offer four prompts, each naming one workflow's
@@ -305,16 +313,19 @@ Undo does not restore files on disk:
 - A capture file that an undone call wrote stays, unreferenced, until
   `clear_all_deformations`.
 
-<!-- [feature] tool:select_pin_vertices -->
+### During a User Interaction
+
 While the user is in the middle of an interaction (a transform drag, stroke or
-knife cut), no panel button can be pressed. Every editing tool, bake and
-capture is refused. Also refused are `clear_local_animation`,
-`fetch_animation` and `transfer_data`. So are `update_params`, `run_simulation`, `resume_simulation`,
-`resume_simulation_from`, `debug_transfer_without_build`, `export_usd`,
-`export_alembic`, `render_animation`, `scan_meshes` and
-`select_pin_vertices`, as are the `connect_*` tools. Reads, the abort and stop
-tools, `connect` and `disconnect` still answer. `start_remote_server` waits too.
-Call again once the interaction is confirmed or canceled.
+knife cut), no panel button can be pressed. Call again once the interaction is
+confirmed or canceled.
+
+| During an interaction | Tools |
+| --- | --- |
+| Refused: editing | every editing tool, bake and capture; `save_flow_pictures`, `clear_local_animation`, `set_current_frame`, `select_pin_vertices` <!-- [feature] tool:select_pin_vertices --> |
+| Refused: connecting and solving | the `connect_*` tools, `fetch_animation`, `transfer_data`, `update_params`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `debug_transfer_without_build` |
+| Refused: export, render and scan | `export_usd`, `export_alembic`, `render_animation`, `scan_meshes` |
+| Waits | `start_remote_server` |
+| Still answer | reads, the abort and stop tools, `connect` and `disconnect` |
 
 An open File Browser is not such an interaction; calls run.
 
@@ -324,35 +335,46 @@ in Blender, scene settings changed in Edit Mode are not in Edit Mode undo.
 ## Tool Calls and Long-Running Tools
 
 A tool that starts long work returns once the work has started, with a message such as
-`Data transfer initiated` or `Simulation started`. Poll for the outcome:
+`Data transfer initiated` or `Simulation started`.
+
+### Polling for the Outcome
 
 | Tools that start work | Poll with |
 | --- | --- |
 | `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for a failed or lost connection. After a port-in-use failure, once our solver server answers on that port, `error` is empty and the message is in `superseded_error` | <!-- [feature] tool:connect -->
-| `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` | <!-- [feature] tool:start_remote_server --> <!-- [feature] tool:stop_remote_server --> <!-- [feature] tool:update_remote_status --> <!-- [feature] tool:debug_transfer_without_build --> <!-- [feature] tool:build_remote_scene --> <!-- [feature] tool:transfer_data --> <!-- [feature] tool:resume_simulation --> <!-- [feature] tool:terminate_simulation --> <!-- [feature] tool:kill_other_solvers --> <!-- [feature] tool:save_and_quit_simulation --> <!-- [feature] tool:update_params --> <!-- [feature] tool:delete_remote_data --> <!-- [feature] tool:resume_simulation_from -->
+| Server and status: `start_remote_server`, `stop_remote_server`, `update_remote_status`, `kill_other_solvers`, `delete_remote_data` | `get_remote_status`: `current_status`, `progress`, `message`, `error` | <!-- [feature] tool:start_remote_server --> <!-- [feature] tool:stop_remote_server --> <!-- [feature] tool:update_remote_status --> <!-- [feature] tool:kill_other_solvers --> <!-- [feature] tool:delete_remote_data -->
+| Transfer and build: `transfer_data`, `update_params`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` | <!-- [feature] tool:debug_transfer_without_build --> <!-- [feature] tool:build_remote_scene --> <!-- [feature] tool:transfer_data --> <!-- [feature] tool:update_params -->
+| Solve: `run_simulation`, `resume_simulation`, `resume_simulation_from`, `terminate_simulation`, `save_and_quit_simulation` | `get_remote_status`: `current_status`, `progress`, `message`, `error` | <!-- [feature] tool:resume_simulation --> <!-- [feature] tool:terminate_simulation --> <!-- [feature] tool:save_and_quit_simulation --> <!-- [feature] tool:resume_simulation_from -->
 | `force_terminate_server` while connected | `get_remote_status`: `server_running`, `kill_report` |
 | `refresh_solver_gpus` | `list_solver_gpus`: `probed`, `devices`; `list_solver_builds` for builds | <!-- [feature] tool:refresh_solver_gpus -->
 | `install_cbor2`, `install_paramiko`, `install_docker` | `get_install_status`: `installing`, then `last_result`, `last_error` |
 | `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total`, then `last_run` |
 | `debug_data_send` | `get_remote_status`: `current_status`, `error`; `debug_data_receive` then `get_debug_operation_results` | <!-- [feature] tool:debug_data_send --> <!-- [feature] tool:get_debug_operation_results -->
 | `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` | <!-- [feature] tool:execute_shell_command --> <!-- [feature] tool:get_shell_command_result -->
+| `start_from_frame` | `get_modal_job_status`: `start_from_frame` in `last_outcomes` |
 | `fetch_animation` | `get_fetch_status`: frames fetched into Blender | <!-- [feature] tool:fetch_animation --> <!-- [feature] tool:get_fetch_status -->
 | `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake, capture or panel-started Resolve All Intersections; `get_resolve_intersections_report`: how a Resolve (All) Intersections run ended | <!-- [feature] tool:bake_group_animation --> <!-- [feature] tool:get_resolve_intersections_report --> <!-- [feature] tool:capture_static_deformation --> <!-- [feature] tool:capture_pin_deformation --> <!-- [feature] tool:recapture_all_deformations --> <!-- [feature] tool:bake_all_animation --> <!-- [feature] tool:get_modal_job_status -->
+
+### Stopping Work
 
 To stop work, call the matching tool and poll the same status until it stops:
 
 | Work | Stop with |
 | --- | --- |
-| Transfer, fetch, build, panel-started upload preparation (**Cancel**) | `abort_operation` |
+| Transfer, fetch, build, upload preparation (**Cancel**) | `abort_operation` |
 | Keyframe bake | `abort_bake` | <!-- [feature] tool:abort_bake -->
 | Capture | `abort_static_deformation_capture`, `abort_pin_deformation_capture` | <!-- [feature] tool:abort_static_deformation_capture --> <!-- [feature] tool:abort_pin_deformation_capture -->
-| Panel's Resolve All Intersections | `abort_resolve_intersections` | <!-- [feature] tool:abort_resolve_intersections -->
+| Panel's Resolve Intersections or Resolve All Intersections | `abort_resolve_intersections` | <!-- [feature] tool:abort_resolve_intersections -->
 | Debug Render | `stop_render_animation` |
 | Server start still launching | `stop_remote_server` |
 | Solve, at once | `terminate_simulation` |
 | Solve, saving state first | `save_and_quit_simulation` |
 | Other projects' solvers, such as an earlier session's | `kill_other_solvers` |
 
+Rules for stopping and for other runs:
+
+- While `transfer_data`, `run_simulation`, `update_params` or a resume tool is
+  encoding, later calls wait for it. `abort_operation` does not, and cancels it.
 - `terminate_simulation`, `save_and_quit_simulation` and `abort_operation` are
   refused when the panel offers no button.
 - `get_remote_status` counts other solvers as `other_solvers` and, where it
@@ -363,6 +385,8 @@ To stop work, call the matching tool and poll the same status until it stops:
   It lasts until another start, a build or the connection ends.
 - `disconnect` ends or cancels a connection. It is refused during a transfer or
   fetch.
+
+### Results
 
 A result's `content` holds the return value as JSON text. `structuredContent`
 holds it parsed when it is a JSON object. A failed tool sets `isError`. A call
@@ -418,15 +442,25 @@ An unknown URI returns JSON-RPC error `-32602`, naming it in `data.uri`
 
 The server speaks MCP over Streamable HTTP and answers three revisions.
 
+### Basics
+
 | Property  | Value                                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------------------- |
 | Revisions | `2026-07-28` (stateless, no handshake), and `2025-11-25` and `2025-06-18` (session-bound, open with `initialize`) |
 | Transport | Streamable HTTP on the single endpoint `/mcp`                                                           |
 | Requests  | `POST /mcp`, one JSON-RPC request or notification per POST; batches are refused                         |
-| Methods   | `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` (always empty), `resources/read`, `prompts/list`, `prompts/get`; `subscriptions/listen` for `2026-07-28`; `initialize` and `ping` for `2025-11-25` and `2025-06-18` |
+| Methods   | See the table below |
 | Lists     | Never paged; a request carrying a `cursor` is refused                                                   |
 | Origin    | An `Origin` or `Host` other than `localhost`, `127.0.0.1` or `::1` is refused with HTTP 403; an HTTP/1.1 request with no `Host`, or an empty one, with HTTP 400 |
 | CORS      | Enabled on every response                                                                               |
+
+| Revisions | Methods |
+| --- | --- |
+| All | `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` (always empty), `resources/read`, `prompts/list`, `prompts/get` |
+| `2026-07-28` only | `subscriptions/listen` |
+| `2025-11-25` and `2025-06-18` only | `initialize`, `ping` |
+
+### Which Revision a Request Uses
 
 A request is `2026-07-28` in either of these cases:
 
@@ -514,17 +548,21 @@ A `tools/call` that finishes within about a second returns one JSON response. A
 slower one streams when `Accept` allows `text/event-stream`; otherwise the
 client waits. The result is the last event. Every two seconds before it comes
 `notifications/progress` (with a `progressToken` in `params._meta`) or a
-keep-alive comment.
+keep-alive comment. While the call is preparing the scene, the notification's
+`message` names the step and how full the panel's progress bar is.
 
-- `2026-07-28`: closing the connection cancels the call, streamed or not. A
-  queued call never runs; a running one's result is discarded.
+- `2026-07-28`: closing the connection cancels the call, streamed or not.
 - `2025-11-25` and `2025-06-18`: a dropped connection does not cancel.
   `notifications/cancelled` with the request id does, and the call gets no
   response.
 
-A call still running after 900 seconds is abandoned with an error result. The
-handler may still run on Blender's main thread. A call that never started is
-dropped from the queue.
+A cancelled call that has not started never runs. One still preparing the
+scene (`transfer_data`, `run_simulation`, `update_params` or a resume) stops
+with nothing sent, as at **Cancel**. Any other finishes, and its result is
+discarded.
+
+A call still running after 900 seconds is cancelled the same way, with an error
+result.
 
 **Errors**
 
@@ -559,19 +597,20 @@ These refusals happen before JSON-RPC handling:
 | `415` | body not declared `Content-Type: application/json` (non-UTF-8 `charset` included) |
 | `400` | malformed request line or headers: a folded header, HTTP/1.1 without `Host`, or a repeated `Content-Type`, `Content-Length`, `Host` or `Mcp-*` |
 
-- A header section over 64 KiB, or a chunked trailer over 8 KiB, is answered
-  `431`.
-- A chunk-size line over 4 KiB, or chunk framing over 1 MiB, gets `400`.
-- A request whose line and header section do not arrive within 5 seconds is
-  dropped without an answer. So idle clients cannot hold the 256 connection
-  slots.
-- A body not received within 60 seconds of the connection is answered `408`.
-- An `Expect` other than `100-continue` gets `417`.
-- A `Transfer-Encoding` other than `chunked` gets `501`.
-- A request line with no HTTP version gets `505`.
-- Every refusal carries a JSON-RPC error with no `id`; `HEAD` gets headers
-  only.
-- A non-Unicode string in the JSON (unpaired `\ud800`) gets `-32600`, no `id`.
+Size, time and framing limits:
+
+| Condition | Answer |
+| --- | --- |
+| A header section over 64 KiB, or a chunked trailer over 8 KiB | `431` |
+| A chunk-size line over 4 KiB, or chunk framing over 1 MiB | `400` |
+| A request whose line and header section do not arrive within 5 seconds | dropped without an answer, so idle clients cannot hold the 256 connection slots |
+| A body not received within 60 seconds of the connection | `408` |
+| An `Expect` other than `100-continue` | `417` |
+| A `Transfer-Encoding` other than `chunked` | `501` |
+| A request line with no HTTP version | `505` |
+| A non-Unicode string in the JSON (unpaired `\ud800`) | `-32600`, no `id` |
+
+Every refusal carries a JSON-RPC error with no `id`; `HEAD` gets headers only.
 
 **Thread model**
 
@@ -641,8 +680,8 @@ the scene changes:
 ## See Also
 
 - [Scene Setup via MCP](mcp_scene_setup.md): building a scene.
-- [MCP Tool Reference](./mcp_reference.rst): every tool.
-- [Blender Python API](./python_api.md): the same actions from Blender.
+- [MCP Tool Reference](mcp_reference.rst): every tool.
+- [Blender Python API](python_api.md): the same actions from Blender.
 - [Security](../security.md#code-execution-risk-mcp): code-execution risk.
 - [Troubleshooting](../troubleshooting.md#mcp-server): port conflicts, start
   failures.

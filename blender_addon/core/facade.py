@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from typing import Any
 
 from ..models.defaults import DEFAULT_SERVER_PORT, DEFAULT_SSH_KEEPALIVE_INTERVAL
@@ -86,6 +88,10 @@ class CommunicatorFacade:
         # ``AppState.command_id``).
         self._next_command_id = 1
         self._next_upload_id = 1
+        # Counts the connection attempts, so a watcher of one can tell that a
+        # later one has taken its place.
+        self.connect_serial = 0
+        self._keeping_error = False
 
     # -- project name --
 
@@ -370,6 +376,8 @@ class CommunicatorFacade:
         The events queued ahead of it are processed first, so whether it is
         accepted is known only from here, not from the state read before.
         """
+        if isinstance(event, ConnectRequested):
+            self.connect_serial += 1
         self._engine.dispatch(event)
         return tick(event)
 
@@ -409,6 +417,7 @@ class CommunicatorFacade:
         accepted = bool(effects)
         if accepted:
             self._bind_apply_scene(context)
+            self._bind_report_scene(context)
         elif self._runner.on_run_taken_up is on_taken_up:
             self._runner.on_run_taken_up = previous
         return accepted
@@ -453,6 +462,7 @@ class CommunicatorFacade:
         accepted = bool(tick(event))
         if accepted:
             self._bind_apply_scene(context)
+            self._bind_report_scene(context)
         return accepted
 
     def saved_state_frames(self) -> list[int]:
@@ -515,6 +525,13 @@ class CommunicatorFacade:
         if context:
             from .client import bind_apply_scene
             bind_apply_scene(context.scene)
+
+    def _bind_report_scene(self, context) -> None:
+        """The violations the request just made reports are of *context*'s
+        scene."""
+        if context:
+            from .client import bind_report_scene
+            bind_report_scene(context.scene)
 
     def abort(self) -> bool:
         # Whether a build is cancelled is the reducer's decision, made on the
@@ -599,6 +616,12 @@ class CommunicatorFacade:
         accepted = bool(self._dispatch_and_tick(request))
         if not accepted:
             self._runner.upload_hooks.pop(upload_id, None)
+        else:
+            # The scene shown is the one the payload was encoded from: the
+            # staged operators abort on a scene switch.
+            import bpy  # pyright: ignore
+
+            self._bind_report_scene(bpy.context)
         return accepted
 
     def upload_only(self, data=b"", param=b"",
@@ -706,6 +729,12 @@ class CommunicatorFacade:
         return self._engine.state.busy_project
 
     @property
+    def start_unanswered(self) -> bool:
+        """Whether a Run or Resume has been asked for and the server has not
+        answered it, so ``response`` still holds an earlier run's answer."""
+        return self._engine.state.starting_poll_guard > 0
+
+    @property
     def busy_with(self) -> str:
         """What the server does for ``busy_project``: "build" or "run"."""
         return self._engine.state.busy_with
@@ -774,8 +803,25 @@ class CommunicatorFacade:
         return get_addon_data(scene).state.last_session_id or ""
 
     def connection_type_changed(self):
+        if self._keeping_error:
+            return
         from .events import ConnectionTypeChanged
         self._engine.dispatch(ConnectionTypeChanged())
+
+    @contextlib.contextmanager
+    def error_kept_on_type_change(self):
+        """Write connection settings without dropping the standing error.
+
+        For a connect that may be refused: a refused one changes nothing,
+        the error of the last connection included, and an accepted one
+        clears it in the ConnectRequested arm.
+        """
+        held = self._keeping_error
+        self._keeping_error = True
+        try:
+            yield
+        finally:
+            self._keeping_error = held
 
     def set_error(self, error_msg: str):
         from .events import LocalError
@@ -792,6 +838,10 @@ class CommunicatorFacade:
 
     def take_one_animation_frame(self):
         return self._runner.take_one_animation_frame()
+
+    def take_fluid_frame(self, frame: int):
+        """The staged Fluid Simulator air of the frame being applied, or None."""
+        return self._runner.take_fluid_frame(frame)
 
     def has_pending_animation_frames(self) -> bool:
         return self._runner.has_pending_animation_frames()

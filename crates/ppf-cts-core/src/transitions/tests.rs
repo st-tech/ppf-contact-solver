@@ -440,6 +440,7 @@ fn a_later_verdict_or_adoption_drops_an_earlier_crash() {
         ..Default::default()
     };
     let at_rest = ServerState { solver: Solver::Idle, ..crashed.clone() };
+    let crashed_unbuilt = ServerState { build: Build::Failed, ..crashed.clone() };
     for (from, event) in [
         (&crashed, Event::TerminateRequested),
         (&crashed, Event::SolverFinished { resumable: false }),
@@ -447,6 +448,9 @@ fn a_later_verdict_or_adoption_drops_an_earlier_crash() {
         (&at_rest, Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true }),
         (&crashed, Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true }),
         (&crashed, Event::BuildFailed { error: "refused".into(), violations: vec![], exiting_run: false }),
+        // Found running beside a build that failed: the build keeps its own
+        // state, the crash's report goes all the same.
+        (&crashed_unbuilt, Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: false }),
     ] {
         let (s2, _) = transition(from.clone(), event.clone());
         assert!(s2.crash_kind.is_empty(), "{event:?} kept {:?}", s2.crash_kind);
@@ -545,12 +549,14 @@ fn build_completed() {
         build: Build::Building,
         build_progress: 0.9,
         root: "/tmp/test".into(),
+        error: "no run of this project to save and quit".into(),
         ..Default::default()
     };
     let (s2, _) = transition(s, Event::BuildCompleted { exemptions: vec![] });
     assert_eq!(s2.build, Build::Built);
     assert_eq!(s2.build_progress, 1.0);
     assert!(!s2.resumable);
+    assert_eq!(s2.error, "");
 }
 
 #[test]

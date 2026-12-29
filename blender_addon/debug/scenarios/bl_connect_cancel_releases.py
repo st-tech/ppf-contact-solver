@@ -383,6 +383,7 @@ try:
         def __init__(self, connecting):
             self.connecting = connecting
             self.disconnects = 0
+            self.connect_serial = 0
 
         def is_connected(self):
             return False
@@ -410,6 +411,7 @@ try:
             self._timer = None
             self._connection_established = False
             self._start_time = time.time() - 3600.0
+            self._attempt = 0
             self.reports = []
 
         def _detach_timer(self, context):

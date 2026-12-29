@@ -23,7 +23,7 @@
 #      checked against the names measured on Blender 5.2 ("Magnetic" for
 #      MAGNET, "Fluid Flow" for FLUID_FLOW, "Curve Guide" for GUIDE), and the
 #      MCP tool's documentation lists the same name for each identifier.
-#   B. a_refusal_wraps_whole: a Wind in a scene with Air Density 0 is refused
+#   B. a_refusal_wraps_whole: a Wind in a scene with Air Drag 0 is refused
 #      with a sentence longer than one row; the rows under its heading are
 #      each within the wrap width, and joined they are the whole sentence, its
 #      actionable end ("use a Force field") included. `wrap_lines` cuts a text
@@ -239,7 +239,7 @@ try:
               {"kinds": kinds, "wrong": wrong, "documented_wrong": doc_wrong})
 
     # ----- B --------------------------------------------------------------
-    # configure_state leaves Air Density at 0, so the Wind is refused for the
+    # configure_state leaves Air Drag at 0, so the Wind is refused for the
     # scene around it, in one sentence longer than a row.
     wind_box = rows.get("FFAll_WIND")
     wind_labels = flat_labels(wind_box) if wind_box is not None else []

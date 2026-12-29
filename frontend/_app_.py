@@ -245,7 +245,10 @@ class App:
     # [feature] frontend:App.terminate
     @staticmethod
     def terminate():
-        """Terminate the running simulation if one is busy.
+        """Terminate every solver running on this machine.
+
+        That includes runs of other notebooks, sessions and Blender projects.
+        To end only one session's run, use the session's own controls.
 
         Example:
             Stop a stuck solver process before starting a new run::

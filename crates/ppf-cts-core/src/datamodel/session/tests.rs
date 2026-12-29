@@ -20,57 +20,17 @@ fn write_text(path: &Path, body: &str) {
     ppf_cts_disk::write(path, body).unwrap();
 }
 
-#[test]
-fn session_info_holds_name_and_path() {
-    let info = SessionInfo::new("demo", "/tmp/demo");
-    assert_eq!(info.name, "demo");
-    assert_eq!(info.path, PathBuf::from("/tmp/demo"));
-}
-
-#[test]
-fn session_output_appends_output_subdir() {
-    let out = SessionOutput::new("/tmp/demo");
-    assert_eq!(out.path, PathBuf::from("/tmp/demo/output"));
-}
-
-#[test]
-fn session_carries_paths_and_default_param() {
-    let s = Session::new("app", "demo", "/tmp/app", "/tmp/proj", "/tmp/data");
-    assert_eq!(s.app_name, "app");
-    assert_eq!(s.name, "demo");
-    assert_eq!(s.proj_root, PathBuf::from("/tmp/proj"));
-    // Default ParamManager has frames=300.
-    assert!(matches!(
-        s.param.get("frames").unwrap(),
-        crate::datamodel::params::ParamValue::Int(300)
-    ));
-}
-
-#[test]
-fn fixed_session_path_joins_app_root_and_name() {
-    let s = Session::new("app", "demo", "/tmp/app", "/tmp/proj", "/tmp/data");
-    let fs = FixedSession::from_session(&s);
-    assert_eq!(fs.info.name, "demo");
-    assert_eq!(fs.info.path, PathBuf::from("/tmp/app/demo"));
-    assert_eq!(fs.output.path, PathBuf::from("/tmp/app/demo/output"));
-}
-
-#[test]
-fn fixed_session_param_snapshot_is_independent() {
-    let mut s = Session::new("app", "demo", "/tmp/app", "/tmp/proj", "/tmp/data");
-    s.param
-        .set("dt", Some(crate::datamodel::params::ParamValue::Float(0.005)))
-        .unwrap();
-
-    let fs = FixedSession::from_session(&s);
-    // Mutating the originating session shouldn't change the snapshot.
-    s.param
-        .set("dt", Some(crate::datamodel::params::ParamValue::Float(0.01)))
-        .unwrap();
-    assert!(matches!(
-        fs.param.get("dt").unwrap(),
-        crate::datamodel::params::ParamValue::Float(v) if (*v - 0.005).abs() < 1e-15
-    ));
+/// The launcher for a session at `session`, its output under it, in a checkout
+/// at `proj_root` whose solver is in `/tmp/proj/target/release`.
+fn script_for(session: impl AsRef<Path>, proj_root: &str, platform: Platform) -> String {
+    let session = session.as_ref();
+    shell_command_script(
+        session,
+        &session.join("output"),
+        Path::new(proj_root),
+        platform,
+        Path::new("/tmp/proj/target/release"),
+    )
 }
 
 // PathBuf::join uses the host OS separator (``/`` on POSIX, ``\`` on
@@ -84,9 +44,7 @@ fn fixed_session_param_snapshot_is_independent() {
 #[cfg(unix)]
 #[test]
 fn unix_script_has_shebang_and_path_args() {
-    let s = Session::new("app", "demo", "/tmp/app", "/tmp/proj", "/tmp/data");
-    let fs = FixedSession::from_session(&s);
-    let script = shell_command_script(&s, &fs, Platform::Unix, Path::new("/tmp/proj/target/release"));
+    let script = script_for("/tmp/app/demo", "/tmp/proj", Platform::Unix);
     assert!(script.starts_with("#!/bin/bash"));
     assert!(script.contains("/tmp/proj/target/release/ppf-contact-solver"));
     // Path values are single-quoted shell words, so neither a space nor a
@@ -100,17 +58,14 @@ fn unix_script_has_shebang_and_path_args() {
 #[cfg(unix)]
 #[test]
 fn unix_script_quotes_paths_with_spaces() {
-    let s = Session::new("My App", "demo", "/tmp/has space", "/tmp/has space/proj", "/tmp/has space/data");
-    let fs = FixedSession::from_session(&s);
-    let script = shell_command_script(&s, &fs, Platform::Unix, Path::new("/tmp/proj/target/release"));
+    let script = script_for("/tmp/has space/demo", "/tmp/has space/proj", Platform::Unix);
     // Both path args must reach the solver as a single argv entry.
     assert!(script.contains(r#"--path '/tmp/has space/demo'"#));
     assert!(script.contains(r#"--output '/tmp/has space/demo/output'"#));
 }
 
-// A distribution writes nothing under the user's home. The Metal pipeline
-// archive and the NVIDIA driver's compute cache are the caches the solver
-// process writes itself, and this script is the only thing that configures that
+// A distribution writes nothing under the user's home. The NVIDIA driver's
+// compute cache is the cache the solver process writes itself, and this script is the only thing that configures that
 // process on every entry point, so a tree carrying the self-contained marker
 // must hand it the tree's own cache directory, and a developer checkout must
 // keep the defaults.
@@ -119,44 +74,40 @@ fn unix_script_quotes_paths_with_spaces() {
 fn unix_script_keeps_the_gpu_caches_inside_a_selfcontained_tree() {
     let tree = tempfile::tempdir().unwrap();
     let proj = tree.path().to_path_buf();
-    let s = Session::new("app", "demo", "/tmp/app", proj.clone(), "/tmp/data");
-    let fs = FixedSession::from_session(&s);
+    let session = Path::new("/tmp/app/demo");
+    let script = || {
+        shell_command_script(
+            session,
+            &session.join("output"),
+            &proj,
+            Platform::Unix,
+            &proj.join("target/release"),
+        )
+    };
 
-    let checkout = shell_command_script(&s, &fs, Platform::Unix, &proj.join("target/release"));
-    assert!(!checkout.contains("PPF_METAL_ARCHIVE_DIR"), "{checkout}");
+    let checkout = script();
     assert!(!checkout.contains("CUDA_CACHE_PATH"), "{checkout}");
 
     ppf_cts_disk::write(proj.join(crate::datamodel::app::SELFCONTAINED_MARKER), "").unwrap();
-    let packaged = shell_command_script(&s, &fs, Platform::Unix, &proj.join("target/release"));
+    let packaged = script();
     let cache = proj.join("cache").join("ppf-cts");
     let solver = packaged.find("\"$SOLVER_PATH\" --path").expect("the solver exec line");
-    for (name, dir) in [
-        ("PPF_METAL_ARCHIVE_DIR", "metal-pipeline-archive"),
-        ("CUDA_CACHE_PATH", "nv-compute-cache"),
-    ] {
-        let line = format!(
-            "[ -n \"${{{name}:-}}\" ] || {name}='{}'\nexport {name}",
-            cache.join(dir).display()
-        );
-        let at = packaged
-            .find(&line)
-            .unwrap_or_else(|| panic!("no {name} export in:\n{packaged}"));
-        // The export precedes the solver's exec, so the process inherits it.
-        assert!(at < solver, "{name} is exported after the solver starts:\n{packaged}");
-    }
+    let line = format!(
+        "[ -n \"${{CUDA_CACHE_PATH:-}}\" ] || CUDA_CACHE_PATH='{}'\nexport CUDA_CACHE_PATH",
+        cache.join("nv-compute-cache").display()
+    );
+    let at = packaged
+        .find(&line)
+        .unwrap_or_else(|| panic!("no CUDA_CACHE_PATH export in:\n{packaged}"));
+    // The export precedes the solver's exec, so the process inherits it.
+    assert!(at < solver, "CUDA_CACHE_PATH is exported after the solver starts:\n{packaged}");
 }
 
 #[cfg(windows)]
 #[test]
 fn windows_script_quotes_paths_with_spaces() {
-    let s = Session::new(
-        "My App", "demo",
-        "C:\\New Folder\\app",
-        "C:\\New Folder\\proj",
-        "C:\\New Folder\\data",
-    );
-    let fs = FixedSession::from_session(&s);
-    let script = shell_command_script(&s, &fs, Platform::Windows, Path::new("/tmp/proj/target/release"));
+    let session = Path::new("C:\\New Folder\\app").join("demo");
+    let script = script_for(&session, "C:\\New Folder\\proj", Platform::Windows);
     // Path values are wrapped in double quotes so cmd doesn't split
     // "C:\New Folder\app\demo" on the embedded space.
     assert!(script.contains(r#"--path "C:\New Folder\app\demo""#));
@@ -165,16 +116,14 @@ fn windows_script_quotes_paths_with_spaces() {
 
 #[test]
 fn windows_script_has_batch_header_and_dll_path() {
-    let s = Session::new(
-        "app",
-        "demo",
-        "C:\\app",
-        "C:\\proj",
-        "C:\\data",
-    );
-    let fs = FixedSession::from_session(&s);
-    let script = shell_command_script(&s, &fs, Platform::Windows, Path::new("/tmp/proj/target/release"));
+    let session = Path::new("C:\\app").join("demo");
+    let script = script_for(&session, "C:\\proj", Platform::Windows);
     assert!(script.starts_with("@echo off"));
+    // A path outside the console code page reaches cmd only if the code page
+    // is set to the file's own encoding before the first line that names one.
+    let code_page = script.find("chcp 65001 >nul").expect("no code page line");
+    let first_set = script.find("set \"").expect("no assignment");
+    assert!(code_page < first_set, "{script}");
     assert!(script.contains("ppf-contact-solver.exe"));
     assert!(script.contains("LIB_PATH"));
     assert!(script.contains("CUDA_PATH"));
@@ -190,10 +139,9 @@ fn windows_script_takes_its_library_dirs_from_the_shared_list() {
     // pair would drift from the server's the next time the library moves,
     // which is how five copies came to name a directory that no longer
     // existed while nothing failed.
-    let s = Session::new("app", "demo", "C:\\app", "C:\\proj", "C:\\data");
-    let fs = FixedSession::from_session(&s);
-    let script = shell_command_script(&s, &fs, Platform::Windows, Path::new("/tmp/proj/target/release"));
-    let [dev, bundle] = scripts::windows_library_dirs(&s.proj_root);
+    let session = Path::new("C:\\app").join("demo");
+    let script = script_for(&session, "C:\\proj", Platform::Windows);
+    let [dev, bundle] = scripts::windows_library_dirs(Path::new("C:\\proj"));
     assert!(
         script.contains(&format!("set \"LIB_PATH_DEV={}\"", dev.display())),
         "{script}"
@@ -317,17 +265,6 @@ fn latest_step_average_none_for_empty_file() {
 }
 
 #[test]
-fn current_platform_dispatches_correctly() {
-    // Only check that filenames are right; the actual current()
-    // value depends on cfg.
-    let p = Platform::current();
-    match p {
-        Platform::Windows => assert_eq!(p.script_filename(), "command.bat"),
-        Platform::Unix => assert_eq!(p.script_filename(), "command.sh"),
-    }
-}
-
-#[test]
 fn list_vertex_frames_sees_all_indices() {
     let dir = tempfile::tempdir().unwrap();
     write_text(&dir.path().join("vert_0.bin"), "");
@@ -405,6 +342,27 @@ fn analyze_solver_error_matches_known_patterns() {
     );
 }
 
+/// A pattern the solver prints no line of is dead, and reads as a failure
+/// that is told apart when it is not.
+#[test]
+fn every_solver_pattern_is_printed_by_the_solver() {
+    let step = include_str!("../../../../ppf-cts-solver/src/driver/step.rs");
+    for (pattern, _) in super::log::ERROR_PATTERNS {
+        if pattern.starts_with("### ") {
+            assert!(step.contains(pattern), "{pattern}");
+        }
+    }
+}
+
+#[test]
+fn analyze_solver_error_carries_the_sentence_of_a_failed_linear_solve() {
+    let log = vec!["### cg failed. 'Button' is too stiff for its size".to_string()];
+    assert_eq!(
+        analyze_solver_error(&log, &[]).as_deref(),
+        Some("Linear solver failed. 'Button' is too stiff for its size")
+    );
+}
+
 #[test]
 fn analyze_solver_error_returns_panic_context() {
     let log: Vec<String> = (0..10).map(|i| format!("line {i}")).collect();
@@ -416,6 +374,12 @@ fn analyze_solver_error_returns_panic_context() {
     assert!(got.contains("panicked at"));
     assert!(got.contains("line 9"));
     assert!(got.contains("note: trailing"));
+}
+
+#[test]
+fn analyze_solver_error_quotes_the_solvers_own_reason() {
+    let log = vec!["* iter: 3".to_string(), "[12:00:00] ### FATAL: the cloth is pulled too far".to_string()];
+    assert_eq!(analyze_solver_error(&log, &[]).as_deref(), Some("the cloth is pulled too far"));
 }
 
 #[test]
@@ -607,19 +571,6 @@ fn touch_save_and_quit_creates_sentinel() {
 }
 
 #[test]
-fn is_saving_in_progress_tracks_sentinel_under_project_root() {
-    let dir = tempfile::tempdir().unwrap();
-    let project_root = dir.path();
-    // No sentinel: not saving.
-    assert!(!is_saving_in_progress(project_root));
-    // Touch the sentinel via the session-relative helper to make
-    // sure the wrappers agree on the layout.
-    let session_path = project_root.join("session");
-    touch_save_and_quit(&session_path).unwrap();
-    assert!(is_saving_in_progress(project_root));
-}
-
-#[test]
 fn project_resumable_when_state_file_exists() {
     let dir = tempfile::tempdir().unwrap();
     let project_root = dir.path();
@@ -654,9 +605,10 @@ fn delete_session_dir_keep_output_preserves_output_clears_input() {
     // Scene input that must be cleared.
     write_text(&session.join("bin/x.bin"), "input");
     write_text(&session.join("param.toml"), "frames = 60");
-    // Solver output that must survive.
+    // Solver output that must survive, and the map its frames are read with.
     write_text(&session.join("output/state_5.bin.gz"), "checkpoint");
     write_text(&session.join("output/save_and_quit"), "");
+    write_text(&session.join("map.pickle"), "order");
 
     delete_session_dir_keep_output(&session).unwrap();
 
@@ -668,6 +620,7 @@ fn delete_session_dir_keep_output_preserves_output_clears_input() {
     // Output subtree (checkpoints + sentinel) survives.
     assert!(session.join("output/state_5.bin.gz").disk_exists());
     assert!(session.join("output/save_and_quit").disk_exists());
+    assert!(session.join("map.pickle").disk_exists());
 }
 
 #[test]
@@ -877,27 +830,24 @@ fn solver_subprocess_command_per_platform() {
     let p = std::path::Path::new("/tmp/session/command.sh");
     assert_eq!(
         solver_subprocess_command(p, 0, Platform::Unix),
-        r#"bash '/tmp/session/command.sh' --load 0"#
-    );
-    let p = std::path::Path::new("C:\\session\\command.bat");
-    assert_eq!(
-        solver_subprocess_command(p, 5, Platform::Windows),
-        "\"C:\\session\\command.bat\" --load 5"
+        (r#"bash '/tmp/session/command.sh' --load 0"#.to_string(), vec![])
     );
 }
 
 #[test]
-fn solver_subprocess_command_handles_spaces_in_path() {
-    let p = std::path::Path::new("/home/user/My Project/session/command.sh");
-    assert_eq!(
-        solver_subprocess_command(p, 0, Platform::Unix),
-        r#"bash '/home/user/My Project/session/command.sh' --load 0"#
-    );
-    let p = std::path::Path::new("C:\\New Folder\\session\\command.bat");
-    assert_eq!(
-        solver_subprocess_command(p, 7, Platform::Windows),
-        "\"C:\\New Folder\\session\\command.bat\" --load 7"
-    );
+fn solver_subprocess_command_keeps_a_windows_path_off_the_command_line() {
+    for path in [
+        "C:\\session\\command.bat",
+        "C:\\a %TEMP% (b) & c\\session\\command.bat",
+    ] {
+        let (command, env) =
+            solver_subprocess_command(std::path::Path::new(path), 5, Platform::Windows);
+        assert_eq!(
+            command,
+            r#"cmd.exe /e:ON /v:OFF /d /s /c ""%PPF_CTS_LAUNCHER%" --load 5""#
+        );
+        assert_eq!(env, vec![("PPF_CTS_LAUNCHER", path.to_string())]);
+    }
 }
 
 #[test]
@@ -998,40 +948,17 @@ fn rstrip_newlines_drops_trailing_newline_only() {
 }
 
 #[test]
-fn ffmpeg_video_command_matches_python_template() {
-    let cmd = ffmpeg_video_command(
-        std::path::Path::new("/usr/bin/ffmpeg"),
+fn ffmpeg_video_command_gives_each_path_one_argument() {
+    let command = ffmpeg_video_command(
+        std::path::Path::new("/My Apps/$x %TEMP%/ffmpeg"),
         "ply",
         "frame.mp4",
     );
-    assert!(cmd.contains("frame_%d.ply.png"));
-    assert!(cmd.contains("-c:v libx264"));
-    // Both paths are quoted words, not bare, so spaces survive the shell.
-    if cfg!(windows) {
-        assert!(cmd.contains("\"/usr/bin/ffmpeg\""), "{cmd}");
-        assert!(cmd.contains("\"frame.mp4\""), "{cmd}");
-    } else {
-        assert!(cmd.contains("'/usr/bin/ffmpeg'"), "{cmd}");
-        assert!(cmd.contains("'frame.mp4'"), "{cmd}");
-    }
+    assert_eq!(command[0], "/My Apps/$x %TEMP%/ffmpeg");
+    assert!(command.contains(&"frame_%d.ply.png".to_string()), "{command:?}");
+    assert_eq!(command.last().map(String::as_str), Some("frame.mp4"));
 }
 
-#[cfg(unix)]
-#[test]
-fn ffmpeg_video_command_handles_spaces_and_dollars_in_paths() {
-    let cmd = ffmpeg_video_command(
-        std::path::Path::new("/My Apps/bin/ffmpeg"),
-        "ply",
-        "out $HOME frame's.mp4",
-    );
-    assert!(cmd.contains("'/My Apps/bin/ffmpeg'"), "{cmd}");
-    assert!(cmd.contains(r#"'out $HOME frame'\''s.mp4'"#), "{cmd}");
-}
-
-/// The root must be absolute ON THE HOST PLATFORM. A Windows path is
-/// absolute only with a drive prefix, so a bare
-/// `/home/user/ppf-contact-solver` there is resolved against the current
-/// directory and picks up that drive.
 #[test]
 fn project_root_from_frontend_file_strips_two_levels() {
     let root = std::path::Path::new(if cfg!(target_os = "windows") {
@@ -1109,11 +1036,17 @@ fn unix_script_passes_a_special_character_root_verbatim() {
     )
     .unwrap();
     ppf_cts_disk::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let s = Session::new("app", "demo", root.clone(), root.join("proj"), root.join("data"));
-    let fs = FixedSession::from_session(&s);
-    ppf_cts_disk::create_dir_all(&fs.info.path).unwrap();
-    let script = shell_command_script(&s, &fs, Platform::Unix, &solver_dir);
-    let cmd = fs.info.path.join("command.sh");
+    let session = root.join("demo");
+    let output = session.join("output");
+    ppf_cts_disk::create_dir_all(&session).unwrap();
+    let script = shell_command_script(
+        &session,
+        &output,
+        &root.join("proj"),
+        Platform::Unix,
+        &solver_dir,
+    );
+    let cmd = session.join("command.sh");
     ppf_cts_disk::write(&cmd, &script).unwrap();
     let status = std::process::Command::new("bash")
         .arg(&cmd)
@@ -1130,9 +1063,9 @@ fn unix_script_passes_a_special_character_root_verbatim() {
         got,
         vec![
             "--path".to_owned(),
-            fs.info.path.display().to_string(),
+            session.display().to_string(),
             "--output".to_owned(),
-            fs.output.path.display().to_string(),
+            output.display().to_string(),
             "--load=0".to_owned(),
         ],
         "{script}"
@@ -1155,7 +1088,7 @@ fn windows_script_passes_a_special_character_root_verbatim() {
     ppf_cts_disk::write(
         &src,
         "fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); \
-         ppf_cts_disk::write(std::env::var(\"PPF_ARGV_OUT\").unwrap(), a.join(\"\\n\")).unwrap(); }",
+         std::fs::write(std::env::var(\"PPF_ARGV_OUT\").unwrap(), a.join(\"\\n\")).unwrap(); }",
     )
     .unwrap();
     let fake = solver_dir.join("ppf-contact-solver.exe");
@@ -1167,11 +1100,17 @@ fn windows_script_passes_a_special_character_root_verbatim() {
         .unwrap();
     assert!(built.success(), "could not build the stand-in solver");
     let argv = tmp.path().join("argv.txt");
-    let s = Session::new("app", "demo", root.clone(), root.join("proj"), root.join("data"));
-    let fs = FixedSession::from_session(&s);
-    ppf_cts_disk::create_dir_all(&fs.info.path).unwrap();
-    let script = shell_command_script(&s, &fs, Platform::Windows, &solver_dir);
-    let cmd = fs.info.path.join("command.bat");
+    let session = root.join("demo");
+    let output = session.join("output");
+    ppf_cts_disk::create_dir_all(&session).unwrap();
+    let script = shell_command_script(
+        &session,
+        &output,
+        &root.join("proj"),
+        Platform::Windows,
+        &solver_dir,
+    );
+    let cmd = session.join("command.bat");
     ppf_cts_disk::write(&cmd, &script).unwrap();
     // Launched exactly as the server launches it (`executor/solver.rs`): the
     // .bat itself is the program.
@@ -1190,9 +1129,9 @@ fn windows_script_passes_a_special_character_root_verbatim() {
         got,
         vec![
             "--path".to_owned(),
-            fs.info.path.display().to_string(),
+            session.display().to_string(),
             "--output".to_owned(),
-            fs.output.path.display().to_string(),
+            output.display().to_string(),
             "--load=0".to_owned(),
         ],
         "{script}"

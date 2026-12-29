@@ -274,7 +274,8 @@ try:
         started = yield from call("run_simulation")
         writes = hold["encodes"]
         going, st, seen_r = yield from wait_remote(
-            lambda s: s["status"] in RUNNING or s["error"], 120.0)
+            lambda s: (s["status"] in RUNNING and s["frame"] is not None)
+            or s["error"], 120.0)
         stop = yield from call("terminate_simulation")
         stopped, st2, _ = yield from wait_remote(
             lambda s: s["status"] not in RUNNING, 120.0)
@@ -304,7 +305,8 @@ try:
         ready, why = yield from ended_with_frames_queued()
         both = yield from call_together("run_simulation", 2)
         going, st, seen_e = yield from wait_remote(
-            lambda s: s["status"] in RUNNING or s["error"], 120.0)
+            lambda s: (s["status"] in RUNNING and s["frame"] is not None)
+            or s["error"], 120.0)
         stop = yield from call("terminate_simulation")
         stopped, st2, _ = yield from wait_remote(
             lambda s: s["status"] not in RUNNING, 120.0)

@@ -88,6 +88,7 @@ class _Recorder:
         self.backend_type = backend_type
         self.server_port = 9090
         self.current_directory = ROOT
+        self.container = ""
         self._device = device
         self._gpu_backend = gpu_backend
         self.script = ""
@@ -466,7 +467,7 @@ try:
     # ---- J: a Docker-over-SSH launch refuses a port that is not published ----
     #
     # The server is reached through a port PUBLISHED ON THE DOCKER HOST, so
-    # `docker port <container> <port>` has to answer before a launch is worth
+    # the container's published ports are read before a launch is worth
     # attempting. Without the gate the launch proceeds, the server comes up
     # inside the container, and nothing outside can reach it: the artist sees a
     # connection that never comes up rather than the one fact that explains it,
@@ -476,58 +477,46 @@ try:
     # IT IS CHECKED HERE RATHER THAN IN A HOST TEST because the guard sits
     # inside `_do_launch_server`, and this scenario is the only place that
     # drives that function for real.
-    class _PortChannel:
-        def __init__(self, code):
-            self._code = code
-
-        def recv_exit_status(self):
-            return self._code
-
-    class _PortStream:
-        def __init__(self, code):
-            self.channel = _PortChannel(code)
-
-        def read(self):
-            return b""
-
-    class _PortInstance:
-        """The paramiko handle the guard reaches for, answering as asked."""
-
-        def __init__(self, code):
-            self._code = code
-            self.asked = []
-
-        def exec_command(self, command, timeout=None):
-            self.asked.append(command)
-            return None, _PortStream(self._code), _PortStream(0)
-
-    def _launch_with_port_answer(code):
+    def _launch_with_port_answer(published):
         be = _Recorder("ssh", "GPU", "AUTO")
-        be._container = "ppf-test"
-        be._instance = _PortInstance(code)
+        be.container = be._container = "ppf-test"
+        be.asked = []
+        bound = ('[{"HostIp":"0.0.0.0","HostPort":"%d"}]' % be.server_port
+                 if published else "null")
+        inspected = ('{"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":'
+                     '{"Ports":{"%d/tcp":%s}}}' % (be.server_port, bound))
+        run = be.exec_command
+
+        def exec_command(command, *args, **kwargs):
+            if command.startswith("docker container inspect "):
+                be.asked.append(command)
+                return {"exit_code": 0, "stdout": [inspected], "stderr": []}
+            return run(command, *args, **kwargs)
+
+        be.exec_command = exec_command
         script, error = launch(runner, be, both)
         return be, script, error
 
-    be_bad, _script, error = _launch_with_port_answer(1)
+    be_bad, _script, error = _launch_with_port_answer(False)
     record(
         "J_an_unpublished_port_stops_the_launch_by_name",
-        "is not exposed on container" in error and "-p" in error,
-        {"error": error, "asked": be_bad._instance.asked},
+        "does not publish port" in error and "-p" in error,
+        {"error": error, "asked": be_bad.asked},
     )
     record(
-        "J_the_gate_asks_docker_port_on_the_ssh_host",
-        any(c.startswith("docker port ppf-test ") for c in be_bad._instance.asked),
-        {"asked": be_bad._instance.asked},
+        "J_the_gate_inspects_the_container_on_the_ssh_host",
+        any(c.endswith(" ppf-test") for c in be_bad.asked),
+        {"asked": be_bad.asked},
     )
     # The converse, so the check above cannot pass by refusing everything: a
     # published port must let the launch through to composing its script.
-    be_ok, script, error = _launch_with_port_answer(0)
+    be_ok, script, error = _launch_with_port_answer(True)
     record(
         "J_a_published_port_lets_the_launch_proceed",
         # `both` holds the DISTRIBUTION layout, so GPU is target/cuda/release.
         # Naming target/release here would assert the checkout layout this
         # listing does not have, and pass or fail for the wrong reason.
-        "is not exposed on container" not in error
+        "does not publish port" not in error
         and f"{ROOT}/target/cuda/release/ppf-cts-server" in script,
         {"error": error, "script": script[:200]},
     )

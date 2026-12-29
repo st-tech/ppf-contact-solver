@@ -112,7 +112,6 @@ use crate::data::{
 };
 
 mod assemble;
-pub(crate) mod phase;
 // EVERY `rust` ENTRY RENDERING, COMPILED. `kernels` includes the ones this
 // driver dispatches; this module includes all of them, so a rendering nothing
 // dispatches is still read by rustc. Nothing here is dispatchable and nothing
@@ -121,11 +120,14 @@ pub(crate) mod phase;
 mod generated_entries;
 mod collider;
 mod collision_window;
+pub(crate) mod fluid_sim;
 pub(crate) mod force_field;
 pub mod contact;
+pub(crate) mod bend_friction;
+pub(crate) mod carried;
 mod constraint;
 mod cosserat;
-mod cut_solve;
+pub(crate) mod cut_solve;
 mod dirichlet;
 mod dump_linsys;
 pub(crate) mod friction_memory;
@@ -136,13 +138,15 @@ mod lock;
 /// The aggregate lock's host arithmetic: the per-group 3x3 and 4x4 reductions,
 /// computed on the host in double precision.
 mod lock_math;
-mod plasticity;
+pub(crate) mod plasticity;
 mod refusal;
 /// The rotational run state a checkpoint carries beside the positions.
 pub(crate) mod run_state;
 /// The PDRD reduced six-DOF solve's host orchestration.
 mod pdrd;
+pub(crate) mod limiting;
 pub(crate) mod pinch;
+pub(crate) mod unresolved;
 mod rest_shape;
 mod restitution;
 /// The PDRD reduction's topology: which vertices a rigid body carries, and
@@ -157,10 +161,13 @@ mod scene;
 mod seed;
 mod state;
 mod step;
+pub mod stitch_line;
 pub mod tie;
 #[cfg(test)]
 mod test_scene;
 pub mod bvh;
+// Reached from its own tests and from nowhere else; see its module docs.
+#[cfg(test)]
 pub mod csr;
 // The launch table: one compiled entry point per kernel id. The device that
 // consumes it is the compute crate's.
@@ -175,6 +182,10 @@ pub mod lbvh;
 pub mod operator;
 pub mod pcg;
 pub mod reduce;
+// `par_stable_sort_by_key` is called from `bvh.rs`'s test oracle
+// `primitive_order`, and `stable_sort_by_key` is the serial reference the
+// module's own tests hold it to; no production path calls either.
+#[cfg(test)]
 pub mod sort;
 pub mod spmv;
 
@@ -252,13 +263,26 @@ static DEVICE: Mutex<Option<launch::Backend>> = Mutex::new(None);
 fn with_device<T>(
     body: impl FnOnce(&mut launch::Backend) -> FatalResult<T>,
 ) -> FatalResult<T> {
+    use ppf_cts_compute::Device as _;
     let mut guard = DEVICE.lock().map_err(|_| {
         Fatal::invariant(
             "solver driver: the backend lock is poisoned, so an earlier failure went unreported",
         )
     })?;
     let device = guard.get_or_insert_with(launch::backend);
-    body(device)
+    // THE WORK OF ONE ENTRY POINT IS REPORTED BY IT. A check that failed in work
+    // no read has waited for yet comes back here rather than from the next call.
+    // A failing body waits too: work it queued before it failed may hold the
+    // check that explains the failure, and the process is about to exit.
+    let outcome = body(device);
+    let settled = device.wait();
+    // A read reports the checks of every kernel before it, and its caller wraps
+    // what it gets in a message about the read, so the check itself is taken
+    // from the device.
+    match device.take_late_failure().map_or(settled, Err) {
+        Err(fault) => Err(Fatal::from(fault)),
+        Ok(()) => outcome,
+    }
 }
 
 /// Open this build's device the way a run does and say what it is called.
@@ -529,9 +553,6 @@ pub unsafe extern "C" fn initialize(data: *const DataSet, param: *const ParamSet
     // DECLARED FIRST SO IT DROPS LAST, which matters more here than in a step:
     // this function has a dozen early `return false` paths and every one of
     // them is a setup failure a reader wants the footer for.
-    // The host-phase tally's exit hook, installed here so a run that ends
-    // without unwinding still prints it. No-op unless PPF_PHASE_STATS is set.
-    phase::register();
     if data.is_null() || param.is_null() {
         set_fatal(
             ppf_cts_formats::status::error_code::SOLVER_INVARIANT,
@@ -656,8 +677,20 @@ pub unsafe extern "C" fn initialize(data: *const DataSet, param: *const ParamSet
                     "initial state",
                 )
             }) {
-                ::log::error!("{}", fatal.detail);
-                set_fatal(fatal.code, fatal.detail);
+                // A resumed pose was simulated: what it breaks is a lock the
+                // scene did not hold while it was.
+                let detail = if (*param).time > 0.0 {
+                    format!(
+                        "the saved state cannot be resumed under this scene's translation lock, \
+                         which was added or tightened after its frames were simulated; resume \
+                         with the lock as it was, or run from the start ({})",
+                        fatal.detail
+                    )
+                } else {
+                    fatal.detail
+                };
+                ::log::error!("{detail}");
+                set_fatal(fatal.code, detail);
                 return false;
             }
         }
@@ -695,15 +728,6 @@ pub unsafe extern "C" fn initialize(data: *const DataSet, param: *const ParamSet
         // scene. The build-time pose is the same on both sides here.
         let prev = allocated.positions_prev.handle();
         let curr = allocated.positions.handle();
-        // Safety: both `CVec`s hold `vertices` position triples, and the device
-        // copies above were seeded from exactly these arrays, so the mirror and
-        // the host array agree here without a download.
-        let (prev_host, curr_host) = unsafe {
-            (
-                std::slice::from_raw_parts((*data).vertex.prev.data as *const f32, 3 * allocated.sizes.vertices),
-                std::slice::from_raw_parts((*data).vertex.curr.data as *const f32, 3 * allocated.sizes.vertices),
-            )
-        };
         let mesh_refs = allocated.refs();
         // THE TREES ARE BUILT ONCE, OVER `curr`, AND BOTH POSES ARE SCANNED
         // AGAINST THEM: `rebuild_trees` below fits every BVH to `vertex.curr`,
@@ -719,7 +743,7 @@ pub unsafe extern "C" fn initialize(data: *const DataSet, param: *const ParamSet
         // and one step apart on a resume, so the boxes bound both.
         let initial_lbvh = std::time::Instant::now();
         if let Err(fatal) =
-            with_device(|device| live.rebuild_trees(device, &*data, mesh_refs, curr, windows))
+            with_device(|device| live.rebuild_trees(device,mesh_refs, curr, windows))
         {
             ::log::error!("{}", fatal.detail);
             set_fatal(fatal.code, fatal.detail);
@@ -739,12 +763,9 @@ pub unsafe extern "C" fn initialize(data: *const DataSet, param: *const ParamSet
         // the `return false` below), so a scene refused for starting tangled
         // still reports what the scan cost.
         let initial_scan = std::time::Instant::now();
-        for (pose, pose_host, which) in [
-            (prev, prev_host, "previous"),
-            (curr, curr_host, "current"),
-        ] {
+        for (pose, which) in [(prev, "previous"), (curr, "current")] {
             let scan = with_device(|device| {
-                live.check_intersection(device, &*data, mesh_refs, pose, pose_host, allocated.prop_vertex.host(), windows)
+                live.check_intersection(device, mesh_refs, pose, windows)
             });
             let report = match scan {
                 Ok(report) => report,
@@ -1099,28 +1120,6 @@ pub extern "C" fn fetch_rest_angles() {
 /// The empty dynamic-CSR contract: a backend with no assembled contact matrix
 /// reports no values and no rows, which is what the checkpoint writer expects.
 ///
-/// # Safety
-/// Both out-parameters must be writable.
-#[no_mangle]
-pub unsafe extern "C" fn fetch_dyn_counts(n_value: *mut u32, n_offset: *mut u32) {
-    if !n_value.is_null() {
-        *n_value = 0;
-    }
-    if !n_offset.is_null() {
-        *n_offset = 0;
-    }
-}
-
-/// # Safety
-/// Pointers are unused while the dynamic matrix is empty.
-#[no_mangle]
-pub unsafe extern "C" fn fetch_dyn(_index: *mut u32, _value: *mut f32, _offset: *mut u32) {}
-
-/// # Safety
-/// Pointers are unused while the dynamic matrix is empty.
-#[no_mangle]
-pub unsafe extern "C" fn update_dyn(_index: *const u32, _offset: *const u32) {}
-
 /// Rebuild the pin indices and the per-element `fixed` flags for this step.
 ///
 /// See `constraint::rebuild` for what this owes and what it deliberately does
@@ -1151,10 +1150,6 @@ pub unsafe extern "C" fn update_constraint(constraint: *const Constraint) {
     };
     if !same_pins {
         if let Err(fatal) = constraint::rebuild(&view, &*constraint) {
-            fatal_exit(fatal);
-        }
-    } else if constraint::verify_pin_skip() {
-        if let Err(fatal) = constraint::verify_skipped(&view, &*constraint) {
             fatal_exit(fatal);
         }
     }
@@ -1200,28 +1195,21 @@ pub unsafe extern "C" fn update_constraint(constraint: *const Constraint) {
             if let Err(fatal) = with_device(|device| {
                 if same_pins {
                     // Nothing was rebuilt, so there is nothing to compare: only
-                    // the uploads the two re-stages end with are kept. Under
-                    // `PPF_VERIFY_PIN_SKIP` the comparison is made anyway and
-                    // must find nothing.
-                    if constraint::verify_pin_skip()
-                        && !state.staged_pins_match(
-                            view.vertex_props_mut(),
-                            view.face_props_mut(),
-                            view.edge_props_mut(),
-                        )
-                    {
-                        return Err(Fatal::invariant(
-                            "PPF_VERIFY_PIN_SKIP: the staged vertex, face or edge props differ                              from the scene's on a step whose pin set did not change",
-                        ));
-                    }
+                    // the uploads the two re-stages end with are kept.
                     return state.upload_pin_props(device);
                 }
                 state.restage_pin_indices(device, view.vertex_props_mut())?;
                 // THE PER-ELEMENT `fixed` FLAGS TOO, which `constraint::rebuild`
                 // has just recomputed as the AND over each element's vertices
-                // and which the CONTACT kernels read through `MeshRefs`. Same
-                // defect, different consumer.
-                state.restage_element_fixed(device, view.face_props_mut(), view.edge_props_mut())
+                // and which the contact, rod, bending and solid kernels read
+                // off the device records. Same defect, different consumer.
+                state.restage_element_fixed(
+                    device,
+                    view.face_props_mut(),
+                    view.edge_props_mut(),
+                    view.hinge_props_mut(),
+                    view.tet_props_mut(),
+                )
             }) {
                 drop(guard);
                 fatal_exit(fatal);
@@ -1299,7 +1287,7 @@ pub unsafe extern "C" fn update_rest_shape(update: *const RestShapeUpdate) {
                     // AND THE `rest_excluded` MASK THIS PATH JUST WROTE.
                     // `rest_shape::apply` sets it on the HOST face props and
                     // the membrane's gate reads it off the DEVICE record
-                    // (`kernels/energy/face_force.kernel.cpp:342`), and the
+                    // (`face_elastic_embed_from_records`), and the
                     // only other uploader of those props is
                     // `update_constraint`, which owns `fixed` and runs on its
                     // own schedule. Without this the mask reaches the device
@@ -1314,14 +1302,15 @@ pub unsafe extern "C" fn update_rest_shape(update: *const RestShapeUpdate) {
                     // no ordering dependence on `update_constraint`, which
                     // touches only `fixed`.
                     //
-                    // THE TET SIDE NEEDS NOTHING. `rest_shape::apply` writes
-                    // the tet mask too, and `tet_elastic` reads it on the HOST
-                    // out of the live `DataSet` (`assemble.rs:311`), so it is
-                    // current already; no tet prop buffer is staged at all.
+                    // THE TET MASK TAKES THE SAME ROUTE. `rest_shape::apply`
+                    // writes it too, and the solid's gate reads it off the
+                    // device record (`energy/tet_force.kernel.cpp`).
                     state.restage_element_fixed(
                         device,
                         view.face_props_mut(),
                         view.edge_props_mut(),
+                        view.hinge_props_mut(),
+                        view.tet_props_mut(),
                     )
                 })
             {
@@ -1391,7 +1380,7 @@ pub unsafe extern "C" fn update_hinge_rest_angles(index: *const u32, angle: *con
 /// tables here drives the material through the step.
 ///
 /// UNLIKE `update_rest_shape` THIS TOUCHES NO HOST STATE. The rest shape has a
-/// host reader (the tet layer reads `rest_excluded` off the live `DataSet`),
+/// host reader (the strain limit reads `rest_excluded` off the live `DataSet`),
 /// so that path writes the scene and then re-stages. Nothing here reads a
 /// material on the host after `allocate()`: every consumer is a kernel reading
 /// a staged buffer, and the collider's own tables are staged separately from a
@@ -1606,6 +1595,63 @@ pub(crate) fn install_force_field(field: &crate::force_field::ForceFieldData, wo
     }
 }
 
+/// Run `body` on the allocated state and the device, for the fluid sims' calls.
+fn with_solver<T>(
+    call: &str,
+    body: impl FnOnce(&mut state::SolverState, &mut launch::Backend) -> FatalResult<T>,
+) -> T {
+    let Ok(mut guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    let Some(state) = guard.as_mut() else {
+        drop(guard);
+        fatal_exit(Fatal::invariant(format!(
+            "solver driver: {call} was called before initialize()"
+        )));
+    };
+    match with_device(|device| body(state, device)) {
+        Ok(value) => value,
+        Err(fatal) => {
+            drop(guard);
+            fatal_exit(fatal);
+        }
+    }
+}
+
+/// Install the session's fluid sims, once, after `initialize()`: `rest` holds the
+/// scene's vertices as it places them. A resumed run hands the air its checkpoint
+/// kept, and goes on with it.
+pub(crate) fn install_fluid_sims(
+    scene: &crate::data::DataSet,
+    rest: &nalgebra::Matrix3xX<f32>,
+    data: &crate::fluid_sim::FluidSimData,
+    world_scaling: f32,
+    saved: Option<&fluid_sim::run::SavedSims>,
+) {
+    let rest: Vec<[f32; 3]> = rest.column_iter().map(|p| [p[0], p[1], p[2]]).collect();
+    with_solver("install_fluid_sims", |state, device| {
+        // Safety: the caller holds the scene for the whole run.
+        unsafe { state.air.install(device, scene, &rest, data, world_scaling) }?;
+        saved.map_or(Ok(()), |saved| state.air.restore(device, saved))
+    })
+}
+
+/// The air of the scene's fluid sims for a frame's file, `None` without any.
+pub(crate) fn fluid_sim_frames() -> Option<Vec<crate::fluid_sim_frame::SimFrame>> {
+    with_solver("fluid_sim_frames", |state, device| {
+        (!state.air.is_empty()).then(|| state.air.frames(device)).transpose()
+    })
+}
+
+/// The air of the scene's fluid sims for a checkpoint, `None` without any.
+pub(crate) fn fluid_sims_snapshot() -> Option<fluid_sim::run::SavedSims> {
+    with_solver("fluid_sims_snapshot", |state, device| {
+        (!state.air.is_empty()).then(|| state.air.save(device)).transpose()
+    })
+}
+
 /// Whether any pair of the scene can carry friction, which is when a
 /// checkpoint carries the friction's memory (`friction_<N>.bin.gz`).
 pub(crate) fn scene_has_friction(data: &crate::data::DataSet) -> bool {
@@ -1670,6 +1716,130 @@ pub(crate) fn run_state_kinds() -> run_state::RunStateKinds {
         ));
     };
     run_state::RunStateKinds::of(state)
+}
+
+/// What the last steps' line searches and solves say about the next one
+/// (`driver/cut_solve.rs`), for a checkpoint.
+pub(crate) fn cut_expectation() -> cut_solve::Expectation {
+    let Ok(guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    guard.as_ref().map(|state| state.cut_expectation.clone()).unwrap_or_default()
+}
+
+/// Install a checkpoint's expectation, once, straight after `initialize()`
+/// accepts a resumed scene and before its first step.
+pub(crate) fn install_cut_expectation(expectation: &cut_solve::Expectation) {
+    let Ok(mut guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    let Some(state) = guard.as_mut() else {
+        drop(guard);
+        fatal_exit(Fatal::invariant(
+            "solver driver: install_cut_expectation was called before initialize()",
+        ));
+    };
+    state.cut_expectation = expectation.clone();
+}
+
+/// Run `body` on the allocated state, for `what`.
+fn with_state<T>(
+    what: &str,
+    body: impl FnOnce(&mut launch::Backend, &mut state::SolverState) -> FatalResult<T>,
+) -> T {
+    let Ok(mut guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    let Some(state) = guard.as_mut() else {
+        drop(guard);
+        fatal_exit(Fatal::invariant(format!("solver driver: {what} was asked for before initialize()")));
+    };
+    match with_device(|device| body(device, state)) {
+        Ok(value) => value,
+        Err(fatal) => {
+            drop(guard);
+            fatal_exit(fatal);
+        }
+    }
+}
+
+/// Hand over a welded scene's faces and stitches as they were before the weld,
+/// once, straight after `initialize()` and before the first step.
+pub(crate) fn install_unwelded(unwelded: crate::seam_bend::Unwelded) {
+    with_state("the faces before the weld", |_, state| {
+        state.seam_bend.unwelded = Some(unwelded);
+        Ok(())
+    })
+}
+
+/// The bending friction's sliders, read back for a checkpoint.
+pub(crate) fn bend_friction_snapshot() -> bend_friction::Slider {
+    with_state("the bending friction", |device, state| bend_friction::snapshot(device, state))
+}
+
+/// Install a checkpoint's bending friction, once, straight after
+/// `initialize()` accepts a resumed scene and before its first step.
+pub(crate) fn install_bend_friction(saved: &bend_friction::Slider) {
+    with_state("the bending friction", |device, state| bend_friction::restore(device, state, saved))
+}
+
+/// How near each bend has come to its rest angle, read back for a checkpoint.
+pub(crate) fn nearest_bend_snapshot() -> plasticity::Nearest {
+    with_state("the nearest bends", |device, state| plasticity::snapshot(device, state))
+}
+
+/// Install a checkpoint's nearest bends, as [`install_bend_friction`].
+pub(crate) fn install_nearest_bend(saved: &plasticity::Nearest) {
+    with_state("the nearest bends", |device, state| plasticity::restore(device, state, saved))
+}
+
+/// What the steps carry beside the records of their own
+/// (`driver/carried.rs`), for a checkpoint.
+pub(crate) fn carried_snapshot(keyframes_until: f64) -> carried::Carried {
+    let Ok(mut guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    let Some(state) = guard.as_mut() else {
+        drop(guard);
+        fatal_exit(Fatal::invariant(
+            "solver driver: the carried state was asked for before initialize()",
+        ));
+    };
+    match with_device(|device| carried::Carried::snapshot(state, device, keyframes_until)) {
+        Ok(snapshot) => snapshot,
+        Err(fatal) => {
+            drop(guard);
+            fatal_exit(fatal);
+        }
+    }
+}
+
+/// Install a checkpoint's carried state, once, straight after `initialize()`
+/// accepts a resumed scene and before its first step.
+pub(crate) fn install_carried(record: &carried::Carried) {
+    let Ok(mut guard) = SOLVER.lock() else {
+        fatal_exit(Fatal::invariant(
+            "solver driver: the solver state is poisoned, so an earlier failure went unreported",
+        ));
+    };
+    let Some(state) = guard.as_mut() else {
+        drop(guard);
+        fatal_exit(Fatal::invariant(
+            "solver driver: install_carried was called before initialize()",
+        ));
+    };
+    if let Err(fatal) = with_device(|device| record.install(state, device)) {
+        drop(guard);
+        fatal_exit(fatal);
+    }
 }
 
 /// The committed run state, read back for a checkpoint.
@@ -1945,14 +2115,6 @@ mod tests {
         assert_eq!(detail, "first");
     }
 
-    #[test]
-    fn empty_dyn_counts_are_reported_as_zero() {
-        let mut n_value = 7u32;
-        let mut n_offset = 9u32;
-        unsafe { fetch_dyn_counts(&mut n_value, &mut n_offset) };
-        assert_eq!((n_value, n_offset), (0, 0));
-    }
-
     /// The shared bodies must be compiled for an ISA that HAS an FMA instruction.
     ///
     /// This guards a defect that was live and invisible: `build.rs` set
@@ -1982,7 +2144,7 @@ mod tests {
         // may legitimately name something else, so only the DEFAULT is asserted
         // to be FMA-carrying, and an override is allowed through on the operator's
         // judgement (build.rs documents what it costs).
-        if std::env::var("PPF_HOST_BASELINE").is_err() {
+        if !crate::env_options::host_baseline_overridden() {
             assert_eq!(
                 built, "x86-64-v3",
                 "the default baseline moved; if that was deliberate, confirm the \

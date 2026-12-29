@@ -3,9 +3,8 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// Easing curves and small geometric helpers (triangle areas,
-// face-to-vertex weights, direction / cylinder color, all-vertices-pinned
-// scan, per-face UV from two orthogonal directions).
+// Small geometric helpers (average triangle area, direction / cylinder color,
+// all-vertices-pinned scan, per-face UV from two orthogonal directions).
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -16,67 +15,6 @@ use ppf_cts_core::kernels::scene_build as sb;
 
 use super::helpers::read_faces_u32;
 use crate::errors::into_py_err;
-
-#[pyfunction]
-#[pyo3(signature = (t, handles))]
-pub(super) fn scene_bezier_progress(
-    t: f64,
-    handles: ((f64, f64), (f64, f64)),
-) -> f64 {
-    let (h_r, h_l) = handles;
-    sb::bezier_progress(t, ([h_r.0, h_r.1], [h_l.0, h_l.1]))
-}
-
-#[pyfunction]
-#[pyo3(signature = (time, t_start, t_end, transition, bezier_handles=None))]
-pub(super) fn scene_eased_progress(
-    time: f64,
-    t_start: f64,
-    t_end: f64,
-    transition: &str,
-    bezier_handles: Option<((f64, f64), (f64, f64))>,
-) -> f64 {
-    let h = bezier_handles.map(|(hr, hl)| ([hr.0, hr.1], [hl.0, hl.1]));
-    sb::eased_progress(time, t_start, t_end, transition, h)
-}
-
-/// Per-triangle area `0.5 * |edge1 x edge2|`. Mirrors
-/// `_compute_triangle_areas_vectorized`.
-#[pyfunction]
-#[pyo3(signature = (verts, tris))]
-pub(super) fn scene_triangle_areas<'py>(
-    py: Python<'py>,
-    verts: PyReadonlyArray2<'py, f64>,
-    tris: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
-    let s = verts.shape();
-    if s.len() != 2 || s[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "verts must be (N, 3), got {s:?}"
-        )));
-    }
-    let v = verts
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("verts must be C-contiguous"))?;
-    let tris_owned = read_faces_u32(tris)?;
-    let out = py.detach(|| sb::triangle_areas(v, &tris_owned));
-    Ok(out.into_pyarray(py))
-}
-
-/// Per-vertex `1.0 / (face_count + epsilon)`. Mirrors the numba pair
-/// `compute_face_to_vertex_counts + compute_face_to_vertex_weights`.
-#[pyfunction]
-#[pyo3(signature = (n_verts, tris, epsilon=1e-4))]
-pub(super) fn scene_face_to_vert_weights<'py>(
-    py: Python<'py>,
-    n_verts: usize,
-    tris: &Bound<'py, PyAny>,
-    epsilon: f64,
-) -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
-    let tris_owned = read_faces_u32(tris)?;
-    let out = py.detach(|| sb::face_to_vert_weights(n_verts, &tris_owned, epsilon));
-    Ok(out.into_pyarray(py))
-}
 
 /// Average of a 1D area buffer, or 0 for empty. Mirrors
 /// `FixedScene._average_tri_area`.

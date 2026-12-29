@@ -44,9 +44,9 @@
 // file be compiled ALONE as a generated `*.entry.cu`. `distance.hpp` reaches
 // `data.hpp`, so `Vec3f`, `Vec3u`, `Vec2u`, `Vec4f`, `Vec2f`, `AABB`,
 // `IntersectionRecord` and the property and parameter records are all declared
-// by the time the bodies below name them. Under MSL every one of these includes
-// is neutralized as the shader is spliced and the prologue supplies the same
-// names.
+// by the time the bodies below name them. The MSL rendering comments these
+// includes out, and metal/entry_harness.py includes each named file ahead of
+// this one.
 #include "distance.hpp"
 #include "intersect_core.hpp"
 #include "pair_filter.kernel.cpp"
@@ -261,6 +261,26 @@ struct IntersectFaceEdgeVisitor {
         }
         const Vec3u f = face[index];
         const Vec2u e = edge[edge_index];
+        // A face and an edge that share a vertex meet by construction, and
+        // reporting that would abort every mesh at its own seams.
+        if (e[0] == f[0] || e[0] == f[1] || e[0] == f[2] || e[1] == f[0] ||
+            e[1] == f[1] || e[1] == f[2]) {
+            return false;
+        }
+        const Vec3f x0 = vert[f[0]];
+        const Vec3f x1 = vert[f[1]];
+        const Vec3f x2 = vert[f[2]];
+        const Vec3f y0 = vert[e[0]];
+        const Vec3f y1 = vert[e[1]];
+        // THE GEOMETRY IS ASKED BEFORE THE PAIR FILTER. A pair is reported
+        // when both agree, so the order changes no verdict, and a committed
+        // pose has almost no pierce: the property records, which are most of
+        // what this visitor would read, are then read for nothing else.
+        float first = 0.0f;
+        float second = 0.0f;
+        if (!edge_triangle_pierce(y0, y1, x0, x1, x2, first, second)) {
+            return false;
+        }
         const FaceProp fprop = face_prop[index];
         const EdgeProp eprop = edge_prop[edge_index];
         const VertexProp fanchor = vertex_prop[f[0]];
@@ -283,32 +303,16 @@ struct IntersectFaceEdgeVisitor {
                                      start_link_offset, has_start_link)) {
             return false;
         }
-        // A face and an edge that share a vertex meet by construction, and
-        // reporting that would abort every mesh at its own seams.
-        if (e[0] == f[0] || e[0] == f[1] || e[0] == f[2] || e[1] == f[0] ||
-            e[1] == f[1] || e[1] == f[2]) {
-            return false;
-        }
-        const Vec3f x0 = vert[f[0]];
-        const Vec3f x1 = vert[f[1]];
-        const Vec3f x2 = vert[f[2]];
-        const Vec3f y0 = vert[e[0]];
-        const Vec3f y1 = vert[e[1]];
-        float first = 0.0f;
-        float second = 0.0f;
-        if (edge_triangle_pierce(y0, y1, x0, x1, x2, first, second)) {
-            Vec3f fv[3] = {x0, x1, x2};
-            Vec3f ev[2] = {y0, y1};
-            intersection_record_claim(records, counter, capacity,
-                                      INTERSECT_RECORD_FACE_EDGE, index,
-                                      edge_index, fv, 3, ev, 2);
-            return true;
-        }
-        return false;
+        Vec3f fv[3] = {x0, x1, x2};
+        Vec3f ev[2] = {y0, y1};
+        intersection_record_claim(records, counter, capacity,
+                                  INTERSECT_RECORD_FACE_EDGE, index,
+                                  edge_index, fv, 3, ev, 2);
+        return true;
     }
 };
 
-// The edge-versus-edge visitor: both sides are edges, so the pair is halved below.
+// The edge-versus-edge visitor: the query is a rod edge, the leaf any edge.
 struct IntersectEdgeEdgeVisitor {
     const Vec3f *vert;
     const Vec2u *edge;
@@ -337,15 +341,21 @@ struct IntersectEdgeEdgeVisitor {
         if (index >= edge_count) {
             return false;
         }
-        // THE UPPER-TRIANGULAR HALVING, keeping only `index < edge_index`, so
-        // each unordered pair is measured once and from the same end.
-        if (!(index < edge_index)) {
+        // ONLY ROD EDGES QUERY, so a pair of two rods is met from both ends and
+        // the lower partner is kept, while a rod and an edge of a shell or a
+        // solid are met from the rod alone.
+        if (index == edge_index ||
+            (index > edge_index && edge_prop[index].mass > 0.0f)) {
             return false;
         }
-        const Vec2u e0 = edge[edge_index];
-        const Vec2u e1 = edge[index];
-        const EdgeProp pa = edge_prop[edge_index];
-        const EdgeProp pb = edge_prop[index];
+        // THE PAIR IS NAMED AND MEASURED FROM ITS HIGHER EDGE whichever side
+        // found it, so a verdict and a record do not depend on the walk.
+        const unsigned high = index > edge_index ? index : edge_index;
+        const unsigned low = index > edge_index ? edge_index : index;
+        const Vec2u e0 = edge[high];
+        const Vec2u e1 = edge[low];
+        const EdgeProp pa = edge_prop[high];
+        const EdgeProp pb = edge_prop[low];
         const VertexProp anchor_a = vertex_prop[e0[0]];
         const VertexProp anchor_b = vertex_prop[e1[0]];
         const PairSide a = pair_side_of_edge(anchor_a, pa, e0);
@@ -375,8 +385,8 @@ struct IntersectEdgeEdgeVisitor {
             Vec3f ev0[2] = {p0, p1};
             Vec3f ev1[2] = {q0, q1};
             intersection_record_claim(records, counter, capacity,
-                                      INTERSECT_RECORD_EDGE_EDGE, edge_index,
-                                      index, ev0, 2, ev1, 2);
+                                      INTERSECT_RECORD_EDGE_EDGE, high,
+                                      low, ev0, 2, ev1, 2);
             return true;
         }
         return false;
@@ -600,7 +610,7 @@ struct IntersectCollisionEdgeVisitor {
 // without descending.
 // ---------------------------------------------------------------------------
 
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void intersect_scan_face_edge(
     const Vec3f *vert,
     const Vec3u *face, unsigned face_count,
@@ -611,12 +621,13 @@ struct IntersectCollisionEdgeVisitor {
     unsigned has_start_link,
     const FaceProp *face_prop,
     const EdgeProp *edge_prop,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query, unsigned *flag,
     IntersectionRecord *records,
     compute::atomic_uint_t *counter, unsigned capacity,
-    DiagHandle diag, unsigned element) {
+    DiagHandle diag, unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
     if (!box.active) {
         return;
@@ -637,12 +648,12 @@ struct IntersectCollisionEdgeVisitor {
     op.edge_index = element;
     op.face_count = face_count;
     op.diag = diag;
-    if (aabb_query(node, node_count, aabb, root, op, box, diag) > 0u) {
+    if (aabb_query(aabb, node_count, op, box, diag) > 0u) {
         flag[element] = 1u;
     }
 }
 
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void intersect_scan_edge_edge(
     const Vec3f *vert,
     const Vec2u *edge, unsigned edge_count,
@@ -652,14 +663,17 @@ struct IntersectCollisionEdgeVisitor {
     unsigned has_start_link,
     const EdgeProp *edge_prop,
     const EdgeParam *edge_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query, unsigned *flag,
     IntersectionRecord *records,
     compute::atomic_uint_t *counter, unsigned capacity,
-    DiagHandle diag, unsigned element) {
+    DiagHandle diag, unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
-    if (!box.active) {
+    // A ROD IS PART OF EVERY PAIR THIS SCAN REPORTS (`either_is_rod` above), so
+    // any other edge has nothing to ask.
+    if (!box.active || !(edge_prop[element].mass > 0.0f)) {
         return;
     }
     IntersectEdgeEdgeVisitor op;
@@ -677,12 +691,21 @@ struct IntersectCollisionEdgeVisitor {
     op.edge_index = element;
     op.edge_count = edge_count;
     op.diag = diag;
-    if (aabb_query(node, node_count, aabb, root, op, box, diag) > 0u) {
+    // THE PAIR'S REACH IS BOTH OFFSETS, so this edge's own is added here. The
+    // tree's leaf boxes carry only the partner's, `0.5 * ghat + offset`, and a
+    // rod whose offset is above half its contact gap would otherwise come
+    // within the pair's offset of another with nothing visiting the pair.
+    const Vec2u e = edge[element];
+    const Vec3f x0 = vert[e[0]];
+    const Vec3f x1 = vert[e[1]];
+    const EdgeParam param = edge_param[edge_prop[element].param_index];
+    const AABB reach = aabb_make_edge(x0, x1, param.offset);
+    if (aabb_query(aabb, node_count, op, reach, diag) > 0u) {
         flag[element] = 1u;
     }
 }
 
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void intersect_scan_point_point(
     const Vec3f *vert, unsigned vertex_count,
     const VertexProp *vertex_prop,
@@ -690,12 +713,13 @@ struct IntersectCollisionEdgeVisitor {
     const unsigned *start_link_offset,
     unsigned has_start_link,
     const VertexParam *vertex_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query, unsigned *flag,
     IntersectionRecord *records,
     compute::atomic_uint_t *counter, unsigned capacity,
-    DiagHandle diag, unsigned element) {
+    DiagHandle diag, unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
     if (!box.active) {
         return;
@@ -713,7 +737,7 @@ struct IntersectCollisionEdgeVisitor {
     op.vertex_index = element;
     op.vertex_count = vertex_count;
     op.diag = diag;
-    if (aabb_query(node, node_count, aabb, root, op, box, diag) > 0u) {
+    if (aabb_query(aabb, node_count, op, box, diag) > 0u) {
         flag[element] = 1u;
     }
 }
@@ -732,7 +756,7 @@ struct IntersectCollisionEdgeVisitor {
 // The allowance is asked of the dynamic edge alone, the static side being
 // handed `NO_OBJECT_INDEX` and an empty policy, under which "either side opts
 // in" reduces to "the dynamic side opted in".
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void intersect_scan_collision_mesh(
     const Vec3f *vert,
     const Vec2u *edge,
@@ -743,12 +767,13 @@ struct IntersectCollisionEdgeVisitor {
     const EdgeProp *edge_prop,
     const Vec3f *collider_vertex,
     const Vec3u *collider_face, unsigned collider_face_count,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
     const AABB *query, unsigned *flag,
     IntersectionRecord *records,
     compute::atomic_uint_t *counter, unsigned capacity,
-    DiagHandle diag, unsigned element) {
+    DiagHandle diag, unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
     if (!box.active) {
         return;
@@ -780,7 +805,7 @@ struct IntersectCollisionEdgeVisitor {
     op.y1 = vert[e[1]];
     op.tolerated = 0u;
     op.diag = diag;
-    if (aabb_query(node, node_count, aabb, root, op, box, diag) > 0u) {
+    if (aabb_query(aabb, node_count, op, box, diag) > 0u) {
         flag[element] = 1u;
     }
 }
@@ -807,8 +832,7 @@ struct IntersectCollisionEdgeVisitor {
     const FaceProp *face_prop,
     const Vec3f *collider_vertex,
     const Vec2u *collider_edge,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const TreeNode *aabb, unsigned node_count,
     IntersectionRecord *records,
     compute::atomic_uint_t *counter, unsigned capacity,
     DiagHandle diag, unsigned element) {
@@ -816,7 +840,8 @@ struct IntersectCollisionEdgeVisitor {
     // Thread-space copies, which is what lets the two positions be differenced.
     const Vec3f y0 = collider_vertex[e[0]];
     const Vec3f y1 = collider_vertex[e[1]];
-    const AABB box = aabb_make_edge(y0, y1, 0.0f);
+    // The edge's share of the rounding allowance `aabb_gate_margin` states.
+    const AABB box = aabb_make_edge(y0, y1, aabb_gate_margin(y0, y1, y1));
     IntersectCollisionEdgeVisitor op;
     op.vert = vert;
     op.face = face;
@@ -834,7 +859,7 @@ struct IntersectCollisionEdgeVisitor {
     op.y0 = y0;
     op.y1 = y1;
     op.diag = diag;
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+    aabb_query(aabb, node_count, op, box, diag);
 }
 
 // ---------------------------------------------------------------------------

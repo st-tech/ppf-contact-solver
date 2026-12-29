@@ -19,7 +19,7 @@
 //!
 //! | shared C++ | here, in Rust |
 //! |---|---|
-//! | the sphere and floor shape, the barrier, the dynamic stiffness, friction (`entrypoints/shim_collider.cpp` over `analytic_contact_evaluate`) | which vertices, in what order, and where each result is scattered |
+//! | the sphere and floor shape, the barrier, the dynamic stiffness, friction (`contact/vertex_constraint.kernel.cpp` over `analytic_contact_evaluate`) | which vertices, in what order, and where each result is scattered |
 //!
 //! # The scatter is serial
 //!
@@ -143,15 +143,7 @@ impl Analytic {
     /// # Safety
     /// `data` must address a live `DataSet`.
     pub unsafe fn allocate(device: &mut impl Device, data: &DataSet) -> FatalResult<Self> {
-        let vertices = data.vertex.curr.size as usize;
-        let surface_vertices = data.surface_vert_count as usize;
-        if surface_vertices > vertices {
-            return Err(Fatal::invariant(format!(
-                "solver driver: the scene declares {surface_vertices} contact vertices over a \
-                 vertex array of {vertices}. The contact vertices are a PREFIX of that array, \
-                 so a longer prefix does not describe this mesh"
-            )));
-        }
+        let surface_vertices = super::contact::surface_vertex_count(data)?;
         Ok(Analytic {
             fold: super::reduce::DeviceFold::default(),
             count: {
@@ -202,12 +194,11 @@ impl Analytic {
     /// `tmp_fixed` and never the matrix being written.
     ///
     /// # Safety
-    /// `data` and `param` must be live and every slice sized for the scene.
+    /// `param` must be live and every slice sized for the scene.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn assemble<D: Device>(
         &mut self,
         device: &mut D,
-        _data: &DataSet,
         mesh: super::contact::MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -217,7 +208,6 @@ impl Analytic {
         floors: &StagedBuffer<Floor>,
         reference: &mut FixedCsr<'_>,
         fixed: &mut FixedCsr<'_>,
-        _staging: &mut super::state::PushStaging,
         force: ppf_cts_compute::Handle,
         // `C`, the operator's block diagonal, which is where this barrier's
         // Hessian is deposited and where `Operator` reads it from. It is NOT
@@ -276,7 +266,6 @@ impl Analytic {
             fixed_offset: mesh.fixed_offset,
             fixed_value: reference.value_handle(),
             row_count: pattern.rows,
-            disable_pin_dof_removal: u32::from((*param).disable_pin_dof_removal),
             constraint_tol: (*param).constraint_tol,
             friction_mode: (*param).friction_mode as u32,
             friction_eps: (*param).friction_eps,
@@ -316,12 +305,12 @@ impl Analytic {
         // pass has just written, so it needs no boundary of its own, and only
         // its two result words are read once the region ends.
         device
-            .run("collider.constraint", |encoder| {
+            .run_and_wait("collider.constraint", |encoder| {
                 encoder.elements(&args, span as u32)?;
                 total.encode_sum(encoder, counts, span as u32)
             })
             .map_err(|fault| match fault {
-                Fault::Device { diag, .. } => Fatal::device_assert(format!(
+                Fault::Device { region: "collider.constraint", diag } => Fatal::device_assert(format!(
                     "solver driver: an analytic collider contact was evaluated outside the domain \
                      the barrier is defined on. The check failed {} time(s){}. A vertex is \
                      already at or past the collider's surface, so the gap the stiffness divides \
@@ -387,11 +376,11 @@ impl Analytic {
                 seam_arena_count: 0,
             };
             device
-                .run("collider.sphere_feature_constraint", |encoder| {
+                .run_and_wait("collider.sphere_feature_constraint", |encoder| {
                     encoder.elements(&feature_args, features as u32)
                 })
                 .map_err(|fault| match fault {
-                    Fault::Device { diag, .. } => Fatal::device_assert(format!(
+                    Fault::Device { region: "collider.sphere_feature_constraint", diag } => Fatal::device_assert(format!(
                         "solver driver: a surface triangle or edge was evaluated against an \
                          analytic sphere at a non-positive gap. The check failed {} time(s){}. \
                          The feature is already at or past the sphere's surface, so the gap the \
@@ -457,13 +446,11 @@ impl Analytic {
     /// The swept pin and collider test over this step's candidate motion.
     ///
     /// # Safety
-    /// `data` and `param` must be live and both position arrays sized for the
-    /// scene.
+    /// `param` must be live and both position arrays sized for the scene.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn line_search<D: Device>(
         &mut self,
         device: &mut D,
-        _data: &DataSet,
         mesh: super::contact::MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -501,7 +488,6 @@ impl Analytic {
             sphere_count: spheres.len() as u32,
             floor: floors.handle(),
             floor_count: floors.len() as u32,
-            disable_pin_dof_removal: u32::from((*param).disable_pin_dof_removal),
             ccd_eps: (*param).ccd_eps,
             line_search_max_t: (*param).line_search_max_t,
             out_toi: self.toi.handle(),
@@ -510,10 +496,18 @@ impl Analytic {
             seam_arena_count: 0,
         };
         let span = self.surface_vertices;
+        // HOW MANY PINS WERE FLAGGED COMES BACK, NOT THE FLAGS. The count rides
+        // the sweep's own submit through the ladder the assembly's tally uses,
+        // and the array crosses only when there is one to name.
+        let flags = self.infeasible.handle();
+        let flagged = &self.count_total;
         device
-            .run("collider.sweep", |encoder| encoder.elements(&args, span as u32))
+            .run_and_wait("collider.sweep", |encoder| {
+                encoder.elements(&args, span as u32)?;
+                flagged.encode_sum(encoder, flags, span as u32)
+            })
             .map_err(|fault| match fault {
-                Fault::Device { diag, .. } => Fatal::device_assert(format!(
+                Fault::Device { region: "collider.sweep", diag } => Fatal::device_assert(format!(
                     "solver driver: the analytic collider sweep tripped an invariant {} time(s){}. \
                      The last payload entry names which check: 0 is a barrier-held pin that has \
                      left the ball its gap is measured in, and 1 and 2 are a sphere and a floor \
@@ -526,10 +520,18 @@ impl Analytic {
                 )),
                 other => Fatal::from(other),
             })?;
-        // THE MIRROR, refreshed before the verdict is read out of it. The
-        // kernel clears every slot itself and sets only the infeasible ones, so
-        // the download is the whole answer rather than a merge.
-        self.infeasible.download(device)?;
+        // FIRST BY INDEX, not by whichever thread arrived first, so two runs of
+        // one scene name the same vertex. The kernel clears every slot itself
+        // and sets only the infeasible ones, so the array is the whole answer.
+        let infeasible_pin = if self.count_total.read_sum(device)? == 0 {
+            None
+        } else {
+            self.infeasible.download(device)?;
+            self.infeasible.host()[..span]
+                .iter()
+                .position(|flag| *flag != 0)
+                .map(|i| i as u32)
+        };
         // THE SURFACE TRIANGLES AND EDGES AGAINST THE STATIC SOLID SPHERES
         // (`sphere_feature_sweep`): a straight step dips a feature's interior
         // toward a sphere however its vertices move, so the feature is bounded
@@ -553,11 +555,11 @@ impl Analytic {
                 seam_arena_count: 0,
             };
             device
-                .run("collider.sphere_feature_sweep", |encoder| {
+                .run_and_wait("collider.sphere_feature_sweep", |encoder| {
                     encoder.elements(&feature_args, features as u32)
                 })
                 .map_err(|fault| match fault {
-                    Fault::Device { diag, .. } => Fatal::device_assert(format!(
+                    Fault::Device { region: "collider.sphere_feature_sweep", diag } => Fatal::device_assert(format!(
                         "solver driver: the sweep of a surface triangle or edge against an \
                          analytic sphere granted a non-positive time of impact {} time(s){}, \
                          which means the feature is already at the sphere's surface. No step \
@@ -585,12 +587,7 @@ impl Analytic {
                 super::ccd::certified_fraction(vertex_toi, "analytic vertex sweep")
                     .min(super::ccd::certified_fraction(feature_toi, "analytic feature sweep"))
             },
-            // FIRST BY INDEX, not by whichever thread arrived first, so two runs
-            // of one scene name the same vertex.
-            infeasible_pin: self.infeasible.host()[..span]
-                .iter()
-                .position(|flag| *flag != 0)
-                .map(|i| i as u32),
+            infeasible_pin,
         })
     }
 }
@@ -691,7 +688,6 @@ mod tests {
             let pattern = borrow_pattern(&data.fixed_index_table, &data.transpose_table)
                 .expect("the fixture's pattern is valid");
             let pattern_dev = PatternDevice::of(&mut device, &pattern);
-            let mut staging = super::super::state::PushStaging::default();
             let mut reference = FixedCsr::from_dataset(&mut device, pattern_dev.refs(), data).expect("the fixture builds a pattern");
             let mut fixed = FixedCsr::from_dataset(&mut device, pattern_dev.refs(), data).expect("the fixture builds a pattern");
             let mut analytic =
@@ -707,12 +703,10 @@ mod tests {
                 .expect("the test allocation succeeds");
             // The positions are device-resident, so a test needs an
             // allocation for the handle to name.
-            let positions_host = unsafe {
-                crate::driver::state::slice_or_empty(
-                    data.vertex.curr.data as *const f32,
-                    3 * data.vertex.curr.size as usize,
-                )
-            };
+            let positions_host = crate::driver::state::slice_or_empty(
+                data.vertex.curr.data as *const f32,
+                3 * data.vertex.curr.size as usize,
+            );
             let positions_block = crate::driver::state::position_block(
                 &mut device,
                 positions_host,
@@ -743,7 +737,6 @@ mod tests {
             analytic
                 .assemble(
                     &mut device,
-                    data,
                     test_mesh.refs(),
                     param,
                     positions,
@@ -753,7 +746,6 @@ mod tests {
                     &floor_set,
                     &mut reference,
                     &mut fixed,
-                    &mut staging,
                     force.handle(),
                     diagonal.handle(),
                     grain_angular.handle(),
@@ -890,7 +882,6 @@ mod tests {
             let pattern = borrow_pattern(&data.fixed_index_table, &data.transpose_table)
                 .expect("the fixture's pattern is valid");
             let pattern_dev = PatternDevice::of(&mut device, &pattern);
-            let mut staging = super::super::state::PushStaging::default();
             let mut reference = FixedCsr::from_dataset(&mut device, pattern_dev.refs(), data).expect("the fixture builds a pattern");
             let mut fixed = FixedCsr::from_dataset(&mut device, pattern_dev.refs(), data).expect("the fixture builds a pattern");
             let mut analytic =
@@ -905,19 +896,17 @@ mod tests {
                 .expect("the test allocation succeeds");
             // The positions are device-resident, so a test needs an
             // allocation for the handle to name.
-            let positions_host = unsafe {
-                crate::driver::state::slice_or_empty(
-                    data.vertex.curr.data as *const f32,
-                    3 * data.vertex.curr.size as usize,
-                )
-            };
+            let positions_host = crate::driver::state::slice_or_empty(
+                data.vertex.curr.data as *const f32,
+                3 * data.vertex.curr.size as usize,
+            );
             let positions_block = crate::driver::state::position_block(
                 &mut device,
                 positions_host,
                 "test.positions",
             );
             let positions = positions_block.handle();
-            let test_mesh = unsafe { crate::driver::state::test_mesh_of(&mut device, data) };
+            let test_mesh = crate::driver::state::test_mesh_of(&mut device, data);
             let empty_pins = no_pins(&mut device);
             let sphere_set = staged_from(&mut device, &[], "test.sphere");
             let floor_set = staged_from(&mut device, &[ground_plane(0.01)], "test.floor");
@@ -933,7 +922,6 @@ mod tests {
             let memory = { friction_memory.open(&mut device, residual.handle(), true) }.unwrap();
             analytic.assemble(
                 &mut device,
-                data,
                 test_mesh.refs(),
                 &param(),
                 positions,
@@ -943,7 +931,6 @@ mod tests {
                 &floor_set,
                 &mut reference,
                 &mut fixed,
-                &mut staging,
                 force.handle(),
                 diagonal.handle(),
                 grain_angular.handle(),
@@ -985,7 +972,8 @@ mod tests {
         // d    = gap - ghat            = -0.009
         // k    = 0 + 1 / 0.001^2       = 1e6
         // f    = k * -(d^2) / ghat * n = -8100 * n
-        // H    = k * -2 d / ghat * nn^T = 1.8e6 * nn^T
+        // H    = (k * -2 d / ghat + 2 m / gap^3 * d^2 / ghat) * nn^T
+        //      = (1.8e6 + 1.62e7) * nn^T
         let mut scene = diagonal_scene(1);
         scene.place(0, 0.0, 0.001, 0.0);
         let (force, block, count) = assemble_one(&scene, &param(), &[], &[ground_plane(0.01)]);
@@ -998,14 +986,36 @@ mod tests {
         assert!(force[0].abs() < 1e-3 && force[2].abs() < 1e-3, "got {force:?}");
         // Column-major: element (1, 1) is index 3 * 1 + 1.
         assert!(
-            (block[4] - 1.8e6).abs() < 1.0e3,
-            "the barrier's curvature landed as {} rather than 1.8e6",
+            (block[4] - 1.8e7).abs() < 1.0e4,
+            "the barrier's curvature landed as {} rather than 1.8e7",
             block[4]
         );
         for (i, value) in block.iter().enumerate() {
             if i != 4 {
                 assert!(value.abs() < 1.0, "block element {i} is {value}, not zero");
             }
+        }
+    }
+
+    /// THE CONTACT'S BLOCK IS THE SLOPE OF ITS FORCE, the stiffness's own fall
+    /// with the gap included. Held fixed, that stiffness leaves the block too
+    /// soft by `1 + depth / gap`, ten times at a tenth of the band.
+    #[test]
+    fn a_floors_curvature_is_the_slope_of_its_force() {
+        let at = |gap: f32| {
+            let mut scene = diagonal_scene(1);
+            scene.place(0, 0.0, gap, 0.0);
+            assemble_one(&scene, &param(), &[], &[ground_plane(0.01)])
+        };
+        for gap in [0.001f32, 0.003, 0.006, 0.009] {
+            let h = 0.002 * gap;
+            let (_, block, _) = at(gap);
+            let slope = (at(gap + h).0[1] - at(gap - h).0[1]) / (2.0 * h);
+            assert!(
+                (block[4] - slope).abs() <= 0.01 * slope,
+                "at a gap of {gap} the block is {} and the force's slope {slope}",
+                block[4]
+            );
         }
     }
 
@@ -1064,6 +1074,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_moving_collider_that_passed_a_vertex_puts_it_into_its_band_in_one_solve() {
+        // It moves further in a step than its band is wide. The solve moved the
+        // vertex by half the least gap, and by half the depth into a sphere.
+        let mut floor = ground_plane(0.01);
+        floor.kinematic = true;
+        let mut sphere = solid_sphere();
+        sphere.kinematic = true;
+        for depth in [0.0f32, 0.002, 0.05, 0.3] {
+            for (name, y, spheres, floors) in [
+                ("floor", -depth, &[][..], &[floor][..]),
+                ("sphere", 0.5 - depth, &[sphere][..], &[][..]),
+            ] {
+                let mut scene = diagonal_scene(1);
+                scene.place(0, 0.0, y, 0.0);
+                let (force, block, count) = assemble_one(&scene, &param(), spheres, floors);
+                assert_eq!(count, 1, "{name} at depth {depth}");
+                // The right-hand side is the energy's gradient.
+                let gap = f64::from(-force[1]) / f64::from(block[4]) - f64::from(depth);
+                assert!((gap - 0.005).abs() < 2e-4, "{name} at depth {depth} leaves a gap of {gap}");
+            }
+        }
+    }
+
     /// THE NON-FRICTION LOAD A CLOSED ITERATION LEAVES IS THE BARRIER FORCE
     /// ALONE. A vertex 1 mm above a frictional floor, its iterate moved 2 um
     /// along x inside the stick range, takes a barrier force along the floor's
@@ -1094,6 +1128,51 @@ mod tests {
             load[0].abs() <= 1e-6 * force[0].abs() && load[2] == 0.0,
             "friction leaked into the load: {load:?} against force {force:?}"
         );
+    }
+
+    /// A BODY'S RESTITUTION CHANGES THE PUSH OF A FLOOR AND OF A SPHERE, NOT THEIR
+    /// FRICTION. The push is then the barrier's secant over the step, and the friction is the
+    /// frozen record's as on every other vertex, so a slipped vertex takes the
+    /// same force along the floor either way and its block stays positive.
+    #[test]
+    fn a_restitution_vertex_keeps_the_analytic_walls_friction() {
+        let assemble = |on_sphere: bool, restitution: f32| {
+            let mut scene = diagonal_scene(1);
+            scene.data.param_arrays.vertex = CVec::from(
+                &[VertexParam { ghat: 0.01, offset: 0.0, friction: 0.5 }][..],
+            );
+            scene.vertex_props_mut()[0].restitution = restitution;
+            scene.place(0, 0.0, 0.001, 0.0);
+            let mut floor = ground_plane(0.01);
+            floor.friction = 0.5;
+            // The same tangent plane under the vertex as the floor's.
+            let mut sphere = solid_sphere();
+            sphere.center = position(0.0, -sphere.radius, 0.0);
+            sphere.friction = 0.5;
+            let (spheres, floors) =
+                if on_sphere { (vec![sphere], vec![]) } else { (vec![], vec![floor]) };
+            assemble_shifted(&scene, &param(), &spheres, &floors, [2e-6, 0.0, 0.0])
+        };
+        for on_sphere in [false, true] {
+            let (plain, plain_block, _, _) = assemble(on_sphere, 0.0);
+            let (force, block, count, _) = assemble(on_sphere, 0.5);
+            assert_eq!(count, 1, "the contact was not counted");
+            assert!(plain[0].abs() > 0.0, "the fixture has no friction: {plain:?}");
+            assert!(
+                (force[0] - plain[0]).abs() <= 1e-3 * plain[0].abs(),
+                "the friction force is {} with a restitution and {} without",
+                force[0],
+                plain[0]
+            );
+            for k in [0, 8] {
+                assert!(
+                    (block[k] - plain_block[k]).abs() <= 1e-3 * plain_block[k].abs(),
+                    "the friction's curvature is {} with a restitution and {} without",
+                    block[k],
+                    plain_block[k]
+                );
+            }
+        }
     }
 
     #[test]
@@ -1256,22 +1335,19 @@ mod tests {
             // once rather than three times over.
             let n = 3 * data.vertex.curr.size as usize;
             // Safety: both arrays hold `n` position components.
-            let (start_host, finish_host) = unsafe {
-                (
-                    crate::driver::state::slice_or_empty(data.vertex.curr.data as *const f32, n),
-                    crate::driver::state::slice_or_empty(end.as_ptr() as *const f32, n),
-                )
-            };
+            let (start_host, finish_host) = (
+                crate::driver::state::slice_or_empty(data.vertex.curr.data as *const f32, n),
+                crate::driver::state::slice_or_empty(end.as_ptr() as *const f32, n),
+            );
             let start_block =
                 crate::driver::state::position_block(&mut device, start_host, "test.sweep.start");
             let finish_block =
                 crate::driver::state::position_block(&mut device, finish_host, "test.sweep.finish");
             let (start_h, finish_h) = (start_block.handle(), finish_block.handle());
-            let test_mesh = unsafe { crate::driver::state::test_mesh_of(&mut device, data) };
+            let test_mesh = crate::driver::state::test_mesh_of(&mut device, data);
             analytic
                 .line_search(
                     &mut device,
-                    data,
                     test_mesh.refs(),
                     param,
                     start_h,

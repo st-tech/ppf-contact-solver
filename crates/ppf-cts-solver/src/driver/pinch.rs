@@ -69,11 +69,10 @@ pub struct Presser {
     pub distance: f32,
 }
 
-/// The failed step's pinch: the stuck vertex and the two nearest
-/// non-yielding surfaces of distinct objects, nearest first.
+/// The failed step's pinch: the two nearest non-yielding surfaces of distinct
+/// objects around the stuck vertex, nearest first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pinch {
-    pub vertex: u32,
     pub stuck_object: Option<u32>,
     /// The stuck vertex is itself fix-pinned: a pin driven into the pressers,
     /// rather than free cloth caught between them.
@@ -241,7 +240,7 @@ pub fn find(data: &DataSet, positions: &[f32], props: &[VertexProp], vertex: u32
         // Nothing prescribed takes part: the failure is not a pinch.
         return None;
     }
-    Some(Pinch { vertex, stuck_object, stuck_pinned, pressers: best })
+    Some(Pinch { stuck_object, stuck_pinned, pressers: best })
 }
 
 /// The last stall's pinch, for the host to put in the crash detail.
@@ -317,7 +316,6 @@ mod tests {
     #[test]
     fn the_report_names_the_pinned_collider_and_the_remedy() {
         let pinch = Pinch {
-            vertex: 7,
             stuck_object: Some(0),
             stuck_pinned: false,
             pressers: vec![
@@ -342,7 +340,6 @@ mod tests {
         // edge follows the arm into a torso that keeps its exact pin. The arm
         // yields, so it is not named; the pin and the torso are.
         let pinch = Pinch {
-            vertex: 3,
             stuck_object: Some(2),
             stuck_pinned: true,
             pressers: vec![Presser { object: Some(3), hold: Hold::Static, distance: 1.0e-4 }],

@@ -30,8 +30,14 @@ GUARDS = ("linked_data_refusal", "edit_mode_refusal", "library")
 
 # Module -> why it needs no guard of its own.
 ELSEWHERE = {
+    "core/numpy_mesh_utils.py": "write_solved_folds is called by Start From "
+                                "This Frame, which refuses linked data first",
+    "core/pin_keys.py": "its stamp is written by Make Keyframe, which "
+                        "refuses linked data first",
     "core/utils.py": "triangulate_degenerate_faces runs behind the "
                      "edit_mode_refusal of the operator calling it",
+    "mesh_ops/finished_ops.py": "it writes only into the mesh it has just "
+                                "made for the view, never into a piece's",
 }
 
 

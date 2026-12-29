@@ -261,10 +261,10 @@ try:
 
     # ----- the scene-parameter keyframe list's wind ----------------
     made(call("add_dynamic_param", param_type="WIND"), "add WIND")
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["keyframes"])
     def wind_list():
-        item = next(i for i in state().dyn_params if i.param_type == "WIND")
-        return [(k.frame, vec(k.wind_direction_value), round(k.wind_strength_value, 6))
-                for k in item.keyframes][1:]
+        return [(k["frame"], vec(k["wind_direction"]), round(k["wind_strength"], 6))
+                for k in schedule.keyframes(bpy.context.scene, state(), "WIND")][1:]
     refused("wind_list_zero_direction", "add_dynamic_param_keyframe",
             "wind_direction", param_type="WIND", frame=5,
             wind_direction=[0, 0, 0], wind_strength=2.0)

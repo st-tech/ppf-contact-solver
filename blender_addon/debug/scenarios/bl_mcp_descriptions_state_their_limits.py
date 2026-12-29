@@ -139,7 +139,7 @@ try:
             listed[m.group(1)] = {w.strip() for w in items.split(",")}
     # Named in their own paragraphs, not in the per-type lists.
     SHARED = re.compile(
-        r"^(allow_|contact_|use_group_bounding|rest_proximity|force_field_weight"
+        r"^(allow_|contact_|use_group_bounding|rest_proximity|force_field_weight|fluid_sim"
         r"|sand_grain_radius)")
     type_gaps = []
     for kind in ("SHELL", "SOLID", "ROD", "PDRD", "SAND", "STATIC"):

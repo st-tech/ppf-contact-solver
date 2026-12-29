@@ -29,8 +29,8 @@
 //! # Why this matters beyond tidiness
 //!
 //! The PCG curvature verdict is read off a sum of signed contributions against a
-//! bound scaled by `CG_CURVATURE_NOISE_SLACK`, and on CUDA that constant is
-//! justified at `solver.cu:57-66` by the device's specific fold: "a per-thread
+//! bound scaled by `CG_CURVATURE_NOISE_SLACK`, and the reference justified that
+//! constant by its device's specific fold: "a per-thread
 //! serial accumulation, a 256-wide shared tree and a strided fold". That
 //! justification does not transfer to any other shape. So a CPU fold whose shape
 //! drifts silently invalidates a bound that decides whether a solve aborts, and
@@ -43,10 +43,9 @@
 //! CPU shape a fixed, stated thing rather than whatever rayon chose today.
 
 // The folds themselves are called from `step.rs`, `contact.rs`, `collider.rs`
-// and `pcg.rs`. The allow covers `sum`, the host oracle that `pcg.rs`'s tests
-// compare the device fold against and that no production path calls, and is
-// scoped per module so a genuinely unused item elsewhere still surfaces.
-#![allow(dead_code)]
+// and `pcg.rs`. `sum` is the host oracle that `pcg.rs`'s tests compare the
+// device fold against and that no production path calls, so it is
+// `#[cfg(test)]`.
 
 use rayon::prelude::*;
 
@@ -75,11 +74,11 @@ use rayon::prelude::*;
 ///
 /// SO THE WIDTH IS NOT THE FIX. Parallelism and level count trade against each
 /// other for as long as ONE THREAD OWNS A BLOCK, and no width wins both. The
-/// shape that does is a threadgroup reducing cooperatively, which is
-/// `block_reduce`, which is a barrier, so the entry would have to carry a
-/// cooperative body beside a serial twin.
+/// shape that does is a threadgroup reducing cooperatively, which needs a
+/// barrier, so the entry would have to carry a cooperative body beside a serial
+/// twin.
 use ppf_cts_compute::{
-    AllocLabel, Buffer, Device, Encoder, EncoderExt, Fault, Handle, ReadbackBuffer,
+    AllocLabel, Buffer, Device, Encoder, EncoderExt, Fault, Handle,
 };
 use super::kernels::{
     ReduceMaxLeafArgs, ReduceMinLeafArgs, ReduceMinU32LeafArgs, ReduceSumU32LeafArgs,
@@ -116,7 +115,7 @@ fn block_total(chunk: &[f32]) -> f32 {
     total
 }
 
-/// The same block fold over MAGNITUDES, which is `vec_block_sum_abs`'s shape.
+/// The same block fold over MAGNITUDES, which is `vec_block_sum_abs_cooperative`'s shape.
 fn block_total_abs(chunk: &[f32]) -> f32 {
     let per = chunk.len().div_ceil(LANES.max(1));
     let mut total = 0.0f32;
@@ -138,6 +137,7 @@ fn block_total_abs(chunk: &[f32]) -> f32 {
 /// Deterministic: the same input gives the same bits regardless of the thread
 /// count, because the partition into blocks and the order of the block totals
 /// are both fixed by the index rather than by the schedule.
+#[cfg(test)]
 pub fn sum(values: &[f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
@@ -273,7 +273,7 @@ mod tests {
 #[derive(Debug, Default)]
 pub struct DeviceFold {
     /// One float per block, ping-ponged between levels.
-    level: ReadbackBuffer<f32>,
+    level: Buffer<f32>,
 }
 
 impl DeviceFold {
@@ -315,7 +315,7 @@ impl DeviceFold {
         Ok(self.fold(device, region, values, count, false)?.map_or(floor, |v| if v.is_nan() { v } else { v.max(floor) }))
     }
 
-    /// The levels, then the one float.
+    /// The levels in one region, then the one float.
     unsafe fn fold<D: Device>(
         &mut self,
         device: &mut D,
@@ -327,47 +327,87 @@ impl DeviceFold {
         if count == 0 {
             return Ok(None);
         }
-        // TWO SPANS LIVE AT ONCE, the level being written and the one being
-        // read, so the buffer holds the first level plus everything below it.
-        let first = count.div_ceil(Self::WIDTH).max(1);
-        let span = (first + first.div_ceil(Self::WIDTH) + 2) as usize;
+        // The levels lie one after another, so the buffer holds them all.
+        let first = count.div_ceil(Self::WIDTH);
+        let mut span = first as usize;
+        let mut level = first;
+        while level > 1 {
+            level = level.div_ceil(Self::WIDTH);
+            span += level as usize;
+        }
         self.level.size(device, span, AllocLabel("reduce.level"))?;
 
-        let mut blocks = first;
-        let mut source = values;
-        let mut length = count;
+        let level = &self.level;
         let mut at = 0usize;
-        loop {
-            let out = self.level.span(at, blocks as usize);
-            if smallest {
-                let args = ReduceMinLeafArgs {
-                    values: source,
-                    count: length,
-                    block_size: Self::WIDTH,
-                    out,
-                    blocks,
-                    seam_arena_count: 0,
-                };
-                device.launch(region, &args, blocks)?;
-            } else {
-                let args = ReduceMaxLeafArgs {
-                    values: source,
-                    count: length,
-                    block_size: Self::WIDTH,
-                    out,
-                    blocks,
-                    seam_arena_count: 0,
-                };
-                device.launch(region, &args, blocks)?;
+        device.run(region, |encoder| {
+            let mut blocks = first;
+            let mut source = values;
+            let mut length = count;
+            loop {
+                let out = level.span(at, blocks as usize);
+                if smallest {
+                    let args = ReduceMinLeafArgs {
+                        values: source,
+                        count: length,
+                        block_size: Self::WIDTH,
+                        out,
+                        blocks,
+                        seam_arena_count: 0,
+                    };
+                    encoder.elements(&args, blocks)?;
+                } else {
+                    let args = ReduceMaxLeafArgs {
+                        values: source,
+                        count: length,
+                        block_size: Self::WIDTH,
+                        out,
+                        blocks,
+                        seam_arena_count: 0,
+                    };
+                    encoder.elements(&args, blocks)?;
+                }
+                if blocks == 1 {
+                    return Ok(());
+                }
+                source = level.span(at, blocks as usize);
+                length = blocks;
+                at += blocks as usize;
+                blocks = blocks.div_ceil(Self::WIDTH);
             }
-            if blocks == 1 {
-                self.level.download(device)?;
-                return Ok(Some(self.level.host()[at]));
-            }
-            source = self.level.span(at, blocks as usize);
-            length = blocks;
-            at += blocks as usize;
-            blocks = blocks.div_ceil(Self::WIDTH);
+        })?;
+        self.level.read_one(device, at).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+    use crate::driver::launch::host_device;
+
+    /// At every depth of the ladder, the widths on both sides of each step,
+    /// up to the four levels that more than 256^3 values need.
+    #[test]
+    fn a_device_fold_has_room_for_every_level() {
+        let mut device = host_device();
+        for count in [1usize, 256, 257, 65_536, 65_537, 16_777_216, 16_777_217, 24_662_430] {
+            let mut host = vec![1.0f32; count];
+            host[count - 1] = 0.25;
+            host[count / 2] = if count > 2 { 7.0 } else { 0.25 };
+            let mut values = Buffer::<f32>::default();
+            values.size(&mut device, count, AllocLabel("test.values")).unwrap();
+            values.write(&mut device, 0, &host).unwrap();
+            let mut fold = DeviceFold::default();
+            let n = count as u32;
+            // Safety: the buffer holds `count` floats and outlives the calls.
+            let (low, high) = unsafe {
+                (
+                    fold.min(&mut device, "t", values.handle(), n, 9.0).unwrap(),
+                    fold.max(&mut device, "t", values.handle(), n, 0.0).unwrap(),
+                )
+            };
+            assert_eq!(low, 0.25, "{count} values");
+            assert_eq!(high, if count > 2 { 7.0 } else { 0.25 }, "{count} values");
+            values.free(&mut device).unwrap();
         }
     }
 }
@@ -604,7 +644,7 @@ mod word_fold_tests {
         for count in [16_384usize, 262_144, 1_048_576] {
             let values: Vec<u32> = (0..count as u32).map(|i| word(i) % 3).collect();
             let want: u64 = values.iter().map(|&value| u64::from(value)).sum();
-            let mut mirror = ReadbackBuffer::<u32>::default();
+            let mut mirror = ppf_cts_compute::ReadbackBuffer::<u32>::default();
             mirror.size(&mut device, count, AllocLabel("test.count.mirror")).expect("sizes");
             mirror.seed(&mut device, &values).expect("seeds");
             fold.size_sum(&mut device, count as u32).expect("sizes");

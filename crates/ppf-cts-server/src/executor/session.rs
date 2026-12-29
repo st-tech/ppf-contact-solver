@@ -36,7 +36,7 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
     match run_alive(engine, root) {
         Ok(true) => write_save_request(engine, root).await,
         Ok(false) => {
-            let msg = "no run of this project to save and quit".to_string();
+            let msg = NO_RUN_TO_SAVE.to_string();
             log::error!(target: "ppf::session", "DoRequestSaveAndQuit: {msg}");
             dispatch_re_entrant_on_root(engine, Event::ErrorOccurred { error: msg }, root).await;
         }
@@ -56,6 +56,35 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
 /// takes, after the verdict, so no later request is written for this run.
 pub(crate) async fn forget_save_request(engine: &ServerEngine, project: &std::path::Path) {
     let _files = engine.lock_project_files().await;
+    remove_save_request(project);
+}
+
+/// [`forget_save_request`] for the monitor, whose ticks must not wait on the
+/// project files lock: a Delete holds it while its solver exits and its folder
+/// goes, and no frame, finish or crash of any project was reported meanwhile.
+/// A lock that is free is taken and the request removed at once; a held one is
+/// waited for by a task of its own, which leaves the request alone once the
+/// state tracks a run of this project again: it is that run's by then, or
+/// about to be scrubbed by its launch.
+pub(crate) fn forget_save_request_unwaited(engine: &ServerEngine, project: &std::path::Path) {
+    if let Some(_files) = engine.try_lock_project_files() {
+        remove_save_request(project);
+        return;
+    }
+    let engine = engine.clone();
+    let project = project.to_path_buf();
+    tokio::spawn(async move {
+        let _files = engine.lock_project_files().await;
+        let state = engine.state();
+        let runs = matches!(state.solver, ppf_cts_core::state::Solver::Running | ppf_cts_core::state::Solver::Saving);
+        if !(runs && Path::new(&state.root) == project) {
+            remove_save_request(&project);
+        }
+    });
+}
+
+/// The removal itself, by a caller that holds the project files lock.
+fn remove_save_request(project: &std::path::Path) {
     let sentinel = ppf_cts_formats::files::session_output_dir(project)
         .join(ppf_cts_formats::files::SAVE_AND_QUIT);
     match ppf_cts_disk::remove_file(&sentinel) {
@@ -70,9 +99,36 @@ pub(crate) async fn forget_save_request(engine: &ServerEngine, project: &std::pa
     }
 }
 
+/// Why a Save and Quit of the project at `root` has no run to reach, for the
+/// request's own answer: a run that ended before the client heard of it keeps
+/// its verdict, where an error on the state read it as failed and replaced a
+/// crash's report. None when a run is alive, and for no project, which
+/// [`request_save_and_quit`] reports.
+pub(crate) fn save_refusal(engine: &ServerEngine, root: &str) -> Option<String> {
+    if root.is_empty() {
+        return None;
+    }
+    match run_alive(engine, root) {
+        Ok(true) => None,
+        Ok(false) => Some(NO_RUN_TO_SAVE.to_string()),
+        Err(e) => Some(format!("whether a run holds the session is not known: {e}")),
+    }
+}
+
+const NO_RUN_TO_SAVE: &str = "no run of this project to save and quit";
+
 /// Whether a run of the project at `root` is alive: the run this server
 /// tracks for it, or a solver holding its session's lock.
 fn run_alive(engine: &ServerEngine, root: &str) -> std::io::Result<bool> {
+    let state = engine.state();
+    let tracked = state.root == root
+        && matches!(state.solver, ppf_cts_core::state::Solver::Running | ppf_cts_core::state::Solver::Saving);
+    // A launch still on its way was asked for after any terminate request on
+    // disk (a Terminate since would have left the run untracked): the request
+    // is the run before's, which the launch removes. Read before the disk.
+    if tracked && engine.supersedes(root) {
+        return Ok(true);
+    }
     // A run told to stop is not one to save: it may still hold its lock a
     // moment, dying of the signal without ever reading the sentinel, which
     // would stay for the next run started outside to find.
@@ -80,10 +136,7 @@ fn run_alive(engine: &ServerEngine, root: &str) -> std::io::Result<bool> {
     if ppf_cts_disk::try_exists(&told_to_stop)? {
         return Ok(false);
     }
-    let state = engine.state();
-    if state.root == root
-        && matches!(state.solver, ppf_cts_core::state::Solver::Running | ppf_cts_core::state::Solver::Saving)
-    {
+    if tracked {
         return Ok(true);
     }
     ppf_cts_formats::status::lock::is_held_by_other(&session_output_dir(Path::new(root)))

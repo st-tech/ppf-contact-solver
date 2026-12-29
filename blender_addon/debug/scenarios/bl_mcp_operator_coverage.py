@@ -93,6 +93,35 @@ PLATFORMS = ("linux", "win32")
 # selection); the tool names its target instead and runs the same core
 # function, or sets the state the button edits.
 OPERATOR_ROUTES = {
+    # Node editor.
+    "ppf_nodes.add_setting": "edit_node_graph",  # set, with a value
+    "ppf_nodes.remove_setting": "edit_node_graph",  # set, with null
+    "ppf_nodes.use_selected": "edit_node_graph",  # add an objects node
+    "ppf_nodes.add_objects": "edit_node_graph",  # set names
+    "ppf_nodes.add_object_row": "edit_node_graph",  # set names, once picked
+    "ppf_nodes.remove_object": "edit_node_graph",  # set names
+    "ppf_nodes.add_starter": "create_node_graph",  # the same nodes, as JSON
+    "ppf_nodes.detach": "detach_node_graph",
+    "ppf_nodes.check": "check_node_graph",
+    "ppf_nodes.apply": "apply_node_graph",
+    "ppf_nodes.show_map": "show_node_map",
+    "ppf_nodes.add_recipe": "edit_node_graph",
+    "ppf_nodes.add_force": "edit_node_graph",
+    "ppf_nodes.graph_from_scene": "node_graph_from_scene",
+    "ppf_nodes.run_actions": "run_node_actions",
+    "ppf_nodes.stop_actions": "stop_node_actions",
+    "ppf_nodes.pin_from_selection": "create_vertex_group",  # then edit_node_graph names it
+    "ppf_nodes.pick_from_selection": "edit_node_graph",  # writes the numbers into the node
+    "ppf_nodes.pick_center": "edit_node_graph",
+    "ppf_nodes.animate_input": "edit_node_graph",  # add a keyframes node and link it
+    "ppf_nodes.place_collider": "edit_node_graph",  # place
+    "ppf_nodes.add_checkpoint_frame": "edit_node_graph",
+    "ppf_nodes.add_key": "edit_node_graph",
+    "ppf_nodes.remove_key": "edit_node_graph",
+    "ppf_nodes.cancel_actions": "abort_operation",
+    "ppf_nodes.copy_results": "get_node_actions_status",
+    "ppf_nodes.add_actions": "edit_node_graph",
+    "ppf_nodes.add_nozzle": "add_air_nozzle",  # then edit_node_graph wires it
     # Connection panel.
     "ssh.run_command": "connect",  # connect and every connect_* press it via _press_connect
     "ssh.disconnect": "disconnect",
@@ -170,12 +199,18 @@ OPERATOR_ROUTES = {
     "scene.force_field_add_group": "set_force_field_targets",
     "scene.force_field_remove_group": "set_force_field_targets",
     "scene.force_field_choose_groups": "set_force_field_targets",
+    "scene.fluid_sim_add": "add_fluid_sim",
+    "scene.fluid_sim_remove": "remove_fluid_sim",
+    "scene.fluid_emitter_add": "set_fluid_emitter",
+    "scene.fluid_nozzle_add": "add_air_nozzle",
+    "scene.fluid_nozzle_aim": "aim_air_nozzle",
+    "scene.fluid_nozzle_drag": "set_fluid_emitter",
+    "scene.fluid_emitter_remove": "remove_fluid_emitter",
     "scene.force_field_builtins": "get_force_field_settings",  # script_reference
     # Mesh repair and snapping.
     "object.snap_to_vertices": "snap_to_vertices",
     "object.pick_snap_object": "snap_to_vertices",  # names both objects
     "object.remove_merge_pair": "remove_merge_pair",
-    "object.resnap_merge_pair": "resnap_merge_pair",
     # Debug panel.
     "debug.execute_shell": "execute_shell_command",
     "debug.git_pull": "git_pull_remote",
@@ -187,6 +222,64 @@ OPERATOR_ROUTES = {
     "solver.jupyter_export": "export_jupyter_notebook",
     "solver.jupyter_delete": "delete_jupyter_notebook",
     "solver.jupyter_open": "get_connection_info",  # jupyter.url
+    # Tailoring: the seam tools take the pair and seam by name and number
+    # where the panel's buttons act on the selected seam.
+    "object.tailor_make_cloth": "add_objects_to_group",  # after create_group (SHELL) and apply_material_preset
+    "object.tailor_make_body": "add_objects_to_group",  # after create_group (STATIC)
+    "object.tailor_trim_thread": "fasten",  # its thread and thread_as_placed arguments
+    "solver.select_start_finding": "check_start_pose",  # its rows name the vertices
+    "solver.select_squeezed": "check_start_pose",  # its rows name the patch's vertices
+    "object.tailor_sew_selected": "sew_seam",  # the runs named, not the edge selection
+    "object.tailor_remove_seam": "remove_seam",
+    "object.tailor_reverse_seam": "update_seam",  # reverse
+    "object.tailor_set_pleated": "update_seam",  # pleated
+    "object.tailor_add_notch": "update_seam",  # notches
+    "object.tailor_clear_notches": "update_seam",  # notches, empty
+    "object.tailor_remove_notch": "update_seam",  # notches without the pair
+    "object.tailor_set_ease": "update_seam",  # ease, ease_power
+    "object.tailor_auto_notch": "update_seam",  # auto_notch
+    "object.tailor_step_stride": "update_seam",  # stride
+    "object.tailor_set_stride": "update_seam",  # stride
+    "object.tailor_rename_seam": "update_seam",  # name
+    "object.tailor_set_fold_lines": "set_fold_lines",  # the runs named, not the edge selection
+    "object.tailor_flip_fold_lines": "set_fold_lines",  # the other sign
+    "object.tailor_remove_fold_lines": "set_fold_lines",  # angle 0
+    "object.tailor_flip_fold": "update_seam",  # fold_angle
+    "object.tailor_weld_seam": "update_seam",  # welded
+    "object.tailor_flatten": "flatten_to_pattern",
+    "object.tailor_fold_from_pose": "update_seam",  # fold_from_start
+    "object.tailor_finished_view": "add_finished_view",
+    "object.tailor_firm_edge": "add_finished_view",
+    "object.tailor_pick_garment": "add_finished_view",  # the pieces named, not the selection
+    "object.tailor_remove_finished_view": "remove_finished_view",
+    "object.tailor_fasten": "fasten",
+    "object.tailor_fasten_bend": "fasten",
+    "object.tailor_fasten_simulate": "fasten",
+    "object.tailor_unfasten": "unfasten",
+    "object.tailor_bar_tack": "bar_tack",  # two places on the pattern, not two vertices
+    "object.tailor_buttonhole": "buttonhole",
+    "object.tailor_topstitch": "topstitch",  # the runs named, not the edge selection
+    "object.tailor_turn_edge": "turn_edge",  # the runs named, not the edge selection
+    "object.tailor_plain_edge": "turn_edge",  # width 0
+    "object.tailor_tack": "tack",
+    "object.tailor_remove_tack": "remove_tack",
+    "object.tailor_sew_first": "set_scene_parameters",  # sew_first_frames; the button starts with one second
+    "object.tailor_hold": "hold_edge",  # the vertices named; release_edge lets go
+    "object.back_to_first_start": "back_to_first_start",
+    "object.tailor_find_seams": "suggest_seams",  # accept sews them
+    "object.tailor_rebuild_seams": "rebuild_seams",
+    "object.tailor_remove_pair_seams": "remove_seam",  # once per seam of the pair
+    # Stitch Lines and Rest Angle Maps panels.
+    "object.stitch_line_from_selection": "add_stitch_line",  # edges
+    "object.stitch_line_from_curve": "add_stitch_line",  # curve_name
+    "object.stitch_line_preset": "set_stitch_line",  # preset
+    "object.stitch_line_thread": "topstitch",  # stitch_line; remove takes it off
+    "object.stitch_line_remove": "remove_stitch_line",
+    "object.run_shell_passes": "run_simulation",
+    "object.angle_map_add": "add_rest_angle_map",
+    "object.angle_map_remove": "remove_rest_angle_map",
+    "object.angle_map_new_seed": "set_rest_angle_map",  # seed
+    "object.angle_map_ease_in": "set_rest_angle_map",  # strength_keys
     # Examples panel.
     "examples.populate": "populate_example",
     "examples.refresh": "list_examples",  # reads the scripts fresh every call
@@ -197,6 +290,15 @@ OPERATOR_ROUTES = {
 # effect on the scene; the MCP server's own lifecycle; the add-on's developer
 # reload tooling; or an internal operator no panel draws.
 OPERATOR_EXCLUDED = {
+    "ppf_nodes.select_nozzle": "selects the nozzle for its viewport handles; set_fluid_emitter sets what they drag",
+    "ppf_nodes.select_objects": "selects in the viewport; an Objects node's names are in get_node_graph, and a list node's in check_node_graph's lists",
+    "ppf_nodes.show_node": "scrolls the node editor to a node; check_node_graph names the node of each error",
+    "object.stitch_line_draw": "an interactive drawing mode in the viewport; add_stitch_line takes the points",
+    "object.stitch_line_select": "selects the line's edges in Edit Mode for the eye; list_stitch_lines reports the vertices",
+    "object.tailor_mode": "an interactive picking mode in the viewport; sew_seam names the runs it would pick, and get_edge_run finds them",
+    "object.tailor_activate_seam": "which seam the panel edits; every seam tool takes the seam number",
+    "object.tailor_select_fold_lines": "selects the lines' edges in Edit Mode for the eye; list_fold_lines reports the vertices",
+    "object.tailor_select_seam": "selects the seam's edges in Edit Mode for the eye; list_seams reports the vertices",
     "mcp.start_server": "the MCP server's own lifecycle: a client reaches it only once it is started",
     "mcp.stop_server": "the MCP server's own lifecycle: stopping it would cut the calling client off",
     "addon.start_reload_server": "developer hot-reload tooling, served by its own debug port",
@@ -209,6 +311,7 @@ OPERATOR_EXCLUDED = {
     "ssh.degenerate_tessellation_dialog": "the dialog a refused Transfer opens; its repair is triangulate_degenerate_faces",
     "ppf.frame_pump": "internal modal that drains fetched frames; no panel draws it",
     "ppf.report_refusal": "internal modal that carries a profile dropdown's refusal to the Info log; MCP load_profile returns the same refusal as its error",
+    "ppf_nodes.show_collider": "a viewport preview of a node with no effect on the scene",
     "zozo_contact_solver.set": "the Python API's generic property setter behind solver.param and group.param; the set_* tools write the same properties",
 }
 
@@ -224,6 +327,7 @@ FACADE_ROUTES = {
     "switch_project": "set_scene_parameters",
     # The connect tools write the connection Type, whose update calls this.
     "connection_type_changed": "connect_ssh",
+    "error_kept_on_type_change": "connect_ssh",
     # The connect tools press the Connect button, which calls these.
     "connect_ssh": "connect_ssh",
     "connect_docker": "connect_docker",
@@ -234,6 +338,7 @@ FACADE_ROUTES = {
     "is_server_stopping": "get_remote_status",  # current_status
     "normalized_remote_root": "get_remote_status",  # session_folder is under it
     "is_aborting": "get_remote_status",
+    "start_unanswered": "get_remote_status",  # withholds an earlier run's frame
     "data_send": "debug_data_send",  # runs the Data Send button
     "data_receive": "debug_data_receive",  # runs the Data Receive button
     "data": "debug_data_receive",  # the button compares it with what was sent
@@ -256,6 +361,7 @@ FACADE_ROUTES = {
 # Facade members no tool reaches, and why: the engine's own plumbing.
 FACADE_EXCLUDED = {
     "take_one_animation_frame": "the frame pump's queue of fetched frames; get_fetch_status reports what landed",
+    "take_fluid_frame": "the same pump's air of a frame; get_flow_view_settings reports the frames that landed",
     "has_pending_animation_frames": "the frame pump's queue of fetched frames; get_fetch_status reports what landed",
     "busy_guard": "an assertion operators make before dispatching",
     "animation_epoch": "the frame pump's bookkeeping: whether the frame it is part way through writing is still wanted",
@@ -273,6 +379,7 @@ FACADE_EXCLUDED = {
 UI_STATUS_EXCLUDED = {
     "ppf.frame_pump": "internal modal that drains fetched frames",
     "ppf.report_refusal": "internal modal that reports a profile dropdown's refusal",
+    "ppf_nodes.show_collider": "a viewport preview of a node with no effect on the scene",
     "zozo_contact_solver.set": "the Python API's property setter, called from scripts only",
 }
 
@@ -282,6 +389,7 @@ UI_STATUS_EXCLUDED = {
 # one ``core.mutation`` call each, the force field readers call the functions
 # get_force_field_settings calls, and clear_solver calls Solver.clear.
 API_ROUTES = {
+    "Solver.list_started_pieces": "get_group_objects",  # start_frame of each object
     "Solver.get_group": "get_group",
     "Solver.get_groups": "get_active_groups",
     "Solver.clear": "clear_solver",
@@ -316,6 +424,8 @@ API_ROUTES = {
     "Pin.move_by": "add_pin_operation",
     "Pin.set_animation": "set_pin_animation",  # one write_pin_animation
     "Pin.unpin": "set_pin_settings",
+    "Pin.follow_surface": "set_pin_settings",
+    "Pin.stop_following": "set_pin_settings",
     "Pin.delete": "remove_pin_vertex_group",
     "Curve.name": "create_curve",
     "Curve.add_spline": "add_curve_spline",
@@ -325,7 +435,6 @@ API_ROUTES = {
     "DynParam.time": "add_dynamic_param_keyframe",
     "DynParam.hold": "add_dynamic_param_keyframe",
     "DynParam.change": "add_dynamic_param_keyframe",
-    "DynParam.clear": "remove_dynamic_param",
     "Wall.param": "set_collider_properties",
     "Wall.time": "add_collider_keyframe",
     "Wall.hold": "add_collider_keyframe",

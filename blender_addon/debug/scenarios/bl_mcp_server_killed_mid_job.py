@@ -55,7 +55,7 @@ LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
 DATA_ROOT = "<<DATA_ROOT>>"
 BUILD_PYTHON = "<<BUILD_PYTHON>>"
-FRAMES = 12
+FRAMES = 30
 
 try:
     dh = DriverHelpers(pkg, result)
@@ -151,8 +151,12 @@ try:
     built = wait(lambda: not com.busy() and state().solver.name == "READY", 120.0)
     dh.settle_idle(timeout=20.0)
     started = tool("run_simulation")
+    t_run = time.time()
     going = wait(lambda: com.response.get("status") == "BUSY" and state().frame > 2, 60.0)
-    pump(1.0)
+    going_s = time.time() - t_run
+    at_frame, at_status = state().frame, com.response.get("status")
+    # On a loaded machine a second can pass with no frame fetched yet.
+    wait(lambda: dh.client.apply_animation() or fetched(), 60.0)
     frames_before = fetched()
     report = server_kill.kill_local_server(SERVER_PORT)
     settled = wait(lambda: not com.is_server_running() and not com.busy(), 30.0)
@@ -165,7 +169,10 @@ try:
         ok(started) and built and going and bool(report.killed) and settled
         and remote.get("server_running") is False and named and reads
         and fetched() >= frames_before and frames_before,
-        {"started": started, "killed": list(report.killed), "settled": settled,
+        {"started": started, "built": built, "going": going, "going_s": going_s,
+         "frame": at_frame, "status": at_status,
+         "killed": list(report.killed), "settled": settled,
+         "kill_error": report.error, "survivors": list(report.survivors),
          "server_running": remote.get("server_running"), "refusals": answers,
          "reads": read_answers, "fetched_before": frames_before,
          "fetched_after": fetched()},
@@ -209,6 +216,9 @@ try:
     )
 
     # ----- C: killed under a fetch
+    # The abort terminate_simulation started is still in flight on a slow box,
+    # and a Run pressed then is refused.
+    dh.settle_idle(timeout=60.0)
     again = tool("run_simulation")
     began = wait(lambda: com.response.get("status") == "BUSY", 60.0)
     ran = began and wait(lambda: com.response.get("status") != "BUSY"
@@ -245,14 +255,18 @@ try:
     still_going = busy and not fetch_class.is_complete(op)
     pump(1.0)
     still_going = still_going and com.busy() and not fetch_class.is_complete(op)
+    t0 = time.time()
     report = server_kill.kill_local_server(SERVER_PORT)
+    kill_s = time.time() - t0
 
     def fetch_ended():
         dh.client.apply_animation()
         return fetch_class.is_complete(op)
 
     ended = wait(fetch_ended, 60.0)
-    if ended:
+    # A press the add-on did not take up set nothing on_complete reads; the
+    # record below says what it answered.
+    if ended and pressed == {"RUNNING_MODAL"}:
         fetch_class.on_complete(op, bpy.context)
     settled = wait(lambda: not com.is_server_running() and not com.busy(), 30.0)
     pump(1.0)
@@ -266,7 +280,9 @@ try:
         {"run": again.get("message"), "ran": ran, "held": held, "still_going": still_going, "resp": com.response.get("status"),
          "pressed": list(pressed), "busy_before_kill": busy,
          "killed": list(report.killed), "ended": ended, "settled": settled,
-         "last_fetch": last, "fetched": status.get("fetched_count"),
+         "kill_error": report.error, "survivors": list(report.survivors),
+         "running": com.is_server_running(), "busy": com.busy(),
+         "kill_s": kill_s, "last_fetch": last, "fetched": status.get("fetched_count"),
          "unfetched": status.get("unfetched_count")},
     )
     restart()
@@ -284,6 +300,7 @@ try:
         and again.get("status") == "error"
         and "start_remote_server" in again.get("message", ""),
         {"sent": sent, "busy_before_kill": busy, "killed": list(report.killed),
+         "kill_error": report.error, "survivors": list(report.survivors),
          "settled": settled, "again": again.get("message")},
     )
 except Exception as exc:

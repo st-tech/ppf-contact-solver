@@ -123,6 +123,7 @@ def populate_example(
     example: str,
     target: Literal["NEW", "CURRENT"] = "NEW",
     parameters: Optional[dict] = None,
+    setup: Literal["PANELS", "NODES"] = "PANELS",
 ):
     """Populate a scene with an example scene, as Populate does.
 
@@ -145,6 +146,9 @@ def populate_example(
             is out of range or over budget, or the script cannot build it (e.g.
             a fabric with no yarn, an empty object_name, an unknown
             friction_mode).
+        setup: NODES also makes a node graph that describes the whole setup
+            and manages it, for get_node_graph, edit_node_graph and
+            apply_node_graph. PANELS makes none.
     """
     from ...ui.examples import populate_example as populate
 
@@ -157,6 +161,9 @@ def populate_example(
     target = (target or "").strip().upper()
     if target not in ("NEW", "CURRENT"):
         raise MCPError(f"target must be NEW or CURRENT, got {target!r}")
+    setup = (setup or "").strip().upper()
+    if setup not in ("PANELS", "NODES"):
+        raise MCPError(f"setup must be PANELS or NODES, got {setup!r}")
     by_name = {p.name: p for p in entry.params}
     kwargs = {}
     for name, value in (parameters or {}).items():
@@ -178,11 +185,13 @@ def populate_example(
     refusal = populate_refusal()
     if refusal:
         raise MCPError(f"{entry.title} was not populated: {refusal}")
+    from ...nodes.tree import scene_nodes
+
     # A build that fails part way keeps what it replaced and, in this scene,
     # the cleared setup.
     mark_written()
     try:
-        scene = populate(bpy.context, entry, kwargs, target)
+        scene = populate(bpy.context, entry, kwargs, target, setup)
     except Exception as exc:
         raise MCPError(f"{entry.title} failed to populate: {type(exc).__name__}: {exc}") from exc
     return {
@@ -190,6 +199,7 @@ def populate_example(
         "example": entry.key,
         "scene": scene.name,
         "target": target,
+        "node_graph": scene_nodes(scene).tree.name if setup == "NODES" else None,
         "parameters": {
             name: list(value) if isinstance(value, tuple) else value
             for name, value in kwargs.items()

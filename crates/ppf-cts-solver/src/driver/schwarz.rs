@@ -161,6 +161,31 @@ pub struct OperatorRows {
     pub diagonal: Handle,
 }
 
+/// A kernel record that reads the whole operator: the twelve matrix handles of
+/// an [`OperatorRows`], under the same field names, then the record's own
+/// fields. The diagonal is not among them; a record names its own.
+macro_rules! operator_rows_record {
+    ($ty:ident, $rows:expr; $($field:ident $(: $value:expr)?),* $(,)?) => {{
+        let operator = $rows;
+        $ty {
+            dynamic_index: operator.dynamic_index,
+            dynamic_value: operator.dynamic_value,
+            dynamic_offset: operator.dynamic_offset,
+            reference_index: operator.reference_index,
+            reference_value: operator.reference_value,
+            reference_offset: operator.reference_offset,
+            global_value: operator.global_value,
+            fixed_index: operator.fixed_index,
+            fixed_offset: operator.fixed_offset,
+            fixed_value: operator.fixed_value,
+            transpose_pair: operator.transpose_pair,
+            transpose_offset: operator.transpose_offset,
+            $($field $(: $value)?),*
+        }
+    }};
+}
+pub(crate) use operator_rows_record;
+
 /// Factor every domain: `dense = L L^T`, then `work = L^{-1}`, then packed.
 ///
 /// SIX DISPATCHES, whose phases are separated by KERNEL COMPLETION rather than
@@ -215,28 +240,16 @@ pub unsafe fn factor_domains<D: Device>(
     };
     device.launch("schwarz.zero_dense", &zero, aggregates * cells)?;
 
-    let gather = SchwarzFactorGatherArgs {
+    let gather = operator_rows_record!(SchwarzFactorGatherArgs, rows;
         aggregate_offset,
         members,
         dense_offset,
-        dynamic_index: rows.dynamic_index,
-        dynamic_value: rows.dynamic_value,
-        dynamic_offset: rows.dynamic_offset,
-        reference_index: rows.reference_index,
-        reference_value: rows.reference_value,
-        reference_offset: rows.reference_offset,
-        global_value: rows.global_value,
-        fixed_index: rows.fixed_index,
-        fixed_offset: rows.fixed_offset,
-        fixed_value: rows.fixed_value,
-        transpose_pair: rows.transpose_pair,
-        transpose_offset: rows.transpose_offset,
         diagonal: rows.diagonal,
         dense,
         stride: max_members,
         count: aggregates * max_members,
         seam_arena_count: 0,
-    };
+    );
     device.launch("schwarz.factor_gather", &gather, aggregates * max_members)?;
     factor_from_dense(
         device,
@@ -528,26 +541,14 @@ pub unsafe fn materialize_level0<D: Device>(
 
     out.column.size(device, blocks.max(1), AllocLabel("schwarz.m0_col"))?;
     out.value.size(device, 9 * blocks.max(1), AllocLabel("schwarz.m0_val"))?;
-    let fill = SchwarzLevel0FillArgs {
-        dynamic_index: rows.dynamic_index,
-        dynamic_value: rows.dynamic_value,
-        dynamic_offset: rows.dynamic_offset,
-        reference_index: rows.reference_index,
-        reference_value: rows.reference_value,
-        reference_offset: rows.reference_offset,
-        global_value: rows.global_value,
-        fixed_index: rows.fixed_index,
-        fixed_offset: rows.fixed_offset,
-        fixed_value: rows.fixed_value,
-        transpose_pair: rows.transpose_pair,
-        transpose_offset: rows.transpose_offset,
+    let fill = operator_rows_record!(SchwarzLevel0FillArgs, rows;
         diagonal: rows.diagonal,
         coarse_offset: out.offset.handle(),
         column: out.column.handle(),
         value: out.value.handle(),
         count: vertices,
         seam_arena_count: 0,
-    };
+    );
     device.launch("schwarz.level0_fill", &fill, vertices)?;
     Ok(())
 }
@@ -1423,6 +1424,23 @@ mod tests {
 mod partition_tests {
     use super::*;
 
+    /// A checkpoint's partition is taken up as it is, and one the domains
+    /// cannot be sized by is refused.
+    #[test]
+    fn a_checkpoints_partition_is_kept_and_a_broken_one_refused() {
+        let mut state = State::default();
+        assert!(state.resume_partition(&[], 3).is_ok());
+        assert!(state.partition_for_checkpoint().is_empty());
+        assert!(state.resume_partition(&[0, 1, 0], 3).is_ok());
+        assert_eq!(state.partition_for_checkpoint(), vec![0, 1, 0]);
+        assert_eq!(state.resumed, Some((vec![0, 1, 0], 2)));
+        let crowd = vec![0; MAX_MEMBERS as usize + 1];
+        for broken in [&[0, 1][..], &[0, 2, 0], &[0, u32::MAX, 0], &crowd] {
+            let vertices = if broken.len() == 2 { 3 } else { broken.len() };
+            assert!(state.resume_partition(broken, vertices).is_err(), "{broken:?}");
+        }
+    }
+
     /// A symmetric both-triangle graph from an edge list, which is the shape
     /// the fine graph pass in [`partition`] produces.
     fn graph(rows: usize, edges: &[(u32, u32, f32)]) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
@@ -1975,6 +1993,9 @@ pub struct State {
     /// The fine aggregation, kept on the host: the first coarsening reads it
     /// and every level's map composes through it.
     pub assignment_host: Vec<u32>,
+    /// The aggregation a checkpoint carries and its aggregate count, until the
+    /// resumed run's first solve takes it up.
+    resumed: Option<(Vec<u32>, u32)>,
     /// The multilevel hierarchy above the fine level, empty at one level.
     ///
     /// THE SLOTS OUTLIVE A REBUILD, so the vector's length is a CAPACITY and
@@ -2021,6 +2042,40 @@ impl State {
                 .write(device, 0, &vec![0u32; vertices as usize + 1])?;
         }
         Ok(self.empty_offset.handle())
+    }
+
+    /// The fine aggregation for a checkpoint, empty before the first solve and
+    /// under another preconditioner.
+    pub fn partition_for_checkpoint(&self) -> Vec<u32> {
+        match &self.resumed {
+            Some((assignment, _)) => assignment.clone(),
+            None => self.assignment_host.clone(),
+        }
+    }
+
+    /// Take a checkpoint's fine aggregation of `vertices` vertices, or say why
+    /// it cannot be one: the domains are sized by one to [`MAX_MEMBERS`]
+    /// vertices in every aggregate.
+    pub fn resume_partition(&mut self, assignment: &[u32], vertices: usize) -> Result<(), String> {
+        if assignment.is_empty() {
+            return Ok(());
+        }
+        if assignment.len() != vertices {
+            return Err(format!("it covers {} of {vertices} vertices", assignment.len()));
+        }
+        let aggregates = assignment.iter().fold(0, |most, a| most.max(*a as usize + 1));
+        let mut members = vec![0u32; aggregates.min(vertices)];
+        for &aggregate in assignment {
+            match members.get_mut(aggregate as usize) {
+                Some(count) => *count += 1,
+                None => return Err(format!("it names aggregate {aggregate}")),
+            }
+        }
+        if let Some(bad) = members.iter().position(|m| *m == 0 || *m > MAX_MEMBERS) {
+            return Err(format!("aggregate {bad} holds {} vertices", members[bad]));
+        }
+        self.resumed = Some((assignment.to_vec(), aggregates as u32));
+        Ok(())
     }
 
     /// The coarse levels the last [`build_hierarchy`] built, and ONLY those.
@@ -2121,38 +2176,33 @@ pub unsafe fn partition<D: Device>(
 
     state.graph_column.size(device, edges.max(1), AllocLabel("schwarz.gcol"))?;
     state.graph_weight.size(device, edges.max(1), AllocLabel("schwarz.gwgt"))?;
-    let fill = SchwarzFineGraphFillArgs {
-        dynamic_index: rows.dynamic_index,
-        dynamic_value: rows.dynamic_value,
-        dynamic_offset: rows.dynamic_offset,
-        reference_index: rows.reference_index,
-        reference_value: rows.reference_value,
-        reference_offset: rows.reference_offset,
-        global_value: rows.global_value,
-        fixed_index: rows.fixed_index,
-        fixed_offset: rows.fixed_offset,
-        fixed_value: rows.fixed_value,
-        transpose_pair: rows.transpose_pair,
-        transpose_offset: rows.transpose_offset,
+    let fill = operator_rows_record!(SchwarzFineGraphFillArgs, rows;
         graph_offset: state.graph_offset.handle(),
         column: state.graph_column.handle(),
         weight: state.graph_weight.handle(),
         count: vertices,
         seam_arena_count: 0,
-    };
+    );
     device.launch("schwarz.graph_fill", &fill, vertices)?;
     state.graph_column.download(device)?;
     state.graph_weight.download(device)?;
 
-    let mut assignment = vec![0u32; vertices as usize];
-    let aggregates = hem_partition(
-        &graph_offset_host,
-        &state.graph_column.host()[..edges],
-        &state.graph_weight.host()[..edges],
-        vertices as usize,
-        MAX_MEMBERS,
-        &mut assignment,
-    );
+    // A RESUMED RUN KEEPS THE PARTITION ITS CHECKPOINT CARRIES. The graph is
+    // weighed by the matrix of the solve that builds it, so a partition made
+    // at the resume is another one than the run has used since its first
+    // solve, and every later solve would stop at another iterate.
+    let (assignment, aggregates) = state.resumed.take().unwrap_or_else(|| {
+        let mut assignment = vec![0u32; vertices as usize];
+        let aggregates = hem_partition(
+            &graph_offset_host,
+            &state.graph_column.host()[..edges],
+            &state.graph_weight.host()[..edges],
+            vertices as usize,
+            MAX_MEMBERS,
+            &mut assignment,
+        );
+        (assignment, aggregates)
+    });
     state.aggregates = aggregates;
     state.max_dimension = 3 * MAX_MEMBERS;
     // THE PARTITION ANNOUNCES ITSELF, and it is the anti-silent-fallback line.
@@ -2621,6 +2671,7 @@ mod gather_tests {
                 rows: vertices,
             },
             diagonal: dg.handle(),
+            removed: crate::driver::operator::nothing_removed(&mut device, vertices as usize),
             difference: None,
             tie: None,
         };
@@ -2905,6 +2956,7 @@ mod level0_tests {
                 rows: vertices,
             },
             diagonal: dg.handle(),
+            removed: crate::driver::operator::nothing_removed(&mut device, vertices as usize),
             difference: None,
             tie: None,
         };

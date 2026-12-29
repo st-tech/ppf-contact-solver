@@ -51,9 +51,9 @@
 //!   the stored entries and the product round at that scale, and a stiff
 //!   contact normal makes the product cancel (`spmv.kernel.cpp`).
 //! - an apply that produces no such sum passes the Cauchy-Schwarz surrogate
-//!   `|p|_2 |Ap|_2 >= sum_i |p_i . (Ap)_i|`, formed from three plain inner
-//!   products. The PDRD-reduced solve takes this one, through
-//!   [`DotTerms::norm_product`].
+//!   `|p|_2 |Ap|_2 >= sum_i |p_i . (Ap)_i|`, formed from plain inner
+//!   products. The augmented Cosserat solve takes this one, group by group,
+//!   through [`DotTerms::grouped_norm_product`].
 //!
 //! THE LOCKED SOLVE TAKES THE FUSED SCALE, R + D: the entry-level magnitude R
 //! its apply writes per row, which is the fused sum above, plus D, the
@@ -78,12 +78,10 @@
 //! category. The magnitude array stays because `pcg_dot_terms` is a shared body
 //! producing both numbers; nothing here judges a curvature by it.
 
-// The solves are called from `step.rs`. The allow is for what no dispatch path
-// reaches: `build_block_jacobi` and `block_jacobi_failure`, the host oracle the
-// tests here and in `multigrid.rs` check the device preconditioner against, and
-// `PCG_BREAK_NOISE`, the Rust name of a cause code the kernel latches and the
-// verdict reads through its catch-all arm.
-#![allow(dead_code)]
+// The solves are called from `step.rs`. `build_block_jacobi` and
+// `block_jacobi_failure` are the host oracle the tests here and in
+// `multigrid.rs` check the device preconditioner against, so they and the shim
+// they call are `#[cfg(test)]`.
 
 use ppf_cts_compute::{AllocLabel, Buffer, Device, Encoder, EncoderExt, Fault, ReadbackBuffer};
 use super::kernels::{
@@ -105,12 +103,13 @@ use super::reduce;
 /// The `cause` codes `pcg_alpha` and `pcg_beta` classify their scalar
 /// with, mirroring the anonymous enum in `src/kernels/solver/pcg.kernel.cpp`. Named
 /// here rather than compared as bare integers so a reordering there is a
-/// mismatch a reader can see.
+/// mismatch a reader can see. The fourth, `PCG_BREAK_NOISE = 3`, is what the
+/// verdict's catch-all arm reads, so no Rust name is compared against it.
 const PCG_BREAK_NONE: i32 = 0;
 const PCG_BREAK_PAP: i32 = 1;
 const PCG_BREAK_RZ: i32 = 2;
-const PCG_BREAK_NOISE: i32 = 3;
 
+#[cfg(test)]
 extern "C" {
     // THE ONE SHIM THIS MODULE STILL NAMES DIRECTLY, and it is named here so the
     // exception is visible rather than buried.
@@ -643,7 +642,7 @@ unsafe fn encode_combine_indirect(
     coefficient_b: ppf_cts_compute::Handle,
     skip: ppf_cts_compute::Handle,
     // `Some(product)` zeroes `product` in the same pass, for an apply that
-    // accumulates into it (see `accumulates` in `solve_scheduled`).
+    // accumulates into it (see `accumulates` in `solve`).
     clear: Option<ppf_cts_compute::Handle>,
     n: usize,
 ) -> Result<(), Fault> {
@@ -667,76 +666,25 @@ unsafe fn encode_combine_indirect(
     encoder.elements(&args, n as u32)
 }
 
-/// `destination = scale * source`, for the direction a step carries over to
-/// its next solve (`driver/cut_solve.rs`).
-pub fn scaled_copy<D: Device>(
-    device: &mut D,
-    source: ppf_cts_compute::Handle,
-    destination: ppf_cts_compute::Handle,
-    scale: f32,
-    n: usize,
-) -> Result<(), Fault> {
-    device.run("pcg.scaled_copy", |encoder| {
-        // Safety: both vectors outlive the submit.
-        unsafe { encode_combine_raw(encoder, source, source, destination, scale, 0.0, n) }
-    })?;
-    Ok(())
-}
-
-/// An early stop armed for ONE solve, and what that solve starts from.
-///
-/// THE TEST IS A BOUND, NOT AN ESTIMATE. With `A` the matrix and `D` the part
-/// of its block diagonal that is there whatever else is assembled (the inertia
-/// term, or a pull pin's weight), every other term being positive
-/// semidefinite gives `D <= A`, and then the energy an iterate with residual
-/// `r` has not captured, `r . A^-1 r`, is at most `r . D^-1 r`. The solve
-/// stops when that is at most `ratio` times the energy the iterate holds, so
-/// the iterate holds at least `1 / (1 + ratio)` of what the direction can
-/// give. [`Workspace::stage_inertia_inverse`] holds `D^-1`.
-///
-/// `start` is the part of the last direction the line search left untaken,
-/// with the seed's values on every prescribed row. Everything this solve
-/// measures stays against the SEEDED start: the residual norm the tolerance is
-/// relative to, and the energy the iterate is credited with.
-///
-#[derive(Debug, Clone, Copy)]
-pub struct EarlyStop {
-    pub ratio: f32,
-    pub start: Option<ppf_cts_compute::Handle>,
-    /// Run on to the tolerance after the bound is met and report what the
-    /// solve gained beyond that point ([`Workspace::take_bound_check`]).
-    pub verify: bool,
-}
-
-/// What a verifying solve measured: the energy held and the bound on what was
-/// missing when the early stop would have fired, and the energy the solve went
-/// on to gain. The bound's claim is `gained_after <= bound`.
-#[derive(Debug, Clone, Copy)]
-pub struct BoundCheck {
-    pub held: f64,
-    pub bound: f64,
-    pub gained_after: f64,
-    pub iteration: u32,
-}
-
 /// Why a solve stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// The relative residual reached the tolerance.
     Converged,
-    /// An armed early stop fired ([`EarlyStop`]): the iterate provably holds
+    /// An armed early stop fired ([`Workspace::arm_early_stop`]): the iterate provably holds
     /// all but a stated fraction of the energy the direction can give, and the
     /// residual has NOT met the tolerance.
     ///
     /// A SUCCESS FOR A DIRECTION THAT WILL BE CUT, AND FOR NO OTHER. The caller
-    /// armed the stop because it expects the line search to take only part of
-    /// this direction, and it must not take such a direction whole.
+    /// must not take such a direction whole: where nothing cuts it, the solve
+    /// goes on ([`Workspace::resume_paused`]).
     EnergyConverged,
     /// The iteration limit was reached first.
     MaxIterations,
     /// The curvature was unresolvable above the round-off of its own sum, so the
-    /// iteration truncated and returned its iterate. Steihaug-style, and NOT an
-    /// error: the direction so far is still a descent direction.
+    /// iteration truncated and returned its iterate. Steihaug-style, and not an
+    /// error by itself: the direction so far is still a descent direction. The
+    /// caller judges whether it left an object's motion out (`unresolved.rs`).
     CurvatureTruncated,
     /// The curvature was negative BEYOND the round-off bound. The assembled
     /// Newton Hessian is not SPD, which means a real assembly defect upstream:
@@ -777,6 +725,7 @@ pub struct Report {
 /// Allocating here would put a failure point in the middle of a solve, where
 /// there is no good answer; the driver sizes it once at `initialize()`, where a
 /// failure can be reported before a frame is written.
+#[cfg(test)]
 pub fn build_block_jacobi(diagonal: &[f32], inverse: &mut [f32], rows: u32) -> bool {
     block_jacobi_failure(diagonal, inverse, rows).is_none()
 }
@@ -788,6 +737,7 @@ pub fn build_block_jacobi(diagonal: &[f32], inverse: &mut [f32], rows: u32) -> b
 /// identified by which vertex the row belongs to and what the nine floats are:
 /// a NaN, an infinity and a negative eigenvalue are three different upstream
 /// mistakes and a bare "not positive definite" separates none of them.
+#[cfg(test)]
 pub fn block_jacobi_failure(
     diagonal: &[f32],
     inverse: &mut [f32],
@@ -876,16 +826,55 @@ pub struct Workspace {
     /// and written by [`Self::stage_inertia_inverse`].
     inertia_inverse: Buffer<f32>,
     /// Armed by the driver for the next solve and taken by it.
-    early_stop: Option<EarlyStop>,
-    /// What the last verifying solve measured.
-    bound_check: Option<BoundCheck>,
+    early_stop: Option<f32>,
+    /// The solve an early stop ended ([`Self::paused`]).
+    paused: Option<Paused>,
+    /// Asked for by the driver for the next solve and taken by it.
+    resume: bool,
+}
+
+/// Where a solve that stopped early stands, beside the vectors and scalars the
+/// workspace still holds.
+#[derive(Debug, Clone, Copy)]
+struct Paused {
+    iterations: u32,
+    /// The start's `||r||_1`, the denominator of its residuals.
+    err0: f32,
 }
 
 impl Workspace {
-    /// Arm an early stop for the next plain block-Jacobi solve, or disarm it.
-    /// The solve takes it, so it never outlives one solve.
-    pub fn arm_early_stop(&mut self, stop: Option<EarlyStop>) {
-        self.early_stop = stop;
+    /// Arm an early stop for the next plain block-Jacobi solve, at this ratio,
+    /// or disarm it. The solve takes it, so it never outlives one solve.
+    ///
+    /// THE TEST IS A BOUND, NOT AN ESTIMATE. With `A` the matrix and `D` the
+    /// part of its block diagonal that is there whatever else is assembled (the
+    /// inertia term, or a pull pin's weight), every other term being positive
+    /// semidefinite gives `D <= A`, and then the energy an iterate with
+    /// residual `r` has not captured, `r . A^-1 r`, is at most `r . D^-1 r`.
+    /// The solve stops when that is at most `ratio` times the energy the
+    /// iterate holds, so the iterate holds at least `1 / (1 + ratio)` of what
+    /// the direction can give. [`Self::stage_inertia_inverse`] holds `D^-1`.
+    ///
+    pub fn arm_early_stop(&mut self, ratio: Option<f32>) {
+        self.early_stop = ratio;
+    }
+
+    /// Whether the last solve was stopped early and can go on to `cg-tol`.
+    pub fn paused(&self) -> bool {
+        self.paused.is_some()
+    }
+
+    /// Make the next solve go on with the paused one instead of starting over.
+    /// The system, the iterate and this workspace must be as it left them. It
+    /// takes the iterations the whole solve would have taken.
+    pub fn resume_paused(&mut self) {
+        assert!(self.paused.is_some(), "there is no paused solve to go on with");
+        self.resume = true;
+    }
+
+    /// Whether the next solve goes on with a paused one.
+    pub fn resumes(&self) -> bool {
+        self.resume
     }
 
     /// Write the per-row blocks of the bound's inverse diagonal, nine floats a
@@ -904,16 +893,6 @@ impl Workspace {
             return Ok(());
         }
         self.inertia_inverse.write(device, 0, blocks)
-    }
-
-    /// What the last verifying solve measured, once.
-    pub fn take_bound_check(&mut self) -> Option<BoundCheck> {
-        self.bound_check.take()
-    }
-
-    /// The search direction `p`, for the breakdown dump (`dump_linsys.rs`).
-    pub fn direction(&self) -> ppf_cts_compute::Handle {
-        self.p.handle()
     }
 
     /// The residual `r` and the preconditioned `z = M^-1 r` the last iterate
@@ -1079,114 +1058,10 @@ fn residual_of<D: Device>(
 /// iteration and replays it, sampling the residual one time in four while the
 /// residual is far from the tolerance and every iteration once within
 /// `NEAR_TOL_FACTOR` of it. The batch size and the sampling rate are ONE number,
-/// because a backend synchronizes at the end of every submit, so a check the
-/// batch does not end at buys nothing.
+/// because every look at the residual waits for the batch before it, so a check
+/// the batch does not end at buys nothing.
 #[allow(clippy::too_many_arguments)]
 pub fn solve<D: Device>(
-    device: &mut D,
-    op: &Operator,
-    inverse_diagonal: ppf_cts_compute::Handle,
-    b: ppf_cts_compute::Handle,
-    x: ppf_cts_compute::Handle,
-    work: &mut Workspace,
-    sweep: Option<Sweep<'_>>,
-    tolerance: f32,
-    max_iterations: u32,
-) -> Result<Report, Fault> {
-    if sweep.is_none() && latch_check_requested() {
-        return solve_checked(device, op, inverse_diagonal, b, x, work, tolerance, max_iterations);
-    }
-    solve_scheduled(device, op, inverse_diagonal, b, x, work, sweep, tolerance, max_iterations, true)
-}
-
-/// `PPF_PCG_LATCH_CHECK`: solve every fused system twice, latched and plain,
-/// from the same start, and compare the two answers bit for bit. A diagnostic
-/// of the latch, not a mode: the plain answer is the one returned.
-///
-/// `PPF_PCG_LATCH_CHECK=control` makes the first solve plain too. Above
-/// `operator::SYM_MIN_ROWS` the product scatters with float atomics, so two
-/// solves of one system are two draws and can differ with no latch involved;
-/// the control measures that floor.
-fn latch_check_requested() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("PPF_PCG_LATCH_CHECK").is_some())
-}
-
-fn latch_check_is_control() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PPF_PCG_LATCH_CHECK").is_ok_and(|v| v == "control"))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn solve_checked<D: Device>(
-    device: &mut D,
-    op: &Operator,
-    inverse_diagonal: ppf_cts_compute::Handle,
-    b: ppf_cts_compute::Handle,
-    x: ppf_cts_compute::Handle,
-    work: &mut Workspace,
-    tolerance: f32,
-    max_iterations: u32,
-) -> Result<Report, Fault> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SOLVES: AtomicU64 = AtomicU64::new(0);
-    static DIFFER: AtomicU64 = AtomicU64::new(0);
-    static LATCHED_NS: AtomicU64 = AtomicU64::new(0);
-    static PLAIN_NS: AtomicU64 = AtomicU64::new(0);
-    let n = 3 * op.rows() as usize;
-    let mut start = ReadbackBuffer::<f32>::default();
-    let mut latched_x = ReadbackBuffer::<f32>::default();
-    start.size(device, n.max(1), AllocLabel("pcg.check.start"))?;
-    latched_x.size(device, n.max(1), AllocLabel("pcg.check.latched"))?;
-    // `1 x + 0 x` copies every finite value and either zero bit for bit.
-    let copy = |device: &mut D, from: ppf_cts_compute::Handle, to: ppf_cts_compute::Handle| {
-        device.run("pcg.check.copy", |encoder| unsafe {
-            encode_combine_raw(encoder, from, from, to, 1.0, 0.0, n)
-        })
-    };
-    let start_h = start.handle();
-    copy(device, x, start_h)?;
-    let clock = std::time::Instant::now();
-    let latched = solve_scheduled(
-        device, op, inverse_diagonal, b, x, work, None, tolerance, max_iterations,
-        !latch_check_is_control())?;
-    LATCHED_NS.fetch_add(clock.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    let latched_h = latched_x.handle();
-    copy(device, x, latched_h)?;
-    copy(device, start_h, x)?;
-    let clock = std::time::Instant::now();
-    let plain = solve_scheduled(
-        device, op, inverse_diagonal, b, x, work, None, tolerance, max_iterations, false)?;
-    PLAIN_NS.fetch_add(clock.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    copy(device, x, start_h)?;
-    start.download(device)?;
-    latched_x.download(device)?;
-    let same_x = start.host().iter().zip(latched_x.host()).all(|(p, q)| p.to_bits() == q.to_bits());
-    let same_report = plain.iterations == latched.iterations
-        && plain.relative_residual.to_bits() == latched.relative_residual.to_bits()
-        && plain.outcome == latched.outcome;
-    let solves = SOLVES.fetch_add(1, Ordering::Relaxed) + 1;
-    if !(same_x && same_report) {
-        let differ = DIFFER.fetch_add(1, Ordering::Relaxed) + 1;
-        eprintln!(
-            "PCG_LATCH_CHECK MISMATCH solve {solves}: x same {same_x}, iterations {} vs {} \
-             (latched vs plain), residual {:e} vs {:e}, outcome {:?} vs {:?}; {differ} of {solves} differ",
-            latched.iterations, plain.iterations, latched.relative_residual,
-            plain.relative_residual, latched.outcome, plain.outcome
-        );
-    } else if solves.is_power_of_two() || solves % 100 == 0 {
-        eprintln!(
-            "PCG_LATCH_CHECK ok: {solves} solves, {} differ; latched {:.1} ms, plain {:.1} ms",
-            DIFFER.load(Ordering::Relaxed),
-            LATCHED_NS.load(Ordering::Relaxed) as f64 / 1e6,
-            PLAIN_NS.load(Ordering::Relaxed) as f64 / 1e6
-        );
-    }
-    Ok(plain)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn solve_scheduled<D: Device>(
     device: &mut D,
     op: &Operator,
     inverse_diagonal: ppf_cts_compute::Handle,
@@ -1203,7 +1078,6 @@ fn solve_scheduled<D: Device>(
     mut sweep: Option<Sweep<'_>>,
     tolerance: f32,
     max_iterations: u32,
-    latch: bool,
 ) -> Result<Report, Fault> {
     let rows = op.rows();
     let n = 3 * rows as usize;
@@ -1215,7 +1089,11 @@ fn solve_scheduled<D: Device>(
         .early_stop
         .take()
         .filter(|_| sweep.is_none() && work.inertia_inverse.len() == 9 * rows as usize);
-    work.bound_check = None;
+    // A PAUSED SOLVE GOES ON where it stopped: its residual, direction, scalars
+    // and device iteration counter are all still in the workspace, so the seed
+    // phase and the counter's reset are what it skips.
+    let resumed = work.paused.take().filter(|_| std::mem::take(&mut work.resume));
+    let mut paused: Option<Paused> = None;
 
     let Workspace {
         ap,
@@ -1230,7 +1108,6 @@ fn solve_scheduled<D: Device>(
         cause,
         fold,
         inertia_inverse,
-        bound_check,
         ..
     } = work;
     let mut terms = DotTerms {
@@ -1257,15 +1134,12 @@ fn solve_scheduled<D: Device>(
     //
     let accumulates = op.accumulates();
 
-    // A CARRIED START'S REFERENCE: the seeded start's residual norm and the
-    // model's value there, formed before the start replaces `x`.
-    let mut seeded_reference: Option<(f32, f64)> = None;
     // r = b - A x0, the preconditioner, the first search direction and BOTH
     // opening scalars, in ONE boundary. Consecutive entries of a region are
     // ordered with a full barrier between them on every backend, so a phase
     // whose steps feed each other costs one host round trip rather than one per
     // dispatch.
-    {
+    if resumed.is_none() {
         let ap_h = ap.handle();
         let r_h = r.handle();
         let z_h = z.handle();
@@ -1284,35 +1158,6 @@ fn solve_scheduled<D: Device>(
         // A WHOLE-BUFFER SEED RATHER THAN A ONE-SLOT FILL, because a fill takes
         // a live allocation and a slot is a span inside one.
         scalar.seed(device, &[0.0; slot::COUNT])?;
-        // AN ARMED SOLVE MAY START FROM A CARRIED DIRECTION, and every measure
-        // of it stays against the SEEDED start: one boundary forms the seed's
-        // residual and its norm, the denominator of every relative residual
-        // below with or without a start, and the model's value at the seed,
-        // which is where the energy the iterate holds is counted from. The
-        // carried vector then replaces `x` and the seed phase forms `r` from
-        // it. One operator product more than a solve from the seed.
-        if let Some(start) = early.and_then(|stop| stop.start) {
-            device.run("pcg.carried.reference", |encoder| unsafe {
-                op.encode_apply(encoder, x, ap_h, row_absolute.handle(),
-                                row_curvature.handle())?;
-                encode_combine_raw(encoder, b, ap_h, r_h, 1.0, -1.0, n)?;
-                encode_fold(encoder, r_h, n, fold, err_out, true)
-            })?;
-            scalar.download(device)?;
-            let seeded = scalar.host()[slot::ERR];
-            // A seed that already solves the system, or a norm that is not a
-            // number, is left to the seed phase to report as it always has:
-            // nothing is taken then.
-            if seeded.is_finite() && seeded > 0.0 {
-                let at_seed =
-                    energy_probe(device, &mut terms, x, b, r_h, z_h, None, rows, n, fold, scalar)?.0;
-                seeded_reference = Some((seeded, at_seed));
-                device.run("pcg.carried.take", |encoder| unsafe {
-                    encode_combine_raw(encoder, start, start, x, 1.0, 0.0, n)
-                })?;
-            }
-            scalar.seed(device, &[0.0; slot::COUNT])?;
-        }
         device.run("pcg.seed", |encoder| {
             // Safety: every buffer is borrowed for the whole call, and a
             // sweep's handles outlive it for the same reason.
@@ -1346,7 +1191,7 @@ fn solve_scheduled<D: Device>(
                 // p = z, which is the beta-free case of the combine the loop
                 // uses below.
                 encode_combine_raw(encoder, z_h, p_h, p_h, 1.0, 0.0, n)?;
-                terms.encode_fill(encoder, r_h, z_h, n)?;
+                terms.encode_fill(encoder, r_h, z_h)?;
                 encode_fold(encoder, product_h, term_rows, fold, rz0_out, false)
             }
         })?;
@@ -1355,16 +1200,14 @@ fn solve_scheduled<D: Device>(
     // trivially-already-converged case, and whether the preconditioner is SPD
     // at the seed.
     scalar.download(device)?;
-    let entered = scalar.host()[slot::ERR];
-    if entered == 0.0 {
+    let err0 = resumed.map_or(scalar.host()[slot::ERR], |paused| paused.err0);
+    if err0 == 0.0 {
         return Ok(Report {
             outcome: Outcome::Converged,
             iterations: 0,
             relative_residual: 0.0,
         });
     }
-    // The denominator stays the seeded start's when a carried start was taken.
-    let err0 = seeded_reference.map_or(entered, |(seeded, _)| seeded);
     let rz0 = scalar.host()[slot::RZ0];
     // The negation is deliberate and clippy's suggestion would break it: NaN
     // fails `> 0.0`, so `!(rz0 > 0.0)` traps a NaN where `rz0 <= 0.0` would let
@@ -1404,7 +1247,7 @@ fn solve_scheduled<D: Device>(
     // THE MULTIGRID BREAKDOWN DUMP CHECKS EVERY ITERATE (`multigrid::
     // dump_on_breakdown`): a sweep preconditioner has no latch, so a batch goes
     // on past a breakdown and leaves a later iterate's `r` and `z` behind.
-    let every_iterate = sweep.is_some() && std::env::var_os("PPF_DUMP_MG_ON_BREAKDOWN").is_some();
+    let every_iterate = sweep.is_some() && crate::env_options::dump_mg_on_breakdown();
     // AN ARMED SOLVE LOOKS ON ITS OWN SCHEDULE: at iteration 1, eight
     // iterations later, and from then on where the bound's measured decay says
     // it will be met, between `EARLY_LOOK_LEAST` and `EARLY_LOOK_MOST`
@@ -1422,24 +1265,22 @@ fn solve_scheduled<D: Device>(
     };
     // THE MODEL'S VALUE AT THE SEED, where the energy an iterate holds is
     // counted from: a prescribed row puts a constant into `x . (b + r)`.
-    let energy_at_seed = match (early, seeded_reference) {
-        (None, _) => 0.0,
-        (Some(_), Some((_, at_seed))) => at_seed,
-        (Some(_), None) => {
-            energy_probe(device, &mut terms, x, b, r.handle(), z.handle(), None, rows, n, fold, scalar)?.0
-        }
+    let energy_at_seed = if early.is_some() {
+        energy_probe(device, &mut terms, x, b, r.handle(), z.handle(), None, rows,fold, scalar)?.0
+    } else {
+        0.0
     };
     // The last look's bound ratio and its iteration, for the schedule.
     let mut last_look: Option<(f64, u32)> = None;
-    // A verifying solve's record of the look the stop would have fired on.
-    let mut would_stop: Option<(f64, f64, u32)> = None;
     // CLEAR THE LATCH BEFORE THE LOOP. The workspace is allocated once and
     // reused by every solve, and the latch is sticky BY DESIGN, so without this
     // a breakdown in one solve would abort the next one before it had taken a
     // single iteration. A Metal arena also hands out allocations without
     // zeroing and never faults on an uninitialized read, so the first solve
     // needs it as much as the second.
-    cause.seed(device, &[PCG_BREAK_NONE; cause_slot::COUNT])?;
+    if resumed.is_none() {
+        cause.seed(device, &[PCG_BREAK_NONE; cause_slot::COUNT])?;
+    }
     // ONE SUBMIT PER BATCH, NOT PER ITERATION, and that is the whole point.
     //
     // A BACKEND SYNCHRONIZES AT THE END OF EVERY SUBMIT, which is the contract
@@ -1478,8 +1319,10 @@ fn solve_scheduled<D: Device>(
     // `Device::Region` has no `Drop`: `release` takes it by value and must be
     // called, and this solve runs thousands of times a frame.
     let mut finished: Option<Report> = None;
-    let mut next_check = 1u32;
-    let mut iteration = 0u32;
+    let mut iteration = resumed.map_or(0, |paused| paused.iterations);
+    // The next iterate on the schedule 1, 5, 9, ..., which the device's freeze
+    // keeps too: iteration one for a solve that starts here.
+    let mut next_check = iteration.next_multiple_of(RESID_CHECK_STRIDE) + 1;
     // THE LATCH: the device decides when the host has to look.
     //
     // The host still checks on the schedule above (every
@@ -1516,8 +1359,7 @@ fn solve_scheduled<D: Device>(
     // trips it saved. The answer is the same bits either way.
     // AN ARMED SOLVE KEEPS THE PLAIN SCHEDULE: its looks read three sums the
     // device's freeze does not know about.
-    let latched = latch
-        && early.is_none()
+    let latched = early.is_none()
         && device.info().supports_deferred_regions
         && sweep.is_none()
         && err0.is_finite()
@@ -1546,7 +1388,6 @@ fn solve_scheduled<D: Device>(
             (next_check + RESID_CHECK_STRIDE * (checks - 1)).min(max_iterations)
         };
         let batch = target - iteration;
-        let _first = iteration + 1;
         iteration = target;
         let latch_slot = scalar.span(slot::LATCH, 4);
         let combine_skip_slot = scalar.span(slot::LATCH_COMBINE, 1);
@@ -1655,7 +1496,7 @@ fn solve_scheduled<D: Device>(
                         encode_add_scaled_indirect(
                             encoder, ap_h, r_h, alpha_slot, -1.0, n)?;
                         state.encode(encoder, op, r_h, z_h, rows)?;
-                        terms.encode_fill(encoder, r_h, z_h, n)?;
+                        terms.encode_fill(encoder, r_h, z_h)?;
                     }
                     // ONE PASS OVER THE ROW for the iterate, the residual, the
                     // preconditioned residual and the `r . z` terms. A breakdown
@@ -1805,10 +1646,10 @@ fn solve_scheduled<D: Device>(
         // holds. They cost one more submit and ride the same single read. `z`
         // is free to carry `D^-1 r` here: every iteration writes it from `r`
         // before reading it.
-        let look = if early.is_some() && would_stop.is_none() {
+        let look = if early.is_some() {
             Some(energy_probe(
                 device, &mut terms, x, b, r.handle(), z.handle(),
-                Some(inertia_inverse.handle()), rows, n, fold, scalar)?)
+                Some(inertia_inverse.handle()), rows,fold, scalar)?)
         } else {
             scalar.download(device)?;
             None
@@ -1850,64 +1691,30 @@ fn solve_scheduled<D: Device>(
         // wins in that case, and a NaN or Inf residual fails this test and
         // falls through to the breakdown branches below.
         if residual < tolerance {
-            // A VERIFYING SOLVE REPORTS WHAT IT GAINED past the look its stop
-            // would have fired on, and hands back a direction of the outcome
-            // the stop would have given, so the step treats it the same way.
-            if let Some((held, bound, at)) = would_stop {
-                let decrease = energy_probe(
-                    device, &mut terms, x, b, r.handle(), z.handle(), None, rows, n, fold, scalar)?.0;
-                *bound_check = Some(BoundCheck {
-                    held,
-                    bound,
-                    gained_after: decrease - energy_at_seed - held,
-                    iteration: at,
-                });
-                finished = Some(Report {
-                    outcome: Outcome::EnergyConverged,
-                    iterations: iteration,
-                    relative_residual: residual,
-                });
-                break;
-            }
-            // A SOLVE FROM A CARRIED START IS NOT A SOLVE FROM THE SEED,
-            // whatever it reaches. At the same residual tolerance it leaves the
-            // rows the last step changed less resolved than a solve from the
-            // seed does (measured: fifteen times the vertex error), so it is
-            // reported as the early stop it was armed for and the caller never
-            // takes it whole.
-            let outcome = if seeded_reference.is_some() {
-                Outcome::EnergyConverged
-            } else {
-                Outcome::Converged
-            };
             finished = Some(Report {
-                outcome,
+                outcome: Outcome::Converged,
                 iterations: iteration,
                 relative_residual: residual,
             });
             break;
         }
         // THE EARLY STOP, at a look and only while no breakdown is latched.
-        if let (Some(stop), Some((decrease, missing))) = (early, look) {
+        if let (Some(ratio), Some((decrease, missing))) = (early, look) {
             if alpha_cause == PCG_BREAK_NONE {
                 let held = decrease - energy_at_seed;
-                let allowed = f64::from(stop.ratio) * held;
+                let allowed = f64::from(ratio) * held;
                 // A BOUND OF EXACTLY ZERO IS NOT A REASON TO STOP. It is what a
                 // diagonal with nothing staged in it returns for any residual,
                 // and a residual that really is zero ends the solve through
                 // the tolerance above.
                 if held > 0.0 && missing > 0.0 && missing <= allowed {
-                    if stop.verify {
-                        would_stop = Some((held, missing, iteration));
-                        stride = RESID_CHECK_STRIDE;
-                    } else {
-                        finished = Some(Report {
-                            outcome: Outcome::EnergyConverged,
-                            iterations: iteration,
-                            relative_residual: residual,
-                        });
-                        break;
-                    }
+                    paused = Some(Paused { iterations: iteration, err0 });
+                    finished = Some(Report {
+                        outcome: Outcome::EnergyConverged,
+                        iterations: iteration,
+                        relative_residual: residual,
+                    });
+                    break;
                 } else if held > 0.0 && missing > 0.0 && allowed > 0.0 {
                     // THE NEXT LOOK, where the decay measured between the last
                     // two says the bound will be met. `excess` is how many
@@ -1958,7 +1765,8 @@ fn solve_scheduled<D: Device>(
                     );
                     Outcome::NonSpdPreconditioner
                 }
-                // Unresolvable above the round-off of its own sum. Steihaug:
+                // `PCG_BREAK_NOISE`, the kernel's only other code: unresolvable
+                // above the round-off of its own sum. Steihaug:
                 // the direction so far is still a descent direction.
                 //
                 // REPORTED HERE rather than by the caller. A truncated
@@ -2029,6 +1837,7 @@ fn solve_scheduled<D: Device>(
     if let Some(region) = region {
         device.release(region);
     }
+    work.paused = paused;
     Ok(finished.unwrap_or(Report {
         outcome: Outcome::MaxIterations,
         iterations: max_iterations,
@@ -2060,7 +1869,6 @@ fn energy_probe<D: Device>(
     z: ppf_cts_compute::Handle,
     inertia_inverse: Option<ppf_cts_compute::Handle>,
     rows: u32,
-    n: usize,
     fold: &Buffer<f32>,
     scalar: &mut ReadbackBuffer<f32>,
 ) -> Result<(f64, f64), Fault> {
@@ -2078,12 +1886,12 @@ fn energy_probe<D: Device>(
         unsafe {
             if let Some(inverse) = inertia_inverse {
                 encode_preconditioner(encoder, inverse, r, z, rows)?;
-                terms.encode_fill(encoder, r, z, n)?;
+                terms.encode_fill(encoder, r, z)?;
                 encode_fold(encoder, product_h, term_rows, fold, out_bound, false)?;
             }
-            terms.encode_fill(encoder, x, b, n)?;
+            terms.encode_fill(encoder, x, b)?;
             encode_fold(encoder, product_h, term_rows, fold, out_xb, false)?;
-            terms.encode_fill(encoder, x, r, n)?;
+            terms.encode_fill(encoder, x, r)?;
             encode_fold(encoder, product_h, term_rows, fold, out_xr, false)
         }
     })?;
@@ -2136,9 +1944,7 @@ fn pcg_alpha<D: Device>(
     verdict.download(device)?;
     verdict_cause.download(device)?;
     let value = verdict.host()[0];
-    let noise = verdict.host()[1];
     let cause = verdict_cause.host()[0];
-    let _ = noise;
     Ok(PcgScalar { value, cause })
 }
 
@@ -2148,7 +1954,7 @@ fn pcg_alpha<D: Device>(
 /// computes a row's product and the magnitude of that same product from one
 /// expression and writes both through gathered outputs, so both have to be
 /// bound. Only the product is folded here: the scale the curvature bound is
-/// taken from is [`DotTerms::norm_product`], for the reason the module doc
+/// taken from is [`DotTerms::grouped_norm_product`], for the reason the module doc
 /// gives. `reduce::sum` fixes the block shape, so the fold is independent of
 /// how rayon split the work.
 struct DotTerms<'a> {
@@ -2192,7 +1998,6 @@ impl DotTerms<'_> {
         encoder: &mut dyn Encoder,
         a: ppf_cts_compute::Handle,
         b: ppf_cts_compute::Handle,
-        _n: usize,
     ) -> Result<(), Fault> {
         let rows = self.product.len() as u32;
         if rows == 0 {
@@ -2214,7 +2019,6 @@ impl DotTerms<'_> {
         device: &mut D,
         a: ppf_cts_compute::Handle,
         b: ppf_cts_compute::Handle,
-        _n: usize,
     ) -> Result<(), Fault> {
         let product = self.product.handle();
         let magnitude = self.magnitude.handle();
@@ -2251,11 +2055,10 @@ impl DotTerms<'_> {
         device: &mut D,
         a: ppf_cts_compute::Handle,
         b: ppf_cts_compute::Handle,
-        n: usize,
         fold: &Buffer<f32>,
         scalars: &mut ReadbackBuffer<f32>,
     ) -> Result<f32, Fault> {
-        self.fill(device, a, b, n)?;
+        self.fill(device, a, b)?;
         let rows = self.product.len();
         if rows == 0 {
             return Ok(0.0);
@@ -2292,7 +2095,7 @@ impl DotTerms<'_> {
         assert!(split <= rows, "a group split past the vector: {split} of {rows} rows");
         let mut squares = [[0.0f64; 2]; 2];
         for (k, v) in [a, b].into_iter().enumerate() {
-            self.fill(device, v, v, 3 * rows)?;
+            self.fill(device, v, v)?;
             for (g, (start, count)) in [(0, split), (split, rows - split)].into_iter().enumerate() {
                 if count == 0 {
                     continue;
@@ -2303,38 +2106,6 @@ impl DotTerms<'_> {
         }
         let bound = (squares[0][0].sqrt() * squares[1][0].sqrt()) + (squares[0][1].sqrt() * squares[1][1].sqrt());
         Ok(bound as f32)
-    }
-
-    /// `|a|_2 |b|_2`, the scale `pcg_curvature_noise` is given on a path whose
-    /// operator apply produces no `sum|contribution|` beside its dot.
-    ///
-    /// IT IS A SANCTIONED SCALE, NOT AN APPROXIMATION OF THE FUSED ONE.
-    /// `sqrt(p.p) * sqrt(Ap.Ap)` is formed from three plain inner products, and
-    /// `pcg_curvature_noise` in `src/kernels/solver/pcg.kernel.cpp` names it in
-    /// as many words: "A host-synchronizing loop whose SpMV produces no such sum
-    /// passes the Cauchy-Schwarz surrogate |p|_2 |Ap|_2 >= sum|p_i (Ap)_i|
-    /// instead, which errs toward truncating rather than aborting."
-    ///
-    /// The two square roots are taken in host double and narrowed only at the
-    /// return. That is a host scalar and
-    /// not device arithmetic, so the float64 ban does not reach it. Taking
-    /// `sqrt(aa * bb)` in fp32 instead would be one multiplication rather than
-    /// two roots and is not the same function: `aa * bb` can overflow fp32
-    /// while neither factor nor the product of the roots does.
-    fn norm_product<D: Device>(
-        &mut self,
-        device: &mut D,
-        a: ppf_cts_compute::Handle,
-        b: ppf_cts_compute::Handle,
-        n: usize,
-        fold: &Buffer<f32>,
-        scalars: &mut ReadbackBuffer<f32>,
-    ) -> Result<f32, Fault> {
-        // Sequential on purpose: each fold is read back before the next is
-        // encoded, so both can use the one scratch slot.
-        let aa = self.dot(device, a, a, n, fold, scalars)?;
-        let bb = self.dot(device, b, b, n, fold, scalars)?;
-        Ok(((aa as f64).sqrt() * (bb as f64).sqrt()) as f32)
     }
 }
 
@@ -2560,6 +2331,25 @@ mod tests {
         }
     }
 
+    /// A free chain of vertices of mass 1, each joined to the next by a spring
+    /// of stiffness `k` in every axis: `A = I + k L`. Its rigid motion costs
+    /// inertia alone, so `I <= A` is tight there.
+    fn free_chain(rows: u32, k: f32) -> Spd {
+        let mut a = spd(rows);
+        let last = a.rows as usize - 1;
+        for i in 0..=last {
+            let springs = if i == 0 || i == last { 1.0 } else { 2.0 };
+            let block = scaled_identity_blocks(1, 1.0 + springs * k);
+            let slot = 9 * a.offset[i] as usize;
+            a.value[slot..slot + 9].copy_from_slice(&block);
+            a.diagonal[9 * i..9 * i + 9].copy_from_slice(&block);
+            if i < last {
+                a.value[slot + 9..slot + 18].copy_from_slice(&scaled_identity_blocks(1, -k));
+            }
+        }
+        a
+    }
+
     /// A solved vector, read back off its device allocation.
     fn read_back(device: &mut impl Device, buffer: &Buffer<f32>, n: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; n];
@@ -2596,6 +2386,7 @@ mod tests {
         value: Buffer<f32>,
         transpose_pair: Buffer<u32>,
         transpose_offset: Buffer<u32>,
+        removed: ppf_cts_compute::Handle,
         rows: u32,
     }
 
@@ -2628,6 +2419,7 @@ mod tests {
         /// Upload the five arrays and hand back the owner.
         fn upload(&self, device: &mut impl Device) -> SpdDevice {
             SpdDevice {
+                removed: super::super::operator::nothing_removed(device, self.rows as usize),
                 index: staged_index(device, &self.index, "test.spd.index"),
                 offset: staged_index(device, &self.offset, "test.spd.offset"),
                 value: staged_block(device, &self.value, "test.spd.value"),
@@ -2676,12 +2468,82 @@ mod tests {
                 dynamic: None,
                 fixed: resident.view(),
                 diagonal,
+                removed: resident.removed,
                 difference: None,
                 tie: None,
             }
         }
     }
 
+
+    /// A SOLVE THAT STOPPED ON ONE OBJECT'S ROUND-OFF GOES ON TO SOLVE ANOTHER.
+    /// Two free chains share the system. The stiff one's entries hide the
+    /// curvature of a direction, so the solve truncates; solving again from the
+    /// iterate, to a tolerance scaled by the residual it has, ends where the
+    /// first was asked to (`step.rs`, `unresolved.rs`).
+    #[test]
+    fn a_truncated_solve_goes_on_from_its_iterate() {
+        const SOFT: usize = 60;
+        const STIFF: f32 = 1e5;
+        const TOLERANCE: f32 = 1e-3;
+        let mut a = free_chain(100, 100.0);
+        let stiff = free_chain(100, STIFF);
+        // The stiff chain from `SOFT` on, and no spring between the two.
+        for i in 0..100 {
+            let slot = 9 * a.offset[i] as usize;
+            let end = 9 * a.offset[i + 1] as usize;
+            if i >= SOFT {
+                a.value[slot..end].copy_from_slice(&stiff.value[slot..end]);
+                a.diagonal[9 * i..9 * i + 9].copy_from_slice(&stiff.diagonal[9 * i..9 * i + 9]);
+            }
+            for (here, k) in [(SOFT - 1, 100.0), (SOFT, STIFF)] {
+                if i == here {
+                    let block = scaled_identity_blocks(1, 1.0 + k);
+                    a.value[slot..slot + 9].copy_from_slice(&block);
+                    a.diagonal[9 * i..9 * i + 9].copy_from_slice(&block);
+                }
+            }
+            if i == SOFT - 1 {
+                a.value[slot + 9..end].fill(0.0);
+            }
+        }
+        let mut device = host_device();
+        let resident = a.upload(&mut device);
+        let zero = staged_block(&mut device, &a.zero_diagonal, "test.zero");
+        let inverse = a.inverse(&mut device);
+        let mut work = a.work(&mut device);
+        // Every vertex falls by one, and the chains are bent besides.
+        let b: Vec<f32> = (0..300)
+            .map(|k| if k % 3 == 1 { -1.0 } else { ((k * k) % 17) as f32 / 17.0 - 0.5 })
+            .collect();
+        let force = staged_block(&mut device, &b, "test.force");
+        let x = staged_block(&mut device, &[0.0; 300], "test.x");
+        let op = a.op(&resident, zero.handle());
+        let mut go = |tolerance: f32| {
+            solve(&mut device, &op, inverse.handle(), force.handle(), x.handle(), &mut work,
+                  None, tolerance, 10_000).expect("the solve runs")
+        };
+        let first = go(TOLERANCE);
+        assert_eq!(first.outcome, Outcome::CurvatureTruncated, "{first:?}");
+        assert!(first.relative_residual > 100.0 * TOLERANCE, "{first:?}");
+        let mut left = first.relative_residual;
+        let mut last = first;
+        for _ in 0..20 {
+            last = go(TOLERANCE / left);
+            left *= last.relative_residual;
+            if last.outcome == Outcome::Converged {
+                break;
+            }
+        }
+        assert_eq!(last.outcome, Outcome::Converged, "{last:?}, residual {left}");
+        // To the tolerance of the first solve, and to the answer: springs do
+        // not resist a fall, so every vertex falls by one.
+        assert!(left < TOLERANCE, "residual {left}");
+        let got = read_back(&mut device, &x, 300);
+        for v in 0..100 {
+            assert!((got[3 * v + 1] + 1.0).abs() < 1e-2, "vertex {v} fell {}", got[3 * v + 1]);
+        }
+    }
 
     /// A BREAKDOWN NAMES ITS CAUSE, because the two causes send a reader to
     /// different code.
@@ -3562,7 +3424,7 @@ mod tests {
         let mut work = a.work(&mut device);
         work.stage_inertia_inverse(&mut device, &scaled_identity_blocks(a.rows as usize, 1.0 / SPD_LOWER_DIAGONAL))
             .expect("the bound's diagonal stages");
-        work.arm_early_stop(Some(EarlyStop { ratio, start: None, verify: false }));
+        work.arm_early_stop(Some(ratio));
         let early = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), early_x.handle(), &mut work, None, 1.0e-6, 500).expect("the solve dispatches");
         assert_eq!(early.outcome, Outcome::EnergyConverged, "the bound was never met: {early:?}");
         assert!(
@@ -3587,6 +3449,75 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_solve_goes_on_to_the_answer_of_one_never_stopped() {
+        let a = spd(600);
+        let n = 3 * a.rows as usize;
+        let b_host: Vec<f32> = (0..n).map(|k| ((k % 11) as f32 - 5.0) * 0.5).collect();
+        let mut device = host_device();
+        let b_in = staged_block(&mut device, &b_host, "test.b");
+        let zero_diag =
+            staged_block(&mut device, &vec![0.0f32; 9 * a.rows as usize], "test.zero_diagonal");
+        let inverse = a.inverse(&mut device);
+        let resident = a.upload(&mut device);
+        let run = |device: &mut _, work: &mut Workspace, x: &Buffer<f32>| {
+            solve(device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), x.handle(), work, None, 1.0e-6, 500).expect("the solve dispatches")
+        };
+        let whole_x = staged_block(&mut device, &vec![0.0f32; n], "test.whole");
+        let mut whole_work = a.work(&mut device);
+        let whole = run(&mut device, &mut whole_work, &whole_x);
+        assert_eq!(whole.outcome, Outcome::Converged);
+        assert!(!whole_work.paused(), "a solve to the tolerance has nothing left to do");
+
+        let x = staged_block(&mut device, &vec![0.0f32; n], "test.x");
+        let mut work = a.work(&mut device);
+        work.stage_inertia_inverse(&mut device, &scaled_identity_blocks(a.rows as usize, 1.0 / SPD_LOWER_DIAGONAL))
+            .expect("the bound's diagonal stages");
+        work.arm_early_stop(Some(1.0));
+        let early = run(&mut device, &mut work, &x);
+        assert_eq!(early.outcome, Outcome::EnergyConverged);
+        assert!(work.paused());
+        work.resume_paused();
+        let gone_on = run(&mut device, &mut work, &x);
+        assert!(!work.resumes() && !work.paused(), "the resumption is one solve's");
+        // The same recurrence, so the same iterate after the same iterations.
+        assert_eq!(gone_on.outcome, Outcome::Converged);
+        assert_eq!(gone_on.iterations, whole.iterations);
+        assert_eq!(gone_on.relative_residual.to_bits(), whole.relative_residual.to_bits());
+        assert_eq!(read_back(&mut device, &x, n), read_back(&mut device, &whole_x, n));
+    }
+
+    #[test]
+    fn a_solve_stopped_at_the_shipped_ratio_keeps_the_net_push_on_a_body() {
+        // The chain is pushed at one end. Springs carry no net force, so the
+        // whole push has to show in the sum of the solution, and what a stopped
+        // solve leaves out of it is always short, step after step.
+        let a = free_chain(200, 100.0);
+        let n = 3 * a.rows as usize;
+        let mut b_host = vec![0.0f32; n];
+        b_host[0] = 1.0;
+        let mut device = host_device();
+        let b_in = staged_block(&mut device, &b_host, "test.b");
+        let zero_diag =
+            staged_block(&mut device, &vec![0.0f32; 9 * a.rows as usize], "test.zero_diagonal");
+        let inverse = a.inverse(&mut device);
+        let resident = a.upload(&mut device);
+        let mut lost = |ratio: f32| -> f32 {
+            let x = staged_block(&mut device, &vec![0.0f32; n], "test.x");
+            let mut work = a.work(&mut device);
+            work.stage_inertia_inverse(&mut device, &scaled_identity_blocks(a.rows as usize, 1.0))
+                .expect("the bound's diagonal stages");
+            work.arm_early_stop(Some(ratio));
+            let report = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), x.handle(), &mut work, None, 1.0e-3, 1000).expect("the solve dispatches");
+            assert_eq!(report.outcome, Outcome::EnergyConverged, "{report:?}");
+            1.0 - read_back(&mut device, &x, n).iter().step_by(3).sum::<f32>()
+        };
+        let shipped = lost(super::super::cut_solve::missed_energy_ratio(1.0e-3));
+        assert!(shipped < 0.025, "a stopped solve loses {shipped} of the push");
+        let tenth = lost(0.1);
+        assert!(tenth > 0.05, "a ratio of 0.1 loses {tenth} here, so this test shows nothing");
+    }
+
+    #[test]
     fn a_bound_with_nothing_staged_never_stops_a_solve() {
         let a = spd(300);
         let n = 3 * a.rows as usize;
@@ -3602,83 +3533,10 @@ mod tests {
         // Every block zero: the "bound" reads zero for any residual.
         work.stage_inertia_inverse(&mut device, &vec![0.0f32; 9 * a.rows as usize])
             .expect("the bound's diagonal stages");
-        work.arm_early_stop(Some(EarlyStop { ratio: 0.1, start: None, verify: false }));
+        work.arm_early_stop(Some(0.1));
         let report = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), x.handle(), &mut work, None, 1.0e-6, 500).expect("the solve dispatches");
         assert_eq!(report.outcome, Outcome::Converged, "{report:?}");
         assert!(report.relative_residual < 1.0e-6);
-    }
-
-    #[test]
-    fn a_carried_start_is_credited_from_the_seed_and_never_reported_as_a_full_solve() {
-        let a = spd(300);
-        let n = 3 * a.rows as usize;
-        let b_host: Vec<f32> = (0..n).map(|k| ((k % 9) as f32 - 4.0) * 0.2).collect();
-        let mut device = host_device();
-        let b_in = staged_block(&mut device, &b_host, "test.b");
-        let zero_diag =
-            staged_block(&mut device, &vec![0.0f32; 9 * a.rows as usize], "test.zero_diagonal");
-        let inverse = a.inverse(&mut device);
-        let resident = a.upload(&mut device);
-
-        let answer = staged_block(&mut device, &vec![0.0f32; n], "test.answer");
-        let mut work = a.work(&mut device);
-        let full = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), answer.handle(), &mut work, None, 1.0e-6, 500).expect("the solve dispatches");
-        assert_eq!(full.outcome, Outcome::Converged);
-        let answer_values = read_back(&mut device, &answer, n);
-
-        // The start is nine tenths of the answer: it holds 99% of the energy
-        // (1 - 0.1^2), so the bound at a ratio of 0.1 is met within a look or
-        // two, where a solve from the seed needs most of the full solve.
-        let start_values: Vec<f32> = answer_values.iter().map(|v| 0.9 * v).collect();
-        let start = staged_block(&mut device, &start_values, "test.start");
-        let x = staged_block(&mut device, &vec![0.0f32; n], "test.x");
-        let mut work = a.work(&mut device);
-        work.stage_inertia_inverse(&mut device, &scaled_identity_blocks(a.rows as usize, 1.0 / SPD_LOWER_DIAGONAL))
-            .expect("the bound's diagonal stages");
-        work.arm_early_stop(Some(EarlyStop { ratio: 0.1, start: Some(start.handle()), verify: false }));
-        let report = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), x.handle(), &mut work, None, 1.0e-6, 500).expect("the solve dispatches");
-        assert_eq!(
-            report.outcome,
-            Outcome::EnergyConverged,
-            "a solve from a carried start is not a solve from the seed, whatever it reaches: {report:?}"
-        );
-        assert!(report.iterations < full.iterations, "{} against {}", report.iterations, full.iterations);
-        // Measured against the seed: the residual is relative to the zero
-        // start's, so it is small, not near one.
-        assert!(report.relative_residual < 0.2, "{report:?}");
-        let whole = model_decrease_at(&mut device, &resident, &b_host, &answer);
-        let held = model_decrease_at(&mut device, &resident, &b_host, &x);
-        assert!(whole - held <= 0.1 * held * (1.0 + 1.0e-4), "misses {} holding {}", whole - held, held);
-    }
-
-    #[test]
-    fn a_verifying_solve_runs_to_the_tolerance_and_its_gain_is_within_the_bound() {
-        let a = spd(600);
-        let n = 3 * a.rows as usize;
-        let b_host: Vec<f32> = (0..n).map(|k| ((k % 11) as f32 - 5.0) * 0.5).collect();
-        let mut device = host_device();
-        let b_in = staged_block(&mut device, &b_host, "test.b");
-        let zero_diag =
-            staged_block(&mut device, &vec![0.0f32; 9 * a.rows as usize], "test.zero_diagonal");
-        let inverse = a.inverse(&mut device);
-        let resident = a.upload(&mut device);
-        let x = staged_block(&mut device, &vec![0.0f32; n], "test.x");
-        let mut work = a.work(&mut device);
-        work.stage_inertia_inverse(&mut device, &scaled_identity_blocks(a.rows as usize, 1.0 / SPD_LOWER_DIAGONAL))
-            .expect("the bound's diagonal stages");
-        work.arm_early_stop(Some(EarlyStop { ratio: 1.0, start: None, verify: true }));
-        let report = solve(&mut device, &a.op(&resident, zero_diag.handle()), inverse.handle(), b_in.handle(), x.handle(), &mut work, None, 1.0e-6, 500).expect("the solve dispatches");
-        assert_eq!(report.outcome, Outcome::EnergyConverged);
-        assert!(report.relative_residual < 1.0e-6, "a verifying solve runs on to the tolerance: {report:?}");
-        let check = work.take_bound_check().expect("a verifying solve that met its bound reports it");
-        assert!(check.held > 0.0 && check.bound > 0.0);
-        assert!(check.gained_after >= 0.0, "conjugate gradients never lowers the model's decrease: {check:?}");
-        assert!(
-            check.gained_after <= check.bound + 1.0e-3 * check.held,
-            "the solve gained {} after a look whose bound on that was {}",
-            check.gained_after, check.bound
-        );
-        assert!(work.take_bound_check().is_none(), "the record is handed over once");
     }
 
     #[test]
@@ -4122,11 +3980,11 @@ unsafe fn lock_probe<D: Device>(
     what: &str,
     iteration: u32,
 ) -> super::scene::FatalResult<()> {
-    let q2 = terms.dot(device, projected, projected, n, fold, scalars)?;
+    let q2 = terms.dot(device, projected, projected,fold, scalars)?;
     combine(device, projected, projected, scratch, 1.0, 0.0, n)?;
     projector.project(device, scratch, 1)?;
     combine(device, scratch, projected, scratch, 1.0, -1.0, n)?;
-    let d2 = terms.dot(device, scratch, scratch, n, fold, scalars)?;
+    let d2 = terms.dot(device, scratch, scratch,fold, scalars)?;
     ::log::info!(
         "* lock probe {what} iter {iteration}: |v|/|Qv| {:.3e}, |Q(Qv)-Qv|/|Qv| {:.3e}",
         (raw_norm2 / q2).sqrt(),
@@ -4231,14 +4089,14 @@ pub unsafe fn solve_locked<D: Device>(
             }
         }
     })?;
-    let probe = std::env::var_os("PPF_LOCK_PROBE").is_some();
-    let raw = if probe { terms.dot(device, z.handle(), z.handle(), n, fold, scalars)? } else { 0.0 };
+    let probe = crate::env_options::lock_probe();
+    let raw = if probe { terms.dot(device, z.handle(), z.handle(),fold, scalars)? } else { 0.0 };
     projector
         .project(device, z.handle(), 1)?;
     if probe {
         lock_probe(device, projector, &mut terms, raw, z.handle(), ap.handle(), n, fold, scalars, "z", 0)?;
     }
-    let mut rz = terms.dot(device, r.handle(), z.handle(), n, fold, scalars)?;
+    let mut rz = terms.dot(device, r.handle(), z.handle(),fold, scalars)?;
     // The negation traps a NaN, which `<= 0.0` would let through; the idiom is
     // the unlocked solve's.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -4271,7 +4129,7 @@ pub unsafe fn solve_locked<D: Device>(
 
         device.run("pcg.locked.terms", |encoder| {
             // Safety: `p` and `ap` are borrowed for the whole call.
-            unsafe { terms.encode_fill(encoder, p.handle(), ap.handle(), n) }
+            unsafe { terms.encode_fill(encoder, p.handle(), ap.handle()) }
         })?;
         let pap_slot = scalars.span(slot::P_AP, 1);
         let product_h = terms.product.handle();
@@ -4402,7 +4260,7 @@ pub unsafe fn solve_locked<D: Device>(
             }
         })?;
         let raw = if probe && (iteration <= 5 || iteration % 500 == 0) {
-            terms.dot(device, z.handle(), z.handle(), n, fold, scalars)?
+            terms.dot(device, z.handle(), z.handle(),fold, scalars)?
         } else {
             0.0
         };
@@ -4411,7 +4269,7 @@ pub unsafe fn solve_locked<D: Device>(
         if probe && (iteration <= 5 || iteration % 500 == 0) {
             lock_probe(device, projector, &mut terms, raw, z.handle(), ap.handle(), n, fold, scalars, "z", iteration)?;
         }
-        let rz_next = terms.dot(device, r.handle(), z.handle(), n, fold, scalars)?;
+        let rz_next = terms.dot(device, r.handle(), z.handle(),fold, scalars)?;
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(rz_next > 0.0) {
             return Ok(Report {
@@ -4618,9 +4476,31 @@ pub unsafe fn solve_rigid<D: Device>(
     tolerance: f32,
     max_iterations: u32,
 ) -> super::scene::FatalResult<Report> {
-    let dim = reduction.map.dim;
+    // The part of the reduced vector that has unknowns in it. The pinned cloth
+    // behind it (`RigidMap::place`) keeps the seed's exact correction in `xr`
+    // and zeros in `r`, `z` and `p`, which `prolong` and the cloth
+    // preconditioner still read.
+    let solved = reduction.map.solved;
     let bodies = reduction.map.n_bodies;
     let body_base = reduction.map.body_base;
+    rigid.product.size(device, solved / 3, ppf_cts_compute::AllocLabel("pdrd.cg.product"))?;
+    rigid.magnitude.size(device, solved / 3, ppf_cts_compute::AllocLabel("pdrd.cg.magnitude"))?;
+    let pinned = reduction.map.dim - solved;
+    if pinned > 0 {
+        device.run("pdrd.cg.pinned", |encoder| {
+            for array in [rigid.r.span(solved, pinned), rigid.p.span(solved, pinned)] {
+                let args = VecFillArgs {
+                    array,
+                    value: 0.0,
+                    count: pinned as u32,
+                    seam_arena_count: 0,
+                };
+                // Safety: the spans lie inside vectors that outlive the call.
+                unsafe { encoder.elements(&args, pinned as u32) }?;
+            }
+            Ok(())
+        })?;
+    }
 
     let mut lock = lock;
 
@@ -4715,7 +4595,7 @@ pub unsafe fn solve_rigid<D: Device>(
     // built to remove, so projecting the input here would discard exactly the
     // part the residual has to see.
     apply_reduced_affine!(rigid.xr.handle(), rigid.rp.handle());
-    combine(device, rigid.f.handle(), rigid.rp.handle(), rigid.r.handle(), 1.0, -1.0, dim)?;
+    combine(device, rigid.f.handle(), rigid.rp.handle(), rigid.r.handle(), 1.0, -1.0, solved)?;
     // The seed residual is projected before `err0` is taken from it, for the
     // reason the per-iteration projection below states.
     project_tangent!(rigid.r.handle());
@@ -4754,12 +4634,12 @@ pub unsafe fn solve_rigid<D: Device>(
     // The preconditioner is not the projector's, so its output re-enters the
     // constrained subspace only by this call.
     project_tangent!(rigid.z.handle());
-    combine(device, rigid.z.handle(), rigid.p.handle(), rigid.p.handle(), 1.0, 0.0, dim)?;
+    combine(device, rigid.z.handle(), rigid.p.handle(), rigid.p.handle(), 1.0, 0.0, solved)?;
     // The first search direction is projected in its own right, not left to
     // inherit `z`'s projection through the combine.
     project_tangent!(rigid.p.handle());
     let mut rz =
-        terms.dot(device, rigid.r.handle(), rigid.z.handle(), dim, &work.fold, &mut work.scalar)?;
+        terms.dot(device, rigid.r.handle(), rigid.z.handle(),&work.fold, &mut work.scalar)?;
 
     // `x = P u` and the rotation export, which every exit below takes.
     macro_rules! finish {
@@ -4800,7 +4680,7 @@ pub unsafe fn solve_rigid<D: Device>(
     for iteration in 1..=max_iterations {
         apply_reduced_tangent!(rigid.p.handle(), rigid.rp.handle());
         let prp = terms.dot(
-            device, rigid.p.handle(), rigid.rp.handle(), dim, &work.fold, &mut work.scalar)?;
+            device, rigid.p.handle(), rigid.rp.handle(),&work.fold, &mut work.scalar)?;
         // A ZERO CURVATURE DIVIDES BY 1 RATHER THAN BY ZERO, which keeps the
         // step finite and lets the residual test below decide. It is NOT treated
         // as a breakdown here: the reduced operator is projected on both sides,
@@ -4811,8 +4691,8 @@ pub unsafe fn solve_rigid<D: Device>(
             // Safety: the four buffers are borrowed for the whole call and the
             // two updates touch disjoint destinations.
             unsafe {
-                encode_add_scaled(encoder, rigid.p.handle(), rigid.xr.handle(), alpha, dim)?;
-                encode_add_scaled(encoder, rigid.rp.handle(), rigid.r.handle(), -alpha, dim)
+                encode_add_scaled(encoder, rigid.p.handle(), rigid.xr.handle(), alpha, solved)?;
+                encode_add_scaled(encoder, rigid.rp.handle(), rigid.r.handle(), -alpha, solved)
             }
         })?;
 
@@ -4855,7 +4735,16 @@ pub unsafe fn solve_rigid<D: Device>(
         // subspace only by this call.
         project_tangent!(rigid.z.handle());
         let rz_next = terms.dot(
-            device, rigid.r.handle(), rigid.z.handle(), dim, &work.fold, &mut work.scalar)?;
+            device, rigid.r.handle(), rigid.z.handle(),&work.fold, &mut work.scalar)?;
+        // NOTHING IS LEFT TO SOLVE once `r . z` is zero in single precision:
+        // every later step is zero and `beta` would be 0 / 0. A body that starts
+        // almost at rest gets here, because its group is still asked to shrink
+        // by `tolerance` from a residual already far below round-off of the
+        // others', and a device that flushes small floats to zero gets here
+        // within a few iterations.
+        if rz_next == 0.0 {
+            finish!(Outcome::Converged, iteration, residual);
+        }
         let beta = rz_next / rz;
         combine(
             device,
@@ -4864,7 +4753,7 @@ pub unsafe fn solve_rigid<D: Device>(
             rigid.p.handle(),
             1.0,
             beta,
-            dim,
+            solved,
         )?;
         // The new search direction in its own right, as at the seed.
         project_tangent!(rigid.p.handle());
@@ -5100,7 +4989,7 @@ pub unsafe fn solve_cosserat<D: Device>(
         Ok(())
     };
 
-    // THE TIES WRAP THE WHOLE AUGMENTED APPLY, not the vertex operator alone:
+    // The ties wrap the whole augmented apply, not the vertex operator alone:
     // the frames' couplings and the framed friction read the vertex rows of
     // the same input and write into the vertex rows of the same output, so a
     // held vertex's row must be expanded before they read it and folded after
@@ -5415,7 +5304,7 @@ pub unsafe fn solve_cosserat<D: Device>(
     }
 
     precondition(device, r, z)?;
-    let mut rz = terms.dot(device, r.handle(), z.handle(), dim, fold, scalars)?;
+    let mut rz = terms.dot(device, r.handle(), z.handle(),fold, scalars)?;
     // The negation traps a NaN, which `<= 0.0` would let through.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(rz > 0.0) {
@@ -5429,7 +5318,7 @@ pub unsafe fn solve_cosserat<D: Device>(
 
     for iteration in 1..=max_iterations {
         apply(device, p, ap)?;
-        let pap = terms.dot(device, p.handle(), ap.handle(), dim, fold, scalars)?;
+        let pap = terms.dot(device, p.handle(), ap.handle(),fold, scalars)?;
         // THE ROUND-OFF SCALE IS THE VERTEX OPERATOR'S OWN `sum|contribution|`
         // PLUS THE GROUPED CAUCHY-SCHWARZ BOUND, and neither half may go.
         //
@@ -5501,7 +5390,7 @@ pub unsafe fn solve_cosserat<D: Device>(
         }
 
         precondition(device, r, z)?;
-        let rz_next = terms.dot(device, r.handle(), z.handle(), dim, fold, scalars)?;
+        let rz_next = terms.dot(device, r.handle(), z.handle(),fold, scalars)?;
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(rz_next > 0.0) {
             return Ok(Report {

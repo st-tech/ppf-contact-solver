@@ -78,6 +78,22 @@ impl SortScratch {
         source: Handle,
         count: usize,
     ) -> Result<(Handle, Handle), Fault> {
+        self.sort_low(device, region, source, count, u32::BITS)
+    }
+
+    /// [`Self::sort`] by the lowest `bits` bits of a key alone, for keys that
+    /// are ordered by them, in as many passes as those bits need.
+    ///
+    /// # Safety
+    /// As [`Self::sort`].
+    pub unsafe fn sort_low<D: Device>(
+        &mut self,
+        device: &mut D,
+        region: &'static str,
+        source: Handle,
+        count: usize,
+        bits: u32,
+    ) -> Result<(Handle, Handle), Fault> {
         let length = count.max(1);
         self.key.size(device, length, AllocLabel("devsort.key"))?;
         self.index.size(device, length, AllocLabel("devsort.index"))?;
@@ -90,7 +106,6 @@ impl SortScratch {
         // moved a block".
         const RADIX_BITS: u32 = 4;
         const RADIX_SIZE: u32 = 1 << RADIX_BITS;
-        const KEY_BITS: u32 = 32;
         let lanes = RADIX_LANES;
         let blocks = (length as u32).div_ceil(lanes);
         // ONE SLOT MORE THAN THE HISTOGRAM HAS COUNTS, because
@@ -159,8 +174,8 @@ impl SortScratch {
         // for a 65,536-element sort. That ratio is the change.
         // THE PING-PONG. A pass reads one pair and writes the other, so after an
         // even number of passes the answer is back where the caller expects it.
-        // `KEY_BITS / RADIX_BITS` is eight, which is even, so no final copy is
-        // needed and none is made.
+        // After an odd number it is in the other pair, which is what is returned:
+        // no final copy is needed and none is made.
         // ONE SUBMIT FOR THE WHOLE SORT, which is what the network it replaces
         // cost and what a pass-per-submit radix throws away.
         //
@@ -176,7 +191,7 @@ impl SortScratch {
         let index_alt = &self.index_alt;
         device.run(region, |encoder| {
         let mut shift = 0u32;
-        while shift < KEY_BITS {
+        while shift < bits {
             let even = (shift / RADIX_BITS) % 2 == 0;
             let (keys_in, values_in, keys_out, values_out) = if even {
                 (key, permutation, key_alt.span(0, count),
@@ -233,45 +248,9 @@ impl SortScratch {
         }
         Ok(())
         })?;
-        // THE ONE CHECK THAT READS THE FORM THE DEVICE ACTUALLY RAN.
-        //
-        // `radix_scatter` has a COOPERATIVE body and a SERIAL TWIN under rule
-        // (1-LANE), and only the twin is what `cargo test` exercises: the host
-        // backend renders the serial form, so every unit test of this sort has
-        // tested the half that CUDA and Metal do not run. The ballot form was
-        // checked against a MODEL of itself and against the twin's output in
-        // that model, which is not the same as checking the code the GPU
-        // executes.
-        //
-        // Ascending AND stable, because a radix pass's whole contract is
-        // stability: an unstable scatter still sorts and would reorder the
-        // Morton keys, which changes every contact pair the BVH finds without
-        // any of it looking wrong.
-        if std::env::var_os("PPF_SORT_VERIFY").is_some() {
-            let mut keys = vec![0u32; count];
-            let mut order = vec![0u32; count];
-            self.key.read(device, 0, &mut keys)?;
-            self.index.read(device, 0, &mut order)?;
-            for i in 1..count {
-                let ascending = keys[i - 1] < keys[i]
-                    || (keys[i - 1] == keys[i] && order[i - 1] < order[i]);
-                if !ascending {
-                    return Err(Fault::Shape {
-                        kernel: "devsort.verify",
-                        detail: format!(
-                            "the sort is not ascending and stable at slot {i}: \
-                             ({}, {}) then ({}, {}). A radix pass that loses \
-                             stability still sorts, and reorders the Morton \
-                             keys, so every contact pair the BVH finds changes \
-                             with nothing looking wrong",
-                            keys[i - 1],
-                            order[i - 1],
-                            keys[i],
-                            order[i]
-                        ),
-                    });
-                }
-            }
+        // An odd number of passes leaves the answer in the other pair.
+        if bits.div_ceil(RADIX_BITS) % 2 == 1 {
+            return Ok((self.key_alt.span(0, count), self.index_alt.span(0, count)));
         }
         Ok((self.key.span(0, count), self.index.span(0, count)))
     }
@@ -323,7 +302,7 @@ mod tests {
         // index order. An unstable sort passes an "is it ascending" check and
         // fails this one.
         let keys: Vec<u32> = (0..1000u32)
-            .map(|i| ((i.wrapping_mul(2_654_435_761) >> 4) % 97))
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 4) % 97)
             .collect();
         let (got_key, got_index) = sorted(&keys);
         let mut want: Vec<(u32, u32)> =

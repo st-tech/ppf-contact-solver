@@ -10,13 +10,11 @@
 //!
 //! | shared C++ | here, in Rust |
 //! |---|---|
-//! | the bit interleave and the quantizer (`lbvh.kernel.cpp`) | the loop over primitives, the chunking, the bounds reduction, the sort |
+//! | the code of a point in the bounds (`lbvh.kernel.cpp`) | the loop over primitives, the chunking, the bounds reduction, the sort |
 //!
-//! **A Morton code decides tree TOPOLOGY**, so two implementations of the
-//! interleave would be two different trees, whose traversals find the same
-//! contacts in different orders, whose fp32 assembly then sums differently.
-//! Nothing would assert. That is why the interleave is shared even though it is
-//! nine lines of shifts and masks that anyone could retype.
+//! **A Morton code decides tree TOPOLOGY**, so two implementations of it would
+//! be two different trees, whose traversals find the same contacts in different
+//! orders, whose fp32 assembly then sums differently. Nothing would assert.
 //!
 //! The bounds reduction is a min/max monoid, which is associative and
 //! commutative over finite floats, so the tree shape does not depend on how it
@@ -24,45 +22,30 @@
 //! in `reduce.rs` whose shape is part of the answer. It is the model case the
 //! audit named.
 
-// These are P1 components, landed ahead of the Newton driver that will call
-// them. The allow is removed in the change that wires the driver up.
-#![allow(dead_code)]
-
 use ppf_cts_compute::{AllocLabel, Device, EncoderExt, ReadbackBuffer};
 use super::kernels::{BoundsLeafArgs, BoundsMergeArgs, LbvhMortonFromBoundsArgs};
 use super::scene::{Fatal, FatalResult};
-// Named only by `primitive_order`, which is itself `#[cfg(test)]`.
+// Named only by `primitive_order` and `scene_bounds`, the host oracles, which
+// are `#[cfg(test)]`.
 #[cfg(test)]
 use super::sort;
+#[cfg(test)]
 use rayon::prelude::*;
 
-// TWO SCALAR QUERIES, AND THEY ARE NOT DISPATCHES.
-//
-// Each takes scalars and returns one scalar: no thread index, no extent, no
-// buffer. They are the same category as `super::pcg`'s per-block inverse and
-// `super::step`'s domain query, and forcing either into a dispatch shape
-// would mean inventing an extent to satisfy a count. What reads them is the
-// test that compares this backend's quantizer and interleave against the
-// shared bodies rather than against a second implementation of them; production
-// reaches the same two bodies through `morton_entry`, which IS
-// dispatched, below. If a query surface is ever wanted on `Device`, these move
-// with the other two and not before.
-extern "C" {
-    fn expand_bits_abi(v: u32) -> u32;
-    fn morton_code_3d_abi(x: u32, y: u32, z: u32) -> u32;
-}
-
 /// An axis-aligned bound over the scene, in the SoA form the Morton pass reads.
+///
+/// The HOST ORACLE for the device reduce in [`BoundsScratch`], so test-only.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
     pub min: [f32; 3],
     pub max: [f32; 3],
 }
 
+#[cfg(test)]
 impl Bounds {
-    /// The identity for the monoid below. `FLT_MAX` here is the C++ tree's
-    /// sentinel value of 1.0e8, NOT `f32::MAX`: `common.hpp` redefines it, and a
-    /// bound seeded with 3.4e38 would produce a quantizer span that rounds every
+    /// The identity for the monoid below, seeded with a sentinel of 1.0e8 and
+    /// NOT `f32::MAX`: a bound seeded with 3.4e38 would produce a quantizer span that rounds every
     /// centroid to the same cell.
     pub const EMPTY: Bounds = Bounds {
         min: [1.0e8; 3],
@@ -88,6 +71,7 @@ impl Bounds {
 /// count or the fold order. That is a property of min and max rather than a
 /// discipline this code maintains, which is what makes the reduction free here
 /// where a summation fold's would not be.
+#[cfg(test)]
 pub fn scene_bounds(cx: &[f32], cy: &[f32], cz: &[f32]) -> Bounds {
     assert_eq!(cx.len(), cy.len());
     assert_eq!(cx.len(), cz.len());
@@ -100,7 +84,7 @@ pub fn scene_bounds(cx: &[f32], cy: &[f32], cz: &[f32]) -> Bounds {
         .reduce(|| Bounds::EMPTY, Bounds::merge)
 }
 
-/// Morton codes for every centroid, using the shared quantizer and interleave.
+/// Morton codes for every centroid, from the shared body.
 ///
 /// # Safety
 /// The three centroid slices and the code buffer are named to the backend by
@@ -162,17 +146,6 @@ pub fn primitive_order(codes: &[u32]) -> Vec<u32> {
     let mut order: Vec<u32> = (0..codes.len() as u32).collect();
     sort::par_stable_sort_by_key(&mut order, codes);
     order
-}
-
-/// The shared bit interleave, exposed so a test can compare against it rather
-/// than against a second implementation of it.
-pub fn expand_bits(v: u32) -> u32 {
-    unsafe { expand_bits_abi(v) }
-}
-
-/// The shared 3D Morton code.
-pub fn morton_code_3d(x: u32, y: u32, z: u32) -> u32 {
-    unsafe { morton_code_3d_abi(x, y, z) }
 }
 
 #[cfg(test)]
@@ -341,28 +314,20 @@ mod tests {
     }
 
     #[test]
-    fn expand_bits_interleaves_with_two_zero_bits() {
-        // The property the interleave exists for: bit k of the input lands at
-        // bit 3k of the output. Checked against the definition rather than
-        // against a reimplementation.
-        for k in 0..10u32 {
-            assert_eq!(
-                expand_bits(1 << k),
-                1 << (3 * k),
-                "bit {k} did not land at 3k"
-            );
-        }
-        assert_eq!(expand_bits(0), 0);
-    }
-
-    #[test]
-    fn morton_code_interleaves_the_three_axes() {
-        // x occupies bits 0, 3, 6...; y bits 1, 4, 7...; z bits 2, 5, 8...
-        assert_eq!(morton_code_3d(1, 0, 0), 1);
-        assert_eq!(morton_code_3d(0, 1, 0), 2);
-        assert_eq!(morton_code_3d(0, 0, 1), 4);
-        assert_eq!(morton_code_3d(1, 1, 1), 7);
-        assert_eq!(morton_code_3d(2, 0, 0), 1 << 3);
+    fn a_code_halves_the_longest_side_first() {
+        // A sheet two wide, one deep and flat: the first bit cuts the width,
+        // the next ones cut width and depth in turn, and no bit is spent on
+        // the thickness, so two points that differ only in it share a code.
+        let cx = vec![0.0f32, 2.0, 1.5, 1.5];
+        let cy = vec![0.0f32, 1.0e-3, 0.0, 1.0e-3];
+        let cz = vec![0.0f32, 1.0, 0.25, 0.25];
+        let b = scene_bounds(&cx, &cy, &cz);
+        let mut device = super::super::launch::host_device();
+        let codes = codes_of(&mut device, &cx, &cy, &cz, b);
+        assert_eq!(codes[0], 0, "the low corner is in every lower half");
+        assert_eq!(codes[1] >> 27, 0b111, "the high corner is in every upper half");
+        assert_eq!(codes[2] >> 27, 0b110, "x in the upper quarter, z in the lower half");
+        assert_eq!(codes[2] >> 10, codes[3] >> 10, "the thickness took an early bit");
     }
 
     #[test]

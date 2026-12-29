@@ -404,10 +404,6 @@ def _response(conn, target_dir, backend, *, version=None):
     }
 
 
-def _resolver(conn, native):
-    return getattr(conn, f"{native}_server_binary")
-
-
 @pytest.mark.parametrize("native", NATIVES)
 def test_a_server_running_the_selected_build_is_attached(conn, tmp_path, native):
     """The ordinary reconnect: the server is the build the panel names."""

@@ -32,15 +32,17 @@ def _settings_kept_unless_started(props, names):
 
     Connect and Start Server judge the settings the panel holds, so a tool
     writes them before pressing; a refused press then leaves them as the
-    call found them.
+    call found them, and the standing error with them: writing the Type
+    would otherwise drop it.
     """
     before = {name: getattr(props, name) for name in names}
-    try:
-        yield
-    except Exception:
-        for name, value in before.items():
-            setattr(props, name, value)
-        raise
+    with com.error_kept_on_type_change():
+        try:
+            yield
+        except Exception:
+            for name, value in before.items():
+                setattr(props, name, value)
+            raise
 
 
 def _press_connect():
@@ -105,6 +107,20 @@ def _checked_device(props, device: str, gpu_backend: str) -> tuple[str, str]:
     return checked[0], checked[1]
 
 
+def _refuse_unread_backend(props, device: str, gpu_backend: str) -> None:
+    """Refuse a GPU Backend pick that the CPU device would leave unread.
+
+    The panel draws the selector only for the GPU device. The value already
+    held, and "AUTO", pick nothing and pass.
+    """
+    if (gpu_backend not in ("", "AUTO", props.native_gpu_backend)
+            and (device or props.native_device) == "CPU"):
+        raise MCPError(
+            f"gpu_backend {gpu_backend} picks a GPU build, which Compute Device "
+            "CPU does not run; pass device GPU, or leave gpu_backend out"
+        )
+
+
 def _apply_device(props, device: str, gpu_backend: str) -> None:
     """Write a choice ``_checked_device`` accepted; an empty one keeps the scene's."""
     if device:
@@ -113,6 +129,7 @@ def _apply_device(props, device: str, gpu_backend: str) -> None:
         props.native_gpu_backend = gpu_backend
 
 
+# [node] connection
 # [feature] tool:connect_ssh
 @mcp_handler
 def connect_ssh(
@@ -167,7 +184,8 @@ def connect_ssh(
         _press_connect()
 
     return {
-        "message": f"SSH connection initiated to {username}@{host}:{port}",
+        "message": "SSH connection initiated to "
+                   f"{f'{username}@' if username else ''}{host}:{port}",
         "connection_type": "ssh",
         "host": host,
         "port": port,
@@ -176,6 +194,7 @@ def connect_ssh(
     }
 
 
+# [node] connection
 # [feature] tool:connect_docker
 @mcp_handler
 def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
@@ -216,6 +235,7 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     }
 
 
+# [node] connection
 # [feature] tool:connect_linux_native
 @mcp_handler
 def connect_linux_native(
@@ -235,7 +255,8 @@ def connect_linux_native(
         path: Path to the Linux native build or distribution directory.
         port: Port for the solver server.
         gpu_backend: GPU build when the directory holds several: "AUTO", "CUDA"
-            or "ROCM". Empty keeps the scene's value.
+            or "ROCM". Empty keeps the scene's value. A change is refused with
+            Compute Device CPU.
         device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
     """
     _require_offline()
@@ -243,6 +264,7 @@ def connect_linux_native(
     # Set connection parameters in scene state
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
+    _refuse_unread_backend(props, device, gpu_backend)
 
     with _settings_kept_unless_started(props, (
         "server_type", "linux_native_path", "docker_port", "native_device",
@@ -264,6 +286,7 @@ def connect_linux_native(
     }
 
 
+# [node] connection
 # [feature] tool:connect_win_native
 @mcp_handler
 def connect_win_native(
@@ -283,13 +306,15 @@ def connect_win_native(
         path: Path to the Windows native build or distribution directory.
         port: Port for the solver server.
         gpu_backend: GPU build when the directory holds several: "AUTO", "CUDA"
-            or "ROCM". Empty keeps the scene's value.
+            or "ROCM". Empty keeps the scene's value. A change is refused with
+            Compute Device CPU.
         device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
     """
     _require_offline()
 
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
+    _refuse_unread_backend(props, device, gpu_backend)
 
     with _settings_kept_unless_started(props, (
         "server_type", "win_native_path", "docker_port", "native_device",
@@ -311,6 +336,7 @@ def connect_win_native(
     }
 
 
+# [node] connection
 # [feature] tool:connect_mac_native
 @mcp_handler
 def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: ComputeDevice = ""):
@@ -407,7 +433,8 @@ def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""
     Args:
         device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
         gpu_backend: GPU build when the host holds several: "AUTO", "CUDA" or
-            "ROCM". Empty keeps the scene's value.
+            "ROCM". Empty keeps the scene's value. A change is refused with
+            Compute Device CPU.
     """
     from ...ui.connection_ops import start_server_refusal
 
@@ -427,6 +454,7 @@ def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""
                     f"{name} ({held}) when it was made; disconnect, then "
                     f"connect with {value}"
                 )
+    _refuse_unread_backend(props, device, gpu_backend)
     # The button refuses a GPU the host lacks and a ping interval longer than
     # the idle stop, after the device choice is already written.
     with _settings_kept_unless_started(
@@ -464,6 +492,7 @@ def stop_remote_server():
     return "Remote server stop initiated"
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:is_remote_server_running
 @connection_handler
 def is_remote_server_running():
@@ -500,6 +529,24 @@ def _error_as_panel_shows() -> tuple[str, str | None]:
     return error, None
 
 
+# The fields of a server answer that speak of one run.
+_RUN_FIELDS = ("status", "frame", "run_id", "run_start_frame", "run_parent_id")
+
+
+def _response_of_this_run(response: dict) -> dict:
+    """The server's last answer without an earlier run's fields.
+
+    While a Run or Resume is unanswered, `current_status` already tells of
+    the new run and the cached answer still tells of the one before it: a
+    client waiting for `frame` to advance would take the earlier run's last
+    frame for the new run's.
+    """
+    if not com.start_unanswered:
+        return response
+    return {k: v for k, v in response.items() if k not in _RUN_FIELDS}
+
+
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_remote_status
 @connection_handler
 def get_remote_status():
@@ -530,21 +577,50 @@ def get_remote_status():
       resume_simulation_from started no run, or null. It outlasts
       `server_error`, until another start, build, run, upload or connection
       end.
+    - `prepare_refusal`: why the latest Transfer, Update Params, Run or Resume
+      sent nothing because preparing the scene was refused, or null. It
+      outlasts `error`, until the next one or a file load.
     - `error`: the panel's error line, or empty.
     - `superseded_error`: a port-in-use failure that our server has since
       answered, else null; `error` is then empty.
-    - `server_response`: counts solver frames.
+    - `server_response`: the server's last answer; `frame` counts solver
+      frames. Until the server answers a Run or Resume it names no run
+      (`status`, `frame` and `run_id` are absent).
     - `statistics`: the Realtime or Average Statistics box (title, rows), and
       `scene_info` the Scene Info box, in Blender frames. Null or empty when
       not drawn.
+    - `rest_easing`: triangles Ease In has not brought onto their pattern:
+      `waiting` (count) and `worst_stretch` (0.05 is 5 percent over the
+      pattern). Null once all arrived, or none ease. After a run that
+      solved its last frame, these never arrived; after one that failed or
+      was stopped, they were still easing.
+    - `passes`: the latest run_simulation of several passes. `state` is RUNNING,
+      FINISHED, FAILED, STOPPED, or NONE before one. `pass` of `passes` is under
+      way, `doing` its tool. `triangles` lists the count after each refinement,
+      `message` why it failed.
+    - `changed_since_transfer`: names of simulated objects edited, moved, added
+      or removed since the last Transfer. The Run button warns of the same. Call
+      transfer_data before run_simulation if any are listed. The list is empty
+      while Run cannot be pressed. It misses edits to animations and modifiers.
+    - `open_seam`: the widest seam still open, as the Tailor panel shows it:
+      `object` (the piece at it, or null) and `mm`. Null without stitches,
+      while Sew First still draws the seams together, and when none is open
+      by more than 5 mm.
+    - `weld_when_closed`: the seams that weld once closed. `stitches` counts
+      their points and `joined` those that have become one. `seams` lists each
+      seam with points left (`objects`, `name`, `index`, `stitches`). Its `left`
+      counts them: `open` (not closed), `unsound` (cannot become one cloth
+      there) and `blocked` (something in between). The solver tries until the
+      run ends. Null before the end of Sew First, and without such a seam.
     - `encode_progress`: scene preparation bar during Transfer or Run, or null.
     - `traffic`: data transfer rate such as "1.2 MB/s", or null.
     - `frames_arriving`: true while frames are being downloaded or applied,
       even after `current_status` leaves Simulation Running. Bake, capture,
       Render Animation, Fetch All and Resolve are refused meanwhile.
     """
-    from ...core import encode_progress
-    from ...ui.main_panel import displayed_scene_info, displayed_statistics
+    from ...core import encode_progress, sew_first
+    from ...nodes import passes
+    from ...ui.main_panel import displayed_scene_info, displayed_statistics, rest_easing
     from ...ui.solver_control_ops import SOLVER_OT_OpenSessionFolder
 
     response = com.response
@@ -557,8 +633,10 @@ def get_remote_status():
         done, total, label = encode_progress.snapshot()
         encoding = {"done": done, "total": total, "label": label}
     return {
+        "passes": passes.status(),
+        "changed_since_transfer": _changed_since_transfer(),
         "server_running": com.is_server_running(),
-        "server_response": response,
+        "server_response": _response_of_this_run(response),
         "current_status": info.status.value,
         "progress": info.progress,
         "message": info.message,
@@ -572,6 +650,7 @@ def get_remote_status():
         "busy_project": com.busy_project or None,
         "busy_with": com.busy_with or None,
         "start_refusal": com.start_refusal or None,
+        "prepare_refusal": encode_progress.last_refusal() or None,
         "violations": list(info.violations),
         "exemptions": list(info.exemptions),
         "session_folder": SOLVER_OT_OpenSessionFolder.session_path() or None,
@@ -581,10 +660,29 @@ def get_remote_status():
             else {"title": statistics[0], "rows": statistics[1]}
         ),
         "scene_info": displayed_scene_info(response, state),
+        "rest_easing": rest_easing(_response_of_this_run(response)),
+        "open_seam": sew_first.open_seam(state, _response_of_this_run(response)),
+        "weld_when_closed": _welding(_response_of_this_run(response)),
         "encode_progress": encoding,
         "traffic": info.traffic or None,
         "frames_arriving": com.frames_arriving(),
     }
+
+
+def _changed_since_transfer() -> list:
+    """What the Run button warns of, which it does only while it can be pressed."""
+    from ...ui.solver import SOLVER_OT_Run, changed_objects
+
+    return changed_objects(bpy.context.scene) if SOLVER_OT_Run.poll(bpy.context) else []
+
+
+def _welding(response) -> dict | None:
+    from ...core import seam_joins
+
+    found = seam_joins.report(bpy.context.scene, response)
+    if found is not None:
+        found["seams"] = [{k: v for k, v in row.items() if k != "pair"} for row in found["seams"]]
+    return found
 
 
 # [feature] tool:update_remote_status
@@ -607,6 +705,7 @@ def update_remote_status():
     return "Status update initiated"
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_connection_info
 @mcp_handler
 def get_connection_info():
@@ -643,8 +742,9 @@ def get_connection_info():
     `force_terminate` is the Force Terminate Process row shown for failures
     force_terminate_server fixes. `offered` says whether it is drawn. Then
     `port_status` says what holds the port (solver server, another program,
-    nothing, or uncheckable). `listener` is "ours", "foreign" or "free" for
-    local types, null for remote. Both are null when not drawn.
+    unanswered, nothing, or uncheckable). `listener` is "ours", "foreign",
+    "silent" (no answer yet: a busy server or another program, so ask again) or
+    "free" for local types, null for remote. Both are null when not drawn.
 
     `mcp_server` gives this server's `port` and `listening` addresses
     (127.0.0.1, plus [::1] with IPv6). `ipv6_note` is null when IPv6 is served,
@@ -782,6 +882,7 @@ def get_connection_info():
 # ---------------------------------------------------------------------------
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_solver_gpus
 @mcp_handler
 def list_solver_gpus():
@@ -862,6 +963,11 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
 
     _, props = _get_connection_state()
 
+    if index is not None and index > gpu_devices.MAX_DEVICE_INDEX:
+        raise MCPError(
+            f"index {index} is past {gpu_devices.MAX_DEVICE_INDEX}, the last "
+            "device index a selection holds"
+        )
     # The panel disables the picker while a server is up: the choice is read
     # at Start Server, so a change now would reach no run until the server is
     # stopped and started again.
@@ -1039,6 +1145,7 @@ def _setting_warnings(props) -> list[str]:
     return warnings
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_connection_settings
 @mcp_handler
 def get_connection_settings():
@@ -1086,6 +1193,7 @@ def get_connection_settings():
     }
 
 
+# [node] connection
 # [feature] tool:set_connection_settings
 @mcp_handler
 def set_connection_settings(settings: dict):
@@ -1207,6 +1315,7 @@ def _kill_report(report) -> dict | None:
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_solver_builds
 @mcp_handler
 def list_solver_builds():
@@ -1299,7 +1408,9 @@ def list_solver_builds():
         # probe's failure), not "no solver under ''" judged on an empty one.
         "selection_refused": (
             error if error is not None
-            else remote_not_found_message(root, listing, device, gpu_backend)
+            else remote_not_found_message(
+                root, listing, device, gpu_backend,
+                "Container Path" if server_type.startswith("DOCKER") else "Remote Path")
             if probed else None
         ),
     })

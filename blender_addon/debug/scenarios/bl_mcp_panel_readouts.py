@@ -34,6 +34,8 @@
 #   E2. wildcard_listener_reported: the same for a socket listening on
 #      0.0.0.0. On Windows a bind to 127.0.0.1 succeeds beside it, so a probe
 #      of that address alone read a held port as free.
+#   E3. silent_listener_not_called_foreign: a listener that has not answered,
+#      as a busy host's server of ours does, is "silent", not "foreign".
 #   F. remote_disconnected_not_offered: a remote type with no connection has no
 #      row, so none is reported.
 #   G. remote_connected_reported: a remote type, connected, a held-port
@@ -63,6 +65,8 @@ BACKENDS = ("real",)
 
 _DRIVER_BODY = r"""
 import socket
+import threading
+import time
 import traceback
 from dataclasses import replace as _replace
 
@@ -198,14 +202,56 @@ try:
           and ft == {"offered": True, "port_status": line, "listener": "free"},
           {"force_terminate": ft, "labels": fl.labels})
 
-    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    holder.bind(("127.0.0.1", port))
-    holder.listen(4)
-    try:
-        with staged(error=refusal):
-            fl, ft = reading()
-    finally:
-        holder.close()
+    def answering(address, reply):
+        # A listener on the port that sends *reply* to each caller, or keeps
+        # it waiting when *reply* is None.
+        holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if sys.platform != "win32":  # Past the last listener's TIME_WAIT.
+            holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind((address, port))
+        holder.listen(4)
+        holder.settimeout(0.05)
+        done = threading.Event()
+
+        def serve():
+            held = []
+            while not done.is_set():
+                try:
+                    caller, _ = holder.accept()
+                except OSError:
+                    continue
+                held.append(caller)
+                if reply is not None:
+                    try:
+                        caller.settimeout(1.0)
+                        caller.recv(8192)
+                        caller.sendall(reply)
+                        caller.close()
+                    except OSError:
+                        pass
+            for caller in held:
+                caller.close()
+            holder.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+
+        def stop():
+            done.set()
+            thread.join(timeout=10)
+
+        return stop
+
+    def held_port(address, reply):
+        stop = answering(address, reply)
+        try:
+            with staged(error=refusal):
+                return reading()
+        finally:
+            stop()
+
+    foreign = b"HTTP/1.1 400 Bad Request\r\n\r\n"
+    fl, ft = held_port("127.0.0.1", foreign)
     line = "Port %d is held by another program" % port
     check("E_foreign_port_reported",
           kill_idname in fl.operators and line in fl.labels
@@ -215,17 +261,19 @@ try:
     # A program listening on every interface holds the loopback port too.
     # Windows lets a bind to 127.0.0.1 succeed beside it, so a probe of that
     # address alone read the port as free there.
-    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    holder.bind(("0.0.0.0", port))
-    holder.listen(4)
-    try:
-        with staged(error=refusal):
-            fl, ft = reading()
-    finally:
-        holder.close()
+    fl, ft = held_port("0.0.0.0", foreign)
     check("E2_wildcard_listener_reported",
           kill_idname in fl.operators and line in fl.labels
           and ft == {"offered": True, "port_status": line, "listener": "foreign"},
+          {"force_terminate": ft, "labels": fl.labels})
+
+    # A server of ours on a loaded host answers later than a panel draw may
+    # wait. It is not called another program.
+    fl, ft = held_port("127.0.0.1", None)
+    line = "The program on port %d has not answered" % port
+    check("E3_silent_listener_not_called_foreign",
+          kill_idname in fl.operators and line in fl.labels
+          and ft == {"offered": True, "port_status": line, "listener": "silent"},
           {"force_terminate": ft, "labels": fl.labels})
 
     try:

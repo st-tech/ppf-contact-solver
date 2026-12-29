@@ -163,7 +163,7 @@ BACKEND_NAME_RE = re.compile(r"(cuda|metal|cpu)", re.IGNORECASE)
 #                 Reporting an assertion or a trace out of a device is platform
 #                 machinery one of the five verbs requires, and every target
 #                 answers the same macro vocabulary over it (DIAG_ARG,
-#                 DIAG_ASSERT, DIAG_BOUNDS_CHECK, DIAG_TRACE), so the namespace is
+#                 DIAG_ASSERT, DIAG_BOUNDS_CHECK), so the namespace is
 #                 named for the thing exactly as `compute::arena` is.
 #   cudaMemcpy    HOST-DEVICE TRANSFER, `mem::copy_from_device_to_host` and
 #                 `mem::copy_from_host_to_device`, and ALLOCATION and FREE,
@@ -248,10 +248,10 @@ BACKEND_API_RE = re.compile(
     r"\b(cudaGraph|cudaDevice"
     r"|__global__|__syncthreads|MTLDevice|MTLBuffer|MTLCommandQueue"
     r"|newBufferWithLength|id<MTL"
-    # DISPATCH_START and DISPATCH_END are defined in exactly one place,
-    # ppf-cts-compute/cuda/utility/dispatcher.cu, so a file spelling either is
-    # CUDA-only however it looks. Without them a header carrying twelve
-    # hand-written launches and no `__global__` counts as neutral.
+    # DISPATCH_START and DISPATCH_END were the CUDA launch macros and no
+    # backend defines them now, so a file spelling either is CUDA-only however
+    # it looks. Without them a header carrying twelve hand-written launches and
+    # no `__global__` counts as neutral.
     r"|DISPATCH_START|DISPATCH_END)")
 
 # THE PATHS THAT HAVE A HOME, AND IT IS NOT HERE.
@@ -277,10 +277,11 @@ MOVED_TO_COMPUTE = {
         "PLATFORM: now cuda/diagnostics/diagnostics.hpp. The RECORD layout "
         "stays here, in diagnostic_record.hpp, because both sides read it",
     "src/kernels/main/mem.hpp":
-        "COPY: now cuda/mem.hpp. Host-device transfer is one of the five verbs",
+        "COPY: host-device transfer is one of the five verbs, answered by "
+        "each backend's ABI library",
     "src/kernels/utility/dispatcher.hpp":
-        "LAUNCH: now cuda/utility/dispatcher.hpp, the name its callers reach "
-        "the dispatch primitive by",
+        "LAUNCH: a dispatch is a generated entry point launched through the "
+        "backend ABI",
 }
 
 # THE CEILINGS. Lower each in the change that moves a file, never separately.
@@ -312,8 +313,8 @@ CEILING_WALL = 0            # occurrences of a name that already has a neutral o
 # `crates/ppf-cts-compute/cuda` holds the `.cuh`
 # prologue, the recipes, the architecture manifest and the three `.cu` that are
 # mechanism (the arena, the diagnostic transport, the dispatch primitive), and
-# `crates/ppf-cts-compute/metal` holds the device, arena, shader assembler,
-# pipeline cache, diagnostic transport, bring-up sequence and the recipe. The
+# `crates/ppf-cts-compute/metal` holds the device, arena, shader prologue,
+# diagnostic transport and the recipe. The
 # simulation sits in this crate instead, one `*.kernel.cpp` per kernel, rendered
 # per target. What makes that possible on both sides is the same thing: a recipe
 # there takes the neutral kernel tree as a caller-supplied `KERNEL_ROOT` rather

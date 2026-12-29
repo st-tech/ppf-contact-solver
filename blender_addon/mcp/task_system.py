@@ -9,7 +9,8 @@ It leaves in one of these ways:
 
 - its reader collects the result (``try_get_mcp_result``);
 - its reader cancels it (``cancel_mcp_task``): a queued task never runs, a
-  running one finishes and its result is discarded;
+  call encoding the scene stops as at the panel's Cancel, with nothing sent,
+  any other running one finishes, and its result is discarded;
 - its reader goes away without cancelling it (``orphan_mcp_task``): it still
   runs, and its result is discarded;
 - the server stops (``refuse_queued_tasks``): a task that has not started
@@ -17,12 +18,15 @@ It leaves in one of these ways:
   arriving after Stop gets, never with a tool result.
 
 A call that answers later (``deferred``) stays running until it does, and no
-other call starts meanwhile.
+other call starts meanwhile, with one exception: ``abort_operation`` while the
+scene is being encoded. It is the panel's Cancel, which the user can press
+then, and waiting its turn would run it after the scene had been sent.
 """
 
 import threading
 import time
 
+from ..core import encode_progress
 from .deferred import Deferred, allowing
 from .integration import get_integrated_handlers, initialize_integrated_system
 from .listener import stopped_error
@@ -37,6 +41,8 @@ _mcp_lock = threading.Lock()
 _mcp_task_id_counter = 0
 # The call whose reply is still coming, while there is one. Main thread only.
 _answering: str | None = None
+# The calls that do not wait for it while it encodes.
+_BESIDE_AN_ENCODE = frozenset({"abort_operation"})
 
 # What Stop leaves for a call it refused before it ran. It is not a result:
 # a CallToolResult, even one with isError, says the tool ran. The reader
@@ -49,6 +55,9 @@ STOPPED = object()
 # neither set outlives the calls it names.
 _cancelled_tasks: set = set()
 _orphaned_tasks: set = set()
+
+# How to stop the work of a running call that answers later, by task id.
+_stoppers: dict = {}
 
 # A client that has just called is likely to call again. For this long after
 # the last call ran, the timer comes back every _BUSY_WAIT_S, so the next call
@@ -71,11 +80,12 @@ def timer_wait_time(idle: float) -> float:
     return min(idle, _BUSY_WAIT_S) if queued or recent else idle
 
 
-def post_mcp_task(task_type, args, listener=None):
+def post_mcp_task(task_type, args, listener=None, local=False):
     """Post a task to be processed by the Blender timer in the main thread.
 
     *listener* is the server run the request belongs to; a task of a stopped
-    one is refused rather than queued.
+    one is refused rather than queued. A *local* task is the add-on's own, a
+    step of a graph's actions, which stopping the server does not refuse.
     """
     global _mcp_task_id_counter
 
@@ -90,6 +100,7 @@ def post_mcp_task(task_type, args, listener=None):
             "type": task_type,
             "args": args,
             "timestamp": time.time(),
+            "local": local,
         }
 
         _mcp_task_queue.append(task)
@@ -123,6 +134,20 @@ def mcp_task_pending(task_id) -> bool:
         )
 
 
+def preparing_step(task_id) -> str:
+    """The step of the scene encode the call *task_id* is in, and how full the
+    panel's bar is, or "" while it is in none. Any thread.
+
+    While such a call encodes, no other call is answered but the cancel, so
+    its progress notifications are where a client can read what the panel
+    shows.
+    """
+    if _answering != task_id or not encode_progress.is_active():
+        return ""
+    label = encode_progress.snapshot()[2]
+    return f"{label} {encode_progress.factor():.0%}"
+
+
 def _take_queued(task_id) -> bool:
     """Remove *task_id* from the queue. The caller holds ``_mcp_lock``."""
     for index, task in enumerate(_mcp_task_queue):
@@ -135,9 +160,11 @@ def _take_queued(task_id) -> bool:
 def cancel_mcp_task(task_id):
     """Drop *task_id*, whether it is queued, running, or already finished.
 
-    Returns True when it was still queued, so it never ran. A queued task is removed before it runs; a task already in flight is
-    allowed to finish on the main thread, but its result is discarded rather
-    than left for a reader that has gone away.
+    Returns True when it was still queued, so it never ran. A queued task is
+    removed before it runs. A call encoding the scene has its own encode
+    stopped. Any other task in flight is allowed to finish on the main thread,
+    and its result is discarded rather than left for a reader that has gone
+    away.
     """
     with _mcp_lock:
         if _take_queued(task_id):
@@ -146,7 +173,29 @@ def cancel_mcp_task(task_id):
         if task_id in _mcp_running:
             _cancelled_tasks.add(task_id)
         _mcp_results.pop(task_id, None)
-        return False
+        stop = _stoppers.get(task_id)
+    if stop is not None:
+        stop()
+    return False
+
+
+def drop_mcp_task(task_id) -> None:
+    """Say that *task_id* is no longer wanted, leaving work it has started: a
+    queued task never runs, a running one finishes and its result is dropped."""
+    with _mcp_lock:
+        if _take_queued(task_id):
+            return
+    orphan_mcp_task(task_id)
+
+
+def _hold_stopper(task_id, stop) -> None:
+    """Keep the way to stop *task_id*, and use it now if the call was
+    cancelled while it was starting."""
+    with _mcp_lock:
+        _stoppers[task_id] = stop
+        cancelled = task_id in _cancelled_tasks
+    if cancelled:
+        stop()
 
 
 def orphan_mcp_task(task_id):
@@ -173,27 +222,32 @@ def refuse_queued_tasks():
     with _mcp_lock:
         for task in _mcp_task_queue:
             task_id = task["id"]
+            if task["local"]:
+                continue
             if task_id in _orphaned_tasks:
                 _orphaned_tasks.discard(task_id)
                 continue
             _mcp_results[task_id] = STOPPED
-        _mcp_task_queue.clear()
+        _mcp_task_queue[:] = [task for task in _mcp_task_queue if task["local"]]
 
 
-def _take_next_task():
-    """Move the oldest queued task to running and return it, or None."""
+def _take_next_task(kinds=None):
+    """Move the oldest queued task (of *kinds*, when given) to running and
+    return it, or None."""
     with _mcp_lock:
-        if not _mcp_task_queue:
-            return None
-        task = _mcp_task_queue.pop(0)
-        _mcp_running.add(task["id"])
-        return task
+        for index, task in enumerate(_mcp_task_queue):
+            if kinds is None or task["type"] in kinds:
+                del _mcp_task_queue[index]
+                _mcp_running.add(task["id"])
+                return task
+        return None
 
 
 def _finish_task(task_id, result):
     """Store a running task's result, unless its reader has gone away."""
     with _mcp_lock:
         _mcp_running.discard(task_id)
+        _stoppers.pop(task_id, None)
         if task_id in _cancelled_tasks or task_id in _orphaned_tasks:
             _cancelled_tasks.discard(task_id)
             _orphaned_tasks.discard(task_id)
@@ -210,6 +264,19 @@ def _finish_later(task_id, result):
     _last_served = time.monotonic()
 
 
+def _run_task(task, deferrable: bool):
+    """The reply of *task*, run now: its result, or a ``Deferred`` of it."""
+    try:
+        with allowing(deferrable, task["type"]):
+            return _execute_blender_task(task["type"], task["args"])
+    except BaseException as e:  # noqa: BLE001 - see below
+        # SystemExit and KeyboardInterrupt too. Let out of a timer, the
+        # first quits Blender and the second removes the timer that runs
+        # every later call, so a script's ``sys.exit()`` must end its own
+        # call and nothing else.
+        return {"status": "error", "message": f"{type(e).__name__}: {e}"}
+
+
 def process_mcp_tasks(deferrable: bool = False):
     """Process MCP tasks in the main thread. Called by Blender timer.
 
@@ -224,6 +291,16 @@ def process_mcp_tasks(deferrable: bool = False):
     # turn and the calls left run on the next tick.
     global _last_served, _answering
     if _answering is not None:
+        with _mcp_lock:
+            budget = len(_mcp_task_queue)
+        for _ in range(budget):
+            if not encode_progress.is_active():
+                return
+            task = _take_next_task(_BESIDE_AN_ENCODE)
+            if task is None:
+                return
+            _finish_task(task["id"], _run_task(task, False))
+            _last_served = time.monotonic()
         return
     with _mcp_lock:
         budget = len(_mcp_task_queue)
@@ -234,17 +311,10 @@ def process_mcp_tasks(deferrable: bool = False):
         if task is None:
             return
         moves = history_moves()
-        try:
-            with allowing(deferrable):
-                result = _execute_blender_task(task["type"], task["args"])
-        except BaseException as e:  # noqa: BLE001 - see below
-            # SystemExit and KeyboardInterrupt too. Let out of a timer, the
-            # first quits Blender and the second removes the timer that runs
-            # every later call, so a script's ``sys.exit()`` must end its own
-            # call and nothing else.
-            result = {"status": "error", "message": f"{type(e).__name__}: {e}"}
+        result = _run_task(task, deferrable)
         if isinstance(result, Deferred):
             _answering = task_id = task["id"]
+            _hold_stopper(task_id, result.cancel)
             result.then(lambda reply, task_id=task_id: _finish_later(task_id, reply))
             return
         _finish_task(task["id"], result)

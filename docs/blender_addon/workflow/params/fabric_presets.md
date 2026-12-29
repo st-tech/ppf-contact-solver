@@ -1,10 +1,10 @@
 # 🧵 Fabric Presets
 
-**Preset** offers six fabrics on **Shell** groups and five soft solids on **Solid** groups. Other types have none.
+**Preset** offers nine fabrics on **Shell** groups and five soft solids on **Solid** groups. Other types have none.
 
 ## Applying a Preset
 
-Pick one from **Preset** in **Material Params**, above the profile row. It applies at once, and the dropdown returns to **Select Preset...**.
+Pick one from **Preset** in **Material Params**, above the profile row. It applies at once. The dropdown shows the preset the group has, and **Custom** once a value differs. The **Tailor** panel has the same dropdown.
 
 <!-- [feature] prop:ObjectGroup.young_mod_density_normalized -->
 A preset sets only the rows in the tables below and turns on **Density-Normalized (Pa/ρ)**. It never changes **Type**. [Padlocked](material.md#padlocks) rows keep their value.
@@ -23,14 +23,49 @@ Every fabric sets **Model** to **Baraff-Witkin**, **Density** to 1.0 kg/m², **E
 | **Cotton**  | 5500                   | 0.35            | 4.3            | 0.35     | 5                |
 | **Wool**    | 2000                   | 0.4             | 3.67           | 0.40     | 8                |
 | **Denim**   | 10000                  | 0.25            | 10.0           | 0.50     | 3                |
+| **Soft Crepe** | 1500                | 0.35            | 2.0            | 0.35     | 5                |
 | **Leather** | 13000                  | 0.4             | 1.8            | 0.50     | 2                |
+| **Wool Suiting** | 5000              | 0.4             | 4.6            | 0.40     | 5                |
+| **Cotton Poplin** | 5000             | 0.4             | 6.2            | 0.35     | 5                |
 
-- **Silk** and **Flag** are very drapey, with low friction. **Flag** models a synthetic banner cloth.
-- **Cotton** and **Wool** are medium.
-- **Denim** drapes least.
-- **Leather** barely stretches, but droops more than Cotton or Wool.
+### How the Fabrics Differ
 
-Moduli are calibrated membrane stiffnesses, not textbook values in Pa. While **Density-Normalized (Pa/ρ)** is on, **Density** changes inertia and contact, not the draped shape.
+| Presets | Character |
+| ------- | --------- |
+| **Silk**, **Flag** | Very drapey, with low friction. **Flag** models a synthetic banner cloth. |
+| **Cotton**, **Wool** | Medium. |
+| **Denim** | Drapes least. |
+| **Soft Crepe** | For full skirts in motion. |
+| **Leather** | Barely stretches, but droops more than Cotton or Wool. |
+| **Wool Suiting**, **Cotton Poplin** | For tailored clothes. They drape like **Wool** and **Cotton** but shear as woven cloth does. |
+
+### Woven Shear, Folds and Bend Friction
+
+Three presets turn **Woven Shear** on. Every mesh in their group needs a flat pattern in its UV map.
+
+| Preset | **Shear Ratio** | **Shear Limit** (degrees) |
+| ------ | --------------- | ------------------------- |
+| **Soft Crepe** | 0.02 | 40 |
+| **Wool Suiting**, **Cotton Poplin** | 0.05 | 35 |
+
+The other fabrics turn **Woven Shear** off. No fabric turns **Keeps Folds** on or sets **Bend Friction** above 0.
+
+**Soft Crepe** was set by eye on a walking circle skirt with a **Step Size** of 0.002 s, not by a drape test.
+
+For **Wool Suiting** and **Cotton Poplin**:
+
+- **Keeps Folds** is off, because it softens cloth where it lies over an edge and these fabrics would then drape less stiffly than stated.
+- For creases that stay, turn it on and set **Fold Radius** to 0.015 for the suiting or 0.017 for the poplin. Lower **Fold Share** as well: the cloth then hangs almost as stated.
+- **Bend Friction** is 0. It stiffens the drape too. At 20 the suiting goes from 62 % to 68 %. The poplin goes from 69 % to 78 %. Lower **Bend Stiffness** with it.
+- The two fold radii are estimates, tried on a test sleeve. The suiting's was also tried on one A-line skirt, standing and in a knee bend. Neither was tried in a walk.
+
+A preset applied in an earlier scene keeps its old values until it is applied again.
+
+### Moduli, Density and Shrink
+
+Moduli are calibrated membrane stiffnesses, not textbook values in Pa. While **Density-Normalized (Pa/ρ)** is on, **Density** changes inertia, contact and how much air slows the cloth, not the draped shape.
+
+A density of 1.0 kg/m² is heavier than most real cloth, so air hardly slows it. For cloth in fast motion, set its real weight and raise [Air Density](scene.md#air-friction) as well.
 
 <!-- [feature] prop:ObjectGroup.shrink_x --> <!-- [feature] prop:ObjectGroup.shrink_y -->
 A **Shrink X** or **Shrink Y** other than `1` disables the preset's strain limit. The panel shows *Shrink/extend disables strain limiting*.
@@ -51,7 +86,7 @@ These are not calibrated by simulation: each is the real modulus divided by real
 
 ## Calibration Report
 
-The report shows each fabric's **drape**, **cantilever bend** and **stretch**. Silk and Wool stretch more easily than Denim and Leather.
+The report covers every fabric but **Soft Crepe**, **Wool Suiting** and **Cotton Poplin**, and shows its **drape**, **cantilever bend** and **stretch**. Silk and Wool stretch more easily than Denim and Leather.
 
 :::{raw} html
 <p><a class="reference external" href="../../../fabric-report/index.html"><strong>Open the fabric calibration report &raquo;</strong></a></p>

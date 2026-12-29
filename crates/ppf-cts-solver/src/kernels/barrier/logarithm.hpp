@@ -33,16 +33,6 @@
 
 namespace logarithm {
 
-__device__ static float energy(float g, float ghat, float offset) {
-    g -= offset;
-    if (g <= 0.0f) {
-        return SM_INFINITY;
-    } else if (g >= ghat) {
-        return 0.0f;
-    }
-    return -(g - ghat) * (g - ghat) * SM_LOG(SM_DIV(g, ghat));
-}
-
 __device__ static float gradient(float g, float ghat, float offset) {
     g -= offset;
     if (g <= 0.0f) {

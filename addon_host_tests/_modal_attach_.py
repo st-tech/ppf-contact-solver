@@ -23,6 +23,9 @@ ALLOWED = {
     "core/utils.py",
     "core/frame_pump.py",
     "mesh_ops/shell_intersection_ops.py",
+    # Only an invoke, from a click in the viewport, attaches these two: a
+    # window is there, and nothing is started before the handler is on.
+    "ui/dynamics/nozzle_view.py",
 }
 
 

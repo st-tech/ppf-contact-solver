@@ -43,32 +43,34 @@
 #include <utility>
 #include <vector>
 
-// The brute-force oracle dynamic_csr_finalize is checked against: every
-// surviving entry is searched for a match among all earlier survivors, with no
-// assumption about where the entry came from.
+// The brute-force oracle dynamic_csr_finalize is checked against: every entry
+// is searched for a match among all earlier ones, with no assumption about
+// where the entry came from, and a column is dropped when its SUM is zero.
 static unsigned reference_dedupe(unsigned *index, Mat3x3f *value,
                                  unsigned nnz) {
     unsigned head = 0;
     for (unsigned i = 0; i < nnz; ++i) {
-        unsigned j = index[i];
-        Mat3x3f val = value[i];
-        if (!val.isZero()) {
-            bool found = false;
-            for (unsigned k = 0; k < head; ++k) {
-                if (index[k] == j) {
-                    value[k] += val;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                unsigned h = head++;
-                index[h] = j;
-                value[h] = val;
-            }
+        const unsigned j = index[i];
+        const Mat3x3f val = value[i];
+        unsigned k = 0;
+        while (k < head && index[k] != j) {
+            ++k;
+        }
+        if (k < head) {
+            value[k] += val;
+        } else {
+            index[head] = j;
+            value[head++] = val;
         }
     }
-    return head;
+    unsigned kept = 0;
+    for (unsigned k = 0; k < head; ++k) {
+        if (!value[k].isZero()) {
+            index[kept] = index[k];
+            value[kept++] = value[k];
+        }
+    }
+    return kept;
 }
 
 // Deterministic generator: no wall-clock seeding, so a failure reproduces.
@@ -85,9 +87,12 @@ static Mat3x3f make_block(unsigned seed) {
     Mat3x3f m;
     for (unsigned r = 0; r < 3; ++r) {
         for (unsigned c = 0; c < 3; ++c) {
-            // Small exact binary fractions, so accumulation is associative here
-            // and any mismatch is an ordering bug rather than float noise.
-            m(r, c) = (float)((seed + 3 * r + c) % 16) * 0.25f;
+            // Thirds of very different sizes, some below the zero test alone:
+            // the sum depends on the order it is taken in, which is part of
+            // what the blocks are compared on.
+            const float scale[4] = {1.0f, 3.0e3f, 7.0e-6f, 0.1f};
+            m(r, c) = (float)((seed + 3 * r + c) % 16) / 3.0f *
+                      scale[(seed / 16) % 4];
         }
     }
     return m;
@@ -174,9 +179,11 @@ static bool run_case(Lcg &rng, unsigned carried, unsigned appended,
 
     std::vector<unsigned> host_i = index;
     std::vector<Mat3x3f> host_v = value;
+    std::vector<unsigned> arrival(index.size());
     unsigned host_split = 0;
     const unsigned host_head = dynamic_csr_finalize(
-        host_i.data(), host_v.data(), nnz, carried, host_split);
+        host_i.data(), arrival.data(), host_v.data(), nnz, carried, 0u,
+        host_split);
 
     // The split must land where the carried survivors end: everything below it
     // came from the carried pattern, so the run above it is exactly what the
@@ -264,6 +271,7 @@ int main() {
 
     // carried larger than the entry count must clamp rather than read past the
     // slab (Row::finalize can hand in fixed_nnz == head for an untouched row).
+    unsigned order[8];
     {
         std::vector<unsigned> index;
         std::vector<Mat3x3f> value;
@@ -273,10 +281,49 @@ int main() {
         unsigned ha = reference_dedupe(a.data(), va.data(), 8);
         unsigned split = 0;
         unsigned hb =
-            dynamic_csr_finalize(b.data(), vb.data(), 8, 99, split);
+            dynamic_csr_finalize(b.data(), order, vb.data(), 8, 99, 0u, split);
         ok = same(a.data(), va.data(), ha, b.data(), vb.data(), hb,
                   "clamp") &&
              ok;
+        ++cases;
+    }
+
+    // `by_value`: the blocks of one column arrive in another order and the row
+    // comes out with the same bytes. By arrival it does not, which is the control.
+    for (unsigned by_value = 0; by_value < 2; ++by_value) {
+        const unsigned count = 24;
+        std::vector<unsigned> index(count);
+        std::vector<Mat3x3f> value(count);
+        for (unsigned i = 0; i < count; ++i) {
+            index[i] = i % 3;
+            value[i] = make_block(rng.next());
+        }
+        std::vector<Mat3x3f> first;
+        bool alike = true;
+        for (unsigned shuffle = 0; shuffle < 20; ++shuffle) {
+            for (unsigned i = count; i-- > 1;) {
+                const unsigned j = rng.below(i + 1);
+                std::swap(index[i], index[j]);
+                std::swap(value[i], value[j]);
+            }
+            std::vector<unsigned> row = index, arrival(count);
+            std::vector<Mat3x3f> sum = value;
+            unsigned split = 0;
+            const unsigned kept = dynamic_csr_finalize(
+                row.data(), arrival.data(), sum.data(), count, 0, by_value, split);
+            sum.resize(kept);
+            if (shuffle == 0) {
+                first = sum;
+            }
+            alike = alike && kept == first.size() &&
+                    std::memcmp(first.data(), sum.data(),
+                                kept * sizeof(Mat3x3f)) == 0;
+        }
+        if (alike != (by_value == 1)) {
+            printf("  by_value %u: the shuffled rows %s\n", by_value,
+                   alike ? "agree" : "differ");
+            ok = false;
+        }
         ++cases;
     }
 

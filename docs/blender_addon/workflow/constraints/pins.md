@@ -33,9 +33,9 @@ in the Shell group, and `[ClothBanner][TopEdge]` is selected in the
 **Pins** list with its eye icon on.
 ```
 
-5. **Set the wind.** In **Scene Configuration**, set **Air Density** to `0.01`
-   kg/m³ (its maximum). In the **Wind** box, set **Direction** to `(0, 1, 0)`
-   and **Strength** to `20` m/s. Wind acts through air drag, so **Air Density**
+5. **Set the wind.** In **Scene Configuration**, set **Air Drag** to `0.01`
+   (its maximum). In the **Wind** box, set **Direction** to `(0, 1, 0)`
+   and **Strength** to `20` m/s. Wind acts through air drag, so **Air Drag**
    sets its push (see [Air Friction](../params/scene.md#air-friction)). <!-- [feature] prop:State.wind_direction --> <!-- [feature] prop:DynParamKeyframe.wind_direction_value --> <!-- [feature] prop:VelocityKeyframe.direction --> <!-- [feature] prop:PinOperation.spin_center_direction --> <!-- [feature] prop:PinOperation.scale_center_direction -->
 6. **Transfer and run.** [Connect](../../connections/index.md) to a solver, then
    press **Transfer** and **Run** in the **Solver** panel (see
@@ -63,7 +63,7 @@ colors under [The Pins Section in a Group Box](#the-pins-section-in-a-group-box)
 
 | Object type | The pin is |
 |---|---|
-| **Mesh** | A Blender vertex group. Every member is held, whatever its weight. Paint it with Blender's tools, or select vertices in Edit Mode and press **Create**. |
+| **Mesh** | A Blender vertex group. Every member is held, whatever its weight. Paint it with Blender's tools, or select vertices in Edit Mode and press **Create**. | <!-- [feature] op:object.create_pin_vertex_group -->
 | **Curve** (in **Rod** groups) | Control points the add-on records: select them in Edit Mode and press **Create**. See [Pins on a Curve Rod](#pins-on-a-curve-rod). |
 | **Hair Curves** (in **Rod** groups) | A point attribute. Boolean holds marked points; Float holds points above `0`, weighted. Surface-attached hair also has **Roots**. See [Pins on Hair Curves](#pins-on-hair-curves). |
 
@@ -86,59 +86,67 @@ The same triangle opens **Transform** on a **Static** group (see
 [Static Objects](../scene/static_objects.md)). On a **PDRD** group it opens
 **Pins & Motion** (see [Pins on a PDRD Group](#pins-on-a-pdrd-group)).
 
-On **Solid**, **Shell**, **Rod**, and **Sand** groups, top to bottom:
+On **Solid**, **Shell**, **Rod**, and **Sand** groups, the section runs top to
+bottom as below.
 
-1. **Vertex-group selector row.** The dropdown lists `[Object][VertexGroup]` for
-   every mesh in the group, for example `[Shirt][ShoulderPins]`. **Add** is to
-   its right.
-   - Hair Curves list the point attributes that can be a pin, and
-     `[Object][Roots]`.
-   - Curve objects never appear. The dropdown reads **None** when nothing is
-     offered.
+### Selector Row
 
-2. **Action buttons.** **Add** registers the shown vertex group as a pin. The
-   row below holds:
-   - **Remove**: deletes the selected pin and its operations; the vertex group
-     stays on the mesh. The next pin below (else the new last one) is selected.
-     Grayed out with no selection.
-   - **Rename** (**Rename Pin**): a dialog with **New Name**, prefilled. It
-     renames the vertex group (curve: the recorded points; hair: the
-     attribute), and the pin follows. Grayed out with no selection. MCP:
-     `rename_pin_vertex_group`. <!-- [feature] prop:OBJECT_OT_RenamePinVertexGroup.new_name -->
-   - **Create**: only in Edit Mode with vertices or points selected. See
-     [Creating a Pin](#creating-a-pin).
+The dropdown lists `[Object][VertexGroup]` for
+every mesh in the group, for example `[Shirt][ShoulderPins]`. **Add** is to
+its right.
+- Hair Curves list the point attributes that can be a pin, and
+  `[Object][Roots]`.
+- Curve objects never appear. The dropdown reads **None** when nothing is
+  offered.
 
-3. **Pin list.** Click a row to show its [Pin Settings](#pin-settings). Each row
-   shows:
-   - The label `[Object][VertexGroup]`.
-   - An eye icon (on by default) that hides the pin's dots. The solve is
-     unaffected.
+### Action Buttons
 
-   A deleted vertex group shows as `[Object][VertexGroup] (Missing)` with an
-   error icon. Remove the row, or recreate the group under the same name.
-   Deleting the object removes its pins.
+**Add** registers the shown vertex group as a pin. The
+row below holds:
+- **Remove**: deletes the selected pin and its operations; the vertex group
+  stays on the mesh. The next pin below (else the new last one) is selected.
+  Grayed out with no selection.
+- **Rename** (**Rename Pin**): a dialog with **New Name**, prefilled. It
+  renames the vertex group (curve: the recorded points; hair: the
+  attribute), and the pin follows. Grayed out with no selection. MCP:
+  `rename_pin_vertex_group`. <!-- [feature] prop:OBJECT_OT_RenamePinVertexGroup.new_name -->
+- **Create**: only in Edit Mode with vertices or points selected. See
+  [Creating a Pin](#creating-a-pin).
 
-   The list follows renames of the object or vertex group. A renamed group is
-   found only if its members are unchanged and no other group on the object has
-   the same members.
+### Pin List
 
-   **Transfer** never skips a broken pin. It stops, naming the pin, object, and
-   group, when:
-   - the group was deleted, or renamed and then edited so its members do not
-     identify it;
-   - the group holds no vertices (curve or hair: no points).
+Click a row to show its [Pin Settings](#pin-settings). Each row
+shows:
+- The label `[Object][VertexGroup]`.
+- An eye icon (on by default) that hides the pin's dots. The solve is
+  unaffected.
 
-   Pin the intended group again, assign vertices to it, or remove the pin.
+A deleted vertex group shows as `[Object][VertexGroup] (Missing)` with an
+error icon. Remove the row, or recreate the group under the same name.
+Deleting the object removes its pins.
 
-4. **Size and order.**
-   - **Size** sets the dot size for all pins of the group (4 to 32, default 12).
-   - **▲** / **▼** (**Move Pin**) reorder the selected pin, and do nothing at the <!-- [feature] op:object.move_pin_vertex_group -->
-     list's end. MCP: `move_pin_vertex_group`.
-   - Where pins overlap, the lower pin wins, whatever its settings. A plain pin
-     below a **Pull** pin holds shared vertices exactly; above it, they are
-     pulled.
+The list follows renames of the object or vertex group. A renamed group is
+found only if its members are unchanged and no other group on the object has
+the same members.
 
-Dots in the viewport:
+**Transfer** never skips a broken pin. It stops, naming the pin, object, and
+group, when:
+- the group was deleted, or renamed and then edited so its members do not
+  identify it;
+- the group holds no vertices (curve or hair: no points).
+
+Pin the intended group again, assign vertices to it, or remove the pin.
+
+### Size and Order
+
+- **Size** sets the dot size for all pins of the group (4 to 32, default 12).
+- **▲** / **▼** (**Move Pin**) reorder the selected pin, and do nothing at the <!-- [feature] op:object.move_pin_vertex_group -->
+  list's end. MCP: `move_pin_vertex_group`.
+- Where pins overlap, the lower pin wins, whatever its settings. A plain pin
+  below a **Pull** pin holds shared vertices exactly; above it, they are
+  pulled.
+
+### Viewport Dots
 
 - White by default.
 - Light blue with a **Move By**, **Spin**, **Scale**, or **Torque** operation.
@@ -161,8 +169,8 @@ Dots in the viewport:
 The **Pins** section of a group box, expanded: the `[Cloth][ShoulderPins]`
 selector with **Add**, the **Remove** / **Rename** / **Create** row, the pin
 list with the `ShoulderPins` entry and its eye icon, the **Size** field with
-the **▲** / **▼** reorder buttons, the **Capture Deformation** row with its
-status line, **Duration**, **Pull**, **Allow Intersections Here**, and the
+the **▲** / **▼** reorder buttons, **Follow Surface**, the **Capture
+Deformation** row with its status line, **Duration**, **Pull**, **Allow Intersections Here**, and the
 still-empty **Operations** list.
 ```
 <!-- [feature] prop:PinVertexGroupItem.allow_intersection -->
@@ -194,15 +202,16 @@ Two rows appear below **Size** only while the pin's own object is in Edit Mode:
 The selected pin's settings appear below the list, in this order:
 
 1. The Edit Mode rows above, in Edit Mode only.
-2. **Capture Deformation** and **Clear Deformation Cache**, with a status line
+2. **Follow Surface** (see [Follow Surface](#follow-surface)).
+3. **Capture Deformation** and **Clear Deformation Cache**, with a status line
    (see [Capture Deformation](#capture-deformation)).
-3. **Solid** only: **Track Rest-Pose Deformation** with a refresh icon (see
+4. **Solid** only: **Track Rest-Pose Deformation** with a refresh icon (see
    [Track Rest-Pose Deformation](#track-rest-pose-deformation)). <!-- [feature] prop:PinVertexGroupItem.track_rest_pose_deformation -->
-4. **Duration** and **Active For**.
-5. **Pull** and **Strength**.
-6. **Solid** only: **Fix Weight Threshold**. <!-- [feature] prop:PinVertexGroupItem.fix_weight_threshold -->
-7. **Allow Intersections Here**.
-8. The **Operations** area (see [Operations](#operations)).
+5. **Duration** and **Active For**.
+6. **Pull** and **Strength**.
+7. **Solid** only: **Fix Weight Threshold**. <!-- [feature] prop:PinVertexGroupItem.fix_weight_threshold -->
+8. **Allow Intersections Here**.
+9. The **Operations** area (see [Operations](#operations)).
 
 - **Duration**: enables **Active For** (frames, default 60, minimum 1). The pin
   releases that many frames after the **Starting Frame**. With 60, Starting
@@ -411,8 +420,48 @@ it. MCP: `load_profile` and
 ## Pins That Follow Animation
 
 For paths that operations cannot describe, give the pin the motion itself.
-**Make Keyframe** records hand-set poses; **Capture Deformation** records a
-deformer's motion.
+**Follow Surface** ties the pin to a moving collider; **Make Keyframe** records
+hand-set poses; **Capture Deformation** records a deformer's motion.
+
+### Follow Surface
+
+A waistband, neck strap or belt sits on a figure that moves. Pick the figure in
+**Follow Surface**, and the pin moves and turns with its skin. <!-- [feature] prop:PinVertexGroupItem.follow_surface -->
+
+1. Put the figure in a **Static** group.
+2. If it changes shape (**Armature**, **Shape Keys**), click **Capture
+   Deformation** on its row (see
+   [Static Objects](../scene/static_objects.md#armature-driven-static-objects)).
+   A figure moved only by keyframes or a parent needs no capture.
+3. Select the pin and pick the figure in **Follow Surface**.
+4. Press **Transfer** and **Run**.
+
+```{figure} ../../images/pins/pin_follow_surface.png
+:alt: Pins section of a Skirt group whose Waistband pin has Figure picked in the Follow Surface field
+:width: 360px
+
+The **Waistband** pin of a skirt follows **Figure**.
+```
+
+- Each pinned vertex keeps its offset from the nearest skin at the **Starting
+  Frame**. The start pose and the rest shape do not change.
+- The motion is read from the figure at each **Transfer**. After changing the
+  figure's animation or mesh, capture the figure again; the pin needs nothing.
+- To stop, clear the field. The pin is then as it was before.
+- **Duration**, **Pull** and **Allow Intersections Here** still apply.
+- The viewport shows the motion only in the fetched result.
+
+A pin moves in one way only. The field is gray on a pin with operations,
+keyframes or a capture, and those are refused on a pin that follows a surface.
+Pins on meshes and Hair Curves can follow a surface. Rod curve pins and
+**PDRD** pins cannot.
+
+**Transfer** refuses, naming the pin, when the figure:
+
+- was deleted, or is not a mesh in an active **Static** group;
+- has no faces;
+- changes shape and has no capture, or its mesh changed after the capture;
+- moves by **Transform** ops. Keyframe the object instead.
 
 ### Make Keyframe
 
@@ -771,6 +820,7 @@ shape before letting it fall. Otherwise the rest shape stays as modeled.
 | **Pull** / **Strength**         | `use_pull` / `pull_strength`        | off / 1.0 (min 0) | Soft pull instead of a hard pin. See [Pin Settings](#pin-settings). |
 | **Fix Weight Threshold**        | `fix_weight_threshold`              | 0.5 (0 to 1)     | **Solid** hard pins only. See [Pinning Part of a Solid](#pinning-part-of-a-solid). |
 | **Allow Intersections Here**    | `allow_intersection`                | off              | Wholly held elements pass through everything, with no contact. |
+| **Follow Surface**              | `follow_surface`                    | empty            | Collider the pin moves with. See [Follow Surface](#follow-surface). |
 | **Track Rest-Pose Deformation** | `track_rest_pose_deformation`       | off              | **Solid** only. See [Track Rest-Pose Deformation](#track-rest-pose-deformation). |
 
 ## Operations Reference
@@ -851,11 +901,17 @@ hem.scale(
 
 # Release the shoulder pin 90 frames after the solve starts.
 shoulder.unpin(frame=90)
+
+# A waistband that moves and turns with the skin of a Static collider.
+band = cloth.create_pin("Shirt", "WaistPins")
+band.follow_surface("Figure")
+band.stop_following()  # back to a pin that holds still
 ```
 
 - The [Python API page](../../integrations/python_api.md#pins-and-operations)
   covers `pull`, `move_by`, `torque`, `set_animation`, `delete`, center-mode
   keywords, and deleted-pin proxies.
+- `follow_surface` is the panel's [Follow Surface](#follow-surface).
 - For curves and Hair Curves, `create_pin` takes point `indices`. Hair also
   takes `weights` for a weighted pin (see
   [Hair Curves](../scene/hair_curves.md#python-and-mcp)).
@@ -874,76 +930,104 @@ contains `::`.
 **Duration**, **Pull**, `weighted`, and operation count. Signatures are in the
 [MCP Tool Reference](../../integrations/mcp_reference.rst).
 
+The tools fall into the groups below.
+
+### Pin List Tools
+
 <!-- [feature] op:object.refresh_full_pin_state -->
-- **Pins list.**
-  - A mesh pin's vertex group must already exist.
-  - `list_vertex_groups(object_name)` lists a mesh's groups with vertex counts,
-    or hair attributes and `Roots`, each marked `weighted` or not. It refuses an
-    object in Edit Mode. <!-- [feature] tool:list_vertex_groups -->
-  - `get_object_vertices(object_name, selected=true)` reads the Edit Mode
-    selection, with painted hair weights.
-  - `create_vertex_group(object_name, name, indices, weight)` builds a group,
-    refusing an existing name.
-  - `add_pin_vertex_group` and `remove_pin_vertex_group` add and remove pins. <!-- [feature] tool:remove_pin_vertex_group -->
-  - For curves, `add_pin_vertex_group` takes `indices`, numbered across splines
-    in order; unknown ones are refused.
-  - For hair, it takes `indices`, plus `weights` (one per index, above 0, at
-    most 1) for a weighted pin. Other objects refuse `weights`.
-  - Without `indices`, the name must be a hair attribute or `Roots`.
-  - `rename_pin_vertex_group(..., new_name)` renames group and pin.
-  - `move_pin_vertex_group(..., direction)` moves one place `UP` or `DOWN`. The
-    lower pin wins shared vertices.
-- **Edit Mode selection.** `select_pin_vertices(group_uuid,
-  vertex_group_identifier, select)` is **Select** (`select=false`:
-  **Deselect**). The object must be in Edit Mode.
-- **Viewport previews.** `set_viewport_preview` sets the pin eye (`show`) and
-  **Size** (`pin_size`). With `operation_index`, it sets an operation's eye
-  (`show`) and **Show Vertex** / **Show Max Towards** (`show_center`).
-  `get_viewport_previews` reports them.
-- **Pin settings.** `set_pin_settings` takes `use_pin_duration`, `pin_duration`,
-  `use_pull`, `pull_strength`, `fix_weight_threshold`, `allow_intersection`, and
-  `track_rest_pose_deformation`. Omitted ones stay unchanged.
-  - Grayed fields are refused, naming what is missing. One call may set a switch
-    and its field.
-  - `pin_duration` needs `use_pin_duration` on; `pull_strength` needs `use_pull`
-    on.
-  - `fix_weight_threshold` needs `use_pull` off and a **Solid** group.
-  - `track_rest_pose_deformation` needs a **Solid** group, full mesh coverage,
-    and a capture.
-- **Operations.**
-  - `add_pin_operation` takes `op_type` (`MOVE_BY`, `SPIN`, `SCALE`, `TORQUE`)
-    and keys from [Operations Reference](#operations-reference). It inserts at
-    the head; list order is apply order.
-  - `set_pin_operation` edits in place. <!-- [feature] tool:set_pin_operation -->
-  - `move_pin_operation` and `remove_pin_operation` take a zero-based `index`,
-    in `list_pin_operations` order. <!-- [feature] tool:list_pin_operations -->
-  - `clear_pin_operations` empties the list. <!-- [feature] tool:clear_pin_operations -->
-  - `copy_pin_operations` and `paste_pin_operations` use the **Copy Pin
-    Operations** clipboard. Paste replaces; opening another file or restarting
-    Blender empties it. <!-- [feature] tool:copy_pin_operations --> <!-- [feature] tool:paste_pin_operations -->
-  - Panel rules apply: **Torque** is exclusive, and a pin takes operations or
-    keyframes, not both.
-- **Profiles.** `list_profiles`, `load_profile`, `save_profile`, and
+A mesh pin's vertex group must already exist.
+
+| Tool | What it does |
+|---|---|
+| `list_vertex_groups(object_name)` | Lists a mesh's groups with vertex counts, or hair attributes and `Roots`, each marked `weighted` or not. It refuses an object in Edit Mode. <!-- [feature] tool:list_vertex_groups --> |
+| `get_object_vertices(object_name, selected=true)` | Reads the Edit Mode selection, with painted hair weights. |
+| `create_vertex_group(object_name, name, indices, weight)` | Builds a group, refusing an existing name. |
+| `add_pin_vertex_group`, `remove_pin_vertex_group` | Add and remove pins. <!-- [feature] tool:remove_pin_vertex_group --> |
+| `rename_pin_vertex_group(..., new_name)` | Renames group and pin. |
+| `move_pin_vertex_group(..., direction)` | Moves one place `UP` or `DOWN`. The lower pin wins shared vertices. |
+
+`add_pin_vertex_group` depends on the object:
+
+- **Curves:** it takes `indices`, numbered across splines in order; unknown ones
+  are refused.
+- **Hair:** it takes `indices`, plus `weights` (one per index, above 0, at most
+  1) for a weighted pin. Other objects refuse `weights`.
+- **Without `indices`:** the name must be a hair attribute or `Roots`.
+
+### Selection and Preview Tools
+
+| Tool | What it does |
+|---|---|
+| `select_pin_vertices(group_uuid, vertex_group_identifier, select)` | **Select** (`select=false`: **Deselect**). The object must be in Edit Mode. |
+| `set_viewport_preview` | Sets the pin eye (`show`) and **Size** (`pin_size`). With `operation_index`, sets an operation's eye (`show`) and **Show Vertex** / **Show Max Towards** (`show_center`). |
+| `get_viewport_previews` | Reports them. |
+
+### Pin Setting Tools
+
+`set_pin_settings` takes `use_pin_duration`, `pin_duration`, `use_pull`,
+`pull_strength`, `fix_weight_threshold`, `allow_intersection`,
+`follow_surface`, and `track_rest_pose_deformation`. Omitted ones stay
+unchanged.
+
+Grayed fields are refused, naming what is missing. One call may set a switch and
+its field.
+
+| Argument | Needs or takes |
+|---|---|
+| `pin_duration` | Needs `use_pin_duration` on. |
+| `pull_strength` | Needs `use_pull` on. |
+| `fix_weight_threshold` | Needs `use_pull` off and a **Solid** group. |
+| `follow_surface` | Takes the collider's name, or an empty string to stop (see [Follow Surface](#follow-surface)). |
+| `track_rest_pose_deformation` | Needs a **Solid** group, full mesh coverage, and a capture. |
+
+### Operation Tools
+
+| Tool | What it does |
+|---|---|
+| `add_pin_operation` | Takes `op_type` (`MOVE_BY`, `SPIN`, `SCALE`, `TORQUE`) and keys from [Operations Reference](#operations-reference). Inserts at the head; list order is apply order. |
+| `set_pin_operation` | Edits in place. <!-- [feature] tool:set_pin_operation --> |
+| `list_pin_operations` | Lists them, in the order `index` counts. <!-- [feature] tool:list_pin_operations --> |
+| `move_pin_operation`, `remove_pin_operation` | Take a zero-based `index`. |
+| `clear_pin_operations` | Empties the list. <!-- [feature] tool:clear_pin_operations --> |
+| `copy_pin_operations`, `paste_pin_operations` | Use the **Copy Pin Operations** clipboard. Paste replaces; opening another file or restarting Blender empties it. <!-- [feature] tool:copy_pin_operations --> <!-- [feature] tool:paste_pin_operations --> |
+
+Panel rules apply: **Torque** is exclusive, and a pin takes operations or
+keyframes, not both.
+
+### Profile and Keyframe Tools
+
+- **Profiles:** `list_profiles`, `load_profile`, `save_profile`, and
   `clear_profile_path` with kind `PIN` (see
   [MCP Scene Setup](../../integrations/mcp_scene_setup.md#profiles)).
-- **Keyframes.** `add_pin_keyframe` (**Make Keyframe**) keys the current frame,
-  so set frame and pose first. `delete_pin_keyframes` (**Delete All Keyframes**)
-  removes the pin's keys (see [Make Keyframe](#make-keyframe)). Curve pins refuse
-  both; `add_pin_keyframe` is also refused during a capture or bake. <!-- [feature] tool:add_pin_keyframe --> <!-- [feature] tool:delete_pin_keyframes -->
-- **Capture Deformation.** `capture_pin_deformation`, `clear_pin_deformation`
-  (**Clear Deformation Cache**), and `get_pin_deformation_status` mirror the
-  buttons.
-  - Captures run in the background. Poll `get_modal_job_status` until
-    `pin_deformation_capture` has `running` false.
-  - Read the result in `last_outcomes`, then `frame_count` from
-    `get_pin_deformation_status`.
-  - `abort_pin_deformation_capture` stops it.
-  - Without an enabled deforming modifier, capture is refused.
-- **Positions from outside Blender's deformers.**
+- **Make Keyframe:** `add_pin_keyframe` keys the current frame, so set frame and
+  pose first. <!-- [feature] tool:add_pin_keyframe -->
+- **Delete All Keyframes:** `delete_pin_keyframes` removes the pin's keys (see
+  [Make Keyframe](#make-keyframe)). <!-- [feature] tool:delete_pin_keyframes -->
+- Curve pins refuse both; `add_pin_keyframe` is also refused during a capture or
+  bake.
+
+### Capture Tools
+
+`capture_pin_deformation`, `clear_pin_deformation` (**Clear Deformation
+Cache**), and `get_pin_deformation_status` mirror the buttons. Without an
+enabled deforming modifier, capture is refused.
+
+Captures run in the background:
+
+1. Poll `get_modal_job_status` until `pin_deformation_capture` has `running`
+   false.
+2. Read the result in `last_outcomes`, then `frame_count` from
+   `get_pin_deformation_status`.
+
+`abort_pin_deformation_capture` stops a capture.
+
+### Positions and Full-Pin Check
+
+- **Positions from outside Blender's deformers:**
   `set_pin_animation(group_uuid, vertex_group_identifier, positions)` writes
   capture data, for example from shape keys or drivers. Give one entry per frame
   from the **Starting Frame**, listing every mesh vertex in mesh coordinates.
   It is MCP's `set_animation` (see [Blender Python API](#blender-python-api)).
-- **Full-pin check.** `refresh_full_pin_state(group_uuid,
+- **Full-pin check:** `refresh_full_pin_state(group_uuid,
   vertex_group_identifier)` is the **Track Rest-Pose Deformation** **Refresh**
   button. Rerun it after editing the vertex group. <!-- [feature] tool:refresh_full_pin_state -->

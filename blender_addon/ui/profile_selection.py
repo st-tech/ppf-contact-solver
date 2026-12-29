@@ -168,8 +168,9 @@ def reload_selected(op, context, owner, prop: str, pin_item=None) -> set:
 
 @bpy.app.handlers.persistent
 def forget_selection_records(*_args):
-    """load_post hook: the records are keyed by the owner's address, which a
-    file load frees and hands out again to another owner. A refusal kept
+    """load_post, undo_post and redo_post hook: the records are keyed by the
+    owner's address, which a file load, an undo or a redo frees and hands out
+    again to another owner. A refusal kept
     across the load was drawn under, and re-tried by Reload for, the row of
     the file just opened that sat at the same address and named the same
     path."""
@@ -242,6 +243,7 @@ def report_refusal(message: str) -> None:
     once(start)
 
 
+# [node] none: no button; it carries a refusal to the Info log
 # [feature] op:ppf.report_refusal
 class PPF_OT_ReportRefusal(Operator):
     """Report a refusal to the Info log (internal)."""

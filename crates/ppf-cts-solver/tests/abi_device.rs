@@ -55,23 +55,6 @@ use std::sync::OnceLock;
 
 use ppf_cts_compute::abi::{AbiDevice, OpenConfig};
 
-// THE OTHER HALF OF THE MACOS LINK SEAM, WHICH A TEST BINARY OWES AND DOES NOT
-// INHERIT. A Metal backend dylib deliberately leaves `print_rust` UNDEFINED so
-// it binds to the host's at load time, and the solver binary is what defines it
-// (`src/main.rs`). A test binary is not that binary: it links the library and
-// the crate, neither of which carries the symbol, so the link fails with
-// `Undefined symbols: _print_rust` and names nothing about backends.
-//
-// It is a real bridge rather than a stub for the reason the link flag exists:
-// an unbound reference resolves to address 0 under this profile, so the first
-// log line from the backend would jump to null rather than be dropped. The
-// CUDA arm never meets this, because an undefined symbol in an ELF shared
-// object is resolved at load and the link does not object.
-#[no_mangle]
-extern "C" fn print_rust(message: *const std::os::raw::c_char) {
-    let text = unsafe { std::ffi::CStr::from_ptr(message) };
-    eprintln!("backend: {}", text.to_string_lossy());
-}
 use ppf_cts_compute::{
     AllocLabel, Device, Extent, Handle, KernelDecl, KernelId, Scatter,
 };
@@ -237,6 +220,9 @@ fn quiet(_level: i32, _message: &str) {}
 
 #[test]
 fn the_seam_drives_a_linked_backend_library() {
+    if std::env::var_os(EXIT_WITH_WORK_QUEUED).is_some() {
+        exit_with_work_queued();
+    }
     let mut config = OpenConfig::new(quiet);
     // POISON EVERY FRESH ALLOCATION. A buffer accumulated into but never
     // cleared is correct only while the memory it happens to get is still zero,
@@ -404,6 +390,65 @@ fn the_seam_drives_a_linked_backend_library() {
         "the scaled add through the seam did not compute d + 0.5 s"
     );
 
+    // --- work that is not waited for ------------------------------------------
+    //
+    // A backend may return from a submit before the device has run it. Two
+    // things have to hold wherever it does: everything issued runs in the order
+    // it was issued, uploads and copies between submits included, and a check a
+    // kernel fails is reported under the region IT ran in, however many regions
+    // follow it before the host waits. The failing kernel is the block-Jacobi
+    // inversion, handed a zero block, which refuses the row and goes on.
+    let add = |device: &mut AbiDevice, region| {
+        device.run(region, |encoder| {
+            // Safety: as above.
+            unsafe { encoder.dispatch_raw(add_id, Extent::Elements { count: N }, record.as_ptr(), record.len()) }
+        })
+    };
+    let dispatched = device.counters().dispatches;
+    device.write(dst, 0, &bytes_of_f32(&base)).expect("uploading the base");
+    for round in 0..40u32 {
+        // Overwriting the addend between two submits reaches only the second.
+        let scaled: Vec<f32> = addend.iter().map(|a| a * (1 + round % 3) as f32).collect();
+        device.write(src, 0, &bytes_of_f32(&scaled)).expect("uploading an addend");
+        add(&mut device, "abi.gate.queued").expect("issuing a queued add");
+    }
+    let factor: u32 = (0..40u32).map(|round| 1 + round % 3).sum();
+    device.read(dst, 0, &mut back).expect("reading the queued sum back");
+    let want: Vec<f32> =
+        base.iter().zip(&addend).map(|(b, a)| b + 0.5 * factor as f32 * a).collect();
+    assert_eq!(f32s_from(&back), want, "queued uploads and submits ran out of order");
+
+    let (invert_id, invert_row) = row_of("block_jacobi_invert_row_entry");
+    let blocks = device.alloc(9 * 4, 4, 4, AllocLabel("abi.gate.blocks")).expect("allocating blocks");
+    let inverse = device.alloc(9 * 4, 4, 4, AllocLabel("abi.gate.inverse")).expect("allocating inverses");
+    device.write(blocks, 0, &bytes_of_f32(&[0.0; 36])).expect("uploading zero blocks");
+    let invert = Record::default().handle(blocks).handle(inverse).u32(4).arena_count_slot().finish(invert_row);
+    let guilty = |device: &mut AbiDevice| {
+        device.run("abi.gate.guilty", |encoder| {
+            // Safety: both arrays hold one 3x3 block per row.
+            unsafe { encoder.dispatch_raw(invert_id, Extent::Elements { count: 4 }, invert.as_ptr(), invert.len()) }
+        })
+    };
+    let reported = add(&mut device, "abi.gate.before")
+        .and_then(|_| guilty(&mut device))
+        .and_then(|_| add(&mut device, "abi.gate.after"))
+        .and_then(|_| device.read(dst, 0, &mut back))
+        .expect_err("four zero blocks have no inverse");
+    match &reported {
+        ppf_cts_compute::Fault::Device { region: "abi.gate.guilty", diag } => {
+            assert_eq!(diag.failures, 4, "every zero block is counted: {reported}");
+            let first = diag.first.as_ref().expect("the check carries its record");
+            assert_ne!(first.line, 0, "the record locates the check: {reported}");
+        }
+        other => panic!("the failed check must name the region it ran in, got {other}"),
+    }
+    let _ = device.take_late_failure();
+    // Reported once, and the device goes on.
+    device.wait().expect("the channel was cleared by the report");
+    device.write(src, 0, &bytes_of_f32(&addend)).expect("restoring the addend");
+    // How many ran past the failure is the backend's own.
+    let unwaited = device.counters().dispatches - dispatched;
+
     // --- the position step -------------------------------------------------
     //
     // `main/position_step` is the only place the Newton iterate moves, so it is
@@ -471,12 +516,12 @@ fn the_seam_drives_a_linked_backend_library() {
 
     // --- what the counters say ----------------------------------------------
     //
-    // Three dispatches and nothing else. A dispatch that did not happen is a
+    // Three dispatches and nothing else, beside the unwaited ones above. A dispatch that did not happen is a
     // counter that did not move, which is the one instrument a per-kernel
     // fixture cannot substitute for.
     let counters = device.counters();
     assert_eq!(
-        counters.dispatches, 3,
+        counters.dispatches - unwaited, 3,
         "three dispatches were issued and the library counted {}",
         counters.dispatches
     );
@@ -558,7 +603,7 @@ fn the_seam_drives_a_linked_backend_library() {
         counters.regions_fallback
     );
     assert_eq!(
-        counters.dispatches,
+        counters.dispatches - unwaited,
         3 + u64::from(REPEATS),
         "three one-shot dispatches plus {REPEATS} replayed ones"
     );
@@ -680,6 +725,231 @@ fn the_seam_drives_a_linked_backend_library() {
     device.free(&mut position).expect("freeing the positions");
     let mut dir = dir;
     device.free(&mut dir).expect("freeing the direction");
+    drop(device);
+
+    nothing_a_queued_kernel_uses_is_taken_from_it(&config);
+}
+
+// ===========================================================================
+// WORK IN FLIGHT
+// ===========================================================================
+
+/// Floats per array: enough that `ROUNDS` adds are still running when the host
+/// has issued them.
+const WIDE: usize = 4 << 20;
+const ROUNDS: usize = 64;
+
+/// Names the child process that exits with work queued.
+const EXIT_WITH_WORK_QUEUED: &str = "ABI_GATE_EXIT_WITH_WORK_QUEUED";
+
+fn addends() -> Vec<f32> {
+    (0..WIDE).map(|i| (i % 17) as f32).collect()
+}
+
+/// A zeroed array and an array of `addends`.
+fn wide_pair(device: &mut AbiDevice) -> (Handle, Handle) {
+    let mut wide = |values: &[f32]| {
+        let handle = device.alloc(WIDE, 4, 4, AllocLabel("abi.flight.wide")).expect("allocating");
+        device.write(handle, 0, &bytes_of_f32(values)).expect("uploading");
+        handle
+    };
+    (wide(&vec![0.0; WIDE]), wide(&addends()))
+}
+
+/// Issues `rounds` of `dst += scale * src` over `count` floats. The record is
+/// overwritten as soon as each `run` returns.
+fn queue_adds(device: &mut AbiDevice, src: Handle, dst: Handle, scale: f32, count: usize, rounds: usize) {
+    let (id, row) = row_of("vec_add_scaled_entry");
+    for _ in 0..rounds {
+        let mut record =
+            Record::default().handle(src).handle(dst).f32(scale).u32(count as u32).arena_count_slot().finish(row);
+        device
+            .run("abi.flight.add", |encoder| {
+                // Safety: both handles name at least `count` live floats.
+                unsafe {
+                    encoder.dispatch_raw(
+                        id,
+                        Extent::Elements { count: count as u32 },
+                        record.as_ptr(),
+                        record.len(),
+                    )
+                }
+            })
+            .expect("issuing an add");
+        record.fill(0xff);
+    }
+}
+
+/// Issues a kernel whose check fails once, and answers what `run` said.
+fn queue_a_failure(device: &mut AbiDevice, region: &'static str) -> Result<(), ppf_cts_compute::Fault> {
+    let (id, row) = row_of("block_jacobi_invert_row_entry");
+    let blocks = device.alloc(9, 4, 4, AllocLabel("abi.flight.block"))?;
+    let inverse = device.alloc(9, 4, 4, AllocLabel("abi.flight.inverse"))?;
+    device.write(blocks, 0, &[0u8; 36])?;
+    let record = Record::default().handle(blocks).handle(inverse).u32(1).arena_count_slot().finish(row);
+    device
+        .run(region, |encoder| {
+            // Safety: both arrays hold one 3x3 block.
+            unsafe {
+                encoder.dispatch_raw(id, Extent::Elements { count: 1 }, record.as_ptr(), record.len())
+            }
+        })
+        .map(|_| ())
+}
+
+fn expect_sum(device: &mut AbiDevice, dst: Handle, factor: f32, what: &str) {
+    let mut back = vec![0u8; WIDE * 4];
+    device.read(dst, 0, &mut back).expect("reading a sum back");
+    let bad = f32s_from(&back).iter().zip(addends()).filter(|(got, a)| **got != factor * a).count();
+    assert_eq!(bad, 0, "{what}: {bad} of {WIDE} sums are wrong");
+}
+
+/// EVERYTHING A QUEUED KERNEL STILL READS OR WRITES STAYS AS IT WAS WHEN THE
+/// KERNEL WAS ISSUED, whatever the host does next. Each section queues slow work,
+/// does one thing to what that work uses, and checks the arithmetic, which is
+/// exact. On a backend that waits inside `run` each section holds trivially.
+fn nothing_a_queued_kernel_uses_is_taken_from_it(config: &OpenConfig) {
+    let open = || {
+        // Safety: as in the gate above.
+        unsafe { AbiDevice::open(table(), config) }.expect("opening the library again")
+    };
+    let mut device = open();
+    let (zero, one) = (vec![0u8; WIDE * 4], bytes_of_f32(&addends()));
+
+    // THE ARGUMENT RECORD: `queue_adds` overwrites each after its launch.
+    let (dst, src) = wide_pair(&mut device);
+    let syncs = device.counters().syncs;
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    println!("{ROUNDS} submits issued, {} of them waited", device.counters().syncs - syncs);
+
+    // A LARGE HOST WRITE into an array the queue still reads.
+    device.write(src, 0, &zero).expect("overwriting the addends");
+    expect_sum(&mut device, dst, 0.5 * ROUNDS as f32, "a write reached a kernel issued before it");
+    device.write(src, 0, &one).expect("restoring the addends");
+
+    // SMALL HOST WRITES, several times the staging block between two reads. The
+    // host's bytes are overwritten as soon as each write returns.
+    let small = device.alloc(1 << 16, 4, 4, AllocLabel("abi.flight.small")).expect("allocating");
+    let sum = device.alloc(1 << 16, 4, 4, AllocLabel("abi.flight.sum")).expect("allocating");
+    device.write(sum, 0, &vec![0u8; 4 << 16]).expect("clearing the sum");
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    for round in 1..=40u32 {
+        let mut bytes = bytes_of_f32(&vec![round as f32; 1 << 16]);
+        device.write(small, 0, &bytes).expect("writing a small array");
+        bytes.fill(0xff);
+        queue_adds(&mut device, small, sum, 1.0, 1 << 16, 1);
+    }
+    let mut back = vec![0u8; 4 << 16];
+    device.read(sum, 0, &mut back).expect("reading the small sum");
+    assert!(f32s_from(&back).iter().all(|v| *v == 820.0), "a staged upload was reused too early");
+    expect_sum(&mut device, dst, ROUNDS as f32, "uploads beside a running queue");
+
+    // FREE, then an allocation that takes the span the queue still reads.
+    device.write(dst, 0, &zero).expect("clearing the sum");
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    let mut freed = src;
+    device.free(&mut freed).expect("freeing the addends");
+    let reused = device.alloc(WIDE, 4, 4, AllocLabel("abi.flight.reused")).expect("allocating");
+    device.write(reused, 0, &zero).expect("writing the reused span");
+    expect_sum(&mut device, dst, 0.5 * ROUNDS as f32, "a freed span was reused too early");
+    let src = reused;
+    device.write(src, 0, &one).expect("restoring the addends");
+
+    // GROW of the array the queue is writing.
+    device.write(dst, 0, &zero).expect("clearing the sum");
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    let mut dst = dst;
+    device.grow(&mut dst, WIDE + WIDE / 2, 4, 4).expect("growing the sum");
+    expect_sum(&mut device, dst, 0.5 * ROUNDS as f32, "a grow moved a block under a running queue");
+
+    // A NEW ARENA, which rewrites the table the queue resolves handles through.
+    device.write(dst, 0, &zero).expect("clearing the sum");
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    let reserved = device.bytes_reserved();
+    let fresh = device
+        .alloc(reserved as usize / 4 + 1, 4, 4, AllocLabel("abi.flight.arena"))
+        .expect("allocating more than every open arena holds");
+    assert!(device.bytes_reserved() > reserved, "no arena was opened");
+    device.write(fresh, 0, &zero).expect("clearing the new arena's block");
+    queue_adds(&mut device, src, fresh, 1.0, WIDE, 1);
+    expect_sum(&mut device, dst, 0.5 * ROUNDS as f32, "a new arena disturbed a running queue");
+    expect_sum(&mut device, fresh, 1.0, "the new arena's block");
+
+    // A REGION RELEASED while its replay runs.
+    device.write(dst, 0, &zero).expect("clearing the sum");
+    let (id, row) = row_of("vec_add_scaled_entry");
+    let mut record =
+        Record::default().handle(src).handle(dst).f32(0.5).u32(WIDE as u32).arena_count_slot().finish(row);
+    let region = device
+        .record("abi.flight.region", |encoder| {
+            // Safety: both arrays hold `WIDE` floats.
+            unsafe {
+                encoder.dispatch_raw(id, Extent::Elements { count: WIDE as u32 }, record.as_ptr(), record.len())
+            }
+        })
+        .expect("recording an add");
+    record.fill(0xff);
+    device.replay(&region, ROUNDS as u32).expect("replaying it");
+    device.release(region);
+    expect_sum(&mut device, dst, 0.5 * ROUNDS as f32, "a region was released under its replay");
+
+    // THE DIAGNOSTIC CHANNEL between two waits: each failure comes back once,
+    // under its own region, and a clean stretch after it reports nothing.
+    for region in ["abi.flight.first", "abi.flight.second"] {
+        queue_adds(&mut device, src, dst, 0.5, WIDE, 4);
+        let reported = queue_a_failure(&mut device, region).and_then(|()| device.wait());
+        match reported {
+            Err(ppf_cts_compute::Fault::Device { region: named, diag }) => {
+                assert_eq!((named, diag.failures), (region, 1));
+            }
+            other => panic!("{region} must report its check, got {other:?}"),
+        }
+        let _ = device.take_late_failure();
+        queue_adds(&mut device, src, dst, 0.5, WIDE, 4);
+        device.wait().expect("a clean stretch after a failure");
+    }
+
+    // THE LIBRARY CLOSED with work queued and a failed check in it. The next one
+    // opened in this process starts clean.
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    let _ = queue_a_failure(&mut device, "abi.flight.closed");
+    drop(device);
+    let mut device = open();
+    device.wait().expect("a reopened library reports nothing of the last one");
+    let (dst, src) = wide_pair(&mut device);
+    queue_adds(&mut device, src, dst, 0.5, WIDE, 2);
+    expect_sum(&mut device, dst, 1.0, "a reopened library");
+    drop(device);
+
+    // THE PROCESS EXITED with work queued, which is what a fatal error does. The
+    // exit code must be the one asked for, not a signal's or a teardown's.
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this test's path"))
+        .args(["--exact", "the_seam_drives_a_linked_backend_library", "--nocapture"])
+        .env(EXIT_WITH_WORK_QUEUED, "1")
+        .spawn()
+        .expect("starting the child");
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("waiting for the child") {
+            break status;
+        }
+        if started.elapsed().as_secs() > 120 {
+            let _ = child.kill();
+            panic!("a process that exits with work queued hangs");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(77), "exiting with work queued ended as {status}");
+}
+
+fn exit_with_work_queued() -> ! {
+    // Safety: as in the gate above.
+    let mut device =
+        unsafe { AbiDevice::open(table(), &OpenConfig::new(quiet)) }.expect("opening in the child");
+    let (dst, src) = wide_pair(&mut device);
+    let _ = queue_a_failure(&mut device, "abi.flight.exit");
+    queue_adds(&mut device, src, dst, 0.5, WIDE, ROUNDS);
+    std::process::exit(77);
 }
 
 /// Bytes of a record that is well formed and never dispatched, for the

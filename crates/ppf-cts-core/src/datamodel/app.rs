@@ -153,15 +153,15 @@ pub use ppf_cts_disk::{
 
 /// The user's home directory as the environment names it.
 ///
-/// THE ONE PLACE A HOME DIRECTORY IS READ. Every resolver that may answer a
-/// location under the home directory takes it from here, so the static scan
-/// over the sources (`.github/workflows/scripts/check-bundle-paths.py`) can
-/// hold every other file to "never names a location outside the tree", and a
+/// THE ONE PLACE A HOME DIRECTORY IS TAKEN. Every resolver that may answer a
+/// location under the home directory takes it from here, and the variable
+/// itself is read in `env_options`, so the static scan over the sources
+/// (`.github/workflows/scripts/check-bundle-paths.py`) can hold every other
+/// file to "never names a location outside the tree", and a
 /// packaged tree never consults it at all: `compose_data_dir` and
 /// `default_cache_dir` root a packaged tree at itself whatever this answers.
 pub fn home_dir() -> Option<PathBuf> {
-    // bundle-paths: allow -- the chokepoint itself; a packaged tree ignores it
-    std::env::var_os("HOME").map(PathBuf::from)
+    crate::env_options::home().map(PathBuf::from)
 }
 
 /// The tree an executable runs from: the packaged tree it belongs to, else
@@ -185,30 +185,7 @@ fn checkout_above_target(dir: &Path) -> Option<&Path> {
     dir.parent().filter(|parent| has_manifest(parent))
 }
 
-/// The variables through which a process or a library it loads picks a
-/// location of its own, each with the directory a packaged tree gives it under
-/// its cache directory.
-///
-/// Every one of them would otherwise land under the home directory or the
-/// system temporary directory: the temporary directory itself (`TMPDIR` on
-/// Linux and macOS, `TEMP` and `TMP` on Windows), the NVIDIA driver's compute
-/// cache (`~/.nv/ComputeCache`, `%APPDATA%\NVIDIA\ComputeCache`), the Metal
-/// pipeline archive (`~/.cache/ppf-cts`), matplotlib's configuration and font
-/// cache, numba's function cache, and whatever honours the XDG base
-/// directories.
-pub const TREE_ENV_DIRS: &[(&str, &str)] = &[
-    ("TMPDIR", "tmp"),
-    ("TEMP", "tmp"),
-    ("TMP", "tmp"),
-    ("CUDA_CACHE_PATH", "nv-compute-cache"),
-    ("PPF_METAL_ARCHIVE_DIR", "metal-pipeline-archive"),
-    ("MPLCONFIGDIR", "matplotlib"),
-    ("NUMBA_CACHE_DIR", "numba"),
-    ("XDG_CACHE_HOME", "xdg/cache"),
-    ("XDG_CONFIG_HOME", "xdg/config"),
-    ("XDG_DATA_HOME", "xdg/data"),
-    ("XDG_STATE_HOME", "xdg/state"),
-];
+pub use crate::env_options::TREE_ENV_DIRS;
 
 /// Each `TREE_ENV_DIRS` variable with the directory the packaged tree at
 /// `root` gives it.
@@ -272,8 +249,7 @@ pub fn resolve_tree_env(
 /// Called first thing in `main`, before any thread exists, by each binary of a
 /// packaged tree, and by the frontend at import.
 pub fn apply_tree_env(root: &Path) -> Result<(), String> {
-    // bundle-paths: allow -- reads the variables the guard then overrides
-    let resolved = resolve_tree_env(root, |name| std::env::var_os(name))?;
+    let resolved = resolve_tree_env(root, crate::env_options::tree_dir)?;
     for (name, value) in resolved {
         std::env::set_var(name, value);
     }
@@ -675,7 +651,30 @@ mod tests {
         }
         let get = |n: &str| env.iter().find(|(k, _)| *k == n).unwrap().1.clone();
         assert!(get("TMPDIR").ends_with("cache/ppf-cts/tmp"));
-        assert_eq!(get("MPLCONFIGDIR"), ppf_cts_disk::canonicalize(&inside).unwrap());
+        assert_eq!(get("MPLCONFIGDIR"), inside);
+    }
+
+    // As on macOS, where the temporary folder is under /var, a link to
+    // /private/var: a value inside is known as inside by either spelling and
+    // keeps the one it was given.
+    #[cfg(unix)]
+    #[test]
+    fn tree_env_keeps_the_spelling_of_a_value_under_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        ppf_cts_disk::create_dir_all(real.join("dist/state")).unwrap();
+        ppf_cts_disk::write(real.join("dist").join(SELFCONTAINED_MARKER), "").unwrap();
+        let link = tmp.path().join("link");
+        ppf_cts_disk::symlink(&real, &link).unwrap();
+        for root in [&real, &link] {
+            for given in [real.join("dist/state"), link.join("dist/state")] {
+                let env = resolve_tree_env(&root.join("dist"), |name| {
+                    (name == "MPLCONFIGDIR").then(|| given.clone().into_os_string())
+                })
+                .unwrap();
+                assert!(env.contains(&("MPLCONFIGDIR", given)), "{env:?}");
+            }
+        }
     }
 
     #[cfg(unix)]

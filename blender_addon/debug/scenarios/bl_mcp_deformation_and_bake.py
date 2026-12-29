@@ -180,7 +180,7 @@ try:
     mcp_check(result, "E_bake_group_animation_needs_a_solve",
               bare.get("status") == "error"
               and "Sheet" in bare.get("message", "")
-              and "simulation" in bare.get("message", "")
+              and "No animation data" in bare.get("message", "")
               and "Sheet" in kept
               and baked.get("status") == "success"
               and baked.get("object_name") == "Sheet"

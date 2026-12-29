@@ -327,10 +327,11 @@ def test_a_backend_a_disable_cut_off_while_probing_is_closed_once(mods, monkeypa
     runner._probe_solver_host_builds = lambda _backend, _generation=None: None
     runner._last_saved_session_id = lambda: ""
     runner._saved_record_run = lambda: ""
+    runner._saved_record_upload = lambda: ""
     try:
         epoch = runner._take_connect_ticket()
         attempt = threading.Thread(target=runner._do_connect,
-                                   args=("local", {}, "s", "", "", epoch))
+                                   args=("local", {}, "s", "", "", "", epoch))
         attempt.start()
         assert probing.wait(5)
         runner.stop()
@@ -424,3 +425,127 @@ def test_a_loss_found_by_another_request_turns_the_start_down(mods, loss):
     assert "DoRunTakenUp" not in names, names
     assert names.count("DoDisconnect") == 1, names
     assert s2.phase == state.Phase.OFFLINE
+
+
+def test_a_disable_right_after_an_attempt_reported_keeps_its_backend(mods):
+    # An attempt that has queued its Connected report holds a live backend; the
+    # add-on is still CONNECTING until the engine takes the report. A disable
+    # and enable in that window must not report the attempt failed and close
+    # the backend, or the report would land ONLINE with no backend.
+    state, events, _, runner_mod, _ = mods
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.CONNECTING)
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    class Connected:
+        pass
+
+    class Backend:
+        closed = 0
+
+        def disconnect(self):
+            Backend.closed += 1
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    backend = Backend()
+    try:
+        epoch = runner._take_connect_ticket()
+        runner._backend = backend
+        assert runner._report_attempt(epoch, Connected())
+        runner.stop()
+        runner.restart()
+    finally:
+        runner.stop()
+    assert engine.sent == ["Connected"]
+    assert runner._backend is backend
+    assert Backend.closed == 0
+
+
+def test_a_terminate_that_never_reached_a_running_server_is_reported(mods, monkeypatch):
+    state, _, _, runner_mod, backends = mods
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+
+    class Busy(Channel):
+        def __init__(self):
+            super().__init__(answers=True)
+            self.reply = [json.dumps({"status": "BUSY"}).encode(), b""]
+
+    class OnceRefused(Backend):
+        opened = 0
+
+        def open_channel(self):
+            self.opened += 1
+            if self.opened == 1:
+                raise ConnectionRefusedError(111, "Connection refused")
+            return Busy()
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.ONLINE,
+                                        server=state.Server.RUNNING, remote_root="/r")
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append((type(event).__name__, getattr(event, "error", "")))
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    runner.stop()
+    runner._backend = OnceRefused(backends, "answers")
+    runner._project_name = "p"
+    runner._do_terminate()
+    assert engine.sent == [("ErrorOccurred", "Terminate was not delivered to the server")]
+
+
+@pytest.mark.parametrize("server, error, request_, expected", [
+    # Found by the heartbeat, or in the place of a server shown running.
+    ("UNKNOWN", "", None, ["ServerLost", "ErrorOccurred"]),
+    ("RUNNING", "other build", None, ["ServerLost", "ErrorOccurred"]),
+    # A request of the user's is always answered.
+    ("UNKNOWN", "other build", {"request": "build"},
+     ["ServerLost", "ErrorOccurred"]),
+    # Already said, and nothing changed: the heartbeat stays quiet.
+    ("UNKNOWN", "other build", None, []),
+    # The stop under way reports what became of the server.
+    ("STOPPING", "", None, []),
+])
+def test_a_native_server_of_another_build_is_never_reported_as_polled(
+        mods, server, error, request_, expected):
+    state, _, _, runner_mod, backends = mods
+
+    class Native(backends.LinuxNativeBackend):
+        def __init__(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def query(self, request, project, chunk):
+            return {"status": "ok"}, True
+
+        def other_build_refusal(self, response):
+            return "other build"
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(
+                phase=state.Phase.ONLINE, server=getattr(state.Server, server),
+                error=error, remote_root="/r")
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    runner.stop()
+    runner._backend = Native()
+    runner._project_name = "p"
+    runner._do_query(request_)
+    assert engine.sent == expected

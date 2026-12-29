@@ -6,7 +6,7 @@
 use super::cvec::*;
 use super::cvecvec::*;
 use super::data::{self, *};
-use super::{mesh::Mesh, MeshSet, SimArgs};
+use super::{mesh::Mesh, triutils, MeshSet, SimArgs};
 use more_asserts::*;
 use na::{vector, Matrix2, Matrix2xX, Matrix3, Matrix3x2, Matrix3xX};
 use rayon::prelude::*;
@@ -65,8 +65,8 @@ pub(crate) const NO_UV_EDGE_DIRECTION: f32 = -1.0;
 
 /// Signed dihedral angle between the two faces sharing the edge
 /// `v0-v1` with opposite vertices `v2` and `v3`. Matches the device-side
-/// `face_dihedral_angle` after `remap(hinge)` in `dihedral_angle.hpp`:
-/// that kernel reorders the hinge to (v[2], v[1], v[0], v[3]) and computes
+/// dihedral angle after `shell_bend_remap(hinge)` in
+/// `kernels/energy/model/shell_bend.kernel.cpp`: that kernel reorders the hinge to (v[2], v[1], v[0], v[3]) and computes
 /// the angle, so here the hinge column `(h0, h1, h2, h3)` maps to
 /// `v0 = h2, v1 = h1, v2 = h0, v3 = h3`. Callers pass the reordered verts.
 fn signed_dihedral_angle(
@@ -141,27 +141,6 @@ const REST_SHAPE_EXCLUDE_RATIO: f32 = 0.01;
 /// 0.01 ratio would also reject four faces that run correctly.
 const REST_SHAPE_MIN_CONDITION: f32 = 3.452_669_8e-4;
 
-/// Exact inverse of a 3x3 rest edge matrix, or `(identity, true)` when the
-/// matrix is near-singular (min/max singular-value ratio below
-/// [`REST_SHAPE_EXCLUDE_RATIO`]) so the caller excludes the element from the
-/// energy. Only the singular values are needed for the test (no `U`/`V`).
-fn invert_or_exclude3(mat: &Matrix3<f32>) -> (Matrix3<f32>, bool) {
-    let sv = mat.singular_values(); // descending
-    let (smax, smin) = (sv[0], sv[2]);
-    // A NaN/Inf singular value (e.g. a `normalize()` of a zero/collinear edge
-    // upstream) must exclude: every comparison with NaN is false, so without
-    // this guard a non-finite rest matrix would fall through to `try_inverse`
-    // and leave a NaN `inv_rest` active in the energy.
-    if !smax.is_finite()
-        || !smin.is_finite()
-        || smax <= 0.0
-        || smin < REST_SHAPE_EXCLUDE_RATIO * smax
-    {
-        return (Matrix3::identity(), true);
-    }
-    (mat.try_inverse().unwrap_or_else(Matrix3::identity), false)
-}
-
 /// A streamed rest tetrahedron is held at no thinner than this: against the
 /// shape it was built in, its smallest principal stretch is at least this
 /// fraction of its largest.
@@ -216,12 +195,16 @@ fn invert_with_floor3(mat: &Matrix3<f32>, built_inv: &Matrix3<f32>) -> (Matrix3<
     }
 }
 
-/// 2x2 analog of [`invert_or_exclude3`] for shell-face rest matrices.
+/// Exact inverse of a 2x2 shell-face rest matrix, or `(identity, true)` when the
+/// matrix is near-singular (min/max singular-value ratio below
+/// [`REST_SHAPE_EXCLUDE_RATIO`]) so the caller excludes the element from the
+/// energy. Only the singular values are needed for the test (no `U`/`V`).
 fn invert_or_exclude2(mat: &Matrix2<f32>) -> (Matrix2<f32>, bool) {
     let sv = mat.singular_values(); // descending
     let (smax, smin) = (sv[0], sv[1]);
-    // See `invert_or_exclude3`: a NaN/Inf singular value must exclude, since
-    // every comparison with NaN is false and would otherwise pass through.
+    // A NaN/Inf singular value (e.g. a `normalize()` of a zero/collinear edge
+    // upstream) must exclude: every comparison with NaN is false and would
+    // otherwise pass through.
     if !smax.is_finite()
         || !smin.is_finite()
         || smax <= 0.0
@@ -314,6 +297,43 @@ fn invert_rest_or_panic2(d_mat: &Matrix2<f32>, face: usize, f: [usize; 3]) -> Ma
          (row-major): {matrix}",
         f[0], f[1], f[2]
     )
+}
+
+/// The area each face weighs and is weighted by.
+///
+/// A shell face is measured on its rest shape, the material it is made of, so
+/// a garment cut from a flat pattern weighs what the pattern weighs whatever
+/// stretch its starting pose carries. A shell with no rest shape of its own
+/// rests in its starting pose, where the two are one. A solid's surface face
+/// is measured on the starting pose. A face with no area in the starting pose
+/// is refused by [`triutils::face_areas`], and one with none in its rest shape
+/// by the check every inverse rest matrix passes.
+pub(crate) fn material_face_areas(mesh: &MeshSet) -> Vec<f32> {
+    let faces = &mesh.mesh.mesh.face;
+    let mut areas = triutils::face_areas(&mesh.vertex, faces);
+    let rest_v = match &mesh.rest_vertex {
+        Some(rest) => rest,
+        None if !mesh.rest_corner.is_empty() => &mesh.vertex,
+        None => return areas,
+    };
+    for (i, slot) in areas
+        .iter_mut()
+        .enumerate()
+        .take(mesh.mesh.mesh.shell_face_count)
+    {
+        let area = if mesh.rest_corner.contains_key(&i) {
+            let corners = Matrix3xX::from_columns(&mesh.rest_corners(rest_v, i));
+            triutils::area(&corners, &Matrix3xX::from_columns(&[na::Vector3::new(0, 1, 2)]), 0)
+        } else {
+            triutils::area(rest_v, faces, i)
+        };
+        if !(area.is_finite() && area > 0.0) {
+            let f = faces.column(i);
+            invert_rest_or_panic2(&shell_rest_frame(rest_v, mesh, i).0, i, [f[0], f[1], f[2]]);
+        }
+        *slot = area;
+    }
+    areas
 }
 
 /// A small rest matrix rendered on ONE line in ASCII, row-major.
@@ -442,6 +462,61 @@ pub(crate) fn hinge_rest_angle(hinge: [usize; 4], rest_v: &Matrix3xX<f32>) -> f3
     signed_dihedral_angle(&v0, &v1, &v2, &v3)
 }
 
+/// Wrap an angle into `(-pi, pi]`.
+pub(crate) fn wrap_angle(a: f32) -> f32 {
+    let two_pi = 2.0 * std::f32::consts::PI;
+    let mut w = a % two_pi;
+    if w > std::f32::consts::PI {
+        w -= two_pi;
+    } else if w <= -std::f32::consts::PI {
+        w += two_pi;
+    }
+    w
+}
+
+/// The hinge at each listed edge, and the sign that turns an angle positive
+/// toward the side the face normals point to into the hinge's own. The frontend
+/// checked that every edge joins two triangles wound alike, so one without a
+/// hinge is a defect.
+pub(crate) fn fold_hinges(mesh: &super::mesh::Mesh, edges: &[[u32; 2]]) -> Vec<(usize, f32)> {
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let key = |a: usize, b: usize| (a.min(b), a.max(b));
+    let at: HashMap<(usize, usize), usize> = mesh
+        .mesh
+        .hinge
+        .column_iter()
+        .enumerate()
+        .map(|(i, h)| (key(h[0], h[1]), i))
+        .collect();
+    edges
+        .iter()
+        .map(|&[a, b]| {
+            let i = *at
+                .get(&key(a as usize, b as usize))
+                .unwrap_or_else(|| panic!("edge {a}-{b} takes a rest angle and is not one two shell triangles share"));
+            let h = mesh.mesh.hinge.column(i);
+            // `hinge_rest_angle` reads (h2, h1, h0, h3) and is negative for a
+            // fold toward the normal when the first triangle runs that way.
+            let along = mesh.neighbor.hinge.face[i].iter().any(|&f| {
+                let f = mesh.mesh.face.column(f);
+                (0..3).any(|k| f[k] == h[2] && f[(k + 1) % 3] == h[1] && f[(k + 2) % 3] == h[0])
+            });
+            (i, if along { -1.0 } else { 1.0 })
+        })
+        .collect()
+}
+
+/// Rest the hinges at the listed edges at their fold angles, whatever they
+/// rested at. An angle is in radians and signed as `fold_hinges` says.
+pub(crate) fn apply_fold_lines(mesh: &super::mesh::Mesh, folds: &[([u32; 2], f32)], hinge_prop: &mut [HingeProp]) {
+    let edges: Vec<[u32; 2]> = folds.iter().map(|f| f.0).collect();
+    for ((i, side), &(_, angle)) in fold_hinges(mesh, &edges).into_iter().zip(folds) {
+        hinge_prop[i].rest_angle = side * angle;
+    }
+}
+
 /// One shell face's rest tangent matrix BEFORE shrink, and whether the
 /// shrink applies to it.
 ///
@@ -456,30 +531,36 @@ pub(crate) fn shell_rest_frame(
     mesh: &MeshSet,
     i: usize,
 ) -> (Matrix2<f32>, bool) {
-    let f = mesh.mesh.mesh.face.column(i);
-    let (x0, x1, x2) = (
-        rest_v.column(f[0]),
-        rest_v.column(f[1]),
-        rest_v.column(f[2]),
-    );
+    let [x0, x1, x2] = mesh.rest_corners(rest_v, i);
     let dx = Matrix3x2::<f32>::from_columns(&[
         (x1 - x0).map(f32::from),
         (x2 - x0).map(f32::from),
     ]);
-    let d_mat = shell_rest_tangent_matrix(&dx);
-    // A solid's skin face may lie past the faces the UV table covers; it has
-    // no material frame and takes the geometric one.
-    if let Some(uv_i) = mesh.uv.as_ref().and_then(|uv| uv.get(i)) {
-        let uv_e0 = (uv_i.column(1) - uv_i.column(0)).map(f32::from);
-        let lu0 = uv_e0.norm();
-        if lu0 > 0.0 {
-            let uv_dir = uv_e0 / lu0;
-            // Rotation from (1,0) to uv_dir
-            let rot = Matrix2::<f32>::new(uv_dir[0], -uv_dir[1], uv_dir[1], uv_dir[0]);
-            return (rot * d_mat, true);
+    let mut d_mat = shell_rest_tangent_matrix(&dx);
+    if let Some(uv_dir) = shell_uv_direction(mesh, i) {
+        // A mirrored UV triangle has its third corner on the other side of the
+        // first edge. Its axes are the map's own only if the rest triangle is
+        // laid out mirrored as well.
+        let uv = &mesh.uv.as_ref().expect("a face with a UV direction has a UV map")[i];
+        let (a, b) = (uv.column(1) - uv.column(0), uv.column(2) - uv.column(0));
+        if a[0] * b[1] - a[1] * b[0] < 0.0 {
+            d_mat.row_mut(1).neg_mut();
         }
+        // Rotation from (1,0) to uv_dir
+        let rot = Matrix2::<f32>::new(uv_dir[0], -uv_dir[1], uv_dir[1], uv_dir[0]);
+        return (rot * d_mat, true);
     }
     (d_mat, false)
+}
+
+/// The direction of face `i`'s first edge in the UV map, or `None` without one.
+/// A solid's skin face may lie past the faces the UV table covers; it has no
+/// material frame and takes the geometric one.
+pub(crate) fn shell_uv_direction(mesh: &MeshSet, i: usize) -> Option<na::Vector2<f32>> {
+    let uv = mesh.uv.as_ref()?.get(i)?;
+    let edge = (uv.column(1) - uv.column(0)).map(f32::from);
+    let length = edge.norm();
+    (length > 0.0).then(|| edge / length)
 }
 
 /// The rest tangent matrix `shell_rest_frame` returned, with the per-axis
@@ -819,6 +900,7 @@ pub fn build(
     pdrd: PdrdSceneData<'_>,
     lock_data: LockSceneData<'_>,
     cosserat_in: CosseratSceneData<'_>,
+    stitch_lines: &[crate::stitch_line::LineEdge],
 ) -> data::DataSet {
     let dt = clamp_substep_dt(sim_args.dt, sim_args.fps);
     // Every param table this function builds follows the same rule as the face
@@ -879,6 +961,8 @@ pub fn build(
     );
     let rod_count = mesh.mesh.mesh.rod_count;
     let neighbor = marshal_neighbor(&mesh.mesh.neighbor);
+
+    let rest_v = mesh.rest_vertex.as_ref().unwrap_or(&mesh.vertex);
 
     // A shell or rod object can opt into a "reference rest angle": its bending
     // rest angles (shell hinge dihedral, or rod interior-vertex bend angle)
@@ -1045,7 +1129,9 @@ pub fn build(
     for (i, pair) in constraint.fix.iter().enumerate() {
         vertex_prop[pair.index as usize].fix_index = (i + 1) as u32;
     }
-    for (i, pair) in constraint.pull.iter().enumerate() {
+    // Backwards, so the first pull pin naming a vertex is the one it keeps, as
+    // in `driver::constraint::rebuild`.
+    for (i, pair) in constraint.pull.as_slice().iter().enumerate().rev() {
         vertex_prop[pair.index as usize].pull_index = (i + 1) as u32;
     }
 
@@ -1295,7 +1381,7 @@ pub fn build(
     // PDRD bodies use a uniform per-vertex mass `mass_per_vertex`
     // chosen so the body's effective rotational inertia matches the
     // volumetric I_solid (trace-ratio scaling computed at scene
-    // build). Scene.rs already zeros face_prop.mass on PDRD faces so
+    // build). scene.rs already zeros face_prop.mass on PDRD faces so
     // the face-mass aggregation above contributes nothing for these
     // vertices; this loop adds the correct mass on top.
     if !pdrd.body_rows.is_empty() {
@@ -1325,7 +1411,7 @@ pub fn build(
     // rod-edge, no tet); the face/rod/tet/PDRD mass aggregation above
     // contributes nothing to it, so without this pass its mass stays 0.
     // A zero-mass vertex has zero inertia force/Hessian, since
-    // `kernels/energy/vertex_force.kernel.cpp` scales both by `mass`, so
+    // `kernels/main/momentum.kernel.cpp` scales both by `mass`, so
     // gravity is inert and the diagonal block is singular. The same
     // predicate gates the per-grain VertexParam below. Matches the device
     // gate for an isolated vertex: no faces and no rod edges (the rod-bend
@@ -1378,7 +1464,7 @@ pub fn build(
         }
     }
 
-    // Per-grain spin state for SAND rolling (see sand_rigid.hpp): angular
+    // Per-grain spin state for SAND rolling (see sand_rigid.kernel.cpp): angular
     // velocity starts at zero, and the stored inverse inertia is the ROLLING
     // (contact-point) generalized inverse inertia 1/(I_center + m r^2), not the
     // bare center inertia 1/((2/5) m r^2).
@@ -1400,18 +1486,12 @@ pub fn build(
     // = 0 so the post-solve integrate skips them. Sized over every vertex so a
     // grain at global index j indexes directly.
     let grain_omega_vec = vec![Vec3f::new(0.0, 0.0, 0.0); n_vert];
-    let grain_torque_vec = vec![Vec3f::new(0.0, 0.0, 0.0); n_vert];
-    let grain_ang_stiff_vec = vec![0.0f32; n_vert];
-    let grain_contact_normal_vec = vec![Vec3f::new(0.0, 0.0, 0.0); n_vert];
-    // Buffers for the implicit (Schur-condensed) rolling path (see data.hpp).
+    // Buffers for the implicit (Schur-condensed) rolling path.
     // grain_inv_inertia_center uses the BARE center inertia I_center = (2/5) m r^2
     // (the parallel-axis m r^2 re-emerges from the Schur condensation);
     // grain_inv_inertia keeps I_eff for the grain-grain staggered (post-solve)
-    // rolling integrate. A/B/grot/omega_prev start at zero.
+    // rolling integrate. omega_prev starts at zero.
     let grain_omega_prev_vec = vec![Vec3f::new(0.0, 0.0, 0.0); n_vert];
-    let grain_a_vec = vec![Matrix3::<f32>::zeros(); n_vert];
-    let grain_b_vec = vec![Matrix3::<f32>::zeros(); n_vert];
-    let grain_grot_vec = vec![Vec3f::new(0.0, 0.0, 0.0); n_vert];
     let mut grain_inv_inertia_vec = vec![0.0f32; n_vert];
     let mut grain_inv_inertia_center_vec = vec![0.0f32; n_vert];
     if let Some(sand) = sand {
@@ -1501,8 +1581,11 @@ pub fn build(
         .into_par_iter()
         .enumerate()
         .map(|(i, hinge)| {
-            let x = (vertex.column(hinge[0]) - vertex.column(hinge[1])).map(f32::from);
-            let length = x.norm();
+            // Measured on the rest shape, like the areas beside it: a garment cut
+            // from a flat pattern bends as the pattern's cloth does, whatever
+            // stretch its starting pose carries.
+            let beside = &mesh.mesh.neighbor.hinge.face[i];
+            let length = mesh.rest_edge_length(rest_v, [hinge[0], hinge[1]], beside);
             // One definition of the hinge average, shared with the
             // per-frame animated path so the two cannot diverge.
             let (hparam, area_sum, all_fixed, all_collider, from_geometry) =
@@ -1849,7 +1932,6 @@ pub fn build(
     // instead of being masked out, so the masks are always all-zero and are
     // intentionally unused here. rest_excluded stays default-false; only the
     // streamed-rest-shape path (backend.rs) sets it.
-    let rest_v = mesh.rest_vertex.as_ref().unwrap_or(&mesh.vertex);
     let (inv_rest2x2, inv_rest3x3, _, _) = compute_inv_rest(
         rest_v,
         mesh,
@@ -1864,6 +1946,17 @@ pub fn build(
     let inv_rest3x3 = CVec::from(&inv_rest3x3[..]);
     let vertex_count = mesh.mesh.mesh.vertex_count as u32;
     let surface_vert_count = mesh.mesh.mesh.surface_vert_count as u32;
+
+    // A hinge with a solid's surface face carries no bending: bit 0 of its type
+    // makes `shell_bend_stiffness_from_records` return zero for the whole run.
+    let hinge_type: Vec<u8> = mesh
+        .mesh
+        .neighbor
+        .hinge
+        .face
+        .iter()
+        .map(|faces| u8::from(faces.iter().any(|&f| f >= shell_face_count)))
+        .collect();
 
     let mut fixed_index_table = vec![Vec::new(); vertex_count as usize];
     let mut insert = |i: usize, j: usize| {
@@ -1896,7 +1989,13 @@ pub fn build(
             }
         }
     }
-    for hinge in mesh.mesh.mesh.hinge.column_iter() {
+    // Only the hinges that can bend: the opposite pair of any other would be a
+    // block that stays zero, read by every matrix product. On a solid that is a
+    // quarter of the pattern.
+    for (hinge, &kind) in mesh.mesh.mesh.hinge.column_iter().zip(&hinge_type) {
+        if kind & 1 != 0 {
+            continue;
+        }
         for k1 in 0..4 {
             for k2 in 0..4 {
                 insert(hinge[k1], hinge[k2]);
@@ -1912,7 +2011,7 @@ pub fn build(
     }
     // Rod-bending (j-i-k) stencil. An interior rod vertex i (exactly two rod
     // edges and no incident faces, matching the gate in
-    // embed_rod_bend_force_hessian) bends about its two edge-neighbors j and k,
+    // rod_bend_embed) bends about its two edge-neighbors j and k,
     // assembling a 9x9 Hessian over (j, i, k). The (i,j) and (i,k) pairs are
     // already covered by the edge loop, but (j,k) is neither an edge nor a shell
     // hinge, so unless the stencil is registered here the CSR push() silently
@@ -1939,6 +2038,35 @@ pub fn build(
     for seam in constraint.stitch.iter() {
         for &i in seam.index.iter() {
             for &j in seam.index.iter() {
+                insert(i as usize, j as usize);
+            }
+        }
+    }
+    // A stitch line's edges are edges of the mesh; its two neighbors across a
+    // vertex need not be.
+    for site in crate::stitch_line::sites(stitch_lines) {
+        for &i in &site.node {
+            for &j in &site.node {
+                insert(i as usize, j as usize);
+            }
+        }
+    }
+    let triangles: Vec<[u32; 3]> = mesh
+        .mesh
+        .mesh
+        .face
+        .column_iter()
+        .map(|f| [f[0] as u32, f[1] as u32, f[2] as u32])
+        .collect();
+    // The areas set the hinge's length only, which the sparsity does not read.
+    let stitches: Vec<Stitch> = constraint.stitch.iter().copied().collect();
+    let hinges = match &mesh.unwelded {
+        Some(own) => own.hinges(&stitches, &triangles, |_| 1.0),
+        None => crate::seam_bend::hinges(&stitches, &triangles, |_| 1.0, |v| v),
+    };
+    for hinge in hinges {
+        for &i in &hinge.vertex[..hinge.count] {
+            for &j in &hinge.vertex[..hinge.count] {
                 insert(i as usize, j as usize);
             }
         }
@@ -1986,20 +2114,9 @@ pub fn build(
     // order match the device FixedCSRMat's value layout exactly. A block whose
     // (row,col) is lower-triangle (row > col) is a push() no-op, encoded as the
     // sentinel; the kernel's push_at wrapper skips sentinels, so the folded
-    // atomic sums stay bitwise identical. PPF_SLOT_REPLAY=0 ships empty tables
-    // and every switched kernel falls back to push() (the device push-vs-push_at
-    // A/B). Emitted here (before `mesh` is rebound to FfiMesh below).
-    let slot_replay = std::env::var("PPF_SLOT_REPLAY")
-        .map(|v| v != "0")
-        .unwrap_or(true);
-    let (
-        tet_hess_slots,
-        face_hess_slots,
-        edge_hess_slots,
-        hinge_hess_slots,
-        rod_bend_hess_slots,
-        stitch_hess_slots,
-    ) = if slot_replay {
+    // atomic sums stay bitwise identical. Emitted here (before `mesh` is
+    // rebound to FfiMesh below).
+    let (edge_hess_slots, hinge_hess_slots, rod_bend_hess_slots) = {
         // Sentinel MUST match the 0xFFFFFFFFu literal every Hessian scatter
         // body in `kernels/utility/` tests a slot against.
         const FIXED_SLOT_SENTINEL: u32 = 0xFFFF_FFFF;
@@ -2026,25 +2143,6 @@ pub fn build(
                 });
             row_offset[i] + pos as u32
         };
-        // tet: 16 blocks/element, index order data.mesh.mesh.tet[i].
-        let mut tet_slots = Vec::with_capacity(16 * mesh.mesh.mesh.tet.ncols());
-        for tet in mesh.mesh.mesh.tet.column_iter() {
-            for k1 in 0..4 {
-                for k2 in 0..4 {
-                    tet_slots.push(slot_of(tet[k1], tet[k2]));
-                }
-            }
-        }
-        // face: 9 blocks/element; shared by the membrane, inflate, and
-        // strain-limit face writes (all use data.mesh.mesh.face[i], same order).
-        let mut face_slots = Vec::with_capacity(9 * mesh.mesh.mesh.face.ncols());
-        for f in mesh.mesh.mesh.face.column_iter() {
-            for k1 in 0..3 {
-                for k2 in 0..3 {
-                    face_slots.push(slot_of(f[k1], f[k2]));
-                }
-            }
-        }
         // edge: 4 blocks/element; shared by the rod stretch and rod strain-limit
         // writes (both use data.mesh.mesh.edge[i], i in [0, rod_count)).
         let mut edge_slots = Vec::with_capacity(4 * mesh.mesh.mesh.edge.ncols());
@@ -2056,10 +2154,15 @@ pub fn build(
             }
         }
         // hinge: 16 blocks/element in the REMAPPED (2,1,0,3) order, matching
-        // dihedral_angle::face_compute_force_hessian, which permutes the hinge
-        // in place before embed_hinge_force_hessian calls atomic_embed_hessian.
+        // shell_bend_remap, which is the order shell_bend_embed pushes in.
         let mut hinge_slots = Vec::with_capacity(16 * mesh.mesh.mesh.hinge.ncols());
-        for hinge in mesh.mesh.mesh.hinge.column_iter() {
+        // A hinge that cannot bend is all sentinels: the kernel leaves before it
+        // reads a slot.
+        for (hinge, &kind) in mesh.mesh.mesh.hinge.column_iter().zip(&hinge_type) {
+            if kind & 1 != 0 {
+                hinge_slots.extend([FIXED_SLOT_SENTINEL; 16]);
+                continue;
+            }
             let remapped = [hinge[2], hinge[1], hinge[0], hinge[3]];
             for k1 in 0..4 {
                 for k2 in 0..4 {
@@ -2070,7 +2173,7 @@ pub fn build(
         // rod-bend: 9 blocks per interior rod vertex i, stencil (j, i, k), keyed
         // by vertex index (surface_vert_count rows, the embed's dispatch domain).
         // Non-interior verts stay all-sentinel. j, k derived exactly as
-        // embed_rod_bend_force_hessian does.
+        // rod_bend_embed does.
         let mut rod_bend_slots = vec![FIXED_SLOT_SENTINEL; 9 * surface_vert_count as usize];
         for i in 0..surface_vert_count as usize {
             let edges = &mesh.mesh.neighbor.vertex.edge[i];
@@ -2089,40 +2192,12 @@ pub fn build(
                 }
             }
         }
-        // stitch: 36 blocks/seam, index order stitch.index. Degenerate repeats
-        // (non-SOLID source = {s,s,s}) fold onto shared slots, exactly as the
-        // repeated push() calls atomicAdd onto the same entry.
-        let mut stitch_slots = Vec::with_capacity(36 * constraint.stitch.size as usize);
-        for seam in constraint.stitch.iter() {
-            for a in 0..6 {
-                for b in 0..6 {
-                    stitch_slots.push(slot_of(seam.index[a] as usize, seam.index[b] as usize));
-                }
-            }
-        }
-        (
-            tet_slots,
-            face_slots,
-            edge_slots,
-            hinge_slots,
-            rod_bend_slots,
-            stitch_slots,
-        )
-    } else {
-        (
-            Vec::<u32>::new(),
-            Vec::<u32>::new(),
-            Vec::<u32>::new(),
-            Vec::<u32>::new(),
-            Vec::<u32>::new(),
-            Vec::<u32>::new(),
-        )
+        (edge_slots, hinge_slots, rod_bend_slots)
     };
 
     let num_face = mesh.mesh.mesh.face.ncols();
     let mut face_type = vec![0_u8; num_face];
     let mut vertex_type = vec![0_u8; vertex_count as usize];
-    let mut hinge_type = vec![0_u8; mesh.mesh.mesh.hinge.ncols()];
     for (i, x) in face_type.iter_mut().enumerate() {
         if i >= shell_face_count {
             *x |= 1;
@@ -2130,14 +2205,6 @@ pub fn build(
     }
     for &i in mesh.mesh.mesh.tet.iter() {
         vertex_type[i] |= 1;
-    }
-    for (i, face_neighbors) in mesh.mesh.neighbor.hinge.face.iter().enumerate() {
-        for &f in face_neighbors {
-            if face_type[f] & 1 == 1 {
-                hinge_type[i] |= 1;
-                break;
-            }
-        }
     }
     let ttype = data::Type {
         face: CVec::from(&face_type[..]),
@@ -2216,6 +2283,7 @@ pub fn build(
         .flat_map(|b| crate::cosserat::rest_metric(b.rest_darboux, b.inv_len))
         .collect();
 
+    let mesh_set = mesh;
     let mesh = data::FfiMesh {
         face: CVec::from(
             mesh.mesh
@@ -2281,7 +2349,7 @@ pub fn build(
         ),
     };
 
-    data::DataSet {
+    let mut dataset = data::DataSet {
         vertex,
         mesh: mesh_info,
         prop: prop_set,
@@ -2298,20 +2366,11 @@ pub fn build(
         pdrd_rest_centered: CVec::from(pdrd_rest_centered_vec.as_slice()),
         grain_omega: CVec::from(grain_omega_vec.as_slice()),
         grain_inv_inertia: CVec::from(grain_inv_inertia_vec.as_slice()),
-        grain_torque: CVec::from(grain_torque_vec.as_slice()),
-        grain_ang_stiff: CVec::from(grain_ang_stiff_vec.as_slice()),
-        grain_contact_normal: CVec::from(grain_contact_normal_vec.as_slice()),
         grain_inv_inertia_center: CVec::from(grain_inv_inertia_center_vec.as_slice()),
         grain_omega_prev: CVec::from(grain_omega_prev_vec.as_slice()),
-        grain_a: CVec::from(grain_a_vec.as_slice()),
-        grain_b: CVec::from(grain_b_vec.as_slice()),
-        grain_grot: CVec::from(grain_grot_vec.as_slice()),
-        tet_hess_slots: CVec::from(tet_hess_slots.as_slice()),
-        face_hess_slots: CVec::from(face_hess_slots.as_slice()),
         edge_hess_slots: CVec::from(edge_hess_slots.as_slice()),
         hinge_hess_slots: CVec::from(hinge_hess_slots.as_slice()),
         rod_bend_hess_slots: CVec::from(rod_bend_hess_slots.as_slice()),
-        stitch_hess_slots: CVec::from(stitch_hess_slots.as_slice()),
         translation_lock: CVec::from(translation_locks.as_slice()),
         translation_lock_index: CVec::from(translation_lock_index.as_slice()),
         translation_lock_initial: CVec::from(translation_lock_initial.as_slice()),
@@ -2332,8 +2391,21 @@ pub fn build(
         tie_vertex: CVec::new(),
         tie_ctrl: CVec::new(),
         tie_weight: CVec::new(),
+        // Filled by `stitch_line::attach`.
+        line_edge: CVec::new(),
+        line_prop: CVec::new(),
+        line_param: CVec::new(),
+        line_node: CVec::new(),
+        line_site_edge: CVec::new(),
+        line_layer: CVec::new(),
+        line_site_mass: CVec::new(),
+        line_site_angle: CVec::new(),
         creep_animated,
-    }
+    };
+    crate::stitch_line::attach(&mut dataset, &triangles, stitch_lines, |face, corner| {
+        mesh_set.rest_corners(rest_v, face)[corner].map(f64::from)
+    });
+    dataset
 }
 
 /// Allow Existing Intersections: the per-vertex link table the contact passes
@@ -2407,6 +2479,12 @@ pub fn start_link_table(flat: &[u32], n_vert: usize, n_collision_vert: usize) ->
 pub fn make_param(args: &SimArgs) -> data::ParamSet {
     let dt = clamp_substep_dt(args.dt, args.fps);
     let wind = Vec3f::new(args.wind[0], args.wind[1], args.wind[2]);
+    for (name, value) in [
+        ("air-drag-coefficient", args.air_drag_coefficient),
+        ("air-drag-low-speed", args.air_drag_low_speed),
+    ] {
+        assert!(value >= 0.0 && value.is_finite(), "'{name}' must be non-negative and finite, got {value}");
+    }
     data::ParamSet {
         time: 0.0,
         time_f32: 0.0,
@@ -2447,24 +2525,22 @@ pub fn make_param(args: &SimArgs) -> data::ParamSet {
         // misspelled `multigrid` run to the end as another preconditioner,
         // with nothing in its output to say which one produced the iteration
         // counts being read.
-        // An empty PPF_PRECOND is an unset one, as a shell that exports the
-        // name with no value means it.
-        precond: match std::env::var("PPF_PRECOND") {
-            Ok(name) if !name.is_empty() => name
+        precond: match crate::env_options::precond() {
+            Some(name) => name
                 .parse()
                 .unwrap_or_else(|e| panic!("the PPF_PRECOND environment variable: {e}")),
-            _ => args.precond.parse().unwrap_or_else(|e| panic!("{e}")),
+            None => args.precond.parse().unwrap_or_else(|e| panic!("{e}")),
         },
         // Number of additive Schwarz levels (1 = single-level, 2 = two-level
-        // coarse correction). schwarz::build clamps to its internal cap and
-        // still honors the PPF_SCHWARZ_LEVELS env override. 0 (e.g. from an
+        // coarse correction). schwarz::build clamps to its internal cap. 0 (e.g. from an
         // older param.toml) falls back to the two-level default inside build.
         schwarz_levels: args.schwarz_levels,
         // Upper bound on Newton iterations per substep; 0 disables it. Without
         // a bound an over-constrained configuration hangs instead of failing.
         max_newton_steps: args.max_newton_steps,
-        // Overwritten host-side in advance() from PPF_DISABLE_PIN_DOF_REMOVAL.
-        disable_pin_dof_removal: false,
+        stitch_closing: args.stitch_closing,
+        air_drag_coefficient: args.air_drag_coefficient,
+        air_drag_low_speed: args.air_drag_low_speed,
     }
 }
 
@@ -2609,8 +2685,9 @@ pub(crate) fn area_weighted_face_param(
 /// of duplicate that drifts without any test noticing, because both produce a
 /// plausible stiffness.
 ///
-/// `all_fixed` zeroes the bending terms, matching a fully prescribed hinge
-/// having no bending DOF to resist with; `all_collider` marks a hinge whose
+/// `all_fixed` marks a hinge whose faces are all prescribed. It does NOT enter
+/// the material: the pins may release during the run, and the bending kernel
+/// skips a hinge while its record says `fixed`. `all_collider` marks a hinge whose
 /// two faces both belong to a static collider; `from_geometry` is an OR, since
 /// one face asking for a geometry-derived rest angle is enough.
 /// Weighted average of a vertex's contact material from its incident faces and
@@ -2814,6 +2891,10 @@ pub(crate) fn averaged_hinge_param(
     let mut bend_damping_sum = 0.0;
     let mut bend_warp_sum = 0.0;
     let mut bend_weft_sum = 0.0;
+    let mut bend_friction_sum = 0.0;
+    let mut bend_friction_range_sum = 0.0;
+    let mut plasticity_curvature_sum = 0.0;
+    let mut plasticity_share_sum = 0.0;
     let mut recovery_sum = 0.0;
     let mut creep_slowness_sum = 0.0;
     let mut area_sum = 0.0;
@@ -2833,6 +2914,10 @@ pub(crate) fn averaged_hinge_param(
         bend_damping_sum += face_prop.area * face_param.bend_damping;
         bend_warp_sum += face_prop.area * face_param.bend_warp;
         bend_weft_sum += face_prop.area * face_param.bend_weft;
+        bend_friction_sum += face_prop.area * face_param.bend_friction;
+        bend_friction_range_sum += face_prop.area * face_param.bend_friction_range;
+        plasticity_curvature_sum += face_prop.area * face_param.bend_plasticity_curvature;
+        plasticity_share_sum += face_prop.area * face_param.bend_plasticity_share;
         recovery_sum += face_prop.area * face_param.bend_recovery;
         creep_slowness_sum += face_prop.area * face_param.bend_creep_slowness;
         area_sum += face_prop.area;
@@ -2842,18 +2927,18 @@ pub(crate) fn averaged_hinge_param(
     }
     assert_gt!(area_sum, 0.0);
     let param = HingeParam {
-        bend: if all_fixed { 0.0 } else { bend_sum / area_sum },
+        bend: bend_sum / area_sum,
         ghat: ghat_sum / area_sum,
         offset: offset_sum / area_sum,
         plasticity: plasticity_sum / area_sum,
         plasticity_threshold: plasticity_threshold_sum / area_sum,
-        bend_damping: if all_fixed {
-            0.0
-        } else {
-            bend_damping_sum / area_sum
-        },
+        bend_damping: bend_damping_sum / area_sum,
         bend_warp: bend_warp_sum / area_sum,
         bend_weft: bend_weft_sum / area_sum,
+        bend_friction: bend_friction_sum / area_sum,
+        bend_friction_range: bend_friction_range_sum / area_sum,
+        plasticity_curvature: plasticity_curvature_sum / area_sum,
+        plasticity_share: plasticity_share_sum / area_sum,
         recovery: recovery_sum / area_sum,
         creep_slowness: creep_slowness_sum / area_sum,
     };
@@ -3029,6 +3114,123 @@ mod rest_shape_tests {
     use super::*;
     use na::Vector3;
 
+    /// A listed edge rests at its angle, positive toward the side the normals
+    /// point to, whichever way its vertices are given and its hinge is stored.
+    #[test]
+    fn a_fold_line_rests_the_way_the_normals_say() {
+        for wound in [[[0, 1, 2], [1, 3, 2]], [[2, 1, 0], [2, 3, 1]]] {
+            let face = Matrix3xX::from_columns(&[Vector3::from(wound[0]), Vector3::from(wound[1])]);
+            let mesh = Mesh::new(Matrix2xX::zeros(0), face, na::Matrix4xX::zeros(0), 2, 4);
+            let h = mesh.mesh.hinge.column(0).into_owned();
+            // Vertex 3 turned about the edge 1-2, up by `t`. The first winding
+            // has its normals up.
+            let up = if wound[0][0] == 0 { 1.0f32 } else { -1.0 };
+            for t in [0.4f32, 3.0, -1.2] {
+                let half = 0.5f32.sqrt();
+                let out = Vector3::new(half, half, 0.0) * t.cos() + Vector3::new(0.0, 0.0, t.sin());
+                let v = Matrix3xX::from_columns(&[
+                    Vector3::zeros(),
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    Vector3::new(0.5, 0.5, 0.0) + out,
+                ]);
+                let measured = hinge_rest_angle([h[0], h[1], h[2], h[3]], &v);
+                for edge in [[1, 2], [2, 1]] {
+                    let mut prop = [HingeProp::default()];
+                    apply_fold_lines(&mesh, &[(edge, up * t)], &mut prop);
+                    assert!((prop[0].rest_angle - measured).abs() < 1e-5, "{wound:?} {t}");
+                }
+            }
+        }
+    }
+
+    /// The columns of a face's deformation gradient are the directions its UV map
+    /// calls X and Y, whichever way round the map has the triangle.
+    #[test]
+    fn a_face_takes_its_axes_from_its_uv_map_mirrored_or_not() {
+        let vertex = Matrix3xX::from_columns(&[
+            Vector3::zeros(),
+            Vector3::new(2.0, 0.5, 0.0),
+            Vector3::new(0.3, 1.0, 0.0),
+        ]);
+        for turn in [0.0f32, 0.8, 2.9] {
+            for side in [1.0f32, -1.0] {
+                // UV X and Y as directions in the plane of the triangle.
+                let (warp, weft) = (
+                    Vector3::new(turn.cos(), turn.sin(), 0.0),
+                    side * Vector3::new(-turn.sin(), turn.cos(), 0.0),
+                );
+                let uv = na::Matrix2x3::from_fn(|axis, corner| {
+                    [warp, weft][axis].dot(&vertex.column(corner))
+                });
+                let face = Matrix3xX::from_columns(&[Vector3::new(0, 1, 2)]);
+                let mesh = MeshSet {
+                    mesh: Mesh::new(Matrix2xX::zeros(0), face, na::Matrix4xX::zeros(0), 1, 3),
+                    uv: Some(vec![uv]),
+                    vertex: vertex.clone(),
+                    rest_vertex: None,
+                    rest_corner: Default::default(),
+            unwelded: None,
+                    bend_rest_vertex: None,
+                    bend_rest_vertex_mask: Vec::new(),
+                    collider_vertex_mask: Vec::new(),
+                    object_vertex_index: Vec::new(),
+                    group_vertex_index: Vec::new(),
+                    intersect_policy: Vec::new(),
+                    start_link: Vec::new(),
+                };
+                let inverse = shell_rest_frame(&vertex, &mesh, 0).0.try_inverse().unwrap();
+                let edges = Matrix3x2::from_columns(&[vertex.column(1), vertex.column(2)]);
+                let error = edges * inverse - Matrix3x2::from_columns(&[warp, weft]);
+                assert!(error.amax() < 1e-5, "{turn} {side}: {error}");
+            }
+        }
+    }
+
+    /// A shell triangle weighs what its rest shape does, however it starts; a
+    /// face past the shell faces keeps the area it starts with.
+    #[test]
+    fn material_area_is_the_rest_area_of_a_shell_face() {
+        let corners = |size: f32| {
+            Matrix3xX::from_columns(&[
+                Vector3::zeros(),
+                Vector3::new(size, 0.0, 0.0),
+                Vector3::new(0.0, size, 0.0),
+                Vector3::new(size, size, 0.0),
+            ])
+        };
+        let face = Matrix3xX::from_columns(&[Vector3::new(0, 1, 2), Vector3::new(1, 3, 2)]);
+        let mut mesh = MeshSet {
+            mesh: Mesh::new(Matrix2xX::zeros(0), face, na::Matrix4xX::zeros(0), 1, 4),
+            uv: None,
+            vertex: corners(2.0),
+            rest_vertex: None,
+            rest_corner: Default::default(),
+            unwelded: None,
+            bend_rest_vertex: None,
+            bend_rest_vertex_mask: Vec::new(),
+            collider_vertex_mask: Vec::new(),
+            object_vertex_index: Vec::new(),
+            group_vertex_index: Vec::new(),
+            intersect_policy: Vec::new(),
+            start_link: Vec::new(),
+        };
+        assert_eq!(material_face_areas(&mesh), vec![2.0, 2.0]);
+        mesh.rest_vertex = Some(corners(1.0));
+        assert_eq!(material_face_areas(&mesh), vec![0.5, 2.0]);
+        // A face with rest corners of its own is measured on those.
+        mesh.rest_corner.insert(0, [[0.0; 3], [3.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(Vector3::from));
+        assert_eq!(material_face_areas(&mesh), vec![1.5, 2.0]);
+        mesh.rest_vertex = None;
+        assert_eq!(material_face_areas(&mesh), vec![1.5, 2.0]);
+        // The edge it shares takes the mean of its two sides.
+        let shared = |mesh: &MeshSet, beside: &[usize]| mesh.rest_edge_length(&mesh.vertex, [1, 2], beside);
+        let (own, other) = (10f32.sqrt(), 8f32.sqrt());
+        assert!((shared(&mesh, &[0, 1]) - 0.5 * (own + other)).abs() < 1e-6);
+        mesh.rest_corner.clear();
+        assert_eq!(shared(&mesh, &[0, 1]), other);
+    }
+
     // I459: a NaN/Inf singular value (e.g. from a normalize() of a zero or
     // collinear edge upstream) must exclude the element. Every comparison with
     // NaN is false, so without the explicit is_finite() guard the matrix would
@@ -3057,14 +3259,6 @@ mod rest_shape_tests {
         // Nothing to build a rest from.
         assert!(invert_with_floor3(&Matrix3::zeros(), &built_inv).1);
         assert!(invert_with_floor3(&Matrix3::from_element(f32::NAN), &built_inv).1);
-    }
-
-    #[test]
-    fn invert_or_exclude3_excludes_non_finite_and_degenerate() {
-        assert!(invert_or_exclude3(&Matrix3::from_element(f32::NAN)).1);
-        assert!(invert_or_exclude3(&Matrix3::from_element(f32::INFINITY)).1);
-        assert!(invert_or_exclude3(&Matrix3::zeros()).1); // degenerate, smax == 0
-        assert!(!invert_or_exclude3(&Matrix3::<f32>::identity()).1); // well-conditioned
     }
 
     #[test]
@@ -3226,12 +3420,20 @@ mod rest_shape_tests {
         soft.bend_warp = 200.0;
         soft.bend_weft = 2000.0;
         soft.bend_plasticity = 12.0;
+        soft.bend_friction = 20.0;
+        soft.bend_friction_range = 4.0;
+        soft.bend_plasticity_curvature = 8.0;
+        soft.bend_plasticity_share = 1.0;
         let mut stiff = soft;
         stiff.bend = 80.0;
         stiff.bend_damping = 0.05;
         stiff.bend_warp = 600.0;
         stiff.bend_weft = 6000.0;
         stiff.bend_plasticity = 16.0;
+        stiff.bend_friction = 60.0;
+        stiff.bend_friction_range = 12.0;
+        stiff.bend_plasticity_curvature = 16.0;
+        stiff.bend_plasticity_share = 0.5;
 
         // Areas 1 and 3, so the area-weighted mean sits at three quarters of
         // the way to the stiff face and the arithmetic mean does not.
@@ -3250,6 +3452,9 @@ mod rest_shape_tests {
         assert_eq!(hinge.bend_weft, 5000.0);
         assert_eq!(hinge.plasticity, 15.0, "bend_plasticity lands on `plasticity`");
         assert!((hinge.bend_damping - 0.0425).abs() < 1e-6);
+        assert_eq!((hinge.bend_friction, hinge.bend_friction_range), (50.0, 10.0));
+        assert_eq!(hinge.plasticity_curvature, 14.0);
+        assert_eq!(hinge.plasticity_share, 0.625);
 
         // A convex combination: strictly inside the two inputs when they
         // differ, so a map's variation reaches the hinge rather than flattening.
@@ -3262,6 +3467,24 @@ mod rest_shape_tests {
             averaged_hinge_param(&[0, 1], &[small, large], &[soft, soft]);
         assert_eq!(uniform.bend, soft.bend);
         assert_eq!(uniform.bend_warp, soft.bend_warp);
+    }
+
+    /// A hinge pinned whole at build keeps the material it was authored with,
+    /// because its pins may release during the run and the table is not rebuilt
+    /// then. The `fixed` flag alone says it carries no bending now.
+    #[test]
+    fn a_pinned_hinge_keeps_its_bending_material() {
+        let mut param = FaceParam::default();
+        param.bend = 40.0;
+        param.bend_damping = 0.02;
+        let mut face = FaceProp::default();
+        face.area = 1.0;
+        face.fixed = true;
+        let (hinge, _area, fixed, _collider, _geom) =
+            averaged_hinge_param(&[0, 1], &[face, face], &[param]);
+        assert!(fixed, "both faces are prescribed");
+        assert_eq!(hinge.bend, 40.0, "the release would find no bending stiffness");
+        assert_eq!(hinge.bend_damping, 0.02, "the release would find no bending damping");
     }
 
     // The threshold is `sqrt(f32::EPSILON)`, which is not const-evaluable, so

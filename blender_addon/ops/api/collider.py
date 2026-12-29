@@ -9,12 +9,13 @@ import bpy  # pyright: ignore
 from ...models.collection_utils import (
     collider_keyframe_states,
     generate_unique_name,
-    safe_update_index,
+    index_after_removal,
     sort_keyframes_by_frame,
     validate_no_duplicate_frame,
 )
 from ...models.groups import get_addon_data
 from .._api_markers import blender_api, blender_api_hide
+from ...core.availability import require_editable_scene
 
 
 # ---------------------------------------------------------------------------
@@ -38,6 +39,7 @@ def _init_collider(state, collider_type, name_prefix):
     radius).  The collider type, auto-generated unique name, the initial
     keyframe at frame 1, and the active-index update are common to both.
     """
+    require_editable_scene()
     item = state.invisible_colliders.add()
     item.collider_type = collider_type
     existing = [c.name for c in state.invisible_colliders if c.collider_type == collider_type]
@@ -91,11 +93,13 @@ def _delete_collider(key):
     Shared by the Wall and Sphere builders' ``delete`` methods so the
     index fix-up and overlay invalidation live in one place.
     """
+    require_editable_scene()
     index = _collider_index(key)
     state = get_addon_data(bpy.context.scene).state
     state.invisible_colliders.remove(index)
-    state.invisible_colliders_index = safe_update_index(
+    state.invisible_colliders_index = index_after_removal(
         state.invisible_colliders_index,
+        [index],
         len(state.invisible_colliders),
     )
     from ...models.groups import invalidate_overlays
@@ -146,6 +150,7 @@ class _ColliderParamProxy:
         object.__setattr__(self, "_key", _collider_key(item))
 
     def __setattr__(self, key, value):
+        require_editable_scene()
         item = _collider_item(object.__getattribute__(self, "_key"))
         if key in ("contact_gap", "friction", "thickness", "enable_active_duration", "active_duration"):
             from ...mcp.decorators import api_value
@@ -316,6 +321,7 @@ class _InvisibleWallBuilder:
         _delete_collider(self._key)
 
     def _add_keyframe(self, use_hold=False, position=None):
+        require_editable_scene()
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
         previous, _radius = _resolved_before(self._item, self._frame)
         # Every value is read before the keyframe exists, so one that cannot
@@ -395,6 +401,7 @@ class _InvisibleSphereBuilder:
 
             solver.add_sphere((0, 0, 0), 1.0).invert()
         """
+        require_editable_scene()
         self._item.invert = True
         return self
 
@@ -410,6 +417,7 @@ class _InvisibleSphereBuilder:
 
             solver.add_sphere((0, 0, 0), 1.0).hemisphere()
         """
+        require_editable_scene()
         self._item.hemisphere = True
         return self
 
@@ -532,6 +540,7 @@ class _InvisibleSphereBuilder:
         _delete_collider(self._key)
 
     def _add_keyframe(self, use_hold=False, position=None, radius=None):
+        require_editable_scene()
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
         previous_position, previous_radius = _resolved_before(
             self._item, self._frame

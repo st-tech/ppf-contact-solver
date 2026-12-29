@@ -35,7 +35,7 @@
 
 FUZZ_LIB = r'''
 
-import hashlib, json, math, os, shutil, sys, time, traceback
+import hashlib, json, math, os, re, shutil, sys, time, traceback
 
 import bpy
 
@@ -1252,6 +1252,18 @@ def jd(x):
 SLOW_SECONDS = {"populate_example": 20.0, "resolve_all_intersections": 180.0, "resolve_intersections": 180.0}
 
 
+def waited_for_cpu():
+    # Seconds this thread has been ready to run with no CPU free. A gate runs
+    # many Blenders at once, and a call of 4 s took 21 s there: that wait is
+    # the box's and is left out of a call's time, while what the call computes,
+    # sleeps or blocks on stays in it. Linux tells; elsewhere the whole wall
+    # time is judged.
+    if sys.platform != "linux":
+        return 0.0
+    with open("/proc/thread-self/schedstat", encoding="ascii") as stat:
+        return int(stat.read().split()[1]) * 1e-9
+
+
 def record(sink, kind, tool, label, args, reply, extra=None):
     FINDINGS.append((kind, tool, label))
     if sink is not None:
@@ -1503,6 +1515,7 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
         before = cur if cur is not None else snapshot()
         zero_before = zero_directions()
         t0 = time.time()
+        waited0 = waited_for_cpu()
         try:
             # Through what an MCP call runs in, which also takes back what a
             # refused edit left that no undo step would.
@@ -1526,8 +1539,11 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
             if bad:
                 record(f, "NOT_ENGLISH", tool, label, args, reply, bad[:3])
         dt = time.time() - t0
-        if dt > SLOW_SECONDS.get(tool, 5.0):
-            record(f, "SLOW", tool, f"{label} ({dt:.1f} s)", args, reply, {"secs": dt})
+        waited = waited_for_cpu() - waited0
+        if dt - waited > SLOW_SECONDS.get(tool, 5.0):
+            record(f, "SLOW", tool,
+                   f"{label} ({dt:.1f} s, {waited:.1f} s of it waiting for a CPU)",
+                   args, reply, {"secs": dt, "waited_for_cpu": waited})
         after = snapshot()
         cur = after
         stats["calls"] += 1
@@ -1656,8 +1672,9 @@ def undo_main():
     #   - the manifest of the files folder, which counts bytes and times;
     #   - a property written while it carries keys reads the key's value once
     #     the file is loaded (apply_material_preset lists it under
-    #     'keyframed'), which these two cases name.
-    keyed = {"apply_material_preset": ("/bend",), "set_scene_keyframe": ("/air_density",)}
+    #     'keyframed'), which these two cases name. The fabric menu reads the
+    #     preset from the values, so it follows the keyed one.
+    keyed = {"apply_material_preset": ("/bend", "/material_preset_selection"), "set_scene_keyframe": ("/air_density",)}
 
     def persisted_by_design(change, unused):
         path = change.split(":")[0]
@@ -2013,7 +2030,8 @@ def reply_field_checks(f):
         "get_fetch_status": ("export_ready", "export_blocked_reason"),
         "get_force_field_settings": ("check_running",),
         "list_solver_gpus": ("probed", "probe_error", "selected_index", "selected_uuid", "selected_name"),
-        "get_latest_error": ("local_error", "remote_error", "has_errors"),
+        "get_latest_error": ("local_error", "remote_error", "prepare_refusal",
+                             "has_errors"),
         "get_connection_info": ("project_info", "connected_project_name"),
         "list_profiles": ("absolute_path", "bound_path", "selected_entry", "non_entry_keys"),
     }
@@ -2670,6 +2688,27 @@ def stale_main():
     result["checks"]["stale_ran"] = {"ok": n > 0, "details": {"calls": n}}
 
 
+def allowance(entry):
+    """The pattern of one entry of a case's allow list (``_accept_cases``)."""
+    out, depth = [], 0
+    for token in re.findall(r"\*\*|\*|[{},]|[^*{},]+", entry):
+        if token == "**":
+            out.append(".*")
+        elif token == "*":
+            out.append("[^/]*")
+        elif token == "{":
+            depth += 1
+            out.append("(?:")
+        elif token == "}":
+            depth -= 1
+            out.append(")")
+        elif token == "," and depth:
+            out.append("|")
+        else:
+            out.append(re.escape(token))
+    return re.compile("".join(out))
+
+
 def accept_main():
     """Accepted-call correctness: each case calls one write tool with valid
     arguments on a fresh fixture, then (a) reads the intended change back from
@@ -2699,7 +2738,8 @@ def accept_main():
             reply = {"status": "RAISED", "message": traceback.format_exc()[-600:]}
         after = snapshot()
         changed = changes(before if before is not None else after, after, lim=500)
-        extra = [c for c in changed if not any(a in c.split(":")[0] for a in case.get("allow", []))]
+        allowed = [allowance(a) for a in case.get("allow", [])]
+        extra = [c for c in changed if not any(a.fullmatch(c.split(":")[0]) for a in allowed)]
         ok_reply = isinstance(reply, dict) and reply.get("status") == "success"
         try:
             eff = case["check"](mem) if ok_reply else "reply: " + str(reply)[:300]
@@ -2756,11 +2796,18 @@ _PANEL_SKIP = ("run", "connect", "server", "export", "jupyter", "encode", "bake"
 
 # What a panel operator changes on purpose, by the paths it may move: Copy
 # fills the clipboard, a new pin's vertex group becomes the active one, Select
-# Pin Vertices selects (in Edit Mode, the mesh's own flags).
+# Pin Vertices selects (in Edit Mode, the mesh's own flags), Topstitch adds the
+# object that holds its stitches and Finished View the one that shows the cloth,
+# neither selected nor active.
 _PANEL_ALLOWED = {
     "object.copy_material_params": ("/extra/wm/material_clipboard",),
     "object.create_pin_vertex_group": ("/ambient/objects/Cloth/vg",),
     "object.select_pin_vertices": ("/ambient/objects/Cloth/edit", "/extra/objects/Cloth/mesh/sel"),
+    "object.tailor_topstitch": ("/ambient/objects/Cloth Stitches: added",),
+    "object.tailor_finished_view": ("/ambient/objects/Finished View: added",),
+    # Cloth2 has no UV map and gets its first one, which Blender always makes the
+    # active one. Cloth, pressed with it, has two and must keep the second active.
+    "object.tailor_make_cloth": ("/ambient/objects/Cloth2/uv: None -> 0",),
 }
 
 

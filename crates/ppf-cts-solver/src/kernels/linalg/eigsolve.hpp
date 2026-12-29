@@ -3,30 +3,18 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// In-house closed-form symmetric eigensolvers (2x2, 3x3) in float32, replacing
-// Eigen::SelfAdjointEigenSolver<...>::computeDirect on the device. Ported from
-// the FD-validated eigsys/ reference (eig-hpp/eigsolve{2x2,3x3}.hpp), with:
-//   * every literal float-ified (no double promotion on device),
-//   * the Cardano acos argument clamped to [-1,1] (float32 hardening: near a
-//     repeated/degenerate eigenvalue r -> +/-1 and acos'(r) -> inf),
-//   * output eigenvalues sorted ASCENDING with eigenvectors permuted to match,
-//     reproducing Eigen's convention that eigenanalysis.cu relies on.
+// In-house symmetric eigensolvers in float32, replacing
+// Eigen::SelfAdjointEigenSolver on the device: a closed form for 2x2 and cyclic
+// Jacobi for 3x3. Every literal is float-ified (no double promotion on device),
+// and eigenvalues come out sorted ASCENDING with eigenvectors permuted to
+// match, which is Eigen's convention the eigenanalysis bodies rely on.
 
 #ifndef LINALG_EIGSOLVE_HPP
 #define LINALG_EIGSOLVE_HPP
 
-// Unconditional, so an offline unit that names this header gets `linalg::SMat`
-// without depending on having been handed it first; the run-time assembler
-// neutralizes the line as it splices. See the same split in smat.hpp.
+// Unconditional, so a unit that names this header gets `linalg::SMat` without
+// depending on having been handed it first. See the same split in smat.hpp.
 #include "smat.hpp"
-
-#ifndef SM_MSL_CONCAT
-// Supplies the single-precision transcendentals used by the CUDA and host
-// fallbacks below. The Metal path never reaches this include (the shader
-// prologue defines SM_MSL_CONCAT and supplies its own SM_COS / SM_ACOS), which
-// is what keeps float_math.hpp's CUDA and std spellings out of MSL.
-#include "../float_math.hpp"
-#endif
 
 #ifndef __host__
 #define __host__
@@ -53,24 +41,6 @@
 #define SM_MAX fmaxf
 #define EIG_UNDEF_SM_MAX
 #endif
-// acosf carries no argument reduction (its argument is inherently bounded to
-// [-1, 1]), so it emits no FP64 and needs no replacement.
-#ifndef SM_ACOS
-#define SM_ACOS acosf
-#define EIG_UNDEF_SM_ACOS
-#endif
-// NOT cosf: the library cosf reduces its argument with 64-bit integer and
-// double arithmetic on its accurate path, so a kernel that merely calls it
-// emits FP64, which the solver's single-precision-on-GPU rule forbids.
-// fmath::cos_bounded is the hardware special-function unit, float throughout,
-// and asserts the bound it relies on. The precondition holds here by
-// construction: the Cardano angle phi lies in [0, pi/3], so both arguments
-// below stay inside one turn. The Metal backend defines SM_COS itself, where
-// the shader compiler's cos is already single precision.
-#ifndef SM_COS
-#define SM_COS fmath::cos_bounded
-#define EIG_UNDEF_SM_COS
-#endif
 
 namespace linalg {
 namespace eig {
@@ -79,12 +49,6 @@ using M2 = SMat<float, 2, 2>;
 using V2 = SMat<float, 2, 1>;
 using M3 = SMat<float, 3, 3>;
 using V3 = SMat<float, 3, 1>;
-
-// A constexpr FUNCTION, not a constexpr variable: this header compiles as both
-// CUDA and MSL, MSL rejects a program-scope constexpr variable, and a float
-// cannot be an enumerator. LA_HD is empty under MSL, so this reads there as the
-// plain `constexpr float kPi() { ... }` form.
-LA_HD constexpr float kPi() { return 3.14159265358979323846f; }
 
 // ============================== 2x2 =========================================
 static LA_HD V2 eigvalues2(SM_THREAD const M2 &A) {
@@ -146,109 +110,6 @@ static LA_HD void symm2x2(SM_THREAD const M2 &A, SM_THREAD V2 &val,
 }
 
 // ============================== 3x3 =========================================
-static LA_HD V3 eigvalues3(SM_THREAD const M3 &A) {
-    float p1 = A(0, 1) * A(0, 1) + A(0, 2) * A(0, 2) + A(1, 2) * A(1, 2);
-    float q = A.trace() / 3.0f;
-    float p2 = (A(0, 0) - q) * (A(0, 0) - q) + (A(1, 1) - q) * (A(1, 1) - q) +
-               (A(2, 2) - q) * (A(2, 2) - q) + 2.0f * p1;
-    float p = SM_SQRT(p2 / 6.0f);
-    if (SM_ABS(p) < 1e-8f) {
-        return V3(0.0f, 0.0f, 0.0f);
-    }
-    M3 B = (1.0f / p) * (A - q * M3::Identity());
-    float r = B.determinant() / 2.0f;
-    // float32 hardening: clamp before acos (near-degenerate blows up otherwise).
-    if (r < -1.0f)
-        r = -1.0f;
-    else if (r > 1.0f)
-        r = 1.0f;
-    // phi lands in [0, pi/3], so both cosine arguments are inside one turn,
-    // which is the bound SM_COS relies on (see the seam block above).
-    float phi = SM_ACOS(r) / 3.0f;
-    float eig1 = q + 2.0f * p * SM_COS(phi); // largest
-    float eig3 =
-        q + 2.0f * p * SM_COS(phi + 2.0f * kPi() / 3.0f); // smallest
-    float eig2 = 3.0f * q - eig1 - eig3;
-    return V3(eig1, eig2, eig3); // descending: eig1 >= eig2 >= eig3
-}
-
-static LA_HD V3 pick_largest(SM_THREAD const V3 &a,
-                             SM_THREAD const V3 &b,
-                             SM_THREAD const V3 &c) {
-    float an = a.squaredNorm(), bn = b.squaredNorm(), cn = c.squaredNorm();
-    if (an > bn) {
-        return (an > cn) ? a : c;
-    } else {
-        return (bn > cn) ? b : c;
-    }
-}
-
-struct ortho3 {
-    V3 v1, v2;
-};
-static LA_HD ortho3 find_ortho3x3(SM_THREAD const M3 &A) {
-    float eps = 1e-7f;
-    V3 u = A.col(0), v = A.col(1), w = A.col(2);
-    V3 uv = u.cross(v), vw = v.cross(w), wu = w.cross(u);
-    V3 q = pick_largest(uv, vw, wu);
-    if (q.squaredNorm() < eps) {
-        V3 pp = pick_largest(u, v, w);
-        V3 x = pp.cross(V3(1.0f, 0.0f, 0.0f));
-        if (x.squaredNorm() < eps) {
-            x = pp.cross(V3(0.0f, 1.0f, 0.0f));
-        }
-        V3 y = pp.cross(x);
-        ortho3 o;
-        o.v1 = x.normalized();
-        o.v2 = y.normalized();
-        return o;
-    } else {
-        ortho3 o;
-        o.v1 = q.normalized();
-        o.v2 = V3(0.0f, 0.0f, 0.0f);
-        return o;
-    }
-}
-
-static LA_HD M3 eigvectors3x3(SM_THREAD const M3 &A,
-                              SM_THREAD const V3 &lmd) {
-    ortho3 uv = find_ortho3x3(A - lmd[0] * M3::Identity());
-    if (uv.v2.squaredNorm() == 0.0f) {
-        ortho3 tmp = find_ortho3x3(A - lmd[1] * M3::Identity());
-        // Clustered lmd[0]~lmd[1]: the cross-product null extraction for lmd[1]
-        // loses ~1e-4 (cofactor ~ product of eigen-gaps), so tmp.v1 carries a
-        // spurious v1-component. Gram-Schmidt against the accurate anchor v1
-        // removes it (subtraction is division-free).
-        V3 g = tmp.v1 - uv.v1.dot(tmp.v1) * uv.v1;
-        uv.v2 = g.normalized();
-    }
-    // Right-handed orthonormal completion. normalized() guards a (near-)parallel
-    // v1,v2 (zero cross) -> zero, never 0/0. Recomputing v2 = w x v1 makes all
-    // three columns mutually orthonormal to float precision.
-    V3 w = uv.v1.cross(uv.v2).normalized();
-    uv.v2 = w.cross(uv.v1);
-    // Degenerate-triad fallback: for a NEAR-isotropic A whose eigenvalue split
-    // sits between eigvalues3's exact-isotropic cutoff (p < 1e-8) and fp32
-    // eigenvector resolution, every quantity find_ortho3x3 tests is of order
-    // (split)^2 and falls below its absolute eps, both axis probes included,
-    // and normalized() of the resulting exact zeros yields an all-zero triad.
-    // Downstream that zero basis reconstructs a ZERO matrix function (found as
-    // an all-zero block-Jacobi preconditioner block on
-    // a free sand grain's mass/dt^2-dominated diagonal block, fed through the
-    // eigendecomposition invert(): the vertex's DOF silently froze, since an
-    // exactly-zero block contributes nothing to r.z/pAp and no SPD guard
-    // fires, and PCG stalled). A zero triad can only arise when A is isotropic
-    // to within fp32 eigenvector resolution, where ANY orthonormal basis
-    // diagonalizes A to working precision: return Identity. Healthy paths
-    // always produce unit columns, so the 0.5 threshold cannot misfire.
-    if (uv.v1.squaredNorm() < 0.5f || w.squaredNorm() < 0.5f) {
-        return M3::Identity();
-    }
-    M3 result;
-    result << uv.v1, uv.v2, w;
-    return result;
-}
-
 // Symmetric 3x3 eigensolve; eigenvalues ASCENDING, eigenvectors as columns.
 static LA_HD void symm3x3(SM_THREAD const M3 &A, SM_THREAD V3 &val,
                           SM_THREAD M3 &vec) {
@@ -428,14 +289,6 @@ psd_project_symmetric(SM_THREAD SMat<float, N, N> &A, float floor) {
 
 } // namespace linalg
 
-#ifdef EIG_UNDEF_SM_COS
-#undef SM_COS
-#undef EIG_UNDEF_SM_COS
-#endif
-#ifdef EIG_UNDEF_SM_ACOS
-#undef SM_ACOS
-#undef EIG_UNDEF_SM_ACOS
-#endif
 #ifdef EIG_UNDEF_SM_MAX
 #undef SM_MAX
 #undef EIG_UNDEF_SM_MAX

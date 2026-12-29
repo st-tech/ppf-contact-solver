@@ -3,8 +3,9 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// The CPU backend's CONTACT entry points: the broad phase and the intersection
-// gate.
+// The CPU backend's CONTACT shim helpers: the layout queries, the intersection
+// allowance rule, the dynamic matrix's zero rule and the ACCD sweeps, each a
+// single-element call Rust makes into a shared body.
 //
 // Same contract as kernel_shim.cpp, and it is the whole point of this file: a
 // loop, a gather and a scatter, with no arithmetic of its own. Every value
@@ -13,28 +14,8 @@
 // here would be a second implementation of a numerical kernel, which is a fork
 // and not a port.
 //
-// THREE PLACES BELOW LOOK LIKE ARITHMETIC AND ARE NOT PHYSICS, and each is
-// named where it sits rather than left for a reader to wonder about:
-//
-//   1. `leaf_margin` composes a broad-phase inflation from two authored
-//      lengths. CUDA spells the same composition in `lbvh/lbvh.cu`, in its
-//      three `compute_leaf_aabbs_*_kernel` launchers, which is a `.cu` and not
-//      a neutral body, so the composition lives in the LAUNCHER on that backend
-//      too. It is one named function here for that reason, so the two copies
-//      are comparable by eye and by test rather than inlined at three sites.
-//   2. `edge_triangle_intersect_fp` forms four DIFFERENCES against `b0` and
-//      hands them to the shared pierce predicate. The wrapper in `contact.cu`
-//      does exactly this and for the same reason: the predicate is translation
-//      invariant, so differencing first keeps its products well conditioned
-//      instead of spending the mantissa on the distance from the origin. The
-//      predicate itself is `isect::edge_triangle_intersect`, shared.
-//   3. The two proximity testers compare a squared length against a squared
-//      offset. The length comes from `proximity::` (shared) and the comparison
-//      is the same one `contact.cu` makes at the same sites.
-//
 // Nothing here is under the kernel-body rule that a `.kernel.cpp` may name no
-// backend and take no branch: this file is a backend's launcher, the same role
-// `contact.cu` plays for CUDA and `face_math.mm` for Metal.
+// backend and take no branch: this file is a backend's launcher.
 
 // data.hpp first, as in kernel_shim.cpp: it brings the shared scalar and vector
 // types (`float`, `Vec3f`), the linalg pack, `AABB`, `IntersectionRecord` and
@@ -43,8 +24,8 @@
 #include "../src/kernels/data.hpp"
 
 // The shared narrow-phase headers. These are NOT kernel bodies: they carry
-// their own `SM_*` seam and compile unchanged as host C++, which is how
-// `metal/face_math.mm` uses them. They are included from
+// their own `SM_*` seam and compile unchanged as host C++. They are included
+// from
 // `src/kernels` directly, not from the rendered root, because the renderer has
 // nothing to do to them.
 // `accd.hpp` loops its fixed-size matrices with `int k` against an `unsigned`
@@ -59,8 +40,6 @@
 #include "../src/kernels/contact/accd.hpp"
 #pragma GCC diagnostic pop
 
-#include "../src/kernels/contact/distance.hpp"
-#include "../src/kernels/contact/intersect_core.hpp"
 #include "../src/kernels/contact/intersect_policy.hpp"
 
 #include <cstddef>
@@ -87,13 +66,10 @@
 // invariant to report become a generated entry point.
 // ---------------------------------------------------------------------------
 
-#include "shim_diag.h"
-
-// The rendered neutral bodies. Included AFTER the macro above, because the
-// traversal body expands it.
+// The rendered neutral bodies. They come after `data.hpp` above, because the
+// traversal body expands the macro it brings.
 #include "contact/aabb.kernel.cpp"
 #include "contact/aabb_traversal.kernel.cpp"
-#include "lbvh/lbvh.kernel.cpp"
 
 // ---------------------------------------------------------------------------
 // Layout agreement.
@@ -112,11 +88,20 @@ uint32_t aabb_offset_max_abi(void) { return (uint32_t)offsetof(AABB, max); }
 uint32_t aabb_offset_active_abi(void) {
     return (uint32_t)offsetof(AABB, active);
 }
+uint32_t tree_node_sizeof_abi(void) { return (uint32_t)sizeof(TreeNode); }
+uint32_t tree_node_offset_child_abi(void) {
+    return (uint32_t)offsetof(TreeNode, child);
+}
+uint32_t tree_node_offset_upper_abi(void) {
+    return (uint32_t)offsetof(TreeNode, upper);
+}
+uint32_t tree_node_offset_next_abi(void) {
+    return (uint32_t)offsetof(TreeNode, next);
+}
 uint32_t intersection_record_sizeof_abi(void) {
     return (uint32_t)sizeof(IntersectionRecord);
 }
 uint32_t diag_sizeof_abi(void) { return (uint32_t)sizeof(ChunkDiag); }
-uint32_t aabb_max_query_abi(void) { return (uint32_t)AABB_MAX_QUERY; }
 uint32_t max_intersection_records_abi(void) {
     return (uint32_t)MAX_INTERSECTION_RECORDS;
 }
@@ -124,117 +109,12 @@ uint32_t max_intersection_records_abi(void) {
 } // extern "C"
 
 // ---------------------------------------------------------------------------
-// The LBVH tree, as Karras builds it.
-//
-// The topology comes entirely from `lbvh/lbvh.kernel.cpp`: the leaf node, the
-// internal node and its split search, and the depth walk. This file supplies
-// the loop bounds and nothing else, which is what keeps the CPU tree the same
-// tree CUDA and Metal build from the same Morton order.
-// ---------------------------------------------------------------------------
-
-extern "C" {
-
-// THE DEPTH WALK IS NOT HERE. It declares its own entry point beside its body
-// (`src/kernels/lbvh/lbvh.kernel.cpp`) and the range shim is rendered into
-// `entrypoints/entries.cpp`.
-
-} // extern "C"
-
-// ---------------------------------------------------------------------------
-// Leaf and internal AABBs.
-// ---------------------------------------------------------------------------
-
-// THE BROAD-PHASE INFLATION IS NOT HERE. This file stated
-// `0.5f * ghat + offset` itself, beside the CUDA orchestrator's own three
-// copies, and then forwarded to `aabb_leaf_margin` once that body existed.
-// Every launcher that called it is now a generated entry, so the forwarder went
-// with them and the statement lives once, in
-// `src/kernels/contact/aabb.kernel.cpp`. It is a candidate-set decision rather
-// than a physics value, so two statements would let two backends generate
-// different candidate pairs from one scene;
-// `the_leaf_margin_matches_cuda` in `src/driver/lbvh.rs` is what keeps the
-// remaining CUDA copies equal until those launchers call the body too.
-
-extern "C" {
-
-// `aabb_overlap_abi` is defined once, in kernel_shim.cpp. Both shims wrap
-// the same neutral body with the same signature, so a second definition here
-// would be a duplicate symbol at link time rather than a second behavior.
-
-// Clear the `active` flag of every leaf whose primitive is outside its
-// collision window. Mirrors `invalidate_inactive_aabbs` in main.cu, including
-// its position AFTER the bottom-up merge: the internal boxes then still bound
-// the inactive leaves, which only widens the candidate set.
-} // extern "C"
-
-// ---------------------------------------------------------------------------
-// Traversal.
-//
-// The visitor is the narrowest one that can exist: it tests the box and records
-// the primitive. Every pair FILTER (the upper-triangular halving, `either_dyn`,
-// the PDRD and collider exclusions, the allowance rule) is applied afterwards,
-// by the caller that knows which of the four contact types it is walking. Doing
-// it that way keeps the broad phase one piece of code rather than four, and
-// keeps the filters where they can be read beside the rule they implement.
-// ---------------------------------------------------------------------------
-
-namespace {
-
-
-} // namespace
-
-extern "C" {
-
-// Walks the tree once per query in [begin, end), appending (query, primitive)
-// pairs. Returns the number of pairs FOUND, which exceeds `capacity` when the
-// buffer was too small; in that case the first `capacity` pairs are valid and
-// the caller must grow and re-walk.
-//
-// The order is deterministic: queries ascend, and within a query the node stack
-// is walked in a fixed order by the shared body.
-
-} // extern "C"
-
-// ---------------------------------------------------------------------------
 // The intersection gate.
 //
 // `check_intersection` is one half of what makes this solver penetration-free
-// (the ACCD-filtered line search is the other), so every predicate below is the
-// shared one and none of them is re-derived here.
+// (the ACCD-filtered line search is the other), so the allowance rule below is
+// the shared one and is not re-derived here.
 // ---------------------------------------------------------------------------
-
-namespace {
-
-// The position gather in front of the shared pierce predicate.
-//
-// MIRRORS the `edge_triangle_intersect` wrapper in `contact.cu`. The four
-// differences are formed FIRST and the predicate sees only those: two nearby
-// coordinates cancel their leading digits when subtracted, so a predicate
-// handed absolute positions would spend its mantissa on the distance from the
-// origin rather than on the separation it has to resolve. The shared routine is
-// translation invariant, so handing it vectors already relative to `b0` (with
-// v0 = 0) asks it the same question.
-inline bool edge_triangle_intersect_fp(const Vec3f &a0, const Vec3f &a1,
-                                       const Vec3f &b0, const Vec3f &b1,
-                                       const Vec3f &b2) {
-    const Vec3f d1 = b1 - b0;
-    const Vec3f d2 = b2 - b0;
-    const Vec3f e0 = a0 - b0;
-    const Vec3f e1 = a1 - b0;
-    const float zero[3] = {0.0f, 0.0f, 0.0f};
-    const float e0a[3] = {e0[0], e0[1], e0[2]};
-    const float e1a[3] = {e1[0], e1[1], e1[2]};
-    const float d1a[3] = {d1[0], d1[1], d1[2]};
-    const float d2a[3] = {d2[0], d2[1], d2[2]};
-    return isect::edge_triangle_intersect<float>(e0a, e1a, zero, d1a, d2a);
-}
-
-// MIRRORS `edge_has_shared_vert` in contact.cu.
-inline bool edges_share_a_vertex(const Vec2u &a, const Vec2u &b) {
-    return a[0] == b[0] || a[0] == b[1] || a[1] == b[0] || a[1] == b[1];
-}
-
-} // namespace
 
 extern "C" {
 
@@ -258,121 +138,6 @@ int intersection_tolerated_abi(uint32_t a_object_index,
 
 uint32_t no_object_index_abi(void) { return (uint32_t)NO_OBJECT_INDEX; }
 
-// The edge-triangle pierce, addressed by index into the position array.
-int edge_triangle_intersect_abi(const Vec3f *vertex, uint32_t e0,
-                                    uint32_t e1, uint32_t f0, uint32_t f1,
-                                    uint32_t f2) {
-    return edge_triangle_intersect_fp(vertex[e0], vertex[e1], vertex[f0],
-                                      vertex[f1], vertex[f2])
-               ? 1
-               : 0;
-}
-
-// The same pierce against a SEPARATE position array for the triangle, which is
-// what a dynamic edge against the rest-pose collision mesh needs: the two sides
-// live in disjoint pools.
-int edge_triangle_intersect_split_abi(const Vec3f *edge_vertex,
-                                          uint32_t e0, uint32_t e1,
-                                          const Vec3f *face_vertex,
-                                          uint32_t f0, uint32_t f1,
-                                          uint32_t f2) {
-    return edge_triangle_intersect_fp(edge_vertex[e0], edge_vertex[e1],
-                                      face_vertex[f0], face_vertex[f1],
-                                      face_vertex[f2])
-               ? 1
-               : 0;
-}
-
-// Two edges closer than `offset`. MIRRORS `EdgeEdgeIntersectTester` in
-// contact.cu, including its split between the disjoint case (one edge-edge
-// closest pair) and the shared-vertex case (the two point-edge distances from
-// the free endpoints), because a shared vertex makes the edge-edge closest pair
-// identically zero and says nothing.
-int edge_edge_proximity_abi(const Vec3f *vertex, uint32_t a0, uint32_t a1,
-                                uint32_t b0, uint32_t b1, float offset) {
-    const Vec2u e0(a0, a1);
-    const Vec2u e1(b0, b1);
-    if (!edges_share_a_vertex(e0, e1)) {
-        const Vec3f p0 = vertex[a0];
-        const Vec3f p1 = vertex[a1];
-        const Vec3f q0 = vertex[b0];
-        const Vec3f q1 = vertex[b1];
-        const Vec4f c =
-            proximity::edge_edge_distance_coeff<float, float>(p0, p1, q0,
-                                                                  q1)
-                ;
-        const Vec3f x0 = c[0] * p0 + c[1] * p1;
-        const Vec3f x1 = c[2] * q0 + c[3] * q1;
-        const Vec3f e = x0 - x1;
-        return e.dot(e) < offset * offset ? 1 : 0;
-    }
-    const Vec2u ij[] = {Vec2u(0, 0), Vec2u(0, 1), Vec2u(1, 0), Vec2u(1, 1)};
-    for (unsigned k = 0; k < 4; ++k) {
-        const unsigned i = ij[k][0];
-        const unsigned j = ij[k][1];
-        if (e0[i] != e1[j]) {
-            continue;
-        }
-        const Vec3f &q0 = vertex[e0[i]];
-        const Vec3f &q1 = vertex[e0[1 - i]];
-        const Vec3f &q2 = vertex[e1[1 - j]];
-        const Vec2f c_0 =
-            proximity::point_edge_distance_coeff_unclassified<float, float>(
-                q1, q0, q2)
-                ;
-        const Vec2f c_1 =
-            proximity::point_edge_distance_coeff_unclassified<float, float>(
-                q2, q0, q1)
-                ;
-        const Vec3f e_0 = ((c_0[0] * q0 + c_0[1] * q2) - q1);
-        const Vec3f e_1 = ((c_1[0] * q0 + c_1[1] * q1) - q2);
-        const float sqr_d0 = e_0.dot(e_0);
-        const float sqr_d1 = e_1.dot(e_1);
-        const float smaller = sqr_d0 < sqr_d1 ? sqr_d0 : sqr_d1;
-        if (smaller < offset * offset) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
-// Two grains closer than `offset`. MIRRORS `PointPointIntersectTester`.
-int point_point_proximity_abi(const Vec3f *vertex, uint32_t a, uint32_t b,
-                                  float offset) {
-    const Vec3f e = vertex[a] - vertex[b];
-    return e.dot(e) < offset * offset ? 1 : 0;
-}
-
-// Fills one record. MIRRORS `record_intersection` in contact.cu, absolute by
-// the same contract: the record reports world positions to the host for
-// diagnostics, so the absolute magnitude is what belongs in it.
-void fill_intersection_record_abi(IntersectionRecord *record, uint32_t type,
-                                      uint32_t elem0, uint32_t elem1,
-                                      const Vec3f *vertex0,
-                                      const uint32_t *index0, uint32_t n0,
-                                      const Vec3f *vertex1,
-                                      const uint32_t *index1, uint32_t n1) {
-    record->type = type;
-    record->elem0 = elem0;
-    record->elem1 = elem1;
-    record->num_verts0 = n0;
-    record->num_verts1 = n1;
-    unsigned k = 0;
-    for (uint32_t i = 0; i < n0; ++i) {
-        for (unsigned d = 0; d < 3; ++d) {
-            record->positions[k++] = vertex0[index0[i]][d];
-        }
-    }
-    for (uint32_t i = 0; i < n1; ++i) {
-        for (unsigned d = 0; d < 3; ++d) {
-            record->positions[k++] = vertex1[index1[i]][d];
-        }
-    }
-    for (; k < 15u; ++k) {
-        record->positions[k] = 0.0f;
-    }
-}
-
 } // extern "C"
 
 // ---------------------------------------------------------------------------
@@ -385,31 +150,12 @@ void fill_intersection_record_abi(IntersectionRecord *record, uint32_t type,
 // elastic ones.
 //
 // `kernel_shim.cpp` already exposes the four row primitives (sort, bisect,
-// merge, compaction). These are the two remaining bodies a matrix needs, plus
-// the block accumulate the scatter performs.
+// merge, compaction). This adds the compaction's zero rule.
 // ---------------------------------------------------------------------------
 
 #include "csrmat/dynamic_csr.kernel.cpp"
 
 extern "C" {
-
-// One 3x3 block accumulated into another.
-//
-// Through `compute::atomic_add`, which is what the device assembly uses and
-// what the host seam defines as a plain read, add and write back. Written here
-// rather than as nine `+=` in Rust for the reason the whole seam exists: a
-// float expression on the Rust side is a second implementation of arithmetic
-// the other two backends get from one source.
-//
-// The destination is a `compute::atomic_float_t *` because that is what the
-// operation takes: the type says the nine elements are reached by more than one
-// thread, and a plain `float *` does not bind to it. The exported symbol is
-// unchanged, a pointer being a pointer across the C ABI.
-void block_add_abi(compute::atomic_float_t *destination, const float *source) {
-    for (unsigned element = 0; element < 9; ++element) {
-        compute::atomic_add(destination + element, source[element]);
-    }
-}
 
 // True when a block is zero by the rule the compaction applies, which is
 // Eigen's dummy precision and NOT exact equality. Exposed so a caller can ask

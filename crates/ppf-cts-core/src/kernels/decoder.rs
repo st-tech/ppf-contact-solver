@@ -228,81 +228,6 @@ pub fn barycentric_project_anchors(
     StitchRows { tri: tri_out, bary: bary_out }
 }
 
-/// Compute the per-Blender-vertex "best simulation vertex" mapping
-/// from a surface frame map.
-///
-/// Inputs:
-/// - `tri_indices`: `(M,)` triangle id per Blender surface vertex.
-/// - `coefs`: row-major `(M, 3)` frame coefficients (c1, c2, c3).
-/// - `faces`: row-major `(NF, 3)` triangle vertex indices.
-/// - `verts`: row-major `(NV, 3)` tet surface positions in the same
-///   coordinate space as `coefs` (i.e. local-space, since the surface
-///   map is computed on the local tet). Passing world-space verts under
-///   a non-uniform object scale produces a `bp` that disagrees with the
-///   actual world position by tens of centimeters and can pick the
-///   wrong corner.
-///
-/// Output: `Vec<i64>` of length `M`, the closest simulation surface
-/// vertex (one of the triangle's three) for each Blender vertex.
-pub fn solid_orig_to_sim(
-    tri_indices: &[i64],
-    coefs: &[f64],
-    faces: &[i64],
-    verts: &[f64],
-) -> Vec<i64> {
-    debug_assert_eq!(coefs.len(), tri_indices.len() * 3);
-    debug_assert_eq!(faces.len() % 3, 0);
-    debug_assert_eq!(verts.len() % 3, 0);
-    let m = tri_indices.len();
-    let mut out = Vec::with_capacity(m);
-    for bi in 0..m {
-        let ti = tri_indices[bi] as usize;
-        let i0 = faces[3 * ti] as usize;
-        let i1 = faces[3 * ti + 1] as usize;
-        let i2 = faces[3 * ti + 2] as usize;
-        let c0 = coefs[3 * bi];
-        let c1 = coefs[3 * bi + 1];
-        let c2 = coefs[3 * bi + 2];
-        let x0 = [verts[3 * i0], verts[3 * i0 + 1], verts[3 * i0 + 2]];
-        let p1 = [verts[3 * i1], verts[3 * i1 + 1], verts[3 * i1 + 2]];
-        let p2v = [verts[3 * i2], verts[3 * i2 + 1], verts[3 * i2 + 2]];
-        let b1 = [p1[0] - x0[0], p1[1] - x0[1], p1[2] - x0[2]];
-        let b2 = [p2v[0] - x0[0], p2v[1] - x0[1], p2v[2] - x0[2]];
-        // n = b1 x b2
-        let n = [
-            b1[1] * b2[2] - b1[2] * b2[1],
-            b1[2] * b2[0] - b1[0] * b2[2],
-            b1[0] * b2[1] - b1[1] * b2[0],
-        ];
-        let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        let n_hat = if nlen > 1e-10 {
-            [n[0] / nlen, n[1] / nlen, n[2] / nlen]
-        } else {
-            [0.0, 0.0, 0.0]
-        };
-        let bp = [
-            x0[0] + c0 * b1[0] + c1 * b2[0] + c2 * n_hat[0],
-            x0[1] + c0 * b1[1] + c1 * b2[1] + c2 * n_hat[1],
-            x0[2] + c0 * b1[2] + c1 * b2[2] + c2 * n_hat[2],
-        ];
-        let cand = [(i0, x0), (i1, p1), (i2, p2v)];
-        let mut best_dist = f64::INFINITY;
-        let mut best = i0 as i64;
-        for (idx, p) in cand.iter() {
-            let dx = p[0] - bp[0];
-            let dy = p[1] - bp[1];
-            let dz = p[2] - bp[2];
-            let d = dx * dx + dy * dy + dz * dz;
-            if d < best_dist {
-                best_dist = d;
-                best = *idx as i64;
-            }
-        }
-        out.push(best);
-    }
-    out
-}
-
 /// Walk a `(P, 3)` row-major buffer and return the index of the row
 /// closest (squared L2) to `target`.
 pub fn closest_vertex_index(verts: &[f64], target: &[f64]) -> usize {
@@ -325,32 +250,6 @@ pub fn closest_vertex_index(verts: &[f64], target: &[f64]) -> usize {
         }
     }
     best
-}
-
-/// Compute per-segment translation deltas for a pin's
-/// transform-keyframe playback.
-///
-/// `times` length is `K`; `positions` is row-major `(K, 3)`. Returns
-/// a vector of `(t_start, t_end, [dx, dy, dz])` for each consecutive
-/// pair, with the start anchored to the previous keyframe time.
-pub fn keyframe_translation_segments(
-    times: &[f64],
-    positions: &[f64],
-) -> Vec<(f64, f64, [f64; 3])> {
-    debug_assert_eq!(positions.len(), times.len() * 3);
-    if times.len() < 2 {
-        return Vec::new();
-    }
-    let mut out: Vec<(f64, f64, [f64; 3])> = Vec::with_capacity(times.len() - 1);
-    for i in 1..times.len() {
-        let prev_t = times[i - 1];
-        let cur_t = times[i];
-        let dx = positions[3 * i] - positions[3 * (i - 1)];
-        let dy = positions[3 * i + 1] - positions[3 * (i - 1) + 1];
-        let dz = positions[3 * i + 2] - positions[3 * (i - 1) + 2];
-        out.push((prev_t, cur_t, [dx, dy, dz]));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -495,37 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn solid_orig_to_sim_picks_closest() {
-        // One Blender vertex anchored exactly to triangle vertex 1.
-        let tri_indices = vec![0_i64];
-        // c1=1 means blender_pos = x0 + 1*b1 = vertex 1.
-        let coefs = vec![1.0, 0.0, 0.0];
-        let faces = vec![0_i64, 1, 2];
-        let verts = vec![
-            0.0, 0.0, 0.0,
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-        ];
-        let out = solid_orig_to_sim(&tri_indices, &coefs, &faces, &verts);
-        assert_eq!(out, vec![1]);
-    }
-
-    #[test]
-    fn solid_orig_to_sim_centroid_near_first() {
-        // Blender pos near vertex 0 (alpha ~ 0).
-        let tri_indices = vec![0_i64];
-        let coefs = vec![0.05, 0.05, 0.0];
-        let faces = vec![0_i64, 1, 2];
-        let verts = vec![
-            0.0, 0.0, 0.0,
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-        ];
-        let out = solid_orig_to_sim(&tri_indices, &coefs, &faces, &verts);
-        assert_eq!(out, vec![0]);
-    }
-
-    #[test]
     fn closest_vertex_index_picks_nearest() {
         let verts = vec![
             0.0, 0.0, 0.0,
@@ -534,25 +402,5 @@ mod tests {
         ];
         assert_eq!(closest_vertex_index(&verts, &[5.5, 1.0, 0.0]), 2);
         assert_eq!(closest_vertex_index(&verts, &[-1.0, -1.0, 0.0]), 0);
-    }
-
-    #[test]
-    fn keyframe_translation_segments_basic() {
-        let times = vec![0.0, 1.0, 2.5];
-        let positions = vec![
-            1.0, 2.0, 3.0,
-            1.0, 4.0, 3.0,
-            -1.0, 4.0, 3.0,
-        ];
-        let segs = keyframe_translation_segments(&times, &positions);
-        assert_eq!(segs.len(), 2);
-        assert_eq!(segs[0], (0.0, 1.0, [0.0, 2.0, 0.0]));
-        assert_eq!(segs[1], (1.0, 2.5, [-2.0, 0.0, 0.0]));
-    }
-
-    #[test]
-    fn keyframe_translation_segments_short_returns_empty() {
-        assert!(keyframe_translation_segments(&[0.0], &[1.0, 2.0, 3.0]).is_empty());
-        assert!(keyframe_translation_segments(&[], &[]).is_empty());
     }
 }

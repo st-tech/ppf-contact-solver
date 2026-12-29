@@ -29,7 +29,9 @@ Changing a group's **Type** changes the rows at once:
 ### Rows by Group Type
 
 <!-- [feature] prop:ObjectGroup.contact_gap_limit_percent -->
-A type draws only the rows it reads. The *contact box* is the unlabeled box with the contact gap and offset rows. **Local Gap Limit** is its last row.
+A type draws only the rows it reads. The *contact box* is the unlabeled box with the contact gap and offset rows. **Local Gap Limit** is its last row. The rows are listed below in six groups.
+
+#### Material and Friction Rows
 
 | Row | Drawn on | Details |
 | --- | --- | --- |
@@ -39,33 +41,60 @@ A type draws only the rows it reads. The *contact box* is the unlabeled box with
 | **Young's Modulus** and **Density-Normalized (Pa/ρ)** | Solid, Shell, Rod | The field label reads **(Pa/ρ)** while the checkbox is on and **(Pa)** while it is off. See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Poisson's Ratio** | Solid, Shell | The slider stops at 0.4999. The value must be above 0 and below 0.5. At `0` the solver stops with *Poisson's ratio must be positive*. | <!-- [feature] prop:ObjectGroup.shell_poisson_ratio --> <!-- [feature] prop:ObjectGroup.solid_poisson_ratio -->
 | **Friction** | Solid, Shell, Rod, PDRD, Static, Sand | See [Shared Parameters](#shared-parameters). |
+
+#### Contact Rows
+
+| Row | Drawn on | Details |
+| --- | --- | --- |
 | **Contact Gap** and **Contact Offset**, or their ratios | All types | See [Contact Gap and Contact Offset](#contact-gap-and-contact-offset). |
-| **Local Gap Limit** | Solid, Shell, Rod, PDRD, Static | See [Local Gap Limit](#local-gap-limit). |
+| **Local Gap Limit** | Solid, Shell, Rod, Static | See [Local Gap Limit](#local-gap-limit). |
 | **Collision Active Duration Windows** | Solid, Shell, Rod, PDRD | Off by default. See [Active collision windows](../scene/object_groups.md#active-collision-windows). | <!-- [feature] prop:ObjectGroup.use_collision_windows -->
+
+#### Bending, Stretch and Inflation Rows
+
+| Row | Drawn on | Details |
+| --- | --- | --- |
 | **Bend Stiffness** | Shell, Rod | A Shell draws **Bending Stiffness (Warp)** and **Bending Stiffness (Weft)** below it. A Rod draws it in a **Bend** box below the contact rows; see [Bend Stiffness on a Rod](#bend-stiffness-on-a-rod). | <!-- [feature] prop:ObjectGroup.bend_warp --> <!-- [feature] prop:ObjectGroup.bend_weft -->
+| **Stretch Scale (Warp)**, **Stretch Scale (Weft)**, **Woven Shear** and **Shear Ratio** | Shell | **Baraff-Witkin** only. See [Woven Cloth](#woven-cloth). | <!-- [feature] prop:ObjectGroup.warp_scale --> <!-- [feature] prop:ObjectGroup.weft_scale --> <!-- [feature] prop:ObjectGroup.enable_shear_ratio --> <!-- [feature] prop:ObjectGroup.shear_ratio -->
 | **Shrink** | Solid, Shell, Rod | Solid: one **Shrink** field. Shell: **Shrink X** and **Shrink Y**. Rod: **Shrink** just under **Friction**. |
 | **Enable Strain Limit** and **Strain Limit** | Shell, Rod | See [Strain Limit](#strain-limit). |
 | **Inflate** and **Pressure (Pa)** | Shell | See [Inflate](#inflate). | <!-- [feature] prop:ObjectGroup.enable_inflate --> <!-- [feature] prop:ObjectGroup.inflate_pressure -->
+
+#### Maps, Plasticity and Rest Shape Rows
+
+| Row | Drawn on | Details |
+| --- | --- | --- |
 | **Spatial Material Maps** | Solid, Shell, Rod | See [Spatial Material Maps](#spatial-material-maps). |
 | **Plasticity** | Solid, Shell | See [Plasticity](#plasticity). |
 | **Skin** | Solid | See [Skin](#skin). | <!-- [feature] prop:ObjectGroup.enable_skin -->
 | **Rest Angle** and **Bend Plasticity** | Shell, Rod | See [Rest Angle and Bend Plasticity](#rest-angle-and-bend-plasticity). | <!-- [feature] prop:ObjectGroup.bend_rest_angle_source -->
 | **Rest Shape (per object)** | Solid, Shell | See [Rest Shape (per object)](#rest-shape-per-object). | <!-- [feature] prop:AssignedObject.rest_shape_source -->
+
+#### Motion, Damping and Stitch Rows
+
+| Row | Drawn on | Details |
+| --- | --- | --- |
 | **Velocity Overwrite** | Solid, Shell, Rod, PDRD | Titled **Velocity (free launch)** on PDRD. Rod has no spin controls. See [Velocity Overwrite](#velocity-overwrite). |
 | **Lock Translation** box | Solid, Shell, Rod, PDRD, Sand | See [Lock Translation and Lock Rotation](#lock-translation-and-lock-rotation). | <!-- [feature] prop:AssignedObject.lock_translation_enable -->
 | **Tetrahedralizer** | Solid | See [Tetrahedralizer (per object)](#tetrahedralizer-per-object). | <!-- [feature] prop:AssignedObject.tet_backend -->
 | **Rayleigh Damping** | Solid, Shell, Rod | See [Rayleigh Damping](#rayleigh-damping). |
 | **Stitch Stiffness** | Solid, Shell | See [Shell-Specific](#shell-specific) and [Solid-Specific](#solid-specific). |
 | **Hinge** | PDRD | See [Hinge Joints](#hinge-joints). | <!-- [feature] prop:ObjectGroup.show_pdrd_hinge --> <!-- [feature] prop:AssignedObject.pdrd_hinge_enable -->
+
+#### Sand, Static and Scene Rows
+
+| Row | Drawn on | Details |
+| --- | --- | --- |
 | **Grain Radius (m)** and **Particle Mass (g)** | Sand | See [Sand-Specific](#sand-specific). | <!-- [feature] prop:ObjectGroup.sand_grain_radius --> <!-- [feature] prop:ObjectGroup.sand_particle_mass -->
 | **Apply Soft Constraints** | Static | See [Apply Soft Constraints](#apply-soft-constraints). | <!-- [feature] prop:ObjectGroup.enable_soft_constraint -->
 | **Allow Intersections** box | All types | Sand has no **Allow Existing Intersections** or **Allow Rest Proximity** checkbox. See [Allow Intersections](#allow-intersections). |
 | **Force Field Weight** | All types except Static | See [Per-Group Weight](force_fields.md#per-group-weight). |
+| **Influenced by Fluid Simulator** | All types except Sand | See [Fluid Simulator](fluid_simulator.md#influenced-by-fluid-simulator). |
 
 A `.blend` or material profile can carry **Stable NeoHookean** on a **Shell** group. The **Model** row then draws blank, with *Stable NeoHookean is not offered for shells; Transfer will refuse* under it. Choose **ARAP** or **Baraff-Witkin**, or **Transfer** refuses the group.
 
 ```{figure} ../../images/material_params/box_shell.png
-:alt: The Dynamics Groups panel with Material Params expanded on a Shell group, as one tall column. Below the Preset and Open Profile rows come Model, Density, Young's Modulus, Poisson's Ratio and Friction, the contact box with a Local Gap Limit slider at 25 percent, the collision windows checkbox, the bending rows, Shrink X and Shrink Y, Enable Strain Limit with Strain Limit 5.00 percent, Inflate with Pressure, Spatial Material Maps, Plasticity with Theta and Threshold, Rest Shape, Rest Angle with Bend Plasticity, Velocity Overwrite, Lock Translation, Rayleigh Damping, Stitch Stiffness, the Allow Intersections box and Force Field Weight.
+:alt: The Dynamics Groups panel with Material Params expanded on a Shell group, as one tall column. Below the Preset and Open Profile rows come Model, Density, Young's Modulus, Poisson's Ratio and Friction, the contact box with a Local Gap Limit slider at 25 percent, the collision windows checkbox, the bending rows, Shrink X and Shrink Y, Enable Strain Limit with Strain Limit 5.00 percent, Inflate with Pressure, Spatial Material Maps, Plasticity with Theta and Threshold, Rest Shape, Rest Angle with Bend Plasticity, Velocity Overwrite, Lock Translation, Rayleigh Damping, Stitch Stiffness, the Allow Intersections box, Force Field Weight and an empty Influenced by Fluid Simulator field.
 :width: 500px
 
 The **Material Params** box expanded on a **Shell** group, with **Enable
@@ -79,7 +108,7 @@ on to show their fields. Other types draw fewer rows; see
 
 The **Preset** dropdown applies a bundled material to a **Shell** or **Solid** group. See [Fabric Presets](fabric_presets.md) for the list, the values and the rules.
 
-The dropdown returns to **Select Preset...** after applying, so it never shows your last pick. A preset sets only the rows it names and turns on **Density-Normalized (Pa/ρ)**. It never changes the group's **Type**. A padlocked row keeps its value.
+The dropdown names the preset whose values the group has. It reads **Custom** once a value differs. A preset sets only the rows it names and turns on **Density-Normalized (Pa/ρ)**. It never changes the group's **Type**. A padlocked row keeps its value.
 
 ### Padlocks
 
@@ -226,6 +255,10 @@ A pulldown lists only objects whose **Include** checkbox is on, at the left of t
 
 ## Shared Parameters
 
+These rows work the same way on every group type that draws them. The keys are the add-on's property names. A material profile stores every key here. A group's `.param` attribute takes all of them too.
+
+### Friction and Contact Distances
+
 | UI label | Property key | Default | Drawn on | Description |
 | --- | --- | --- | --- | --- |
 | **Friction** | `friction` | 0.5 | Solid, Shell, Rod, PDRD, Static | Coulomb friction coefficient (0 – 1). **Sand** has its own **Friction** (`sand_friction`, default 0.0). |
@@ -234,16 +267,26 @@ A pulldown lists only objects whose **Include** checkbox is on, at the left of t
 | **Use Object Bounding Box Diagonal** | `use_group_bounding_box_diagonal` | `True` | Solid, Shell, PDRD, Static | Makes contact distances ratios of each object's bounding-box diagonal. |
 | **Contact Gap Ratio** | `contact_gap_rat` | 0.001 | Solid, Shell, PDRD, Static | Gap as a fraction of that diagonal (0.00001 – 1). Drawn while the checkbox is on. |
 | **Contact Offset Ratio** | `contact_offset_rat` | 0.0 | Solid, Shell, PDRD, Static | Offset as a fraction of that diagonal (0 – 1). Drawn while the checkbox is on. |
-| **Local Gap Limit** | `contact_gap_limit_percent` | 25 | Solid, Shell, Rod, PDRD, Static | Largest share of the room between mesh neighbors the gap may take, in percent (1 – 50). No keyframe, no padlock. |
+| **Local Gap Limit** | `contact_gap_limit_percent` | 25 | Solid, Shell, Rod, Static | Largest share of the room between mesh neighbors the gap may take, in percent (1 – 50). No keyframe, no padlock. |
+
+### Intersection Rows
+
+| UI label | Property key | Default | Drawn on | Description |
+| --- | --- | --- | --- | --- |
 | **Allow Self-Intersections** | `allow_self_intersection` | `False` | All types | An object passes through itself. Always on and not editable on **Static**. |
 | **Allow Inter-Object Intersections** | `allow_inter_object_intersection` | `False` | All types | An object passes through every other object. |
 | **Allow Inter-Group Intersections** | `allow_inter_group_intersection` | `False` | All types | An object passes through objects of other groups. |
 | **Allow Existing Intersections** | `allow_existing_intersection` | `False` | All types except Sand | Pairs overlapping at the start pass through. |
 | **Allow Rest Proximity** | `allow_rest_proximity` | `False` | All types except Sand | Pairs starting closer than **Distance** pass through. |
 | **Distance** | `rest_proximity_distance` | 0.001 | All types except Sand | Distance for **Allow Rest Proximity** (0 or more, scaled by **World Scaling**). Drawn while that checkbox is on. No padlock. |
-| **Force Field Weight** | `force_field_weight` | 1.0 | All types except Static | Scales the scene's force fields for this group (0 or more; slider stops at 2). `0` leaves it unaffected. |
 
-The keys are the add-on's property names. A material profile stores every key here. A group's `.param` attribute takes all of them too.
+### Force and Fluid Rows
+
+| UI label | Property key | Default | Drawn on | Description |
+| --- | --- | --- | --- | --- |
+| **Force Field Weight** | `force_field_weight` | 1.0 | All types except Static | Scales the scene's force fields for this group (0 or more; slider stops at 2). `0` leaves it unaffected. |
+| **Influenced by Fluid Simulator** | `fluid_sim` | empty | All types except Sand | Name of the [fluid simulator](fluid_simulator.md) whose air pushes this group and is pushed by it. No padlock. |
+| **Strand Diameter (m)** | `strand_diameter` | 0.00008 | Rod | How thick one strand is, for the [fluid simulator's drag](fluid_simulator.md#hair-threads-and-ropes). Not scaled by **World Scaling**. Drawn while a fluid simulator is picked. No padlock. | <!-- [feature] prop:ObjectGroup.strand_diameter -->
 
 ### Friction at a Contact
 
@@ -282,12 +325,18 @@ Maps work on **Shell**, **Solid** and **Rod** groups. On **PDRD**, **Static** or
 | **Bending Damping** | `bending-damping` | **Bending Damping** | Shell, Rod |
 | **Strain Limit** | `strain-limit` | **Strain Limit** (a percentage) | Shell, Rod |
 | **Bend Plasticity Rate** | `bend-plasticity` | **Bend Theta**, in **Bend Plasticity** | Shell, Rod |
-| **Bend Recovery** | `bend-recovery` | **Bend Recovery**, with **Bend Plasticity** on | Shell, Rod |
+| **Bend Recovery** | `bend-recovery` | **Bend Recovery**, with **Bend Plasticity** or **Keeps Folds** on | Shell, Rod |
 | **Bending (Warp)** | `bend-warp` | **Bending Stiffness (Warp)** | Shell |
 | **Bending (Weft)** | `bend-weft` | **Bending Stiffness (Weft)** | Shell |
+| **Stretch Scale (Warp)** | `warp-scale` | **Stretch Scale (Warp)** | Shell |
+| **Stretch Scale (Weft)** | `weft-scale` | **Stretch Scale (Weft)** | Shell |
+| **Shear Ratio** | `shear-ratio` | **Shear Ratio**, with **Woven Shear** on | Shell |
+| **Shear Limit** | `shear-limit` | **Shear Limit**, with **Enable Strain Limit** on | Shell |
+| **Bend Friction** | `bend-friction` | **Bend Friction** | Shell |
+| **Fold Share** | `bend-plasticity-share` | **Fold Share**, with **Keeps Folds** on | Shell |
 | **Inflation Pressure** | `pressure` | n/a | none |
 
-The dropdown lists all twelve entries on every **Type**. A row the group's **Type** does not read is drawn in alert color.
+The dropdown lists all eighteen entries on every **Type**. A row the group's **Type** does not read is drawn in alert color.
 
 **Target** uses the slider's unit. A **Strain Limit** target is a percentage, and a **Young's Modulus** target follows **Density-Normalized (Pa/ρ)**. A target below the slider's minimum is refused, not clamped. `0` is valid for every parameter except **Young's Modulus** (minimum `0.01`).
 
@@ -312,6 +361,8 @@ Changing **Type** keeps the map rows. A **Type** that can use none still draws t
 <!-- [feature] op:object.ppf_remove_material_map -->
 A new row has **Parameter** **Young's Modulus**, **Source** **Vertex Group**, empty **Name**, **Target** `0` and **Enable** ticked. On a group of only Hair Curves objects, **Source** starts on **Attribute**. Click **-** (**Remove Material Map**) to remove the selected row.
 
+<!-- [feature] prop:MaterialMapSample.source_name -->
+<!-- [feature] prop:MaterialMapItem.source_name -->
 A list row shows **Enable**, the parameter, the source name, a `+N` badge for map samples and **Target**. The selected row expands into **Source**, **Name** and **Target**.
 
 **Source** sets where weights come from:
@@ -350,17 +401,22 @@ You can keyframe a parameter and map it at once. The map then blends from the ke
 <!-- [feature] hint:_draw_material_maps.interior_values_are_extended_from_the -->
 **Transfer** reads every source at the **Starting Frame** and ships one weight per vertex. Each triangle, tetrahedron or strand segment uses its vertices' average. On a **Solid**, you paint the visible mesh, and the interior takes values extended from it. The box notes *Interior values are extended from the painted surface*. Every element lands between the slider and the target.
 
-A row with **Enable** off is skipped. **Transfer** stops with a message for:
+A row with **Enable** off is skipped. **Transfer** stops with a message in these cases.
+
+Sources and objects:
 
 - a missing source name, or one an included object lacks
 - an unreadable source: not a point-domain scalar, or a changed vertex count
+- a **Vertex Group** source on Hair Curves
+- an included object that is missing or cannot carry weights
+
+Rows, targets and samples:
+
 - a parameter the group's **Type** does not read
 - two rows on one parameter
 - a target that is non-finite or below the slider's minimum
 - a parameter the group has switched off (see below)
 - a sample at or before the start frame, two on one frame, one unnamed, or any on a non-**Shell**
-- a **Vertex Group** source on Hair Curves
-- an included object that is missing or cannot carry weights
 
 A switched-off parameter is, for example, **Strain Limit** with **Enable Strain Limit** unticked. It can also be **Plasticity Rate** with **Plasticity** off. A **Shell** shrink other than `1` also disables **Strain Limit**. The message names the condition.
 
@@ -472,7 +528,7 @@ Damping adds a `(beta/dt) * K` term, where `K` is the element tangent stiffness 
 
 | Checkbox | Field label | Value | Changing **Density** |
 | --- | --- | --- | --- |
-| On | **Young's Modulus (Pa/ρ)** | Density-normalized, the unit the solver reads. | Leaves the motion unchanged. | <!-- [feature] prop:ObjectGroup.rod_young_modulus --> <!-- [feature] prop:ObjectGroup.shell_young_modulus --> <!-- [feature] prop:ObjectGroup.solid_young_modulus -->
+| On | **Young's Modulus (Pa/ρ)** | Density-normalized, the unit the solver reads. | Leaves the hanging shape unchanged. Air slows a lighter cloth more. | <!-- [feature] prop:ObjectGroup.rod_young_modulus --> <!-- [feature] prop:ObjectGroup.shell_young_modulus --> <!-- [feature] prop:ObjectGroup.solid_young_modulus -->
 | Off | **Young's Modulus (Pa)** | A true modulus, such as from a material table. The add-on divides it by density. | Changes the motion. |
 
 Set it in the panel, through `group.param`, a [material profile](#material-profiles) or `set_group_material_properties`. While it is on, `group.param` moduli are in Pa/ρ. [Presets](fabric_presets.md) turn it on.
@@ -489,8 +545,20 @@ Drawn on **Shell** and **Rod** groups. **Strain Limit** caps stretch beyond rest
 | --- | --- | --- | --- |
 | **Enable Strain Limit** | `enable_strain_limit` | `False` | Turns the limit on. |
 | **Strain Limit** | `strain_limit_percent` | 5.0 | Largest stretch as a percentage, 0 – 100. `0` applies no limit. Shown only while enabled. |
+| **Shear Limit** | `shear_limit_degrees` | 0.0 | **Shell** only. Largest angle in degrees by which warp and weft may leave the right angle, 0 – 89. `0` is none. Needs a UV map. No keyframe. | <!-- [feature] prop:ObjectGroup.shear_limit_degrees -->
+| **Ease In** | `ease_in` | `False` | Lets cloth start past the limit and draw in to its flat pattern. **Shell** groups with a [Flat Pattern](#rest-shape-per-object) object only. | <!-- [feature] prop:ObjectGroup.ease_in -->
 
 On a **Shell** group, a **Shrink X** or **Shrink Y** other than `1` disables the limit. The panel then shows *Shrink/extend disables strain limiting*. A **Rod** group has no such condition.
+
+**Ease In** is for a piece placed around a body larger than its cut size. Its stretched triangles start on an enlarged pattern, which shrinks to the real one over at least 0.2 s, as fast as the cloth follows. The main panel shows *Easing in: N left* during the run. If some never arrive, it warns *Ease In unfinished* with the worst stretch: the cloth is held open, so cut it larger. `get_remote_status` reports the same as `rest_easing`.
+
+**Transfer** refuses **Ease In** when:
+
+- a triangle past the limit starts more than 50% over its pattern
+- a **Shell** or **Solid** group in the scene has **Plasticity** on
+- an object's **Rest Shape** follows its shape-key mix
+- a pin uses **Track Rest-Pose Deformation**
+- a **Shrink** in the scene is keyframed
 
 ### Plasticity
 
@@ -510,20 +578,70 @@ On a **Solid**, **Plasticity** conflicts with a pin using [Track Rest-Pose Defor
 
 Drawn on **Shell** and **Rod** groups. **Rest Angle** sets where each shell hinge or rod joint is relaxed. **Bend Plasticity** lets that angle drift.
 
+The rows are listed below as rest angle and folds, bend friction, and bend plasticity.
+
+#### Rest Angle and Fold Rows
+
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | **Rest Angle** | `bend_rest_angle_source` | `FLAT` | **Flat / Straight** (`FLAT`): hinges flat, joints straight. **From Initial Geometry** (`FROM_GEOMETRY`): from the input pose. **From Reference Geometry** (`FROM_REFERENCE`): from each object's reference. |
-| **Bend Plasticity** | `enable_bend_plasticity` | `False` | Lets the rest angle drift. Not drawn under **From Reference Geometry**. |
+| **Keeps Folds** | `keep_folds` | `False` | **Shell** only. Cloth bent tighter than **Fold Radius** stays bent there. See [the notes below](#keeps-folds-and-fold-radius). | <!-- [feature] prop:ObjectGroup.keep_folds -->
+| **Fold Radius** | `fold_radius` | 0.0125 | A bend rounder than this springs back fully; a larger radius keeps more folds. See [the notes below](#keeps-folds-and-fold-radius). | <!-- [feature] prop:ObjectGroup.fold_radius -->
+| **Fold Share** | `fold_share` | 1.0 | How much of a bend past **Fold Radius** stays, 0 to 1. Shown while **Keeps Folds** is on. Cannot be keyframed. | <!-- [feature] prop:ObjectGroup.fold_share -->
+
+(keeps-folds-and-fold-radius)=
+
+##### Keeps Folds and Fold Radius
+
+- **Keeps Folds** also softens cloth where it lies over an edge, such as a waistband or a table. It sets the bend plasticity itself, so the **Bend Plasticity** rows are not drawn while it is on.
+- A bend tighter than **Fold Radius** keeps the curvature beyond `1 / Fold Radius`, so with `0.02` a bend of 8 mm rests at about 13 mm.
+- Keep the radius smaller than the bends the cloth hangs in by itself, or its flutes stay as creases. Use about `0.015` for wool suiting, `0.017` for cotton poplin.
+- The radius is a length in the scene, scaled by [World Scaling](scene.md#world-scaling) like **Contact Gap**.
+- It means the same on a fine and on a coarse mesh, but a fold cannot be tighter than about two edges.
+
+##### Fold Share
+
+The part of a bend that **Fold Share** does not keep springs back, however long the cloth is held. At `1` all of it stays, and cloth over an edge gives way like a hinge. A lower share keeps lighter creases and holds the cloth up better.
+
+#### Bend Friction Rows
+
+| UI label | Property key | Default | Description |
+| --- | --- | --- | --- |
+| **Bend Friction** | `bend_friction` | 0.0 | **Shell** only. Holds a soft bend. 0 and up (slider stops at 200); `0` is none. See [Bend Friction](#bend-friction-notes). | <!-- [feature] prop:ObjectGroup.bend_friction -->
+| **Bend Friction Range** | `bend_friction_range` | 10.0 | Change of curvature over which the friction builds up. A smaller change springs back. Below about `5` the friction acts up to 15 % too strongly. Cannot be keyframed. | <!-- [feature] prop:ObjectGroup.bend_friction_range -->
+
+(bend-friction-notes)=
+
+##### Bend Friction
+
+- It acts as threads rubbing on each other do. Its value is the largest curvature the cloth keeps once let go, in 1/m of the real cloth, so **World Scaling** does not change it.
+- Cotton shirting is about `40` and wool suiting about `20`, from memory of published measurements.
+- It works with **Keeps Folds** on or off, and it stiffens the drape.
+
+#### Bend Plasticity Rows
+
+| UI label | Property key | Default | Description |
+| --- | --- | --- | --- |
+| **Bend Plasticity** | `enable_bend_plasticity` | `False` | Lets the rest angle drift from where **Rest Angle** puts it. |
 | **Bend Theta** | `bend_plasticity` | 0.5 | Creep rate per second, 0 and up (slider stops at 10). Shown while **Bend Plasticity** is on. |
 | **Bend Threshold** | `bend_plasticity_threshold` | 0 | Dead-zone angle around the rest angle, 0 and up (slider stops at 180°). Shown while **Bend Plasticity** is on. |
-| **Bend Recovery** | `bend_recovery` | 0.0 | How fast a crease opens again toward the angle the cloth was built with, per second, 0 and up (slider stops at 10). Once let go, a crease fades to about a third in `1 / Bend Recovery` seconds. `0` keeps creases for good. Shown while **Bend Plasticity** is on. | <!-- [feature] prop:ObjectGroup.bend_recovery -->
-| **Creep Max Speed** | `bend_creep_max_speed` | 0.0 | Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. `0` is no limit. Cloth that is carried or turned as a whole counts as at rest. Shown while **Bend Plasticity** is on. Cannot be keyframed. | <!-- [feature] prop:ObjectGroup.bend_creep_max_speed -->
+| **Bend Recovery** | `bend_recovery` | 0.0 | How fast a crease opens again, per second, 0 and up (slider stops at 10). `0` keeps creases for good. Shown while **Bend Plasticity** or **Keeps Folds** is on. | <!-- [feature] prop:ObjectGroup.bend_recovery -->
+| **Creep Max Speed** | `bend_creep_max_speed` | 0.0 | Bending speed, in radians per second, above which creases stop forming and recovering. `0` is no limit. Shown while **Bend Plasticity** or **Keeps Folds** is on. Cannot be keyframed. | <!-- [feature] prop:ObjectGroup.bend_creep_max_speed -->
 
-With **Bend Plasticity** on, the rest angle drifts once the difference exceeds **Bend Threshold**. Under **From Reference Geometry**, any leftover plasticity value is not sent to the solver.
+- **Bend Recovery** opens a crease toward the angle the cloth was built with. Once let go, a crease fades to about a third in `1 / Bend Recovery` seconds.
+- **Creep Max Speed** makes cloth crease only where it rests. Cloth that is carried or turned as a whole counts as at rest.
+
+#### How Creases Form
+
+With **Bend Plasticity** on, the rest angle drifts once the difference exceeds **Bend Threshold**. A pressed fold on cloth that starts flat still opens to its rest angle. It drifts only once it bends back by more than the threshold. A fold that snaps open can swing past its rest angle and set there. More **Vertex Air Damping** avoids it.
+
+**Keeps Folds** and **Bend Plasticity** also work under **From Reference Geometry**. A pressed fold has the angle of its reference, and wearing the cloth adds folds to it. Cloth that starts bent, such as a sleeve around an arm, does not crease from that alone. A shape-key mix that is animated is the exception, since it sets the angles at every step; **Transfer** refuses the two together.
+
+#### Layout by Type
 
 | **Type** | Layout |
 | --- | --- |
-| **Shell** | One box below **Plasticity**: **Rest Angle**, then **Reference (per object)** or **Bend Plasticity**. |
+| **Shell** | One box below **Plasticity**: **Rest Angle**, **Reference (per object)** under **From Reference Geometry**, then **Keeps Folds** and **Bend Plasticity**. |
 | **Rod** | **Rest Angle** and **Reference (per object)** in the **Bend** box, under **Bend Stiffness**. **Bend Plasticity** has its own box below **Strain Limit**. |
 
 #### Reference Rest Angle
@@ -534,16 +652,24 @@ Under **From Reference Geometry**, every object in the group needs a reference. 
 2. In **Reference (per object)**, pick an object.
 3. Pick its **Source**:
    - **Reference Object** (default): a topological copy with moved vertices (by modifier, geometry nodes or hand). Make it active and click the eyedropper (**Pick Reference Object**). The eyedropper is gray unless a mesh or curve is active. **X** (**Clear Reference Object**) clears it. <!-- [feature] op:object.pick_bend_reference --> <!-- [feature] op:object.clear_bend_reference -->
-   - **Shape Key**: the stored shape of one key, picked in the search field. **Value** sliders, other keys and modifiers have no effect. **Basis** qualifies. Only meshes work; a curve or **Hair Curves** row says so. <!-- [feature] prop:ZOZO_CTS_OT_Set.value --> <!-- [feature] prop:SOLVER_OT_ExportStatisticsCSV.channel --> <!-- [feature] prop:DynParamKeyframe.scalar_value --> <!-- [feature] prop:AssignedObject.bend_ref_shape_key -->
+   - **Shape Key**: the stored shape of one key, picked in the search field. **Value** sliders, other keys and modifiers have no effect. **Basis** qualifies. Only meshes work; a curve or **Hair Curves** row says so. <!-- [feature] prop:ZOZO_CTS_OT_Set.value --> <!-- [feature] prop:AssignedObject.bend_ref_shape_key -->
    - **Shape Key Mix (Animated)**: the object's whole shape-key mix, before modifiers. Animated values (keyframes, drivers, NLA) make the rest angle follow. Absolute shape keys (**Relative** off) are refused.
-
-The **Reference Object** row shows the name, *No reference set: Transfer refuses this object*, or *Missing:* and the name.
-
-The mix row reads *Mix is animated: the rest angle follows it* or *Mix is not animated: the rest angle is the current mix*. Only shell hinges animate. An animated mix on **Rod** reads *An animated mix needs a Shell group* and is refused at **Transfer**.
 
 Reference topology is checked on pick and at **Transfer**. Renaming or removing a shape key makes **Transfer** refuse the object until you pick again. Each object keeps one reference of each kind; **Source** selects which is read.
 
-An older scene that used the former **From Reference Geometry** checkbox opens with **Rest Angle** set to **From Reference Geometry**. Every object in the group then reads its reference, even with **Enable Reference Rest Angle** unchecked.
+##### What the Rows Show
+
+The **Reference Object** row shows the name, *No reference set: Transfer refuses this object*, or *Missing:* and the name.
+
+The mix row reads *Mix is animated: the rest angle follows it* or *Mix is not animated: the rest angle is the current mix*. Only shell hinges animate. An animated mix on **Rod** reads *An animated mix needs a Shell group* and is refused at **Transfer**. With **Keeps Folds** or **Bend Plasticity** on, it reads *Mix is animated and Keeps Folds is on: Transfer refuses this*, or the same with *Bend Plasticity*.
+
+##### Older Scenes
+
+Older versions of the add-on hid both settings under **From Reference Geometry** and did not send them. A scene saved with one of them still on now uses it; turn it off to get the old result.
+
+An older scene that used the former **From Reference Geometry** checkbox opens with **Rest Angle** set to **From Reference Geometry**. Every object in the group then reads its reference.
+
+##### Setting a Reference Over MCP
 
 Over MCP, first set `bend_rest_angle_source` to `FROM_REFERENCE` with `set_group_material_properties`. Then use:
 
@@ -559,27 +685,74 @@ Drawn on **Shell** and **Solid** groups, below **Plasticity**. The rest shape is
 
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
-| **Source** | `rest_shape_source` | `INITIAL` | **Starting Pose** (`INITIAL`): the pose at start. **Shape Key Mix (Animated)** (`SHAPE_KEY_MIX`): the shape-key mix. |
+| **Source** | `rest_shape_source` | `INITIAL` | **Starting Pose** (`INITIAL`): the pose at start. **Shape Key Mix (Animated)** (`SHAPE_KEY_MIX`): the shape-key mix. **Flat Pattern (UV Map)** (`UV_PATTERN`, **Shell** only): the UV map, laid flat. |
+| **UV Map** | `pattern_uv_map` | empty | UV map holding the pattern. Empty uses the active one. | <!-- [feature] prop:AssignedObject.pattern_uv_map -->
+| **Pattern Scale** | `pattern_scale` | `1.0` | Meters per UV unit. | <!-- [feature] prop:AssignedObject.pattern_scale -->
+
+#### Shape Key Mix (Animated)
 
 **Shape Key Mix (Animated)** uses the whole mix before modifiers. With animated values (keyframes, drivers, NLA), the rest shape follows, so a sleeve can shorten or a body swell. The object stays fully dynamic. The row reads *Mix is animated: the rest shape follows it* or *Mix is not animated: the rest shape is the current mix*.
 
 On a **Solid**, the mix moves the surface and **Transfer** carries it into the tetrahedra. Uniform stretch, squash, shear or rotation reaches the interior exactly; the rest is smoothed inward. Mass stays as built.
 
-**Transfer** refuses the mix, naming the object, when:
+**Transfer** refuses the mix, naming the object, in these cases.
+
+The object's own keys, modifiers and frames:
 
 - the object has no shape keys, or they are absolute (**Relative** off)
 - a modifier changes the vertex count
-- the **Shell** group has **Strain Limit** on
-- the group has **Plasticity** on
-- any object in the scene has **Plasticity** or a keyframed **Shrink**
 - a pin uses **Track Rest-Pose Deformation** on the object
 - a mix frame collapses a **Shell** triangle
 - a mix frame collapses or inverts tetrahedra holding over 5% of a **Solid**'s volume (squashing or mirroring)
 
+Settings on the group or scene:
+
+- the **Shell** group has **Strain Limit** on
+- the group has **Plasticity** on
+- any object in the scene has **Plasticity** or a keyframed **Shrink**
+
 A few flat or inverted tetrahedra in a **Solid** are allowed. The solver holds them at a minimum thickness, and the build log gives their count.
 
+#### Flat Pattern (UV Map)
+
+**Flat Pattern (UV Map)** cuts the object the way a tailor cuts cloth. The UV map times **Pattern Scale** is the piece on the table, and the pose at start is only where it begins.
+
+- Each edge pulls toward its length in the pattern.
+- Seam lengths, ease and **Strain Limit** are measured against the pattern.
+- The grain follows the pattern: warp along U, weft along V, unless [**Grain**](#grain) turns it.
+
+**Transfer** refuses the pattern, naming the object, in these cases.
+
+The map and mesh:
+
+- the group is not a **Shell** group, or the object has no such UV map
+- a vertex has more than one UV position (the map is cut inside the piece); split the object there and sew it
+- a vertex belongs to no face
+- a modifier changes the faces; apply it
+- a triangle is flat in the map, or turned over against its neighbors
+
+Lengths, strain and stitches:
+
+- an edge starts below half or above twice its pattern length
+- a triangle starts past the group's **Strain Limit** and **Ease In** is off
+- the object has a welded stitch (a snapped pair with **Weld**, or **Weld Stitches**); sew the pieces with a seam instead
+
+[Check Start Pose](../sim/simulating.md#check-start-pose) reports the **Strain Limit** case before a **Transfer**.
+
 <!-- [feature] tool:set_rest_shape_source -->
-Over MCP, `set_rest_shape_source(group_uuid, object_name, source)` takes `INITIAL` or `SHAPE_KEY_MIX`. `get_group_objects` reports `rest_shape_source`.
+Over MCP, `set_rest_shape_source(group_uuid, object_name, source, pattern_uv_map, pattern_scale)` takes `INITIAL`, `SHAPE_KEY_MIX` or `UV_PATTERN`. `get_group_objects` reports `rest_shape_source`, `pattern_uv_map` and `pattern_scale`.
+
+#### Grain
+
+<!-- [feature] prop:AssignedObject.grain_angle -->
+**Grain** (`grain_angle`), on **Shell** groups, is the direction of the warp threads on the object's UV map, in degrees counterclockwise from U. The default `0` lays the warp along U. `90` lays it along V, the length of a pattern piece drawn upright. `45` is a bias cut.
+
+Everything that differs between warp and weft follows it: **Bending Stiffness (Warp)** and **(Weft)**, **Shrink X** and **Shrink Y**, and the settings of [Woven Cloth](#woven-cloth). The rest shape, the seams and the UV map stay as they are. An arrow on the piece in the viewport shows the direction. A face drawn mirrored on the UV map is turned over first, so its threads run the way they are drawn.
+
+An object without a UV map takes no **Grain**: **Transfer** refuses an angle other than `0`.
+
+<!-- [feature] tool:set_grain_angle -->
+Over MCP, `set_grain_angle(group_uuid, object_name, angle)` takes degrees, -180 to 180. `get_group_objects` reports `grain_angle`.
 
 ### Velocity Overwrite
 <!-- [feature] list:OBJECT_UL_VelocityKeyframesList -->
@@ -652,6 +825,8 @@ From Python, `Group.set_velocity(object_name, direction, speed, frame=1, ...)` a
 
 A **Shell** group (cloth) draws these rows, plus the [shared rows](#rows-by-group-type).
 
+### Stiffness and Density Rows
+
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | **Model** | `shell_model` | `BARAFF_WITKIN` | **Baraff-Witkin** (`BARAFF_WITKIN`) or **ARAP** (`ARAP`). |
@@ -661,18 +836,62 @@ A **Shell** group (cloth) draws these rows, plus the [shared rows](#rows-by-grou
 | **Bend Stiffness** | `bend` | 10.0 | Hinge stiffness between faces, 0 and up (slider stops at 100). **Rod** uses the same key on [its own scale](#bend-stiffness-on-a-rod). |
 | **Bending Stiffness (Warp)** | `bend_warp` | 0.0 | Extra bending stiffness for warp (UV X) fibers, added to **Bend Stiffness**. 0 and up (slider stops at 1e7). Needs a UV map. |
 | **Bending Stiffness (Weft)** | `bend_weft` | 0.0 | The same for weft (UV Y) fibers. 0 and up (slider stops at 1e7). Needs a UV map. |
+
+### Weave and Shrink Rows
+
+| UI label | Property key | Default | Description |
+| --- | --- | --- | --- |
+| **Stretch Scale (Warp)** | `warp_scale` | 1.0 | Factor on the stretch stiffness along warp (UV X), 0.0001 and up. See [Woven Cloth](#woven-cloth). |
+| **Stretch Scale (Weft)** | `weft_scale` | 1.0 | The same along weft (UV Y). |
+| **Woven Shear** | `enable_shear_ratio` | `False` | Sets the shear stiffness by **Shear Ratio** instead of **Poisson's Ratio**. |
+| **Shear Ratio** | `shear_ratio` | 0.05 | Shear stiffness as a share of the stretch stiffness, 0 and up. Shown while **Woven Shear** is on. |
 | **Shrink X** | `shrink_x` | 1.0 | Rest-shape scale along UV X (warp), 0.1 and up (slider stops at 2). Below `1` shrinks, above extends. |
 | **Shrink Y** | `shrink_y` | 1.0 | Rest-shape scale along UV Y (weft), same range. |
+
+### Inflate and Stitch Rows
+
+| UI label | Property key | Default | Description |
+| --- | --- | --- | --- |
 | **Inflate** | `enable_inflate` | `False` | Pressure along face normals. See [Inflate](#inflate). |
 | **Pressure (Pa)** | `inflate_pressure` | 0.0 | Pressure per face, 0 and up (slider stops at 100). Shown while **Inflate** is on. |
 | **Stitch Stiffness** | `stitch_stiffness` | 1.0 | Stiffness of loose-edge stitches, 0 and up (slider stops at 10000). |
+| **Weld Stitches** | `stitch_weld` | `False` | Joins the two ends of every loose edge into one vertex. See [Weld Stitches](#weld-stitches). | <!-- [feature] prop:ObjectGroup.stitch_weld -->
 
 Every key works in the panel, `group.param`, material profiles and `set_group_material_properties`. Without a UV map, a directional value shows a *has no UV map* warning, and the scene build rejects the object.
+
+### Woven Cloth
+
+Woven cloth resists stretch along its threads and gives way easily when warp and weft turn toward each other. That is why it stretches on the bias and drapes over a curve. These settings of the **Baraff-Witkin** model describe it:
+
+- **Woven Shear** (`enable_shear_ratio`) sets the shear stiffness by itself. While it is off, **Poisson's Ratio** sets it, which makes cloth stiffer on the bias than along its threads.
+- **Shear Ratio** (`shear_ratio`) is the shear stiffness as a share of the stretch stiffness. Woven cloth is about `0.05`. The panel, MCP and the API all use this number.
+- **Stretch Scale (Warp)** and **Stretch Scale (Weft)** multiply the stretch stiffness that **Young's Modulus** sets, along one set of threads each. `1` leaves it as it is.
+
+These settings have conditions:
+
+- **ARAP** has no threads, so **Transfer** refuses these settings there.
+- They need a UV map, and [**Grain**](#grain) turns them.
+- **Poisson's Ratio** cannot be keyframed while **Woven Shear** is on.
+
+A **Strain Limit** alone limits shear too and stiffens the cloth from the first load, so it hides a low **Shear Ratio**. Set a **Shear Limit** beside it, 30 to 45 degrees for woven cloth. The **Strain Limit** then acts along the threads only, and both stay silent until three quarters of their value.
+
+### Stitch Stiffness
 
 <!-- [feature] hint:_draw_stitch_stiffness.no_loose_edge_stitches_in_this -->
 Loose edges (edges on no face) become stitch constraints. **Stitch Stiffness**, on **Shell** and **Solid**, sets their stiffness. It is grayed out with *No loose-edge stitches in this group* when no mesh has one. **Rod** has no such field. A seam between two objects is a merge pair; see [Snap and Merge](../constraints/snap_merge.md).
 
 A stitch seam must join two vertices that belong to faces. **Transfer** refuses an unpinned faceless vertex partway along a loose edge. See [Transfer or build rejects the mesh](../../troubleshooting.md#transfer-or-build-rejects-the-mesh).
+
+### Weld Stitches
+
+**Weld Stitches** solves a **Shell** group's loose-edge seams as if they did not
+exist. The cloth stretches and bends across them like a single mesh.
+**Stitch Stiffness** then has no effect and is grayed out.
+
+The two ends of each loose edge must start within a quarter of the shortest
+edge beside them. Both sides of the seam need matching vertices. The scene build
+refuses other seams. For a seam between two objects, see
+[Weld Two Shells](../constraints/snap_merge.md#weld-two-shells).
 
 ### Shrink X / Shrink Y
 
@@ -698,18 +917,13 @@ A **Solid** group draws these rows and the [Tetrahedralizer](#tetrahedralizer-pe
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | **Model** | `solid_model` | `ARAP` | **Stable NeoHookean** (`STABLE_NEOHOOKEAN`) or **ARAP** (`ARAP`). |
-| **Density (kg/m³)** | `solid_density` | 100.0 | Range 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.solid_density --> <!-- [feature] prop:ObjectGroup.pdrd_density -->
+| **Density (kg/m³)** | `solid_density` | 100.0 | Range 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.solid_density -->
 | **Young's Modulus (Pa/ρ)** | `solid_young_modulus` | 500.0 | Stiffness, 0.01 – 1e9 (slider stops at 1e7). See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Poisson's Ratio** | `solid_poisson_ratio` | 0.35 | Slider covers 0 – 0.4999. Must be above 0 and below 0.5; `0` stops the solver with *Poisson's ratio must be positive*. |
 | **Shrink** | `shrink` | 1.0 | Uniform rest-shape scale, 0.1 and up (slider stops at 2). Below `1` shrinks, above extends. |
 | **Stitch Stiffness** | `stitch_stiffness` | 1.0 | Stiffness of loose-edge stitches, 0 and up (slider stops at 10000). |
-| **Skin** | `enable_skin` | `False` | Gives the surface its own stretch stiffness. See [Skin](#skin). |
-| **Skin Young's Modulus (Pa)** | `skin_young_modulus` | 1000.0 | In pascals, not density-normalized, 0 and up (slider stops at 1e6). Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_young_modulus -->
-| **Skin Poisson's Ratio** | `skin_poisson_ratio` | 0.35 | Range 0.0001 – 0.4999. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_poisson_ratio -->
-| **Skin Strain Limit** | `enable_skin_strain_limit` | `False` | Caps how far the skin can stretch. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.enable_skin_strain_limit -->
-| **Skin Strain Limit (%)** | `skin_strain_limit_percent` | 5.0 | Range 0 – 100. `1` allows 1% stretch. Shown while **Skin Strain Limit** is on. | <!-- [feature] prop:ObjectGroup.skin_strain_limit_percent -->
 
-Every key works in the panel, `group.param`, material profiles and `set_group_material_properties`.
+The **Skin** rows are listed under [Skin](#skin). Every key on this group works in the panel, `group.param`, material profiles and `set_group_material_properties`.
 
 Loose edges become stitches as on a **Shell**. Each end must be a vertex of a face. **Transfer** refuses a faceless vertex partway along a loose edge, pinned or not.
 
@@ -724,6 +938,14 @@ Loose edges become stitches as on a **Shell**. Each end must be a vertex of a fa
 - The surface resists stretching like a **Shell** with that modulus and **Density-Normalized** off.
 - It adds stiffness, not mass or bending stiffness.
 - The interior keeps its own **Young's Modulus** and **Poisson's Ratio**.
+
+| UI label | Property key | Default | Description |
+| --- | --- | --- | --- |
+| **Skin** | `enable_skin` | `False` | Gives the surface its own stretch stiffness. |
+| **Skin Young's Modulus (Pa)** | `skin_young_modulus` | 1000.0 | In pascals, not density-normalized, 0 and up (slider stops at 1e6). Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_young_modulus -->
+| **Skin Poisson's Ratio** | `skin_poisson_ratio` | 0.35 | Range 0.0001 – 0.4999. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_poisson_ratio -->
+| **Skin Strain Limit** | `enable_skin_strain_limit` | `False` | Caps how far the skin can stretch. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.enable_skin_strain_limit -->
+| **Skin Strain Limit (%)** | `skin_strain_limit_percent` | 5.0 | Range 0 – 100. `1` allows 1% stretch. Shown while **Skin Strain Limit** is on. | <!-- [feature] prop:ObjectGroup.skin_strain_limit_percent -->
 
 For a soft body in a taut surface, use **Stable NeoHookean** with **Poisson's Ratio** around 0.45. Then raise **Skin Young's Modulus** until the shape holds.
 
@@ -796,7 +1018,7 @@ A **Rod** group (a strand) draws these rows, the **Bend** box and the [shared ro
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | *(no Model row)* | `rod_model` | `ARAP` | Always ARAP, the only accepted value. |
-| **Density (kg/m)** | `rod_density` | 1.0 | Line density, 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.rod_density -->
+| **Density (kg/m)** | `rod_density` | 1.0 | Line density, 0.000001 – 10000. A single hair weighs about 0.0000065. | <!-- [feature] prop:ObjectGroup.rod_density -->
 | **Young's Modulus (Pa/ρ)** | `rod_young_modulus` | 10000.0 | Stiffness, 0.01 – 1e9 (slider stops at 1e7). See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Shrink** | `length_factor` | 1.0 | Rest-length scale of every segment, 0.1 and up (slider stops at 2). |
 | **Bend Stiffness** | `bend` | 1.0 | Resistance to curving, 0 and up (slider stops at 100). |
@@ -925,7 +1147,7 @@ Its box draws, in order:
 
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
-| **Density (kg/m³)** | `pdrd_density` | 100.0 | Mass is density times enclosed volume; also sets inertia. Range 0.01 – 10000. |
+| **Density (kg/m³)** | `pdrd_density` | 100.0 | Mass is density times enclosed volume; also sets inertia. Range 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.pdrd_density -->
 | **Restitution** | `pdrd_restitution` | 0.0 | 0 – 1. See [Restitution](#restitution). |
 
 Both keys work in the panel, `group.param`, material profiles and `set_group_material_properties`.
@@ -1105,7 +1327,7 @@ the room between neighbors, and the coarse mesh keeps the gap it was given.
 - **It only lowers the gap**, absolute or ratio. A keyframed **Contact Gap** is capped at every frame.
 - **It works per triangle and strand segment**, so only dense areas are lowered.
 - **Room** is the smallest nearby triangle height or segment length, less twice the **Contact Offset** (its largest keyed value).
-- **Groups:** Solid, Shell, Rod, PDRD and Static. On colliders and rigid bodies, which have no self-contact, it just keeps the gap at mesh scale.
+- **Groups:** Solid, Shell, Rod and Static. On colliders, which have no self-contact, it keeps the gap at mesh scale. A rigid body has no limit and keeps the gap it asks for.
 - **Allow Self-Intersections** objects keep your gap, though the row is still drawn.
 - **Range 1 to 50.** Lower it if a fine mesh still resists folding. Raise it to keep more of your gap, such as between stacked layers; neighbors then come closer to touching.
 - **No keyframe, no padlock.** It is read at the **Starting Frame**. **Paste Material Params** and profiles overwrite it (`contact_gap_limit_percent`).
@@ -1291,7 +1513,7 @@ After a build, covered pairs are tinted light blue on the start frame, labelled 
 
 ## Loose-Edge Stitches
 
-At **Transfer**, each loose edge (on no face) of a **Shell** or **Solid** mesh becomes a stitch. **Stitch Stiffness** is the only control; no button creates or removes stitches. For allowed end vertices, see [Shell-Specific](#shell-specific) and [Solid-Specific](#solid-specific).
+At **Transfer**, each loose edge (on no face) of a **Shell** or **Solid** mesh becomes a stitch. **Stitch Stiffness** sets its force, and a **Shell** can [weld](#weld-stitches) it instead; no button creates or removes stitches. For allowed end vertices, see [Shell-Specific](#shell-specific) and [Solid-Specific](#solid-specific).
 
 ```{figure} ../../images/material_params/loose_edge_stitch.png
 :alt: Two subdivided square Shell patches stacked with a gap, connected by vertical red tubes. Each tube is an edge that belongs to no face and becomes a stitch constraint.

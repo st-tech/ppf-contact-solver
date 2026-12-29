@@ -9,7 +9,9 @@ from bpy.types import Operator  # pyright: ignore
 from ..core import stitch_cache
 from ..models.collection_utils import safe_update_index
 from ..models.groups import get_addon_data
-from ..models.groups import iterate_active_object_groups, unstitchable_pair_refusal
+from ..models.groups import (
+    iterate_active_object_groups, pair_supports_weld, unstitchable_pair_refusal,
+)
 from ..i18n.text import iface_
 
 
@@ -73,6 +75,18 @@ def merge_pair_problem(scene, pair, member_types=None):
 
     if member_types is None:
         member_types = _member_types(scene)
+    if pair.weld and pair_is_sewn(pair):
+        from .seam_ops import fold_problem, read_seams
+
+        problem = fold_problem(scene, pair)
+        if problem is not None:
+            return problem
+        for seam in read_seams(pair):
+            if seam["stride"] > 1:
+                return iface_(
+                    "seam '{name}' ties only some of its vertices, and Bends as "
+                    "One needs every one; set its stride to 1 or turn it off"
+                ).format(name=seam["name"])
     if not pair.object_a_uuid or not pair.object_b_uuid:
         return iface_(
             "one of its objects has no UUID; remove the pair and snap again"
@@ -106,6 +120,11 @@ def merge_pair_problem(scene, pair, member_types=None):
     )
     if refusal is not None:
         return iface_("{refusal}; remove the pair").format(refusal=refusal)
+    from .seam_ops import seam_problem
+
+    problem = seam_problem(scene, pair)
+    if problem is not None:
+        return problem
     text = pair.cross_stitch_json
     if not text:
         return iface_("it has no stitch points; click Re-snap or remove the pair")
@@ -162,6 +181,35 @@ def merge_pair_problem(scene, pair, member_types=None):
     return None
 
 
+def pair_welds(scene, pair, member_types=None) -> bool:
+    """Whether *pair* is solved as one welded mesh: **Weld** is on, it was not
+    sewn, and both of its objects are shells."""
+    return _weld_on(scene, pair, member_types) and not pair_is_sewn(pair)
+
+
+def pair_bends(scene, pair, member_types=None) -> bool:
+    """Whether the solver bends across the seams of *pair*: **Weld** is on and
+    the pair was sewn. Its stitch stays soft, so the pieces may start apart."""
+    return _weld_on(scene, pair, member_types) and pair_is_sewn(pair)
+
+
+def pair_is_sewn(pair) -> bool:
+    """Whether *pair* holds tailored seams."""
+    from .seam_ops import read_seams
+
+    return bool(read_seams(pair))
+
+
+def _weld_on(scene, pair, member_types) -> bool:
+    if not pair.weld:
+        return False
+    if member_types is None:
+        member_types = _member_types(scene)
+    return pair_supports_weld(
+        member_types.get(pair.object_a_uuid), member_types.get(pair.object_b_uuid)
+    )
+
+
 def pair_stitch_row_count(pair) -> int:
     """The number of stitch rows a merge pair's stored stitch carries.
 
@@ -193,6 +241,7 @@ def pair_has_stitch(pair) -> bool:
     return pair_stitch_row_count(pair) > 0
 
 
+# [node] merge
 # [feature] op:object.remove_merge_pair
 class OBJECT_OT_RemoveMergePair(Operator):
     """Remove the selected merge pair"""

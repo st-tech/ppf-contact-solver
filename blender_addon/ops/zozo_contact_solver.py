@@ -76,7 +76,7 @@ def _is_json_property(python_type):
 
 def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
     """Build a bpy.types.Operator subclass for a single MCP handler."""
-    from ..mcp.undo_steps import operator_pushes_undo
+    from ..mcp.undo_steps import operator_pushes_undo, scene_not_editable
 
     wrapper = handler_info["func"]
     schema = handler_info["schema"]
@@ -166,6 +166,12 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
                 value = float32_decimal(value)
             args[p_name] = value
 
+        # The gate the MCP tool of the same name passes.
+        locked = scene_not_editable(name, args)
+        if locked is not None:
+            self.report({"ERROR"}, locked)
+            return {"CANCELLED"}
+
         result = _wrapper(args)
 
         if isinstance(result, dict) and result.get("status") == "error":
@@ -188,7 +194,7 @@ def register():
 
     # Import handlers to ensure they're registered
     from ..mcp import blender_handlers  # noqa: F401
-    from ..mcp.handlers import connection, console, debug, group, remote, scene, simulation  # noqa: F401
+    from ..mcp.handlers import connection, console, debug, group, remote, scene, seam, simulation  # noqa: F401
     from ..mcp.decorators import get_handler_registry
 
     registry = get_handler_registry()

@@ -70,34 +70,9 @@
 //! both go through `vec_add_scaled`, because a matrix times a scalar is that
 //! scalar applied to each of its stored floats.
 //!
-//! # THE FOLDS THAT PRODUCE THOSE SCALARS RUN ON THE HOST, AND THAT IS A
-//! RECORDED DIVERGENCE
-//!
-//! Read the list above for what it says and not for what it looks like it
-//! says. Each entry is true of the ARITHMETIC once the scalar exists; none of
-//! them is a claim about how the scalar was reduced out of the mesh, and the
-//! reduction is where this file diverges.
-//!
-//! Each of those scalars should fall out of a DEVICE reduction, a warp-shuffle
-//! tree into a block tree into a strided fold, ending in a read of four bytes.
-//! This module instead calls `ReadbackBuffer::download` on the whole array and
-//! folds it in `super::reduce` over rayon, everywhere it needs one: `max_u` and
-//! `reach` at the start of the step, `max_sigma` over the shell faces and the
-//! rods, the count of removed Dirichlet rows, `max_dx` inside the Newton loop,
-//! and both strain-limit times of impact. Four bytes should cross the seam
-//! where `vertices`, `faces` or `rods` floats cross today, and the arithmetic
-//! on top of the scalar is the same either way, so nothing in the list above
-//! shows the difference.
-//!
-//! **THIS IS A RECORDED DIVERGENCE, NOT A TRANSPORT PREFERENCE**, and it takes
-//! the same shape the PCG scalars do: a pass whose work is proportional to the
-//! mesh belongs on the device, and running it on the host is a different solver
-//! rather than a slower one. It is not closable from this file:
-//! `kernels/primitives/reduce.kernel.cpp` declares `warp_reduce` and
-//! `block_reduce` as `[[seam::device_fn]]` and declares NO `[[seam::entry]]`, so
-//! there is no reduction for `driver/launch.rs` to bind and no verb on `Device`
-//! to dispatch. Adding one is what closes every one of those folds at once, and
-//! converting any of them any other way would be inventing a second design.
+//! The mesh-wide scalars above (`max_u`, `reach`, `max_sigma`, `max_dx`, the
+//! strain-limit times of impact) are folded on the device
+//! (`super::reduce::DeviceFold`), so a few bytes cross the seam for each.
 
 use crate::data::{DataSet, ParamSet, StepResult};
 
@@ -111,7 +86,7 @@ use super::{assemble, cut_solve, dirichlet, log, pcg};
 use ppf_cts_compute::{Device, EncoderExt, Fault, Handle};
 use super::kernels::{
     SandGrainCondenseRowArgs, SandGrainIntegrateRowArgs, SandGrainRecoverRowArgs,
-    BlockJacobiInvertRowArgs, ComputeTargetSeedArgs, VecFillArgs, DxMagnitudeArgs, DxSeedArgs, FixXzDragArgs, PositionAcceptArgs,
+    BlockJacobiInvertRowArgs, ComputeTargetSeedArgs, VecFillArgs, DxMagnitudeArgs, DxSeedArgs, PositionAcceptArgs,
     PositionStepArgs, RewindFixArgs, VelocityTermsArgs,
 };
 
@@ -160,18 +135,12 @@ struct StepParams {
     /// The factor the cross-stitch length cap scales its rest length by. One
     /// scene-wide scalar, read by the stitch layer and by nothing else.
     stitch_length_factor: f32,
+    stitch_closing: f32,
     /// The barrier shape, as the `repr(C)` discriminant the shared bodies
     /// dispatch over. Carried as an integer because that is what crosses the
     /// FFI boundary; `Barrier` itself is the Rust mirror of the C++ enum.
     barrier: u32,
     disable_contact: bool,
-    disable_pin_dof_removal: bool,
-    /// The `fix-xz` drag's threshold, and the switch that decides whether the
-    /// drag runs at all: at zero the step dispatches neither half. Both halves
-    /// ship, so a scene setting it is accepted rather than refused, which
-    /// `refusal.rs` asserts as a difference against the same scene with the
-    /// threshold off.
-    fix_xz: f32,
 }
 
 impl StepParams {
@@ -196,12 +165,107 @@ impl StepParams {
             line_search_max_t: p.line_search_max_t,
             eiganalysis_eps: p.eiganalysis_eps,
             stitch_length_factor: p.stitch_length_factor,
+            stitch_closing: p.stitch_closing,
             barrier: p.barrier as u32,
             disable_contact: p.disable_contact,
-            disable_pin_dof_removal: p.disable_pin_dof_removal,
-            fix_xz: p.fix_xz,
         }
     }
+}
+
+/// How many Newton iterations in a row a pose is watched over before the step
+/// may be called settled ahead of `min-newton-steps`, and how far it may have
+/// come over them, as a multiple of the largest single move among them.
+///
+/// THE SIZE OF ONE MOVE CANNOT TELL A SETTLED POSE FROM A SLOW ONE. A body
+/// loaded just past its friction limit starts to slide through moves of 1e-7 m
+/// an iteration, no longer than the round-off a resting body shows, but every
+/// one in the same direction: over eight of them it comes about six times as far
+/// as over one, where round-off comes about once as far. A bound on the
+/// single move that such a body passes ends its step early every time, and it
+/// slid up to 40 % less. Over four iterations the two are not told apart well
+/// enough either: bodies lost up to 8 % of their slide.
+const SETTLED_WINDOW: u32 = 8;
+const SETTLED_DRIFT: f32 = 1.5;
+
+/// The run of small, uncut moves the current iteration belongs to
+/// ([`SETTLED_WINDOW`]).
+#[derive(Default)]
+struct SettleWatch {
+    /// The iteration whose pose the run is measured from, `None` outside one.
+    since: Option<u32>,
+    /// The largest move of a vertex in one iteration after that one.
+    largest: f32,
+}
+
+/// What an iteration means for the run it belongs to.
+#[derive(Debug, PartialEq)]
+enum Watched {
+    /// Nothing to do.
+    Go,
+    /// A run starts: keep this pose.
+    Keep,
+    /// The run is long enough: settled if the pose came no further than this
+    /// from the kept one, and otherwise this pose is the next one to keep.
+    Measure(f32),
+}
+
+impl SettleWatch {
+    /// Iteration `step` moved no vertex by more than `increment`. One that the
+    /// line search cut (not `whole`) moved little because it was cut, and one
+    /// that moved by more than `length` is still on its way: both end the run.
+    fn observe(&mut self, step: u32, increment: f32, whole: bool, length: f32) -> Watched {
+        if !(whole && increment <= length) {
+            self.since = None;
+            return Watched::Go;
+        }
+        let Some(since) = self.since else {
+            self.keep(step);
+            return Watched::Keep;
+        };
+        self.largest = self.largest.max(increment);
+        if step < since + SETTLED_WINDOW {
+            return Watched::Go;
+        }
+        let drift = SETTLED_DRIFT * self.largest;
+        self.keep(step);
+        Watched::Measure(drift)
+    }
+
+    fn keep(&mut self, step: u32) {
+        self.since = Some(step);
+        self.largest = 0.0;
+    }
+}
+
+/// The largest distance of a vertex between the iterate and the pose kept in
+/// `still_x`, which this overwrites.
+///
+/// # Safety
+///
+/// As [`advance`].
+unsafe fn distance_from_kept<D: Device>(
+    device: &mut D,
+    state: &mut SolverState,
+    vertices: u32,
+) -> Result<f32, Fatal> {
+    let difference = PositionStepArgs {
+        eval_x: state.still_x.handle(),
+        direction: state.eval_x.handle(),
+        scale: 1.0,
+        count: vertices,
+        seam_arena_count: 0,
+    };
+    device.launch("step.settle_difference", &difference, vertices)?;
+    let magnitude = DxMagnitudeArgs {
+        direction: state.still_x.handle(),
+        magnitude: state.scalar.handle(),
+        count: vertices,
+        seam_arena_count: 0,
+    };
+    device.launch("step.settle_magnitude", &magnitude, vertices)?;
+    let a = state.scalar.handle();
+    // Safety: the buffer outlives the call and names `vertices` floats.
+    Ok(unsafe { state.fold.max(device, "step.settle_max", a, vertices, 0.0) }?)
 }
 
 /// The most a PDRD body may inflate, relative to its size, in one Newton
@@ -228,31 +292,16 @@ fn bound_pdrd_rotation(dtheta: &[f32], toi_recale: f32, toi: f32) -> f32 {
     }
 }
 
-/// `fix_index` for every vertex, which `compute_target` and the seed both read.
-///
-/// Gathered into its own array because the shared body takes the index list
-/// rather than the whole `VertexProp`: the same body serves a backend whose
-/// props live in a different layout. Written into a buffer the driver already
-/// owns, so a step allocates nothing.
-///
-/// # Safety
-/// `data` must address a live `DataSet` whose prop array is `out.len()` long.
 /// The fraction of a grain's spin angular momentum fed back into its
-/// translation, read from `PPF_SAND_SPIN_COUPLE` and defaulting to 0.5.
+/// translation.
 ///
 /// 0.5 IS NEAR-TEXTBOOK ROLLING WHILE STAYING BOUNDED. Fully included, the spin
 /// propels the translation which feeds the spin, which is a runaway rather than
 /// a stiff case; zero leaves rolling to decay to about a third of the textbook
 /// rate.
-fn sand_spin_couple() -> f32 {
-    std::env::var("PPF_SAND_SPIN_COUPLE")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0.5)
-}
+const SAND_SPIN_COUPLE: f32 = 0.5;
 
-/// The under-roll fraction the grain spin integrate caps omega at, read from
-/// `PPF_SAND_ROLL_RESIST` and defaulting to 0.05.
+/// The under-roll fraction the grain spin integrate caps omega at.
 ///
 /// ZERO IS NOT THE NEUTRAL VALUE HERE, WHICH IS WHY THIS IS NOT A LITERAL.
 /// The cap is `(1 - roll_resist)` times the no-slip rate `|v_t| / (dt * r)`.
@@ -266,18 +315,13 @@ fn sand_spin_couple() -> f32 {
 /// The spin integrate takes `c_roll` as a literal `0.0` and `roll_resist` as
 /// THIS, so the two trailing arguments of that dispatch do not agree and must
 /// not be written as if they did.
-fn sand_roll_resist() -> f32 {
-    std::env::var("PPF_SAND_ROLL_RESIST")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0.05)
-}
+const SAND_ROLL_RESIST: f32 = 0.05;
 
 /// Whether `PPF_SAND_NO_ROLL` pins every grain's omega at zero so grains slide
 /// instead of roll, which is the lever for separating a rolling artifact from a
 /// sliding one. Presence is the signal; the value is not read.
 fn sand_no_roll() -> bool {
-    std::env::var_os("PPF_SAND_NO_ROLL").is_some()
+    crate::env_options::sand_no_roll()
 }
 
 /// A per-step delay in milliseconds, for a caller that needs to OBSERVE a run
@@ -303,7 +347,7 @@ fn sand_no_roll() -> bool {
 /// two halves that are not comparable.
 fn step_delay() -> std::time::Duration {
     static DELAY: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
-    *DELAY.get_or_init(|| parse_step_delay(std::env::var("PPF_STEP_DELAY_MS").ok().as_deref()))
+    *DELAY.get_or_init(|| parse_step_delay(crate::env_options::step_delay_ms().as_deref()))
 }
 
 /// The parse, split out so it can be tested without the process environment.
@@ -321,16 +365,11 @@ fn parse_step_delay(value: Option<&str>) -> std::time::Duration {
     )
 }
 
-/// One `advance()`.
-///
-/// # Safety
-/// `data` must address a live `DataSet`, `param` a live `ParamSet` the host
-/// keeps for the whole run, and `state` must have been allocated for this scene.
 /// Bring the Schwarz preconditioner up to date for this Newton step.
 ///
-/// EXTRACTED SO BOTH SOLVE PATHS CAN INSTALL IT. The hierarchy is set on the
-/// operator BEFORE the caller branches on `aggregate_locked`, so the locked
-/// solve gets the preconditioner the scene asked for. A locked scene that took
+/// EXTRACTED SO BOTH SOLVE PATHS CAN INSTALL IT. The locked solve and the free
+/// solve each call it, so the locked solve gets the preconditioner the scene
+/// asked for. A locked scene that took
 /// block-Jacobi regardless would answer `precond = schwarz` with a label rather
 /// than a preconditioner.
 ///
@@ -393,6 +432,11 @@ unsafe fn refresh_multigrid<D: Device>(
     super::multigrid::refresh(device, multigrid, operator.rows_view(empty), block_diagonal, removed)
 }
 
+/// One `advance()`.
+///
+/// # Safety
+/// `data` must address a live `DataSet`, `param` a live `ParamSet` the host
+/// keeps for the whole run, and `state` must have been allocated for this scene.
 pub unsafe fn advance<D: Device>(
     device: &mut D,
     data: &DataSet,
@@ -489,6 +533,8 @@ pub unsafe fn advance<D: Device>(
     //
     if vertices == 0 {
         let dt = prm.dt * prm.playback;
+        // An emitter may blow among still colliders alone.
+        step_air(device, state, &prm, dt)?;
         (*param).prev_dt = dt;
         (*param).time += f64::from(dt / prm.playback);
         (*param).time_f32 = (*param).time as f32;
@@ -549,10 +595,8 @@ pub unsafe fn advance<D: Device>(
                  guarantee, which this backend does not perform",
             ));
         };
-        let _phase = super::phase::start("contact.rebuild_trees");
         let _lbvh = std::time::Instant::now();
-        contact.rebuild_trees(device, data, mesh_refs, curr, windows)?;
-        drop(_phase);
+        contact.rebuild_trees(device,mesh_refs, curr, windows)?;
         // Name: LBVH Build Time
         // Format: list[(time, ms)]
         // Map: lbvh_build
@@ -729,6 +773,9 @@ pub unsafe fn advance<D: Device>(
         surface,
         prm.time as f32,
     )?;
+    // THE FLUID SIMS STEP NEXT, on the same positions, and add their push to that
+    // evaluation. A scene with none dispatches nothing here.
+    step_air(device, state, &prm, dt)?;
     compute_target(
         device,
         &prm,
@@ -747,13 +794,13 @@ pub unsafe fn advance<D: Device>(
     // The iterate starts at the committed pose. DEVICE WORK now that both are
     // device buffers, rather than a round trip through the host.
     state.eval_x.copy_from(device, &state.positions)?;
+    super::bend_friction::open(device, state)?;
+    super::plasticity::open(device, data, state)?;
 
     // STEP A8. Which vertices leave the system as exact Dirichlet rows. A fix
     // pin inside a PDRD body keeps its barrier instead (it owns no per-vertex
-    // DOF), and the A/B lever reverts every pin to the barrier; PDRD is refused
-    // here, so the mask is `fix_index > 0` unless the lever is set.
+    // DOF), so the mask is `fix_index > 0` outside a PDRD body.
     //
-    let disable_dof_removal = prm.disable_pin_dof_removal;
     // ON THE DEVICE, BOTH HALVES. A dispatch over the vertices writes the mask
     // off the record (`vertex_dof_removal_mask`), and the fold below reduces it
     // to one word. Walking every vertex on the host, uploading the mask and
@@ -769,7 +816,6 @@ pub unsafe fn advance<D: Device>(
         let count = vertices as u32;
         let mask_args = crate::driver::kernels::VertexDofRemovalMaskArgs {
             prop: state.prop_vertex.handle(),
-            disable: u32::from(disable_dof_removal),
             mask: state.dof_mask.handle(),
             count,
             seam_arena_count: 0,
@@ -820,48 +866,21 @@ pub unsafe fn advance<D: Device>(
     // `::log::` PREFIX. The DOF-removal count is not part of the solver's own
     // transcript, so it takes the timestamped Rust convention; only a line
     // belonging to that transcript goes out bare (see `super::log`).
-    if !DOF_REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst)
-        && (removed > 0 || disable_dof_removal)
-    {
+    if !DOF_REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) && removed > 0 {
         ::log::info!(
-            "dof-removal: {removed} pinned vertices eliminated as Dirichlet BCs ({})",
-            if disable_dof_removal {
-                "DISABLED via env"
-            } else {
-                "enabled"
-            }
+            "dof-removal: {removed} pinned vertices eliminated as Dirichlet BCs (enabled)"
         );
-    }
-    if disable_dof_removal && removed == 0 && !state.fix.is_empty() {
-        // The lever leaves every fix pin on the barrier path, which this
-        // driver does not assemble. Rather than run a scene whose pins are held
-        // by nothing, say so.
-        return Err(Fatal::invariant(
-            "solver driver: PPF_DISABLE_PIN_DOF_REMOVAL reverts every fix pin to the contact \
-             barrier, which this backend does not assemble, so the pins would be held by \
-             nothing at all. Unset it to run this scene here",
-        ));
     }
 
     let mut toi_advanced: f64 = 0.0;
+    // What the strain limiter let through of the last search direction.
+    let mut limiter_left = 1.0f32;
     let mut step: u32 = 1;
     let mut final_step = false;
     // A SOLVE WHOSE DIRECTION THE LINE SEARCH IS EXPECTED TO CUT MAY STOP
     // EARLY (`cut_solve.rs`). The expectation is carried in the state from one
-    // line search to the next; no direction of an earlier step is offered to
-    // this one's first solve.
-    let early_stop_on = !cut_solve::disabled();
+    // line search to the next.
     state.cut_expectation.begin_step();
-    state.dx_carried_ready = false;
-    // True while the last direction applied was one stopped early that the
-    // line search did not cut: the step held it back, and the loop does not
-    // end on it.
-    let mut held_back = false;
-    // Whether a solve of this step has been armed and found its bound usable.
-    // Until one has, no direction is kept for the next solve: a tied scene, a
-    // scene with a massless free vertex and the solve paths that never arm
-    // the stop then pay nothing for it.
-    let mut early_stop_usable = false;
     // THE CONTACT STEP'S CONVERGENCE, for restitution only. A restitution
     // weight carries the committed position's error into the velocity, divided
     // by `theta * dt`, so a contact step left at the usual single iteration
@@ -872,7 +891,7 @@ pub unsafe fn advance<D: Device>(
     // above), or until the iteration stops making progress (below), and never
     // past `max-newton-steps`. A scene with no restitution iterates exactly as
     // before.
-    let convergence_tolerance: Option<f32> = if state.restitution_active {
+    let contact_precision: Option<f32> = {
         let floors = super::scene::slice(&data.constraint.floor)
             .iter()
             .filter(|floor| !floor.kinematic)
@@ -885,9 +904,12 @@ pub unsafe fn advance<D: Device>(
             .filter(|ghat| *ghat > 0.0)
             .reduce(f32::min)
             .map(|ghat| (*param).constraint_tol * ghat)
-    } else {
-        None
     };
+    let convergence_tolerance = contact_precision.filter(|_| state.restitution_active);
+    // Cosserat frames and sand grains turn as well as move, which the increment
+    // does not measure, so their scenes always run to `min-newton-steps`.
+    let may_settle = state.cosserat.slots == 0 && grains == 0;
+    let mut watch = SettleWatch::default();
     // How many contacts the iteration assembled, its increment, and the
     // progress bookkeeping: the smallest increment so far, the one before,
     // whether that one went down and whether it set a new minimum, and how
@@ -908,6 +930,10 @@ pub unsafe fn advance<D: Device>(
     // repeatedly, while a climb and its descent never do.
     let mut contacts: u64;
     let mut increment: f32;
+    // The increment of the rigid bodies with no coefficient, and whether the
+    // loop has turned to them (below).
+    let mut still_increment = 0.0f32;
+    let mut settling = false;
     let mut best_increment = f32::INFINITY;
     let mut previous_increment = f32::INFINITY;
     let mut previous_descended = false;
@@ -921,6 +947,9 @@ pub unsafe fn advance<D: Device>(
     // already brought back the first time, so only its target is rebuilt.
     let mut reduction_repeat = false;
     let mut last_toi: f32 = 1.0;
+    // The smallest share an iteration of this step was cut to (`limiting.rs`).
+    let mut worst_share = 1.0f32;
+    super::limiting::record(None);
     // Whether any pair of this step can carry friction, and so whether the
     // friction's memory records and commits (`driver/friction_memory.rs`).
     let frictional = scene_has_friction(data);
@@ -950,7 +979,7 @@ pub unsafe fn advance<D: Device>(
                 log::c_exponential(toi_advanced, 2)
             );
             // THE ADVICE DEPENDS ON WHETHER ANYTHING IS PRESCRIBED. The first
-            // wording is `main.cu:747`'s and names the cause that report was
+            // wording is the reference's and names the cause that report was
             // written for. In a scene with no fix pin it names a thing the
             // scene does not contain, and the reader goes looking for a pin;
             // what holds such a step is a contact, so the report says that.
@@ -1107,19 +1136,6 @@ pub unsafe fn advance<D: Device>(
             seam_arena_count: 0,
         };
         device.launch("step.dx_seed", &seed_args, vertices as u32)?;
-        // THE CARRIED START TAKES THE SAME PRESCRIBED ROWS, so it differs from
-        // the seeded start on free rows only.
-        if state.dx_carried_ready {
-            let carried_seed_args = DxSeedArgs {
-                eval_x: state.eval_x.handle(),
-                target: state.target.handle(),
-                prop: state.prop_vertex.handle(),
-                dx: state.dx_carried.handle(),
-                count: vertices as u32,
-                seam_arena_count: 0,
-            };
-            device.launch("step.dx_seed", &carried_seed_args, vertices as u32)?;
-        }
 
         // RECORDED AND NOT PRINTED: the head of a Newton iteration is not one
         // of the solver's own printed scopes. Its span overlaps the assembly's,
@@ -1146,9 +1162,7 @@ pub unsafe fn advance<D: Device>(
         } else {
             dt
         };
-        let _phase = super::phase::start("assemble.momentum");
-        assemble::momentum(device, data, param, state, dt)?;
-        drop(_phase);
+        assemble::momentum(device, param, state, dt)?;
 
         // THE ELASTIC SUB-TIMER spans the five elastic layers alone: the
         // momentum layer above and the stitch below are outside it, so the
@@ -1157,7 +1171,7 @@ pub unsafe fn advance<D: Device>(
         // STEP B7a. The rod bending layer, FIRST of the five elastic
         // dispatches, so it is assembled before every other elastic term. The
         // order is load-bearing because the assembled sums are fp32.
-        assemble::rod_bend(device, data, state, &mut fixed, dt)?;
+        assemble::rod_bend(device,state, &mut fixed, dt)?;
 
         // STEP B7b. The rod stretch layer, SECOND of the five.
         assemble::rod_stretch(device, data, state, &mut fixed, dt)?;
@@ -1165,9 +1179,7 @@ pub unsafe fn advance<D: Device>(
         // STEP B7c. The shell membrane layer. BEFORE the tets: the five
         // elastic dispatches run as rod bend, rod, shell face, tet and hinge,
         // and the assembled sums are fp32, so the order decides the last bits.
-        let _phase = super::phase::start("assemble.shell_membrane");
         assemble::shell_membrane(device, data, prm.eiganalysis_eps, state, &mut fixed, dt)?;
-        drop(_phase);
 
         // STEP B7d. The tet elastic layer.
         assemble::tet_elastic(device, data, prm.eiganalysis_eps, state, &mut fixed, dt)?;
@@ -1175,9 +1187,7 @@ pub unsafe fn advance<D: Device>(
         // STEP B7e. The shell hinge bending layer, LAST of the five elastic
         // dispatches, so it is assembled after the membrane and after the
         // tets.
-        let _phase = super::phase::start("assemble.shell_bending");
         assemble::shell_bending(device, data, state, &mut fixed, dt)?;
-        drop(_phase);
         // Name: Assembly: Elastic
         // Format: list[(time, ms)]
         // Description:
@@ -1193,7 +1203,6 @@ pub unsafe fn advance<D: Device>(
         // is the step ratio the position predictor scales its velocity by, so
         // the frame predictor extrapolates over the same step.
         {
-            let _phase = super::phase::start("assemble.cosserat");
             let tr = if prm.prev_dt > 0.0 { dt / prm.prev_dt } else { 1.0 };
             super::cosserat::State::assemble(state, device, &mut fixed, dt, tr)?;
         }
@@ -1204,9 +1213,9 @@ pub unsafe fn advance<D: Device>(
         // contracts. Placing it after the snapshot would leave every contact on
         // a stitched scene measuring itself against a matrix the stitch blocks
         // are missing from.
-        let _phase = super::phase::start("assemble.stitch");
-        assemble::stitch(device, data, prm.stitch_length_factor, state, &mut fixed)?;
-        drop(_phase);
+        assemble::stitch(device, data, prm.stitch_length_factor, prm.stitch_closing, state, &mut fixed)?;
+        assemble::seam_bend(device, data, state, &mut fixed)?;
+        super::stitch_line::State::assemble(state, device, &mut fixed, dt)?;
 
         // STEP B9. Snapshot the elastic matrix. The contact stiffness reads
         // this reference rather than the matrix it is about to add to, so the
@@ -1326,11 +1335,11 @@ pub unsafe fn advance<D: Device>(
                     // search refreshes the leaves for its own sweep afterwards.
                     if state.restitution_active {
                         contact.refresh_leaves(
-                            device, data, mesh_refs, curr, state.eval_x.handle(), 1.0, windows,
+                            device,mesh_refs, curr, state.eval_x.handle(), 1.0, windows,
                         )?;
                     }
                     contact.refresh_contact_queries(
-                        device, data, mesh_refs, state.eval_x.handle(), curr,
+                        device,mesh_refs, state.eval_x.handle(), curr,
                         state.restitution_active, windows,
                     )?;
                 }
@@ -1375,7 +1384,6 @@ pub unsafe fn advance<D: Device>(
                     fix,
                     sphere,
                     floor,
-                    push,
                     // THE THREE GRAIN SCHUR BLOCKS, per vertex and owned here.
                     // They are sized with the scene whenever it carries grains,
                     // so the analytic pass writes into an array that exists
@@ -1399,7 +1407,6 @@ pub unsafe fn advance<D: Device>(
                 };
                 let mut outcome = analytic.assemble(
                     device,
-                    data,
                     mesh_refs,
                     param,
                     curr,
@@ -1409,7 +1416,6 @@ pub unsafe fn advance<D: Device>(
                     floor,
                     &mut reference,
                     &mut fixed,
-                    push,
                     force.handle(),
                     diagonal.handle(),
                     grain_angular,
@@ -1429,7 +1435,6 @@ pub unsafe fn advance<D: Device>(
                     if let Some(contact) = contact_state.as_mut() {
                         outcome = contact.assemble_collision_mesh_prepared(
                             device,
-                            data,
                             mesh_refs,
                             param,
                             curr,
@@ -1437,7 +1442,6 @@ pub unsafe fn advance<D: Device>(
                             &mut reference,
                             &mut fixed,
                             force.handle(),
-                            push,
                             statistics,
                             memory,
                         );
@@ -1465,7 +1469,6 @@ pub unsafe fn advance<D: Device>(
                     force,
                     diagonal,
                     eval_x,
-                    push,
                     grain_omega: omega,
                     grain_torque: torque,
                     grain_stiffness: stiffness,
@@ -1479,7 +1482,6 @@ pub unsafe fn advance<D: Device>(
                 match contact_state.as_mut() {
                     Some(contact) => contact.assemble_prepared(
                         device,
-                        data,
                         mesh_refs,
                         param,
                         curr,
@@ -1487,7 +1489,6 @@ pub unsafe fn advance<D: Device>(
                         &mut reference,
                         &mut fixed,
                         force.handle(),
-                        push,
                         grain_omega,
                         grain_torque,
                         grain_stiffness,
@@ -1609,7 +1610,7 @@ pub unsafe fn advance<D: Device>(
             let self_contact = state
                 .contact
                 .as_ref()
-                .map_or(0, |contact| contact.assembled);
+                .map_or(0, |contact| contact.contacts());
             let constraint = state
                 .analytic
                 .as_ref()
@@ -1665,7 +1666,7 @@ pub unsafe fn advance<D: Device>(
                 // its translation, read from the environment and defaulting to
                 // 0.5, which is near-textbook rolling while staying bounded:
                 // fully included it is a positive-feedback runaway.
-                spin_couple: sand_spin_couple(),
+                spin_couple: SAND_SPIN_COUPLE,
                 count: vertices as u32,
                 seam_arena_count: 0,
             };
@@ -1730,13 +1731,20 @@ pub unsafe fn advance<D: Device>(
         // the solve, and it covers all THREE of this driver's solve branches.
         // A timer around the unreduced branch alone would leave every PDRD and
         // every locked scene with no `> linsolve` line at all.
+        //
+        // THE SOLVE AND THE LINE SEARCH MAY RUN TWICE, and the loop that lets
+        // them is not indented, so that the steps below keep their places. A
+        // solve paused by the early stop (`cut_solve.rs`) whose direction the
+        // line search does not cut goes on to `cg-tol` and is searched again.
+        // Every other iteration leaves the loop on its first pass.
+        let (report, toi_recale, toi, sl_toi) = 'direction: loop {
         let _linsolve = std::time::Instant::now();
         // STEP B17. The linear solve.
         // The pattern handles are taken BEFORE the destructure below, which
         // holds the state's fields disjointly and so cannot lend the whole of
         // it to a method.
         let pattern_refs = state.fixed_pattern_refs();
-        // THE TIES' VIEW, `None` on a scene without one. It rides on the
+        // The ties' view, `None` on a scene without one. It rides on the
         // operator, so every application of it below, in whichever solve, is
         // the operator restricted to the subspace the ties leave free.
         let tie_view = state.tie.view(state.dof_mask.handle());
@@ -1753,10 +1761,9 @@ pub unsafe fn advance<D: Device>(
             pcg: work,
             contact: contact_state,
             prop_vertex,
+            dof_mask,
             pull,
             pin_set,
-            dx_carried,
-            dx_carried_ready,
             cut_expectation,
             cut_staging,
             ..
@@ -1775,6 +1782,7 @@ pub unsafe fn advance<D: Device>(
             }),
             fixed: fixed.view(),
             diagonal: diagonal.span(0, 9 * vertices),
+            removed: dof_mask.handle(),
             // THE DIFFERENCE FORM RIDES WITH THE MULTIGRID AND WITH NOTHING ELSE.
             // Its coarse correction is a vector the plain product cannot
             // resolve in single precision, so a solve preconditioned by it
@@ -1828,14 +1836,25 @@ pub unsafe fn advance<D: Device>(
             count: vertices as u32,
             seam_arena_count: 0,
         };
-        let inverted = device.run("step.block_jacobi_invert", |encoder| {
+        let inverted = device.run_and_wait("step.block_jacobi_invert", |encoder| {
             // Safety: both arrays are borrowed for the whole call and hold one
             // 3x3 block per vertex.
             unsafe { encoder.elements(&invert_args, vertices as u32) }
         });
         if let Err(fault) = inverted {
             return Err(match fault {
-                Fault::Device { diag, .. } => Fatal::invariant(format!(
+                // Held at its strain limit while something pulls on, the
+                // limiter's barrier grows until it overflows.
+                Fault::Device { region: "step.block_jacobi_invert", .. } if limiter_left < 1.0e-2 => {
+                    Fatal::invariant(format!(
+                        "the cloth is pulled further than its strain limit lets it stretch: \
+                         the last step could go {limiter_left:.1e} of its way before a triangle \
+                         or a rod reached the limit, and the force that holds it there grew past \
+                         what the solver can represent. Move the pins less, or slower, or raise \
+                         or turn off the strain limit"
+                    ))
+                }
+                Fault::Device { region: "step.block_jacobi_invert", diag } => Fatal::invariant(format!(
                     "solver driver: {} block-Jacobi diagonal block(s) are not positive \
                      definite. Every block is inverted through a floored symmetric \
                      eigendecomposition, so this means the assembled block is NaN, \
@@ -1856,7 +1875,7 @@ pub unsafe fn advance<D: Device>(
         // positions the frames were built at, runs `Q M Q z = Q (b - M q)`, and
         // verifies the solved correction carries no forbidden angular
         // increment.
-        let report = if state.cosserat.slots > 0 {
+        let mut report = if state.cosserat.slots > 0 {
             // THE AUGMENTED SOLVE, which a scene with Cosserat frames takes
             // whole: the frames couple to their vertices through the shear, so
             // the vertex rows and the frame rows are one system. PDRD bodies, a
@@ -1906,7 +1925,7 @@ pub unsafe fn advance<D: Device>(
                 // THE LOCK STATE, for a scene that carries both. The reduced
                 // solve projects the FULL-SPACE product inside its own operator
                 // rather than being wrapped by the lock, which is the order
-                // `cg_rigid_translation_locked` uses and the only order that is
+                // the reference's `cg_rigid_translation_locked` uses and the only order that is
                 // the same operator.
                 lock,
                 pcg_locked,
@@ -1939,9 +1958,9 @@ pub unsafe fn advance<D: Device>(
                 &pcg_rigid.zero,
             )?;
             // SEED THE RUNNING ROTATION FROM THE POSE THIS RUN WAS HANDED,
-            // once, behind the `pdrd_rprev_seeded` latch. The fit above has
-            // just written each body's absolute
-            // best-fit rotation into `rigid_state`, so the seed is a copy.
+            // once, behind the `rigid_rotation_seeded` latch. The fit above
+            // has just written each body's absolute best-fit rotation into
+            // `rigid_state`, so the seed is a copy.
             //
             // THE IDENTITY IS ONLY RIGHT ON A FRESH SCENE. An unrotated body
             // fits to the identity and the two agree, which is why this is
@@ -2150,8 +2169,7 @@ pub unsafe fn advance<D: Device>(
                 dx.handle(),
                 pcg_locked.q.handle(),
             )?;
-            // THE PRECONDITIONER THE SCENE ASKED FOR, ON THIS PATH TOO. The
-            // hierarchy is installed before the locked branch is taken, so a
+            // THE PRECONDITIONER THE SCENE ASKED FOR, ON THIS PATH TOO, so a
             // locked scene that set `precond = schwarz` gets Schwarz rather
             // than block-Jacobi under a Schwarz label.
             let sweep = match (*param).precond {
@@ -2172,7 +2190,6 @@ pub unsafe fn advance<D: Device>(
                 }
                 crate::data::PrecondMode::BlockJacobi => None,
             };
-            super::dump_linsys::maybe_dump(device, &operator, force.handle(), eval_x.handle(), vertices)?;
             let solved = pcg::solve_locked(
                 device,
                 &operator,
@@ -2256,15 +2273,14 @@ pub unsafe fn advance<D: Device>(
                 }
                 crate::data::PrecondMode::BlockJacobi => None,
             };
-            super::dump_linsys::maybe_dump(device, &operator, force.handle(), eval_x.handle(), vertices)?;
-            // ARM THE EARLY STOP WHEN THIS DIRECTION IS EXPECTED TO BE CUT. A
-            // tie rewrites the operator and the held rows of `dx`, which the
-            // bound's diagonal and the carried vector do not follow, so a tied
-            // scene solves as it always has; so does the trailing iteration.
-            let mut armed = early_stop_on
-                && !final_step
+            // ARM THE EARLY STOP WHEN THIS DIRECTION MAY BE CUT. A tie
+            // rewrites the operator, which the bound's diagonal does not
+            // follow, so a tied scene solves as it always has; so does the
+            // trailing iteration.
+            let mut armed = !final_step
                 && tie_view.is_none()
-                && cut_expectation.expects_cut();
+                && !work.resumes()
+                && cut_expectation.may_be_cut();
             if armed {
                 // THE BOUND'S DIAGONAL, staged again only when something it is
                 // built from has changed: the step size, which vertices are
@@ -2279,13 +2295,8 @@ pub unsafe fn advance<D: Device>(
                     cut_staging.set_current(vertices, dt, generation, pulls, unbounded);
                 }
                 armed = cut_staging.bounded();
-                early_stop_usable = armed;
             }
-            work.arm_early_stop(armed.then(|| pcg::EarlyStop {
-                ratio: cut_solve::MISSED_ENERGY_RATIO,
-                start: dx_carried_ready.then(|| dx_carried.handle()),
-                verify: cut_solve::verify(),
-            }));
+            work.arm_early_stop(armed.then(|| cut_solve::missed_energy_ratio(prm.cg_tol)));
             let report = pcg::solve(
                 device,
                 &operator,
@@ -2297,20 +2308,9 @@ pub unsafe fn advance<D: Device>(
                 prm.cg_tol,
                 prm.cg_max_iter,
             )?;
-            if matches!(report.outcome, pcg::Outcome::IndefiniteMatrix) {
-                super::dump_linsys::dump_on_breakdown(
-                    device,
-                    &operator,
-                    force.handle(),
-                    eval_x.handle(),
-                    vertices,
-                    work.direction(),
-                    state.prop_vertex.host(),
-                )?;
-            }
             if matches!(report.outcome, pcg::Outcome::NonSpdPreconditioner)
                 && (*param).precond == crate::data::PrecondMode::Multigrid
-                && std::env::var_os("PPF_DUMP_MG_ON_BREAKDOWN").is_some()
+                && crate::env_options::dump_mg_on_breakdown()
             {
                 super::dump_linsys::write_tagged(
                     device, &operator, force.handle(), eval_x.handle(), vertices, "mgbreak",
@@ -2320,30 +2320,102 @@ pub unsafe fn advance<D: Device>(
             }
             report
         };
-        // `PPF_VERIFY_EARLY_STOP`: the solve ran on past the look its early stop
-        // would have fired on, and what it gained after that look must be
-        // within the bound that look computed. The allowance is the float
-        // noise of two sums of the size of the energy held.
-        if let Some(check) = state.pcg.take_bound_check() {
-            if check.gained_after > check.bound + 1.0e-3 * check.held {
-                return Err(Fatal::invariant(format!(
-                    "solver driver: the early stop's bound did not hold at Newton iteration {step}: \
-                     at PCG iteration {} the iterate held {:e} and the bound on what it missed was \
-                     {:e}, but the solve went on to gain {:e}",
-                    check.iteration, check.held, check.bound, check.gained_after,
-                )));
-            }
-        }
         // THE HELD ROWS OF THE CORRECTION, from their controllers' solved rows
         // and the consistency term the seed left in them, before anything reads
         // `dx` (the rescale, the step, the line search).
         if let Some(tie) = tie_view {
             tie.finish(device, dx.handle())?;
         }
+        // A TRUNCATED SOLVE IS JUDGED here, while the matrix it was given stands:
+        // the vertex of an object whose rigid motion it left out. Only the
+        // step's trailing solve is, since what an earlier one leaves out the
+        // next is asked for again.
+        //
+        // ONE THAT LOST A MOTION GOES ON from its iterate. What the truncation
+        // rejected is one search direction, whose curvature the round-off of a
+        // stiffer object elsewhere in the scene can hide; the residual gives a
+        // new one. The solve has failed when going on wins none of the motion
+        // back. A solve with frames, rigid bodies, locks or ties does not go on:
+        // each keeps part of its iterate outside `dx`.
+        let goes_on = tie_view.is_none()
+            && state.cosserat.slots == 0
+            && pdrd_bodies == 0
+            && locked_groups == 0;
+        let mut lost: Option<super::unresolved::Lost> = None;
+        if final_step && matches!(report.outcome, pcg::Outcome::CurvatureTruncated) {
+            let mut held = vec![false; vertices];
+            state.tie.mark_vertices(&mut held);
+            state.cosserat.mark_vertices(&mut held);
+            if locked_groups > 0 {
+                for (held, lock) in held.iter_mut().zip(state.translation_lock_index.host()) {
+                    *held |= *lock != u32::MAX;
+                }
+            }
+            let matrix = super::dump_linsys::read(device, &operator, vertices)?;
+            let mut correction = vec![0.0f32; 3 * vertices];
+            // Its own copy: going on names the buffer, which withdraws the mirror.
+            force.download(device)?;
+            let asked = force.host().to_vec();
+            state.eval_x.download(device)?;
+            state.target.download(device)?;
+            loop {
+                dx.read(device, 0, &mut correction)?;
+                let found = super::unresolved::lost_motion(&super::unresolved::System {
+                    matrix: &matrix,
+                    force: &asked,
+                    step: &correction,
+                    position: state.eval_x.host(),
+                    target: state.target.host(),
+                    props: &state.prop_vertex.host()[..vertices],
+                    held: &held,
+                    dt,
+                });
+                let won = match (&lost, &found) {
+                    (Some(before), Some(now)) => now.ratio < before.ratio,
+                    _ => true,
+                };
+                lost = found;
+                let Some(now) = lost else { break };
+                if !goes_on || !won || report.iterations >= prm.cg_max_iter {
+                    break;
+                }
+                ::log::info!(
+                    "* cg goes on: the iterate leaves out {:.3e} times the motion it has",
+                    now.ratio
+                );
+                let sweep = match (*param).precond {
+                    crate::data::PrecondMode::Schwarz => Some(pcg::Sweep::Schwarz(&mut state.schwarz)),
+                    crate::data::PrecondMode::Multigrid => Some(pcg::Sweep::Multigrid(&mut state.multigrid)),
+                    crate::data::PrecondMode::BlockJacobi => None,
+                };
+                // To the same residual: this solve's is relative to the one it
+                // starts from.
+                let next = pcg::solve(
+                    device,
+                    &operator,
+                    inverse.span(0, 9 * vertices),
+                    force.handle(),
+                    dx.handle(),
+                    work,
+                    sweep,
+                    prm.cg_tol / report.relative_residual,
+                    prm.cg_max_iter - report.iterations,
+                )?;
+                report = pcg::Report {
+                    outcome: next.outcome,
+                    iterations: report.iterations + next.iterations,
+                    relative_residual: report.relative_residual * next.relative_residual,
+                };
+                if !matches!(report.outcome, pcg::Outcome::CurvatureTruncated) {
+                    lost = None;
+                    break;
+                }
+            }
+        }
         drop(operator);
-        // Give the value array back so the next iteration reuses it.
-        state.fixed_values = fixed.into_values();
-
+        // A PAUSED SOLVE'S MARKS AND ITS LINE SEARCH'S WAIT for the verdict at
+        // the loop's end, so that every channel keeps one entry per iteration.
+        let held_marks = state.pcg.paused().then(log::hold);
         // Name: Linear Solve Time
         // Format: list[(time, ms)]
         // Map: pcg_linsolve
@@ -2360,8 +2432,6 @@ pub unsafe fn advance<D: Device>(
         // `?` inside a branch above escapes without this row, and that path is
         // a `Fatal` that ends the run rather than a failed step.
         log::mark("advance", "linsolve", _linsolve.elapsed());
-
-        // STEP B17a. The solve's verdict.
         // Name: Linear Solve Iteration Count
         // Format: list[(time, iterations)]
         // Map: pcg_iter
@@ -2401,18 +2471,39 @@ pub unsafe fn advance<D: Device>(
         // answer, and the day a degrade path is added this becomes a `Number`
         // and starts printing.
         log::mark("advance", "schwarz_fallback", log::Marked::quiet(0.0));
+
+        // STEP B17a. The solve's verdict.
         match report.outcome {
-            // BOTH ARE SUCCESSES, and the truncation reports itself at the
-            // site where it happens (`pcg.rs`). Nothing is added here.
             pcg::Outcome::Converged => {
-                // How long a solve to `cg-tol` is here, which is what decides
-                // whether stopping one early can save anything.
-                state.cut_expectation.record_full_solve(report.iterations);
+                // How long a Newton solve to `cg-tol` is here, which is what
+                // decides whether stopping one early can save anything. The
+                // trailing iteration solves on a shorter clock and says
+                // nothing about it (`cut_solve.rs`).
+                if !final_step {
+                    state.cut_expectation.record_full_solve(report.iterations);
+                }
             }
-            pcg::Outcome::CurvatureTruncated => {}
-            // A direction the step below cuts or holds back; see the loop's
-            // head and `cut_solve.rs`.
-            pcg::Outcome::EnergyConverged => {}
+            // A SUCCESS, reported where it happens (`pcg.rs`), unless it left an
+            // object's rigid motion out: that one hangs in the air
+            // (`unresolved.rs`), and the step fails as at the cap below.
+            pcg::Outcome::CurvatureTruncated => {
+                if let Some(super::unresolved::Lost { vertex, .. }) = lost {
+                    let object = state.prop_vertex.host()[vertex].object_index;
+                    super::unresolved::record(super::unresolved::Unresolved {
+                        object: (object != crate::data::NO_OBJECT_INDEX).then_some(object),
+                        iterations: report.iterations,
+                        residual: report.relative_residual,
+                        tolerance: prm.cg_tol,
+                    });
+                    result.pcg_success = false;
+                    return Ok(result);
+                }
+            }
+            // A direction the line search has to cut, or the solve goes on;
+            // see the loop's end and `cut_solve.rs`.
+            pcg::Outcome::EnergyConverged => {
+                state.cut_expectation.record_early_stop(report.iterations);
+            }
             pcg::Outcome::MaxIterations => {
                 // A FAILURE: the cap is reported as `### cg failed` with
                 // `pcg_success = false` and an abandoned step.
@@ -2536,7 +2627,24 @@ pub unsafe fn advance<D: Device>(
         // decide whether the search direction must be rescaled before
         // the line search.
         log::mark("advance", "max_dx", max_dx as f64);
-        increment = max_dx;
+        // THE CONVERGENCE LOOP ASKS FIRST ABOUT THE BODIES THAT NEED IT, those
+        // with a restitution. Newton can cycle for good on any other vertex: a
+        // cube with no restitution landing in the same step then ended the
+        // loop for every bouncing body, and they committed a pose that was no
+        // solution of the step. Once the bouncing bodies are there it asks
+        // about the other rigid ones too, which it would otherwise leave
+        // wherever their iteration stood: that cube hopped 7 mm at a step
+        // whose solution lifts it 2.
+        increment = match state.restitution.as_ref() {
+            Some(restitution) if final_step => {
+                state.scalar.download(device)?;
+                let moves = state.scalar.host();
+                still_increment = restitution.largest_still(moves);
+                let bouncing = restitution.largest(moves);
+                if settling { bouncing.max(still_increment) } else { bouncing }
+            }
+            _ => max_dx,
+        };
         // A NaN magnitude would read as no step limit through `min`; it stops the
         // run instead. A zero magnitude (nothing moves) needs no limit.
         let max_dx = super::ccd::certified_fraction(max_dx, "search-direction magnitude");
@@ -2582,28 +2690,6 @@ pub unsafe fn advance<D: Device>(
         };
         device.launch("step.position_step", &step_args, vertices as u32)?;
 
-        // STEP B21 and B22. The `fix-xz` position drag, the half that moves the
-        // accepted step. Its momentum half is assembled above, and the two ship
-        // together: the momentum term is what the linear system is built from
-        // and this clamp is what the step does, so a backend carrying one alone
-        // would solve a system that does not describe the step it then takes.
-        //
-        // IT DRAGS TOWARD `vertex.prev`, THE PREVIOUS STEP, not toward the
-        // pre-step iterate `target` now holds. Those differ once the Newton
-        // loop has taken more than one step, and the previous step is the one
-        // the clamp is defined against.
-        if prm.fix_xz != 0.0 {
-            let drag_args = FixXzDragArgs {
-                eval_x: state.eval_x.handle(),
-                previous: prev,
-                dof_removed: state.dof_mask.handle(),
-                threshold: prm.fix_xz,
-                count: vertices as u32,
-                seam_arena_count: 0,
-            };
-            device.launch("step.fix_xz_drag", &drag_args, vertices as u32)?;
-        }
-
         // RECORDED AND NOT PRINTED: the rescale and the position step are not
         // one of the solver's own printed scopes.
         log::mark(
@@ -2630,7 +2716,7 @@ pub unsafe fn advance<D: Device>(
             } = &mut *state;
             let (start, finish) = (target.handle(), eval_x.handle());
             if let Some(contact) = contact_state.as_mut() {
-                contact.refresh_leaves(device, data, mesh_refs, start, finish, prm.line_search_max_t, windows)?;
+                contact.refresh_leaves(device,mesh_refs, start, finish, prm.line_search_max_t, windows)?;
             }
             // THIS SCOPE CLOSES BEFORE THE LINE SEARCH OPENS, which is what
             // puts `> aabb_update` above `> line_search` in the stream. It
@@ -2708,7 +2794,7 @@ pub unsafe fn advance<D: Device>(
                          vertex against a sphere or a floor",
                     ));
                 };
-                analytic.line_search(device, data, mesh_refs, param, start, finish, fix.handle(), sphere, floor)?
+                analytic.line_search(device,mesh_refs, param, start, finish, fix.handle(), sphere, floor)?
             };
             // A FIX-PINNED VERTEX DRIVEN THROUGH A COLLIDER IS REPORTED, NOT
             // CLAMPED. It has no freedom to yield, so a clamped time of impact
@@ -2758,7 +2844,7 @@ pub unsafe fn advance<D: Device>(
             // step contact bounded from one a limiter did.
             //
             // RECORDED AND NOT PRINTED. The value keeps its stream file, which
-            // `examples/metal_pdrd_*_fixture.py` read, and stays out of the
+            // the PDRD acceptance scenes read, and stays out of the
             // printed transcript.
             log::mark(
                 "advance",
@@ -2899,18 +2985,26 @@ pub unsafe fn advance<D: Device>(
             rigid_rotation_step.read(device, 0, &mut dtheta)?;
             toi = bound_pdrd_rotation(&dtheta, toi_recale, toi);
         }
-        // A DIRECTION STOPPED EARLY IS NEVER TAKEN WHOLE. What the line search
-        // found, before any holding back, is what the next solve's expectation
-        // reads; a direction it did not cut is held to a fraction, and the
-        // loop goes on to a solve that runs to `cg-tol`.
-        let cut_by_search = toi_recale * toi < 1.0;
-        let stopped_early = matches!(report.outcome, pcg::Outcome::EnergyConverged);
-        held_back = stopped_early && !cut_by_search;
-        if stopped_early {
-            toi = toi.min(cut_solve::HELD_BACK_FRACTION);
+        // A DIRECTION STOPPED EARLY IS NEVER TAKEN WHOLE. Where nothing cuts
+        // it, it is not known to be the direction the full solve gives: that one
+        // may meet a contact this one passes by. So the solve goes on to
+        // `cg-tol` and the line search runs again from the same positions.
+        if state.pcg.paused() && toi_recale * toi >= 1.0 {
+            state.eval_x.copy_from(device, &state.target)?;
+            state.pcg.resume_paused();
+            if let Some(marks) = held_marks {
+                marks.discard();
+            }
+            continue 'direction;
         }
+        drop(held_marks);
+        break 'direction (report, toi_recale, toi, sl_toi);
+        };
+        // Give the value array back so the next iteration reuses it.
+        state.fixed_values = fixed.into_values();
+        let stopped_early = matches!(report.outcome, pcg::Outcome::EnergyConverged);
         if !final_step {
-            state.cut_expectation.record_search(cut_by_search);
+            state.cut_expectation.record_search(toi_recale * toi < 1.0);
         }
         // Name: Early-Stopped Linear Solve
         // Format: list[(time, count)]
@@ -2921,7 +3015,6 @@ pub unsafe fn advance<D: Device>(
         // energy the direction can give, 0 if it ran to the tolerance. Such a
         // direction is never applied in full.
         log::mark("advance", "early_stop", log::Marked::quiet(if stopped_early { 1.0 } else { 0.0 }));
-        let toi = toi;
         // Name: Line Search Time of Impact
         // Format: list[(time, ratio)]
         // Description:
@@ -2932,6 +3025,18 @@ pub unsafe fn advance<D: Device>(
         // accepted, smaller values mean the line search cut it short.
         log::mark("advance", "toi", toi as f64);
         last_toi = toi;
+        limiter_left = sl_toi;
+        // The error-reduction iteration does not advance the clock, so its cut
+        // does not shorten the step.
+        if !final_step && toi < worst_share {
+            worst_share = toi;
+            let cause = limiting_cause(device, data, state, prm.line_search_max_t, toi, sl_toi)?;
+            super::limiting::record(Some(super::limiting::Cut {
+                cause,
+                share: toi,
+                iteration: step,
+            }));
+        }
         if toi <= f32::EPSILON {
             // BOTH LINES BELONG TO THE SOLVER'S OWN TRANSCRIPT, both at `%.2e`.
             log::message!("### ccd failed (toi: {})", log::c_exponential(f64::from(toi), 2));
@@ -2954,23 +3059,6 @@ pub unsafe fn advance<D: Device>(
         // double, because it accumulates across every Newton iteration.
         if !final_step {
             toi_advanced += (1.0 - toi_advanced).max(0.0) * f64::from(toi_recale * toi);
-        }
-        // WHAT THE NEXT SOLVE IS OFFERED, when it may stop early: this
-        // direction scaled by the fraction the step leaves untaken. For a
-        // quadratic energy that vector solves the next system up to the rows
-        // the step changed. Nothing is kept for a solve that will run to
-        // `cg-tol`, which starts from the seed as it always has.
-        if early_stop_on && early_stop_usable && !final_step && state.cut_expectation.expects_cut() {
-            pcg::scaled_copy(
-                device,
-                state.dx.handle(),
-                state.dx_carried.handle(),
-                1.0 - toi_recale * toi,
-                3 * vertices,
-            )?;
-            state.dx_carried_ready = true;
-        } else {
-            state.dx_carried_ready = false;
         }
         // PRINTED AT EVERY NEWTON ITERATION, so it is a bare transcript line
         // rather than a debug one. It
@@ -3084,7 +3172,7 @@ pub unsafe fn advance<D: Device>(
                     let (start, finish) = (eval_x.handle(), rigid_target.handle());
                     if let Some(contact) = contact_state.as_mut() {
                         contact.refresh_leaves(
-                            device, data, mesh_refs, start, finish,
+                            device,mesh_refs, start, finish,
                             prm.line_search_max_t, windows,
                         )?;
                     }
@@ -3104,7 +3192,7 @@ pub unsafe fn advance<D: Device>(
                     // advance as a per-hit functor, and no pose on the host.
                     match contact_state.as_mut() {
                         Some(contact) => Some(contact.line_search(
-                            device, data, mesh_refs, &*param, start, finish,
+                            device,data,mesh_refs, &*param, start, finish,
                             windows,
                         )?),
                         None => {
@@ -3149,7 +3237,7 @@ pub unsafe fn advance<D: Device>(
                         ));
                     };
                     analytic.line_search(
-                        device, data, mesh_refs, param, start, finish,
+                        device,mesh_refs, param, start, finish,
                         fix.handle(), sphere, floor,
                     )?
                 };
@@ -3269,6 +3357,17 @@ pub unsafe fn advance<D: Device>(
                 previous_descended = increment <= previous_increment;
                 previous_new_minimum = new_minimum;
                 previous_increment = increment;
+                if !settling && increment <= tolerance && still_increment > tolerance {
+                    // The bouncing bodies have converged; a new sequence
+                    // begins, scored with the other rigid bodies in it.
+                    settling = true;
+                    increment = still_increment;
+                    best_increment = f32::INFINITY;
+                    previous_increment = f32::INFINITY;
+                    previous_descended = false;
+                    previous_new_minimum = false;
+                    stalled = 0;
+                }
                 if contacts > 0
                     && increment > tolerance
                     && stalled < 2
@@ -3288,7 +3387,25 @@ pub unsafe fn advance<D: Device>(
             }
             break;
         }
-        if toi_advanced >= f64::from(prm.target_toi) && step >= prm.min_newton_steps && !held_back {
+        let whole = toi_recale * last_toi >= 1.0;
+        let mut enough = step >= prm.min_newton_steps;
+        if !enough && may_settle {
+            let length = contact_precision.map_or(prm.friction_eps, |p| p.min(prm.friction_eps));
+            let watched = watch.observe(step, increment, whole, length);
+            if let Watched::Measure(drift) = watched {
+                // Safety: as this function's; the run's first iteration sized
+                // and filled `still_x`.
+                enough = unsafe { distance_from_kept(device, state, vertices as u32) }? <= drift;
+            }
+            if watched != Watched::Go && !enough {
+                let SolverState { still_x, eval_x, .. } = &mut *state;
+                if still_x.len() != eval_x.len() {
+                    still_x.size(device, eval_x.len(), ppf_cts_compute::AllocLabel("step.still_x"))?;
+                }
+                still_x.copy_from(device, eval_x)?;
+            }
+        }
+        if toi_advanced >= f64::from(prm.target_toi) && enough {
             final_step = true;
         } else {
             step += 1;
@@ -3326,7 +3443,6 @@ pub unsafe fn advance<D: Device>(
             let SolverState {
                 contact: contact_state,
                 eval_x,
-                prop_vertex,
                 ..
             } = &mut *state;
             let pose = eval_x.handle();
@@ -3336,36 +3452,15 @@ pub unsafe fn advance<D: Device>(
                      allocated, so a penetrating pose would be committed unreported",
                 ));
             };
-            let _phase = super::phase::start("contact.refresh_leaves");
             let _aabb = std::time::Instant::now();
-            contact.refresh_leaves(device, data, mesh_refs, pose, pose, 1.0, windows)?;
-            drop(_phase);
+            contact.refresh_gate_leaves(device, mesh_refs, pose, windows)?;
             // THE SECOND SITE OF THE SAME CHANNEL. This scope closes before
             // the intersection gate opens, so `> aabb_update` prints above
             // `> check_intersection`. One channel, two sites per step.
             log::mark("advance", "aabb_update", _aabb.elapsed());
-            // The scan walks the committed pose on the host, so it downloads
-            // here. `pose` was taken above and staled the mirror, which is why
-            // this is not optional.
-            //
-            // AND THE SCAN IS WHERE THE DIVERGENCE IS. The gate should run
-            // three traversals per edge in ONE dispatch and move a 4-byte
-            // counter, at most `capacity` records and two flag arrays, which is
-            // the shape `contact/intersect_geometry.entry.cpp` already
-            // declares. `intersection.rs` instead walks a materialized pair
-            // list serially on the host, and that is a recorded divergence: a
-            // pass whose work is proportional to the mesh belongs on the
-            // device. The CCD half of the same row closed with
-            // `contact/ccd_sweep.kernel.cpp`, which is the shape this one takes
-            // next; nothing blocks it. This download is the transport that host
-            // walk needs and comes out with it.
-            // THE FINAL PENETRATION GATE, timed as `check_intersection`. The
-            // download above is inside the scope because it is part of what the
-            // gate costs today.
+            // THE FINAL PENETRATION GATE, timed as `check_intersection`.
             let _gate = std::time::Instant::now();
-            eval_x.download(device)?;
-            let report =
-                contact.check_intersection(device, data, mesh_refs, pose, eval_x.host(), prop_vertex.host(), windows)?;
+            let report = contact.check_intersection(device, mesh_refs, pose, windows)?;
             if report.is_clean() {
                 // THE CLEAN PATH IS `debug!`, SO THE TRANSCRIPT ONLY SPEAKS
                 // WHEN THE GATE FINDS SOMETHING. A line per committed pose puts
@@ -3436,7 +3531,8 @@ pub unsafe fn advance<D: Device>(
         // Number of Newton iterations consumed in this simulation step
         // (before the trailing error-reduction iteration). Values above
         // the configured min_newton_steps indicate the solver needed
-        // extra iterations to reach the target advanced step size.
+        // extra iterations to reach the target advanced step size, and
+        // values below it a step whose pose settled first.
         log::mark("advance", "newton_steps", step as f64);
         // Name: Final Step Size
         // Format: list[(time, seconds)]
@@ -3526,12 +3622,14 @@ pub unsafe fn advance<D: Device>(
             // change to the velocity `target` is about to carry.
             {
                 let SolverState {
-                    restitution, positions, positions_prev, eval_x, target, fix_index, field, ..
+                    restitution, positions, positions_prev, eval_x, target, fix_index, field,
+                    air, ..
                 } = &mut *state;
                 if let Some(restitution) = restitution.as_mut() {
                     restitution.commit(
                         device, positions, positions_prev, eval_x, target, fix_index,
-                        prm.prev_dt, dt, prm.gravity, field.is_installed(),
+                        prm.prev_dt, dt, prm.gravity,
+                        field.is_installed() || !air.is_empty(),
                     )?;
                 }
             }
@@ -3591,7 +3689,7 @@ pub unsafe fn advance<D: Device>(
                 omega: state.grain_omega.handle(),
                 dt,
                 c_roll: 0.0,
-                roll_resist: sand_roll_resist(),
+                roll_resist: SAND_ROLL_RESIST,
                 count: vertices as u32,
                 seam_arena_count: 0,
             };
@@ -3606,13 +3704,12 @@ pub unsafe fn advance<D: Device>(
         // and in a fixed order: shell faces, tets, hinges, then interior rod
         // vertices.
         //
-        // THE RAW SUBSTEP, NOT THE LOCAL `dt`. The plasticity kernels take the
-        // step size the scene configured, while every other phase of the step
-        // takes the local `dt`, which by here has been scaled by `playback` and
-        // shortened by the line search. The creep rate depends on which one it
-        // gets, so `prm.dt` is passed rather than the local. The local goes too,
-        // for the creep speed limit, which measures how fast an angle moved.
-        super::plasticity::creep(device, data, state, prm.dt, dt)?;
+        // THE STEP THAT WAS TAKEN, `dt`, not the scene's: the creep rate is per
+        // second, and a step the line search cut covers only part of the
+        // scene's step. Given the whole step, a body crept faster the more its
+        // steps were cut, and twice as fast at half the playback.
+        super::plasticity::creep(device, data, state, dt)?;
+        super::bend_friction::commit(device, state)?;
 
         result.time = (*param).time;
         // RECORDED AND NOT PRINTED: the commit is not one of the solver's own
@@ -3693,6 +3790,66 @@ fn report_hold<D: Device>(
     Ok(())
 }
 
+/// What cut the iteration whose line search just ended to `toi`, before the cut
+/// is applied: `target` holds where it began, `eval_x` where it would have ended.
+fn limiting_cause<D: Device>(
+    device: &mut D,
+    data: &DataSet,
+    state: &mut SolverState,
+    max_t: f32,
+    toi: f32,
+    sl_toi: f32,
+) -> FatalResult<super::limiting::Cause> {
+    use super::limiting::{measure, sides, Cause};
+    let found = match state.contact.as_mut() {
+        Some(contact) => contact.limit(device, max_t)?,
+        None => None,
+    };
+    if let Some((_, limit)) = found.filter(|(time, _)| time / max_t <= toi) {
+        let sides = sides(data, state.prop_vertex.host(), &limit);
+        let still = data.constraint.mesh.vertex.as_slice();
+        let mut poses = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+        for (pose, positions) in poses.iter_mut().zip([&state.target, &state.eval_x]) {
+            for (points, side) in pose.iter_mut().zip(&sides) {
+                for &v in &side.vertices {
+                    let mut p = [0f32; 3];
+                    if side.collider {
+                        let q = still[v as usize];
+                        p = [q[0], q[1], q[2]];
+                    } else {
+                        positions.read(device, 3 * v as usize, &mut p)?;
+                    }
+                    points.push(p.map(f64::from));
+                }
+            }
+        }
+        let [from, to] = &poses;
+        return Ok(Cause::Pair(measure(sides, &limit, f64::from(toi), from, to)));
+    }
+    if sl_toi > toi {
+        return Ok(Cause::Other);
+    }
+    // The smallest slot of the two halves the strain limiter wrote.
+    let mut least = (f32::INFINITY, 0, false);
+    let SolverState { face_strain, rod_strain, sizes, prop_vertex, .. } = state;
+    let halves = [
+        (&mut face_strain.toi, sizes.limited_faces, false),
+        (&mut rod_strain.toi, sizes.rods, true),
+    ];
+    for (times, count, rod) in halves {
+        if count > 0 {
+            times.download(device)?;
+            for (slot, &time) in times.host()[..count].iter().enumerate() {
+                if time < least.0 {
+                    least = (time, slot, rod);
+                }
+            }
+        }
+    }
+    let (_, slot, rod) = least;
+    Ok(Cause::StrainLimit(super::limiting::strained(data, prop_vertex.host(), slot, rod)))
+}
+
 unsafe fn assert_unsupported_absent(data: &DataSet, param: *const ParamSet) -> FatalResult<()> {
     let refusals = super::refusal::scene_refusals(data, &*param);
     if refusals.is_empty() {
@@ -3742,6 +3899,93 @@ fn describe_clamp(
         "the step is held by {element} (time of impact {}), {others}",
         log::c_exponential(f64::from(clamp.toi), 2)
     )
+}
+
+/// Step the scene's fluid sims with the surfaces where they are, and add what
+/// the air does to them to the external acceleration. `dt` is the step this
+/// advance aims at; when contact cuts it, the air's next step makes up for the
+/// difference (`fluid_sim::air`).
+///
+/// # Safety
+/// `state` must hold this step's positions, records and pins on the device.
+unsafe fn step_air<D: Device>(
+    device: &mut D,
+    state: &mut SolverState,
+    prm: &StepParams,
+    dt: f32,
+) -> FatalResult<()> {
+    if state.air.is_empty() {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let vertices = state.sizes.vertices;
+    if vertices > 0 && !state.field.is_installed() {
+        // Nothing else resets it, and the sims only add to it.
+        device.fill_zero(state.field.acceleration(), 12 * vertices)?;
+    }
+    let coupling = super::fluid_sim::air::Coupling {
+        current: state.positions.handle(),
+        previous: state.positions_prev.handle(),
+        prop: state.prop_vertex.handle(),
+        fix: state.fix.handle(),
+        acceleration: state.field.acceleration(),
+        time: prm.time,
+        until: prm.time + f64::from(dt / prm.playback),
+        previous_dt: prm.prev_dt,
+        dt,
+        gravity: prm.gravity,
+    };
+    let done = state.air.step(device, coupling, prm.time, prm.playback)?;
+    // Name: Fluid Pressure Iterations
+    // Format: list[(time, iterations)]
+    // Description:
+    // Conjugate gradient iterations of the fluid simulator's pressure solve
+    // in this step, the most of any simulator. Written only for scenes with
+    // a fluid simulator.
+    log::mark("advance", "fluid_iterations", f64::from(done.iterations));
+    // Name: Fluid Pressure Residual
+    // Format: list[(time, ratio)]
+    // Description:
+    // What the fluid simulator's pressure solve left of its right side in
+    // this step, as a fraction, the largest of any simulator.
+    log::mark("advance", "fluid_residual", f64::from(done.residual));
+    // Name: Fluid Blocks
+    // Format: list[(time, count)]
+    // Description:
+    // Blocks of 8 x 8 x 8 cells that hold the air of every fluid simulator
+    // in this step.
+    log::mark("advance", "fluid_blocks", done.blocks as f64);
+    // Name: Fluid Cells
+    // Format: list[(time, count)]
+    // Description:
+    // Cells that hold the air of every fluid simulator in this step, which
+    // Max Cells limits for each one.
+    log::mark("advance", "fluid_cells", done.cells as f64);
+    // Name: Fluid Max Speed
+    // Format: list[(time, m/s)]
+    // Description:
+    // The air's largest speed in any fluid simulator at the end of this
+    // step, in the solver's units, as Max Vertex Velocity is.
+    log::mark("advance", "fluid_max_speed", f64::from(done.speed));
+    // Name: Fluid Pockets
+    // Format: list[(time, count)]
+    // Description:
+    // Pockets of air that no open way joins to the outside, in every fluid
+    // simulator in this step. Closed meshes and sheets that touch make them.
+    log::mark("advance", "fluid_pockets", f64::from(done.pockets));
+    // Name: Fluid Pocket Pressure
+    // Format: list[(time, pressure)]
+    // Description:
+    // The largest pressure over the outside's of air that a closed mesh holds, in
+    // this step, in the solver's units. Sheets that only touch hold none.
+    log::mark("advance", "fluid_pocket_pressure", f64::from(done.pocket_pressure));
+    // Name: Fluid Step Time
+    // Format: list[(time, ms)]
+    // Description:
+    // Wall-clock time in milliseconds the fluid simulators took in this
+    // step.
+    log::mark("advance", "fluid_time", started.elapsed());
+    Ok(())
 }
 
 /// The implicit target every vertex is solved toward, for one step size.
@@ -3911,6 +4155,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pose_is_measured_after_eight_small_uncut_moves_in_a_row() {
+        use super::Watched::{Go, Keep, Measure};
+        let mut watch = super::SettleWatch::default();
+        let mut see = |step, dx, whole| watch.observe(step, dx, whole, 1e-5);
+        assert_eq!(see(1, 1e-3, true), Go, "still on its way");
+        assert_eq!(see(2, 1e-6, false), Go, "small because it was cut");
+        assert_eq!(see(3, 9e-6, true), Keep);
+        for step in 4..11 {
+            assert_eq!(see(step, 2e-6, true), Go);
+        }
+        // The move into the kept pose is not one of the eight.
+        assert_eq!(see(11, 1e-6, true), Measure(1.5 * 2e-6));
+        // That pose starts the next run, which a cut iteration ends.
+        assert_eq!(see(12, 1e-6, true), Go);
+        assert_eq!(see(13, 1e-6, false), Go);
+        assert_eq!(see(14, 1e-6, true), Keep);
+        assert_eq!(see(15, f32::NAN, true), Go);
+        assert_eq!(see(16, 1e-6, true), Keep);
+    }
+
+    #[test]
     fn the_step_delay_defaults_to_zero_and_parses_milliseconds() {
         use std::time::Duration;
         // ZERO IS THE DEFAULT AND THE ABSENT CASE, which is what keeps the hook
@@ -3985,7 +4250,6 @@ mod tests {
         let count = state.sizes.vertices as u32;
         let args = crate::driver::kernels::VertexDofRemovalMaskArgs {
             prop: state.prop_vertex.handle(),
-            disable: 0,
             mask: state.dof_mask.handle(),
             count,
             seam_arena_count: 0,
@@ -4053,6 +4317,108 @@ mod tests {
             &[0u32, 3, 0, 7][..],
             "the gather copies each vertex's own pin index"
         );
+    }
+
+    /// `fix-xz` LEAVES CONTACT FREE TO MOVE WHAT IT HOLDS. A pinned triangle is
+    /// driven sideways into a free one far above the threshold. The hold once
+    /// moved the solved pose back as well as pulling in the system, which undid
+    /// every contact push: the gap closed until the line search could not move.
+    #[test]
+    fn a_body_driven_into_vertices_held_by_fix_xz_pushes_them() {
+        use crate::cvec::CVec;
+        use crate::cvecvec::CVecVec;
+        use crate::data::{EdgeParam, FaceParam, FixPair, Mat2x2f, Model, Vec2u, Vec3f, Vec3u, VertexParam};
+        use crate::driver::test_scene::position;
+        // The free triangle, then the pinned one, 5 mm behind it and larger.
+        let start = [
+            [0.0, 2.0, -0.1], [0.0, 2.0, 0.1], [0.0, 2.2, 0.0],
+            [-0.005, 1.5, -1.0], [-0.005, 1.5, 1.0], [-0.005, 4.0, 0.0],
+        ];
+        let faces = [Vec3u::new(0, 1, 2), Vec3u::new(3, 4, 5)];
+        let edges = [[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3]].map(|e: [u32; 2]| Vec2u::new(e[0], e[1]));
+        let mut scene = TestScene::new(6).with_faces(&faces).with_edges(&edges);
+        for (i, p) in start.iter().enumerate() {
+            scene.place(i, p[0], p[1], p[2]);
+        }
+        let (ghat, offset, friction) = (1e-3, 0.0, 0.0);
+        let data = &mut scene.data;
+        data.param_arrays.vertex = CVec::from(&[VertexParam { ghat, offset, friction }][..]);
+        data.param_arrays.edge = CVec::from(&[EdgeParam { ghat, ..EdgeParam::default() }][..]);
+        data.param_arrays.face =
+            CVec::from(&[FaceParam { model: Model::Arap, mu: 100.0, lambda: 50.0, ghat, strainlimit: 0.0, shrink_x: 1.0, shrink_y: 1.0, ..FaceParam::default() }][..]);
+        data.surface_vert_count = 6;
+        // Rest shapes from the start pose, both triangles lying in y and z.
+        let mut rest = Vec::new();
+        for (face, prop) in faces.iter().zip(data.prop.face.as_mut_slice()) {
+            let [a, b, c] = [0, 1, 2].map(|k| start[face[k] as usize]);
+            let shape = Mat2x2f::new(b[2] - a[2], c[2] - a[2], b[1] - a[1], c[1] - a[1]);
+            prop.area = 0.5 * shape.determinant().abs();
+            prop.mass = prop.area;
+            rest.push(shape.try_inverse().expect("a triangle with an area"));
+        }
+        data.prop.face.as_mut_slice()[1].fixed = true;
+        data.inv_rest2x2 = CVec::from(&rest[..]);
+        for (i, prop) in data.prop.vertex.as_mut_slice().iter_mut().enumerate() {
+            prop.area = if i < 3 { 0.02 / 3.0 } else { 2.5 / 3.0 };
+            prop.mass = prop.area;
+            prop.fix_index = if i < 3 { 0 } else { i as u32 - 2 };
+        }
+        for (i, prop) in data.prop.edge.as_mut_slice().iter_mut().enumerate() {
+            prop.fixed = i >= 3;
+        }
+        let of = |k: u32| -> Vec<Vec<u32>> { (0..6).map(|v| if (v < 3) == (k == 0) { vec![k] } else { vec![] }).collect() };
+        let faces_at: Vec<Vec<u32>> = of(0).into_iter().zip(of(1)).map(|(a, b)| [a, b].concat()).collect();
+        let edges_at: Vec<Vec<u32>> = (0..6u32)
+            .map(|v| (0..6u32).filter(|&e| edges[e as usize][0] == v || edges[e as usize][1] == v).collect())
+            .collect();
+        data.mesh.neighbor.vertex.face = CVecVec::from(&faces_at[..]);
+        data.mesh.neighbor.vertex.edge = CVecVec::from(&edges_at[..]);
+        crate::driver::assemble::tests::install_pattern(data, 6);
+
+        let mut state = SolverState::default();
+        let mut device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe {
+            state.allocate(&mut device, &scene.data).expect("the scene allocates");
+            state.analytic = Some(crate::driver::collider::Analytic::allocate(&mut device, &scene.data).unwrap());
+            state.contact = Some(crate::driver::contact::Contact::allocate(&mut device, &scene.data).unwrap());
+        }
+        let mut param = crate::driver::run_state::tests::param();
+        param.disable_contact = false;
+        param.gravity = Vec3f::zeros();
+        param.fix_xz = 0.5;
+        param.dt = 0.01;
+        param.prev_dt = 0.01;
+        // 0.2 m/s for 0.1 s carries the pinned triangle 15 mm past the free
+        // one's start.
+        let speed = 0.2f32;
+        let mut steps = 0;
+        while param.time < 0.1 {
+            let end = param.time as f32 + param.dt;
+            let pins: Vec<FixPair> = (3..6)
+                .map(|i| FixPair {
+                    position: position(start[i][0] + speed * end, start[i][1], start[i][2]),
+                    step_delta: Vec3f::new(speed * param.dt, 0.0, 0.0),
+                    ghat,
+                    index: i as u32,
+                    kinematic: true,
+                    allow_intersection: false,
+                })
+                .collect();
+            state.stash_pins(&mut device, &pins, &[]).unwrap();
+            state.stash_colliders(&mut device, &[], &[]).unwrap();
+            state.stash_torque(&mut device, &[], &[]).unwrap();
+            state.stash_stitches(&mut device, &[]).unwrap();
+            // Safety: the scene is live and the state was allocated for it.
+            let result = unsafe { super::advance(&mut device, &scene.data, &mut param, &mut state) }.expect("the step runs");
+            assert!(result.success(), "the step at {} s failed", param.time);
+            steps += 1;
+            assert!(steps < 100, "the run stalled at {} s", param.time);
+        }
+        state.positions.download(&mut device).unwrap();
+        let x: Vec<f32> = state.positions.host().chunks(3).map(|p| p[0]).collect();
+        assert!(x[3] > 0.01, "the pinned triangle did not move: {x:?}");
+        assert!(x[..3].iter().all(|free| *free > x[3]), "the free triangle was passed: {x:?}");
     }
 
     #[test]

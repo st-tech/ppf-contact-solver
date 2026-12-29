@@ -369,9 +369,14 @@ where
     // A Build, Cancel Build or Delete the state machine did not take up says
     // why: answered as a plain status, the client read the project's status
     // with no word of its request, and waited on a build that never began.
-    let request_refused = event
+    let mut request_refused = event
         .as_ref()
         .and_then(|e| refused_request_reason(e, &effects, &answered));
+    let mut effects = effects;
+    if let Some(reason) = unreachable_save_reason(engine, &effects, &answered) {
+        effects.retain(|fx| !matches!(fx, Effect::DoRequestSaveAndQuit { .. }));
+        request_refused = Some(reason);
+    }
     // A Start or Resume that starts nothing says so in its answer.
     let mut start_refused = effects.iter().find_map(|fx| match fx {
         Effect::DoRefuseLaunch { reason } => Some(reason.clone()),
@@ -408,7 +413,7 @@ where
     let config = engine.config().clone();
     let killed = request == Some(KILL_OTHER_SOLVERS);
     let refusal = start_refused.unwrap_or_default();
-    // None: the request was taken up, or was not one of those three.
+    // None: the request was taken up, or was not one of those four.
     let request_refusal = match request_refused {
         Some(reason) => reason,
         None => String::new(),
@@ -421,11 +426,25 @@ where
     write_response(writer, &response).await
 }
 
-/// Response field: on the answer to a build, cancel_build or delete request
-/// the server did not take up, why; empty when it took it up, and on every
+/// Response field: on the answer to a build, cancel_build, delete or
+/// save_and_quit request the server did not take up, why; empty when it took it up, and on every
 /// other answer. The answer's `error` carries it too when it has no error of
 /// its own, as `start_refused` does for a start.
 const REQUEST_REFUSED: &str = "request_refused";
+
+/// A Save and Quit with no run to reach is refused in its answer and not
+/// carried out, so the state keeps the verdict of the run that ended. One the
+/// state took up (it moved to Saving) is carried out instead: the executor
+/// reports a run it cannot reach on the state, which leaves Saving with it.
+fn unreachable_save_reason(engine: &ServerEngine, effects: &[Effect], answered: &ServerState) -> Option<String> {
+    if answered.solver == ppf_cts_core::state::Solver::Saving {
+        return None;
+    }
+    effects.iter().find_map(|fx| match fx {
+        Effect::DoRequestSaveAndQuit { root } => crate::executor::save_refusal(engine, root),
+        _ => None,
+    })
+}
 
 /// Why the server did not take up `event`, a Build, Cancel Build or Delete,
 /// given the `effects` it produced and the `state` it was judged on; None
@@ -1104,6 +1123,24 @@ mod tests {
         // Another request, refused or not: no reason of this kind.
         assert_eq!(refused_request_reason(&Event::StartRequested, &[], &none), None);
         assert_eq!(refused_request_reason(&Event::TerminateRequested, &[], &none), None);
+    }
+
+    // A save the state took up is not refused in the answer: dropped there,
+    // the state stayed Saving with no request written.
+    #[tokio::test]
+    async fn a_save_the_state_took_up_is_not_refused_in_the_answer() {
+        use ppf_cts_core::state::Solver;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let root = dir.path().join("p").to_string_lossy().into_owned();
+        let save = [Effect::DoRequestSaveAndQuit { root }];
+        let idle = ServerState::default();
+        assert!(unreachable_save_reason(&engine, &save, &idle).is_some());
+        let saving = ServerState { solver: Solver::Saving, ..idle };
+        assert_eq!(unreachable_save_reason(&engine, &save, &saving), None);
     }
 
     // A preserve_output that is not 0 or 1 is refused: read as 0 it made the

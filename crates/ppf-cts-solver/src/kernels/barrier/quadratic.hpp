@@ -12,16 +12,6 @@
 
 namespace quadratic {
 
-__device__ static float energy(float g, float ghat, float offset) {
-    g -= offset;
-    float y = ghat - g;
-    if (y > 0.0f) {
-        return y * y;
-    } else {
-        return 0.0f;
-    }
-}
-
 __device__ static float gradient(float g, float ghat, float offset) {
     g -= offset;
     float y = ghat - g;

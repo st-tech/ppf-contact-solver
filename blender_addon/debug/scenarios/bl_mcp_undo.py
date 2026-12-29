@@ -295,7 +295,9 @@ try:
         os.path.join(folder, "shot.png"), "kind": "MATERIAL",
         "channels": ["x"], "channel": "x", "value": "x", "job_id": "none",
         "param_type": "GRAVITY", "index": 0, "frame": 1,
+        "name": "Sampled", "type": "material",
     }
+    call("create_node_graph", name="Sampled")
     schemas = {s["name"]: s["inputSchema"]
                for s in module("mcp.integration").get_integrated_tools_list()}
     unsampled, writers, answered, pushers = [], {}, 0, []
@@ -570,7 +572,7 @@ try:
     cleanup = module("ui.geometry_cleanup_ops")
     repair = cleanup.triangulate_degenerate_faces
 
-    def futile(obj, found=None):
+    def futile(obj, found=None, staged=None):
         # A repair that writes and leaves the face as flagged as it was.
         obj.data.vertices[3].co.y = 2.0
         return 1, 0

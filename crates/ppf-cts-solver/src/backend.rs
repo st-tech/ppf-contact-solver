@@ -31,9 +31,6 @@ extern "C" {
     fn fetch();
     fn fetch_inv_rest();
     fn fetch_rest_angles();
-    fn fetch_dyn_counts(n_value: *mut u32, n_offset: *mut u32);
-    fn fetch_dyn(index: *mut u32, value: *mut f32, offset: *mut u32);
-    fn update_dyn(index: *const u32, offset: *const u32);
     fn update_constraint(constraint: *const Constraint);
     fn update_rest_shape(update: *const RestShapeUpdate);
     fn update_hinge_rest_angles(index: *const u32, angle: *const f32, count: u32);
@@ -98,6 +95,17 @@ fn object_names(input_dir: &str) -> std::collections::HashMap<u32, String> {
         .collect()
 }
 
+/// An object as a log line names it.
+fn quoted_name(names: &std::collections::HashMap<u32, String>, object: Option<u32>) -> String {
+    match object {
+        Some(index) => match names.get(&index) {
+            Some(name) => format!("'{name}'"),
+            None => format!("object {index}"),
+        },
+        None => "an unnamed object".to_string(),
+    }
+}
+
 fn interp_rest_shape(keyframes: &[RestShapeKeyframe], time: f64) -> RestShapeUpdate {
     debug_assert!(
         keyframes.windows(2).all(|w| w[0].0 < w[1].0),
@@ -156,58 +164,6 @@ fn interp_rest_shape(keyframes: &[RestShapeKeyframe], time: f64) -> RestShapeUpd
     }
 }
 
-/// The hinges an animated bending rest shape drives, and each keyframe's rest
-/// angles for exactly those hinges: `(time, angles)` with `angles[k]` the rest
-/// angle of hinge `index[k]`.
-struct BendRestSchedule {
-    index: Vec<u32>,
-    keyframes: Vec<(f64, Vec<f32>)>,
-}
-
-/// Wrap an angle difference into `(-pi, pi]`.
-fn wrap_angle(a: f32) -> f32 {
-    let two_pi = 2.0 * std::f32::consts::PI;
-    let mut w = a % two_pi;
-    if w > std::f32::consts::PI {
-        w -= two_pi;
-    } else if w <= -std::f32::consts::PI {
-        w += two_pi;
-    }
-    w
-}
-
-/// Interpolate the bending rest angles of `schedule` to `time`. Times outside
-/// the schedule clamp to the nearest end, and an endpoint reproduces its
-/// keyframe exactly. Between two keyframes each hinge turns through the SHORTER
-/// way from one angle to the next, so a hinge whose rest angle crosses the
-/// +-pi seam of the signed dihedral angle does not sweep the long way round;
-/// the result is expressed in `(-pi, pi]`, the range the build-time angle
-/// (`builder::hinge_rest_angle`) uses.
-fn interp_bend_rest(schedule: &BendRestSchedule, time: f64) -> Vec<f32> {
-    let keyframes = &schedule.keyframes;
-    debug_assert!(
-        keyframes.windows(2).all(|w| w[0].0 < w[1].0),
-        "bending rest keyframe times must be strictly increasing"
-    );
-    let n = keyframes.len();
-    if time <= keyframes[0].0 {
-        return keyframes[0].1.clone();
-    }
-    if time >= keyframes[n - 1].0 {
-        return keyframes[n - 1].1.clone();
-    }
-    let hi = keyframes.partition_point(|k| k.0 < time);
-    let lo = hi - 1;
-    let (t0, t1) = (keyframes[lo].0, keyframes[hi].0);
-    let alpha = ((time - t0) / (t1 - t0)) as f32;
-    keyframes[lo]
-        .1
-        .iter()
-        .zip(keyframes[hi].1.iter())
-        .map(|(&a, &b)| wrap_angle(a + alpha * wrap_angle(b - a)))
-        .collect()
-}
-
 /// What rewrites every element's rest shape each step, for the refusals of
 /// what cannot be set beside it.
 #[derive(Clone, Copy)]
@@ -217,12 +173,15 @@ enum RestShapeWriter {
     /// The streamed rest shape (`rest_vert_schedule`): a pin tracking its
     /// captured deformation, or an object whose rest shape is animated.
     Streamed,
+    /// Shells easing onto their rest shape (`ease_rest`).
+    Easing,
 }
 
 impl RestShapeWriter {
     fn describe(self) -> &'static str {
         match self {
             Self::Shrink => "keyframes a shrink",
+            Self::Easing => "eases a shell onto its rest shape",
             Self::Streamed => {
                 "streams a rest shape (a pin tracking its capture, or an object \
                  whose rest shape is animated)"
@@ -232,6 +191,7 @@ impl RestShapeWriter {
     fn undo(self) -> &'static str {
         match self {
             Self::Shrink => "stop keyframing the shrink",
+            Self::Easing => "start within the strain limit",
             Self::Streamed => "stop streaming the rest shape",
         }
     }
@@ -387,6 +347,14 @@ fn interp_material_params(
             bend_damping: f(a.bend_damping, b.bend_damping),
             bend_warp: f(a.bend_warp, b.bend_warp),
             bend_weft: f(a.bend_weft, b.bend_weft),
+            warp_scale: f(a.warp_scale, b.warp_scale),
+            weft_scale: f(a.weft_scale, b.weft_scale),
+            shear_scale: f(a.shear_scale, b.shear_scale),
+            shear_limit: f(a.shear_limit, b.shear_limit),
+            bend_friction: f(a.bend_friction, b.bend_friction),
+            bend_friction_range: f(a.bend_friction_range, b.bend_friction_range),
+            bend_plasticity_curvature: f(a.bend_plasticity_curvature, b.bend_plasticity_curvature),
+            bend_plasticity_share: f(a.bend_plasticity_share, b.bend_plasticity_share),
             bend_recovery: f(a.bend_recovery, b.bend_recovery),
             bend_creep_slowness: f(a.bend_creep_slowness, b.bend_creep_slowness),
         })
@@ -446,12 +414,24 @@ fn interp_material_params(
             bend_damping: f(a.bend_damping, b.bend_damping),
             bend_warp: f(a.bend_warp, b.bend_warp),
             bend_weft: f(a.bend_weft, b.bend_weft),
+            bend_friction: f(a.bend_friction, b.bend_friction),
+            bend_friction_range: f(a.bend_friction_range, b.bend_friction_range),
+            plasticity_curvature: f(a.plasticity_curvature, b.plasticity_curvature),
+            plasticity_share: f(a.plasticity_share, b.plasticity_share),
             recovery: f(a.recovery, b.recovery),
             creep_slowness: f(a.creep_slowness, b.creep_slowness),
         })
         .collect();
 
     (face, vertex, edge, hinge)
+}
+
+/// Write a file of the output directory so that it is there whole or not at all.
+fn write_whole(output: &str, name: &str, bytes: &[u8]) {
+    let (path, partial) = (format!("{output}/{name}"), format!("{output}/{name}.tmp"));
+    ppf_cts_disk::write(&partial, bytes)
+        .and_then(|()| ppf_cts_disk::rename(&partial, &path))
+        .unwrap_or_else(|err| panic!("cannot write {path}: {err}"));
 }
 
 #[derive(Serialize, Deserialize)]
@@ -464,6 +444,21 @@ pub struct Backend {
     /// own file, beside the state.
     #[serde(skip)]
     pub friction_memory: Option<crate::driver::friction_memory::FrictionMemoryState>,
+    /// The rest shape as the scene authors it, which a checkpoint's crept
+    /// shape is measured against (`plastic_state`). Not serialized: a resume
+    /// takes it from the dataset it builds.
+    #[serde(skip)]
+    pub authored_rest: Option<PlasticState>,
+    /// Whether a schedule of this run rewrites every inverse rest matrix, and
+    /// the hinges whose rest angle one writes (`PlasticState::leave_driven`).
+    /// Not serialized: a run reads them off its own scene.
+    #[serde(skip)]
+    driven_inv_rest: bool,
+    #[serde(skip)]
+    driven_hinges: Vec<u32>,
+    /// The hinge and the sign of each of `Scene::creep_edges`. Not serialized.
+    #[serde(skip)]
+    creep_folds: Vec<(usize, f32)>,
     /// A resumed run's rotational run state (Cosserat frames, grain spin, PDRD
     /// running rotation), read from the checkpoint's `runstate_<N>.bin.gz`
     /// and installed once `initialize()` has accepted the scene. Travels in
@@ -475,6 +470,26 @@ pub struct Backend {
     /// statistics are loaded. Travels in its own file, like the run state.
     #[serde(skip)]
     pub statistics_tracking: Option<crate::statistics::StatisticsTracking>,
+    /// The vertices this run joined, or the run it resumes: the frames are
+    /// written in the numbers of before. Not serialized (`files::JOINED`).
+    #[serde(skip)]
+    pub joined: Option<crate::join::Join>,
+    /// The joins that made `joined`.
+    #[serde(skip)]
+    pub joins: Vec<crate::join::Joined>,
+    /// The frame after which the stitches were last looked at for a join.
+    #[serde(skip)]
+    pub join_looked: Option<i32>,
+    /// Whether this backend goes on from the last step of another, in the same
+    /// process.
+    #[serde(skip)]
+    pub goes_on: bool,
+    /// The simulation time at which the step holding the current pose pair
+    /// began, when its frames are being written. A resume reads it from the
+    /// checkpoint's `stepstart_<N>.bin.gz`, which exists when the step crossed
+    /// frames past the checkpoint's own.
+    #[serde(skip)]
+    pub step_start: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -483,6 +498,15 @@ pub struct MeshSet {
     pub uv: Option<Vec<Matrix2x3<f32>>>,
     pub vertex: Matrix3xX<f32>,
     pub rest_vertex: Option<Matrix3xX<f32>>,
+    /// The rest corners of the shell faces of pieces that are welded and rest
+    /// on patterns of their own, by face. A vertex on the seam lies in both
+    /// patterns, so `rest_vertex` cannot hold it. Read through `rest_corners`.
+    #[serde(default)]
+    pub rest_corner: std::collections::BTreeMap<usize, [na::Vector3<f32>; 3]>,
+    /// The faces and stitches before the weld, where a stitch bends beside a
+    /// welded seam.
+    #[serde(default)]
+    pub unwelded: Option<crate::seam_bend::Unwelded>,
     /// Per-object bending reference rest shape: hinge rest angles for the
     /// objects marked in `bend_rest_vertex_mask` are computed from these
     /// positions instead of the initial `vertex`. Unmasked columns equal the
@@ -532,15 +556,154 @@ pub struct MeshSet {
     pub start_link: Vec<u32>,
 }
 
+impl MeshSet {
+    /// Where the corners of face `i` rest, `rest` being the rest vertices of
+    /// every face that has no corners of its own.
+    pub(crate) fn rest_corners(&self, rest: &Matrix3xX<f32>, i: usize) -> [na::Vector3<f32>; 3] {
+        if let Some(own) = self.rest_corner.get(&i) {
+            return *own;
+        }
+        let f = self.mesh.mesh.face.column(i);
+        [f[0], f[1], f[2]].map(|v| rest.column(v).into_owned())
+    }
+
+    /// The rest length of the edge from vertex `a` to `b`, which the faces
+    /// `beside` share: the mean of what each of them holds.
+    pub(crate) fn rest_edge_length(
+        &self,
+        rest: &Matrix3xX<f32>,
+        [a, b]: [usize; 2],
+        beside: &[usize],
+    ) -> f32 {
+        if !beside.iter().any(|i| self.rest_corner.contains_key(i)) {
+            return (rest.column(a) - rest.column(b)).norm();
+        }
+        let lengths = beside.iter().map(|&i| {
+            let (f, corner) = (self.mesh.mesh.face.column(i), self.rest_corners(rest, i));
+            let at = |v: usize| {
+                corner[(0..3).find(|&k| f[k] == v).expect("the face holds the edge")]
+            };
+            (at(a) - at(b)).norm()
+        });
+        lengths.sum::<f32>() / beside.len() as f32
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct State {
     pub curr_vertex: Matrix3xX<f32>,
     pub prev_vertex: Matrix3xX<f32>,
+    // `dyn_index` and `dyn_offset` are always empty. They stay because the
+    // checkpoint format is positional.
     pub dyn_index: Vec<u32>,
     pub dyn_offset: Vec<u32>,
     pub time: f64,
     pub prev_dt: f32,
     pub curr_frame: i32,
+    /// Whether the next solves are expected to be cut (`driver/cut_solve.rs`).
+    /// Written after this record in the same file, not as a field of it: the
+    /// format is positional, and a checkpoint of a solver that did not keep it
+    /// ends where the record does ([`State::file_contents`], [`State::parse`]).
+    #[serde(skip)]
+    pub cut_expectation: crate::driver::cut_solve::Expectation,
+    /// What a resumed run's first step reads of the steps before the
+    /// checkpoint (`driver/carried.rs`), after the expectation in the file.
+    /// `None` on a run that is not resumed and for an older checkpoint.
+    #[serde(skip)]
+    pub carried: Option<crate::driver::carried::Carried>,
+    /// The time up to which the velocity keyframes have been looked up. It lies
+    /// past `time` after a step the line search cut, and a checkpoint carries it
+    /// (`driver/carried.rs`); one without it opens at its own `time`.
+    #[serde(skip)]
+    pub keyframes_until: f64,
+    /// The shells still easing onto their rest shape.
+    #[serde(skip)]
+    pub ease_rest: Option<crate::ease_rest::EaseRest>,
+    /// Where each hinge's bending friction last slid, next in the file
+    /// (`driver/bend_friction.rs`). `None` on a run that is not resumed and for
+    /// an older checkpoint, whose friction starts from the checkpoint's pose.
+    #[serde(skip)]
+    pub bend_friction: Option<crate::driver::bend_friction::Slider>,
+    /// How near each bend that can yield has come to its rest angle, last in the
+    /// file (`driver/plasticity.rs`). `None` as for the friction; an older
+    /// checkpoint follows its bends from its own pose.
+    #[serde(skip)]
+    pub nearest_bend: Option<crate::driver::plasticity::Nearest>,
+}
+
+impl State {
+    /// What `state_<N>.bin.gz` holds.
+    fn file_contents<'a>(
+        &'a self,
+        carried: &'a crate::driver::carried::Carried,
+        bend_friction: &'a crate::driver::bend_friction::Slider,
+        nearest_bend: &'a crate::driver::plasticity::Nearest,
+    ) -> impl Serialize + 'a {
+        (self, &self.cut_expectation, carried, &self.ease_rest, bend_friction, nearest_bend)
+    }
+
+    /// Read what [`State::file_contents`] wrote. A checkpoint that ends after
+    /// the record is an older one and opens with no expectation, as a fresh
+    /// run does: its first solves run to `cg-tol`.
+    fn parse(bytes: &[u8]) -> bincode::Result<Self> {
+        let mut rest = bytes;
+        let mut state: Self = bincode::deserialize_from(&mut rest)?;
+        if !rest.is_empty() {
+            state.cut_expectation = bincode::deserialize_from(&mut rest)?;
+        }
+        if !rest.is_empty() {
+            state.carried = Some(bincode::deserialize_from(&mut rest)?);
+        }
+        if !rest.is_empty() {
+            state.ease_rest = bincode::deserialize_from(&mut rest)?;
+        }
+        if !rest.is_empty() {
+            state.bend_friction = Some(bincode::deserialize_from(&mut rest)?);
+        }
+        if !rest.is_empty() {
+            state.nearest_bend = Some(bincode::deserialize_from(&mut rest)?);
+        }
+        state.keyframes_until = state.carried.as_ref().map_or(state.time, |c| c.keyframes_until);
+        Ok(state)
+    }
+}
+
+/// The positions the solver now holds of `vertices`, three floats each.
+fn positions_of(vertices: &[u32]) -> Vec<f32> {
+    let mut out = vec![0.0f32; 3 * vertices.len()];
+    unsafe { gather_current_positions(vertices.as_ptr(), vertices.len() as u32, out.as_mut_ptr()) };
+    out
+}
+
+/// The last frame whose time a pose at `time` has reached.
+fn frame_reached(time: f64, fps: f64) -> i32 {
+    (time * fps).floor() as i32
+}
+
+/// Whether `state` has reached frames past the one it is numbered with: a
+/// checkpoint taken for an earlier frame of a step that crossed several.
+pub fn frames_owed(state: &State, fps: f64) -> bool {
+    frame_reached(state.time, fps) > state.curr_frame
+}
+
+/// Write, or remove, the step-start companion of the checkpoint of `state`.
+fn save_step_start(output: &str, state: &State, step_start: Option<f64>, fps: f64) {
+    let path = format!(
+        "{output}/{}",
+        ppf_cts_formats::files::stepstart_filename(state.curr_frame)
+    );
+    if frames_owed(state, fps) {
+        let started = step_start.expect("frames are only crossed by a step that began somewhere");
+        super::save(&started, path.as_str());
+        return;
+    }
+    // A companion left under this name by an earlier save would have a resume
+    // write frames this pose does not owe.
+    match ppf_cts_disk::remove_file(&path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("cannot remove {path}: {err}"),
+    }
 }
 
 impl Backend {
@@ -553,6 +716,12 @@ impl Backend {
             time: 0.0,
             prev_dt: 1.0,
             curr_frame: -1,
+            cut_expectation: Default::default(),
+            carried: None,
+            keyframes_until: 0.0,
+            ease_rest: None,
+            bend_friction: None,
+            nearest_bend: None,
         };
         let num_face = mesh.mesh.mesh.face.ncols();
         let num_tet = mesh.mesh.mesh.tet.ncols();
@@ -560,12 +729,12 @@ impl Backend {
             "#v = {}, #f = {}, #tet = {}",
             mesh.mesh.mesh.vertex_count, num_face, num_tet
         );
-        Self { state, mesh, friction_memory: None, run_state: None, statistics_tracking: None }
+        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, goes_on: false }
     }
 
     fn fetch_state(&mut self, dataset: &DataSet, param: &ParamSet) {
-        // Per-frame readback only needs vertex.prev/vertex.curr (fetch())
-        // plus the dyn arrays below. The inv_rest / rest-angle DtoH copies
+        // Per-frame readback only needs vertex.prev/vertex.curr (fetch()).
+        // The inv_rest / rest-angle DtoH copies
         // are serialized solely by save_state, so they live there now to
         // keep this per-frame write path off that extra bandwidth.
         unsafe {
@@ -584,37 +753,27 @@ impl Backend {
             ))
         };
         let prev_dt = param.prev_dt;
-        let mut n_value = 0;
-        let mut n_offset = 0;
-        unsafe {
-            fetch_dyn_counts(&mut n_value, &mut n_offset);
-        }
-        self.state.dyn_index.resize(n_value as usize, 0);
-        self.state.dyn_offset.resize(n_offset as usize, 0);
-        unsafe {
-            fetch_dyn(
-                self.state.dyn_index.as_mut_ptr(),
-                std::ptr::null_mut(),
-                self.state.dyn_offset.as_mut_ptr(),
-            );
-        }
         self.state.prev_vertex = prev_vertex;
         self.state.curr_vertex = curr_vertex;
         self.state.prev_dt = prev_dt;
+        self.state.cut_expectation = crate::driver::cut_expectation();
     }
 
-    pub fn load_state(frame: i32, dirpath: &str) -> Self {
-        let (mesh, state) = {
-            let path_mesh = format!("{dirpath}/{}", ppf_cts_formats::files::MESHSET);
-            let path_state = format!(
-                "{dirpath}/{}",
-                ppf_cts_formats::files::state_filename(frame)
-            );
-            let mesh = super::read(&super::read_gz(path_mesh.as_str()));
-            let state = super::read(&super::read_gz(path_state.as_str()));
-            (mesh, state)
-        };
-        Self { state, mesh, friction_memory: None, run_state: None, statistics_tracking: None }
+    /// How many vertices the checkpoint of `frame` holds.
+    pub fn vertices_of(frame: i32, dirpath: &str) -> usize {
+        let path = format!("{dirpath}/{}", ppf_cts_formats::files::state_filename(frame));
+        let state = State::parse(&super::read_gz(&path)).unwrap_or_else(|e| panic!("{path} cannot be read: {e}"));
+        state.curr_vertex.ncols()
+    }
+
+    pub fn load_state(frame: i32, dirpath: &str, mesh: MeshSet) -> Self {
+        let path_state = format!(
+            "{dirpath}/{}",
+            ppf_cts_formats::files::state_filename(frame)
+        );
+        let state = State::parse(&super::read_gz(path_state.as_str()))
+            .unwrap_or_else(|e| panic!("{path_state} cannot be read: {e}. It was written by a solver with another checkpoint layout, or cut short; run the scene from the start"));
+        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, goes_on: false }
     }
 
     /// Write `vert_<n>.bin`, `time_per_frame.out`, and
@@ -677,6 +836,21 @@ impl Backend {
             .append(true)
             .open(format!("{}/data/frame_to_time.out", program_args.output).as_str())
             .unwrap();
+        // Name: Widest Stitch Gap Per Video Frame
+        // Format: list[(frame, distance)]
+        // Description:
+        // The largest distance by which a stitch is still longer than its
+        // rest length, per output frame, in the units of the scene. 0 once
+        // every seam is closed. Written only for scenes with stitches.
+        /*== push "stitch_gap" ==*/
+        let stitch_gap = format!("{}/data/stitch_gap.out", program_args.output);
+        // Name: Vertex of the Widest Stitch Gap Per Video Frame
+        // Format: list[(frame, vertex)]
+        // Description:
+        // The simulated vertex that the source end of that stitch rests on
+        // most, per output frame.
+        /*== push "stitch_gap_vertex" ==*/
+        let stitch_gap_vertex = format!("{}/data/stitch_gap_vertex.out", program_args.output);
         let curr_time = Instant::now();
         let elapsed = curr_time - *last_time;
         self.fetch_state(dataset, param);
@@ -865,7 +1039,7 @@ impl Backend {
                 let mut residual_curr = [0.0f64; 3];
                 for slot in 0..slots {
                     let w = weight[slots * tie + slot];
-                    if w == 0.0 {
+                    if w.abs() == 0.0 {
                         continue;
                     }
                     let g = ctrl[slots * tie + slot] as usize;
@@ -892,6 +1066,12 @@ impl Backend {
         // written to PC2, but volume analysis needs them.
         const CHUNK_SIZE: usize = 4096;
         let mut chunk_buf: Vec<f32> = Vec::with_capacity(CHUNK_SIZE);
+        // A joined vertex is written for each of the vertices it was.
+        let outputs = match &self.joined {
+            Some(join) => join.new_of.iter().map(|&v| outputs[v as usize]).collect(),
+            None => outputs,
+        };
+        let surface_vert_count = surface_vert_count.max(outputs.len());
         for (v, output) in outputs.iter().enumerate() {
             if v < surface_vert_count {
                 chunk_buf.extend_from_slice(output);
@@ -927,6 +1107,34 @@ impl Backend {
                 inv_world as f64,
             );
         }
+        let (props, params) = (dataset.prop.vertex.as_slice(), dataset.param_arrays.vertex.as_slice());
+        let ghat = |v: usize| params[props[v].param_index as usize].ghat;
+        if let Some((gap, vertex)) = scene.widest_stitch(&output_positions, ghat, inv_world) {
+            let object_of = self.mesh.object_vertex_index.get(vertex);
+            // In the numbers of the frames.
+            let vertex = match &self.joined {
+                Some(join) => join.new_of.iter().position(|&v| v as usize == vertex).expect("every vertex was one"),
+                None => vertex,
+            };
+            for (path, value) in [(&stitch_gap, format!("{gap}")), (&stitch_gap_vertex, format!("{vertex}"))] {
+                let mut file =
+                    ppf_cts_disk::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                writeln!(file, "{frame} {value}").unwrap();
+            }
+            let object = (object_of.zip(statistics.as_ref()))
+                .and_then(|(&index, statistics)| statistics.object_name(index));
+            let report = serde_json::json!({
+                "frame": frame, "gap": gap, "vertex": vertex, "object": object,
+                "closing": param.stitch_closing
+            });
+            // Whole or not at all: it is read while the run writes it.
+            let path = std::path::Path::new(&program_args.output)
+                .join(ppf_cts_formats::files::STITCH_GAP);
+            let partial = path.with_extension("json.tmp");
+            ppf_cts_disk::write(&partial, report.to_string())
+                .and_then(|()| ppf_cts_disk::rename(&partial, &path))
+                .unwrap_or_else(|err| panic!("cannot write {}: {err}", path.display()));
+        }
         // Display pins, in place before the frame's vertices: a reader finds
         // the frames by their vertex files (Fetch All lists `vert_*.bin`) and
         // then reads each one's pins, so a frame whose vertices were renamed
@@ -959,6 +1167,42 @@ impl Backend {
                 &program_args.output,
                 ppf_cts_formats::files::DISPLAY_PIN_PREFIX,
                 ppf_cts_formats::files::DISPLAY_PIN_SUFFIX,
+                sim_args.keep_verts,
+                frame,
+            );
+        }
+        // The air of the fluid sims, in place before the frame's vertices for the
+        // reason the pins are.
+        if let Some(sims) = crate::driver::fluid_sim_frames() {
+            let path = std::path::Path::new(&program_args.output)
+                .join(ppf_cts_formats::files::fluid_frame_filename(frame));
+            crate::fluid_sim_frame::write(&path, &sims)
+                .unwrap_or_else(|why| panic!("cannot write the fluid frame: {why}"));
+            super::remove_old_files(
+                &program_args.output,
+                ppf_cts_formats::files::FLUID_FRAME_PREFIX,
+                ppf_cts_formats::files::FLUID_FRAME_SUFFIX,
+                sim_args.keep_verts,
+                frame,
+            );
+        }
+        // Before the frame itself, so that a listed frame has its folds.
+        if !self.creep_folds.is_empty() {
+            let authored = self
+                .authored_rest
+                .as_ref()
+                .expect("the authored rest shape is taken when the dataset is built");
+            let crept = crate::angle_map::crept(
+                &self.creep_folds,
+                dataset.prop.hinge.as_slice(),
+                &authored.hinge_rest_angle,
+            );
+            let bytes: Vec<u8> = crept.iter().flat_map(|a| a.to_le_bytes()).collect();
+            write_whole(&program_args.output, &ppf_cts_formats::files::fold_filename(frame), &bytes);
+            super::remove_old_files(
+                &program_args.output,
+                ppf_cts_formats::files::FOLD_PREFIX,
+                ppf_cts_formats::files::FOLD_SUFFIX,
                 sim_args.keep_verts,
                 frame,
             );
@@ -1004,6 +1248,57 @@ impl Backend {
         *last_time = Instant::now();
     }
 
+    /// Write every frame the step from `t_prev` to the current pose crossed.
+    ///
+    /// A single advance can cross more than one frame boundary when the
+    /// timestep spans several frame periods (dt * fps >= 2). Every integer
+    /// frame of the crossed span is emitted so the output stays contiguous
+    /// (downstream readers index frames sequentially); each is interpolated to
+    /// its own exact frame time t_frame = f / fps within the step. A resume
+    /// from a checkpoint inside such a span calls this for the rest of it.
+    #[allow(clippy::too_many_arguments)]
+    fn write_crossed_frames(
+        &mut self,
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        dataset: &DataSet,
+        param: &ParamSet,
+        scene: &Scene,
+        last_time: &mut Instant,
+        t_prev: f64,
+        statistics: &mut Option<crate::statistics::TimelineStatistics>,
+    ) {
+        let t_curr = self.state.time;
+        let new_frame = frame_reached(t_curr, sim_args.fps);
+        if new_frame <= self.state.curr_frame {
+            return;
+        }
+        self.step_start = Some(t_prev);
+        for f in self.state.curr_frame + 1..=new_frame {
+            let t_frame = f as f64 / sim_args.fps;
+            self.write_frame_outputs(
+                program_args,
+                sim_args,
+                dataset,
+                param,
+                scene,
+                last_time,
+                f,
+                t_frame,
+                t_prev,
+                t_curr,
+                statistics,
+            );
+        }
+        self.state.curr_frame = new_frame;
+        crate::status_writer::progress(Phase::Running, new_frame, self.state.time);
+        // Fire the crash injection once on the final frame, preserving
+        // the existing per-advance crash semantics.
+        if self.state.curr_frame == sim_args.fake_crash_frame {
+            panic!("fake crash!");
+        }
+    }
+
     fn save_state(
         &self,
         program_args: &ProgramArgs,
@@ -1012,24 +1307,7 @@ impl Backend {
         statistics: &Option<crate::statistics::TimelineStatistics>,
     ) {
         use ppf_cts_formats::files;
-        let path_mesh = format!("{}/{}", program_args.output, files::MESHSET);
-        let path_dataset = format!("{}/{}", program_args.output, files::DATASET);
         info!(">>> saving state started...");
-        // The dataset and the meshset are both build-time products that the
-        // simulation does not change, so each is written once and skipped on
-        // every later checkpoint. The single exception is the rest shape: the
-        // dataset's `inv_rest*` matrices and rest angles are build-time values
-        // like everything else here, but plasticity creeps them on the device
-        // as the run proceeds. That is why they are ALSO written per frame,
-        // and only for the kernels the scene enables. See `plastic_state`.
-        if !std::path::Path::new(&path_dataset).disk_exists() {
-            info!("saving dataset to {path_dataset}");
-            super::save(dataset, path_dataset.as_str());
-        }
-        if !std::path::Path::new(&path_mesh).disk_exists() {
-            info!("saving meshset to {path_mesh}");
-            super::save(&self.mesh, path_mesh.as_str());
-        }
         // Record which layout produced these checkpoints, so the resume path
         // knows whether the dataset's rest shape is the build-time one (this
         // layout, marker present) or the last frame's (a layout that rewrites
@@ -1046,17 +1324,22 @@ impl Backend {
         // crash between the two leaves a rest shape with no state, which is an
         // inert orphan, rather than a state with no rest shape, which is the
         // one combination that cannot be resumed.
-        self.save_plastic_state(program_args, sim_args, dataset);
-        self.save_friction_memory(program_args, sim_args, dataset);
-        self.save_run_state(program_args, sim_args);
-        self.save_statistics_tracking(program_args, sim_args, statistics);
+        self.save_plastic_state(program_args, dataset);
+        self.save_friction_memory(program_args);
+        self.save_run_state(program_args);
+        self.save_fluid_sims(program_args);
+        self.save_statistics_tracking(program_args, statistics);
+        save_step_start(&program_args.output, &self.state, self.step_start, sim_args.fps);
         let path_state = format!(
             "{}/{}",
             program_args.output,
             files::state_filename(self.state.curr_frame)
         );
         info!("saving state to {path_state}...");
-        super::save(&self.state, path_state.as_str());
+        let carried = crate::driver::carried_snapshot(self.state.keyframes_until);
+        let bend_friction = crate::driver::bend_friction_snapshot();
+        let nearest_bend = crate::driver::nearest_bend_snapshot();
+        super::save(&self.state.file_contents(&carried, &bend_friction, &nearest_bend), path_state.as_str());
         // Pruned as one checkpoint, after its state: each companion kind
         // pruned on its own as it was written lost the companions of the
         // oldest kept state whenever the save was cut short before the state
@@ -1069,61 +1352,95 @@ impl Backend {
         info!("<<< save state done.");
     }
 
+    /// The scene's force field, whose files have a value for each vertex it had
+    /// before any join.
+    fn force_field(
+        &self,
+        program_args: &ProgramArgs,
+        dataset: &DataSet,
+    ) -> Result<Option<crate::force_field::ForceFieldData>, String> {
+        match &self.joined {
+            None => crate::force_field::load(&program_args.path, dataset.vertex.curr.size as usize),
+            Some(join) => Ok(crate::force_field::load(&program_args.path, join.new_of.len())?
+                .map(|field| field.joined(join))),
+        }
+    }
+
+    /// The shell triangles of `dataset` past their strain limit where the
+    /// vertices are at `position`.
+    fn easing_at(&self, dataset: &DataSet, position: &[f32]) -> Option<crate::ease_rest::EaseRest> {
+        let faces: Vec<[u32; 3]> = self
+            .mesh
+            .mesh
+            .mesh
+            .face
+            .column_iter()
+            .map(|f| [f[0] as u32, f[1] as u32, f[2] as u32])
+            .collect();
+        let props = dataset.prop.face.as_slice();
+        let params = dataset.param_arrays.face.as_slice();
+        crate::ease_rest::EaseRest::new(
+            &faces,
+            position,
+            dataset.inv_rest2x2.as_slice(),
+            |i| crate::ease_rest::Limit::of(&params[props[i].param_index as usize]),
+        )
+    }
+
+    /// Write how far the easing shells have come (`files::REST_EASING`).
+    fn report_easing(&self, program_args: &ProgramArgs, authored: &[Mat2x2f]) {
+        let Some(ease) = self.state.ease_rest.as_ref() else {
+            return;
+        };
+        let report = ease.report(
+            &positions_of(ease.vertices()),
+            self.state.time,
+            self.state.curr_frame.max(0),
+            authored,
+        );
+        info!(
+            "easing onto the rest shape: {} of {} triangles left, worst stretch {}",
+            report["waiting"], report["started"], report["worst_stretch"]
+        );
+        let path = std::path::Path::new(&program_args.output)
+            .join(ppf_cts_formats::files::REST_EASING);
+        // Whole or not at all: it is read while the run writes it.
+        let partial = path.with_extension("json.tmp");
+        ppf_cts_disk::write(&partial, report.to_string())
+            .and_then(|()| ppf_cts_disk::rename(&partial, &path))
+            .unwrap_or_else(|err| panic!("cannot write {}: {err}", path.display()));
+    }
+
     /// Write `plastic_<frame>.bin.gz`, this frame's rest shape, for a scene
     /// where plasticity creeps it away from the build-time values the dataset
     /// holds.
     ///
-    /// Only the enabled kernels' arrays are pulled back from the device and
-    /// only those are stored, so a scene with no plastic material does no DtoH
-    /// copy and writes no file. Retention matches the state checkpoints, so a
-    /// `state_<N>.bin.gz` that survives pruning still has its rest shape beside
-    /// it.
-    fn save_plastic_state(
-        &self,
-        program_args: &ProgramArgs,
-        sim_args: &SimArgs,
-        dataset: &DataSet,
-    ) {
+    /// Only the enabled kernels' arrays are pulled back from the device, and
+    /// only the elements that differ from the authored shape are stored.
+    /// Retention matches the state checkpoints, so a `state_<N>.bin.gz` that
+    /// survives pruning still has its rest shape beside it.
+    fn save_plastic_state(&self, program_args: &ProgramArgs, dataset: &DataSet) {
         use ppf_cts_formats::files;
-        let kinds = PlasticKinds::of(dataset);
-        if !kinds.any() {
-            return;
-        }
-        // Refresh the host arrays from the device right before serializing: the
-        // refresh is a real DOWNLOAD, not a copy out of a host-side mirror. The
-        // plastic commit is a kernel, so the device holds the crept rest shape
-        // and the host copy is stale from that dispatch until this runs. This
-        // is the checkpoint path alone, which is where the shape has to reach
-        // the host anyway.
-        unsafe {
-            if kinds.needs_inv_rest() {
-                fetch_inv_rest();
-            }
-            if kinds.needs_rest_angles() {
-                fetch_rest_angles();
-            }
-        }
         let path = format!(
             "{}/{}",
             program_args.output,
             files::plastic_filename(self.state.curr_frame)
         );
         info!("saving plastic rest shape to {path}");
-        super::save(&PlasticState::extract(dataset, kinds), path.as_str());
+        super::save(&self.crept(dataset), path.as_str());
     }
 
     /// Write `friction_<frame>.bin.gz`, the friction's memory of where each
-    /// contact stuck, for a scene in which some pair can carry friction.
+    /// contact stuck. Every checkpoint writes it, a frictionless one included,
+    /// so that friction turned on before a resume finds it and a missing file
+    /// means an incomplete or older checkpoint.
     ///
     /// Before the state, for the reason the rest shape is: a crash between the
     /// two leaves an inert orphan rather than a resumable state whose stuck
     /// contacts would restart from zero slip. Retention matches the state
     /// checkpoints.
-    fn save_friction_memory(&self, program_args: &ProgramArgs, sim_args: &SimArgs, dataset: &DataSet) {
+    fn save_friction_memory(&self, program_args: &ProgramArgs) {
         use ppf_cts_formats::files;
-        if !crate::driver::scene_has_friction(dataset) {
-            return;
-        }
         let memory = crate::driver::friction_memory_snapshot();
         let path = format!(
             "{}/{}",
@@ -1140,7 +1457,7 @@ impl Backend {
     ///
     /// Before the state, for the reason the rest shape is, and retained with
     /// the state checkpoints.
-    fn save_run_state(&self, program_args: &ProgramArgs, sim_args: &SimArgs) {
+    fn save_run_state(&self, program_args: &ProgramArgs) {
         use ppf_cts_formats::files;
         let kinds = crate::driver::run_state_kinds();
         if !kinds.any() {
@@ -1156,6 +1473,75 @@ impl Backend {
         super::save(&run, path.as_str());
     }
 
+    /// Write `fluidstate_<frame>.bin`, the air of the scene's fluid sims, for a
+    /// scene with any. Before the state, for the reason the rest shape is, and
+    /// retained with the state checkpoints. Not compressed: it is noise to a
+    /// compressor, and large.
+    fn save_fluid_sims(&self, program_args: &ProgramArgs) {
+        let Some(sims) = crate::driver::fluid_sims_snapshot() else {
+            return;
+        };
+        let path = std::path::Path::new(&program_args.output)
+            .join(ppf_cts_formats::files::fluidstate_filename(self.state.curr_frame));
+        info!("saving the fluid simulators' air to {}", path.display());
+        ppf_cts_disk::write_atomic(&path, sims.encode())
+            .unwrap_or_else(|err| panic!("cannot write {}: {err}", path.display()));
+    }
+
+    /// Read, check and install the session's fluid sims, once. A malformed input
+    /// stops the run here, and so does a checkpoint without their air: it would
+    /// go on in still air under objects that move.
+    fn install_fluid_sims(
+        &self,
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        dataset: &DataSet,
+    ) {
+        use ppf_cts_formats::files;
+        let loaded = crate::fluid_sim::load(
+            &program_args.path,
+            dataset.vertex.curr.size as usize,
+            dataset.constraint.mesh.vertex.size as usize,
+        )
+        .unwrap_or_else(|message| panic!("fluid simulator: {message}"));
+        let path = std::path::Path::new(&program_args.output)
+            .join(files::fluidstate_filename(program_args.load));
+        let resumed = program_args.load > 0;
+        let saved: Option<crate::driver::fluid_sim::run::SavedSims> =
+            (resumed && path.disk_exists()).then(|| {
+                info!("Loading the fluid simulators' air from {}...", path.display());
+                let bytes = ppf_cts_disk::read(&path)
+                    .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+                crate::driver::fluid_sim::run::SavedSims::decode(&bytes).unwrap_or_else(|err| {
+                    panic!("{} cannot be read: {err}. Run the scene from the start", path.display())
+                })
+            });
+        match (&loaded, &saved) {
+            (Some(_), None) if resumed => panic!(
+                "checkpoint {} has no matching {}: the scene has a fluid simulator, and its air \
+                 at this frame is not on disk, so it cannot be resumed; run it from the start",
+                files::state_filename(program_args.load),
+                files::fluidstate_filename(program_args.load)
+            ),
+            (None, Some(_)) => panic!(
+                "{} cannot be resumed: the checkpoint holds the air of a fluid simulator and \
+                 the scene has none; run it from the start",
+                path.display()
+            ),
+            _ => {}
+        }
+        if let Some(data) = loaded {
+            info!("{}", data.describe());
+            crate::driver::install_fluid_sims(
+                dataset,
+                &self.mesh.vertex,
+                &data,
+                sim_args.world_scaling,
+                saved.as_ref(),
+            );
+        }
+    }
+
     /// Write `statstate_<frame>.bin.gz`, what the next frame's timeline
     /// statistics are measured against, for a scene that records them.
     ///
@@ -1164,7 +1550,6 @@ impl Backend {
     fn save_statistics_tracking(
         &self,
         program_args: &ProgramArgs,
-        sim_args: &SimArgs,
         statistics: &Option<crate::statistics::TimelineStatistics>,
     ) {
         use ppf_cts_formats::files;
@@ -1228,7 +1613,7 @@ impl Backend {
         let updated = output.join(files::INPUTS_UPDATED);
         if updated.disk_exists() && !save_path.disk_exists() {
             scene.reload_dyn_param(&program_args.path);
-            match crate::force_field::load(&program_args.path, dataset.vertex.curr.size as usize) {
+            match self.force_field(program_args, &dataset) {
                 Ok(Some(field)) => {
                     info!("held run takes an updated {}", field.describe());
                     crate::driver::install_force_field(&field, sim_args.world_scaling);
@@ -1256,6 +1641,8 @@ impl Backend {
         info!("released from frame {frame}");
     }
 
+    /// Run to the end, or to where stitches join their vertices: then the
+    /// scene to go on with is returned, and `run` is called on it.
     pub fn run(
         &mut self,
         program_args: &ProgramArgs,
@@ -1263,7 +1650,8 @@ impl Backend {
         mut dataset: DataSet,
         mut param: ParamSet,
         mut scene: Scene,
-    ) {
+    ) -> Option<(Backend, DataSet, ParamSet, Scene)> {
+        let resumed = program_args.load > 0 || self.goes_on;
         let initialize_finish_path = std::path::Path::new(program_args.output.as_str())
             .join(ppf_cts_formats::files::INITIALIZE_FINISH);
         let finished_path = std::path::Path::new(program_args.output.as_str())
@@ -1271,7 +1659,7 @@ impl Backend {
         if finished_path.disk_exists() {
             ppf_cts_disk::remove_file(finished_path.clone()).unwrap();
         }
-        if initialize_finish_path.disk_exists() {
+        if !self.goes_on && initialize_finish_path.disk_exists() {
             ppf_cts_disk::remove_file(initialize_finish_path.clone()).unwrap();
         }
         let mut timeline_statistics = crate::statistics::TimelineStatistics::load(
@@ -1279,13 +1667,14 @@ impl Backend {
             &program_args.output,
             &self.mesh.mesh.mesh,
             sim_args.fps,
+            self.joined.as_ref(),
         );
         // A RESUMED RUN'S STATISTICS go on from what the checkpoint kept:
         // started empty, the first resumed frame became the rest shape every
         // later stretch was measured against. A checkpoint written before the
         // solver kept it reports no stretch for the resumed frames rather
         // than a wrong one.
-        if program_args.load > 0 {
+        if resumed {
             let tracking = self.statistics_tracking.take();
             let path = ppf_cts_formats::files::statstate_filename(program_args.load);
             match (&mut timeline_statistics, tracking) {
@@ -1332,7 +1721,32 @@ impl Backend {
             // which are the authored ones whether this run is fresh or
             // resumed; `dataset.vertex` holds the saved pose on a resume. A
             // no-op unless the scene names that preconditioner.
-            crate::driver::install_multigrid(&self.mesh.vertex);
+            // A joined scene has no authored pose: a seam's two sides start
+            // apart.
+            crate::driver::install_multigrid(
+                if self.joined.is_some() { &self.state.curr_vertex } else { &self.mesh.vertex },
+            );
+            if let Some(unwelded) = &self.mesh.unwelded {
+                crate::driver::install_unwelded(unwelded.clone());
+            }
+            if resumed {
+                crate::driver::install_cut_expectation(&self.state.cut_expectation);
+                // The bodies with a coefficient at the checkpoint's time must
+                // be known before their state is taken up; the loop below
+                // samples the same schedule before every step.
+                if let Some(values) = scene.pdrd_restitution_at(self.state.time) {
+                    unsafe { update_pdrd_restitution(values.as_ptr(), values.len() as u32) };
+                }
+                if let Some(carried) = self.state.carried.take() {
+                    crate::driver::install_carried(&carried);
+                }
+                if let Some(slider) = self.state.bend_friction.take() {
+                    crate::driver::install_bend_friction(&slider);
+                }
+                if let Some(nearest) = self.state.nearest_bend.take() {
+                    crate::driver::install_nearest_bend(&nearest);
+                }
+            }
             // A RESUMED RUN'S FRICTION MEMORY, before its first step, so a
             // contact that was sticking at the checkpoint holds across the
             // resume as it holds across a step.
@@ -1347,7 +1761,7 @@ impl Backend {
             // now that the state is allocated, so the refusal is here: a
             // checkpoint of such a scene without the file would restart every
             // one of them from its authored value.
-            if program_args.load > 0 {
+            if resumed {
                 let kinds = crate::driver::run_state_kinds();
                 match self.run_state.take() {
                     Some(run) => {
@@ -1370,10 +1784,7 @@ impl Backend {
             // malformed field stops the run here, naming the file and the
             // field, rather than reaching a dispatch; a session with none
             // installs nothing and every step runs as it always has.
-            match crate::force_field::load(
-                &program_args.path,
-                dataset.vertex.curr.size as usize,
-            ) {
+            match self.force_field(program_args, &dataset) {
                 Ok(Some(field)) => {
                     info!("{}", field.describe());
                     for script in &field.scripts {
@@ -1384,20 +1795,24 @@ impl Backend {
                 Ok(None) => {}
                 Err(message) => panic!("force field: {message}"),
             }
+            self.install_fluid_sims(program_args, sim_args, &dataset);
             // EVERY REFUSAL A RESUME CAN MEET HAS NOW HAD ITS CHANCE (the
             // checkpoint's files in `main.rs`, the scene in `initialize()`, the
             // installs and the force field above), so what the resumed run will
             // write again is discarded here, and not before (`setup` in
             // `main.rs` says why).
-            if program_args.load > 0 {
+            if program_args.load > 0 && !self.goes_on {
                 super::discard_after_resume_point(program_args);
             }
-            write_current_time_to_file(initialize_finish_path.to_str().unwrap()).unwrap();
-            crate::status_writer::progress(
-                Phase::Initialized,
-                self.state.curr_frame.max(0),
-                self.state.time,
-            );
+            write_translation_locks(&program_args.output, &scene);
+            if !self.goes_on {
+                write_current_time_to_file(initialize_finish_path.to_str().unwrap()).unwrap();
+                crate::status_writer::progress(
+                    Phase::Initialized,
+                    self.state.curr_frame.max(0),
+                    self.state.time,
+                );
+            }
         } else {
             // initialize() reports failure through a bare `false`, so the
             // cause has to come from the fatal code the backend stamped
@@ -1406,19 +1821,39 @@ impl Backend {
             // than inheriting the label of the one path that does set a code,
             // which would attribute a future second failure mode to an
             // intersection it never saw.
+            // The pairs of a start that crosses, by name. Any other refusal
+            // comes with no record.
+            let records = fetch_records();
+            if !records.is_empty() {
+                let names = object_names(&program_args.path);
+                let scale =
+                    if sim_args.world_scaling > 0.0 { 1.0 / sim_args.world_scaling } else { 1.0 };
+                for record in &records {
+                    crate::driver::log::message!(
+                        "{}",
+                        crate::driver::limiting::describe_crossing(
+                            &dataset,
+                            record,
+                            f64::from(scale),
+                            &|object| quoted_name(&names, object),
+                        )
+                    );
+                }
+            }
             crate::status_writer::terminal_init_failure();
             std::process::exit(1);
         }
-        if program_args.load > 0 && !sim_args.disable_contact {
-            unsafe {
-                update_dyn(
-                    self.state.dyn_index.as_ptr(),
-                    self.state.dyn_offset.as_ptr(),
-                );
+        let mut last_time = Instant::now();
+        let mut cut_names = None;
+        let mut constraint;
+        if !scene.creep_edges.is_empty() {
+            self.creep_folds = super::builder::fold_hinges(&self.mesh.mesh, &scene.creep_edges);
+            // The edges keep the numbers of the frames, those of before a join.
+            if self.joined.is_none() {
+                let bytes: Vec<u8> = scene.creep_edges.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+                write_whole(&program_args.output, ppf_cts_formats::files::FOLD_EDGE, &bytes);
             }
         }
-        let mut last_time = Instant::now();
-        let mut constraint;
         // Frame 0 is the rest pose at sim time 0. It is written once
         // before the loop so the loop body has a single concern: each
         // iteration prepares the *target* pin positions for the next
@@ -1449,6 +1884,22 @@ impl Backend {
             );
             self.state.curr_frame = 0;
             crate::status_writer::progress(Phase::Running, 0, self.state.time);
+        }
+        // The rest of the step a resumed checkpoint sits inside, from the two
+        // poses it holds, before the first advance.
+        if program_args.load > 0 {
+            if let Some(t_prev) = self.step_start {
+                self.write_crossed_frames(
+                    program_args,
+                    sim_args,
+                    &dataset,
+                    &param,
+                    &scene,
+                    &mut last_time,
+                    t_prev,
+                    &mut timeline_statistics,
+                );
+            }
         }
         // Precompute the per-keyframe inverse rest matrices for a streamed
         // time-varying rest shape (the captured pull-pin deformation). Reuses
@@ -1526,49 +1977,67 @@ impl Backend {
                 );
                 super::builder::ShrinkRest::new(rest_v, &self.mesh, n_membrane)
             });
-        // An animated bending rest shape (a shape-key mix that changes over
-        // time): each keyframe's hinge rest angles, measured with the exact
-        // build-time formula, for the hinges whose shared edge the bending
-        // reference mask covers (the same rule the build uses). Interpolated
-        // and streamed per step below.
-        let bend_rest_schedule: Option<BendRestSchedule> =
-            scene.bend_rest_schedule().map(|(times, frames, mask)| {
-                let hinge_params = dataset.param_arrays.hinge.as_slice();
-                let hinge_props = dataset.prop.hinge.as_slice();
-                let mut index = Vec::new();
-                let mut hinges = Vec::new();
-                for (i, hinge) in self.mesh.mesh.mesh.hinge.column_iter().enumerate() {
-                    if !mask[hinge[0]] {
-                        continue;
-                    }
-                    // Bend plasticity and recovery rewrite the same rest angle every step,
-                    // so the two cannot both own it. The add-on refuses the
-                    // pair at encode; a scene built some other way stops here.
-                    let param = &hinge_params[hinge_props[i].param_index as usize];
-                    assert!(
-                        param.plasticity <= 0.0 && param.recovery <= 0.0,
-                        "hinge {i} takes an animated bending rest angle and also \
-                         has bend plasticity or bend recovery; an object cannot \
-                         have both"
-                    );
-                    index.push(i as u32);
-                    hinges.push([hinge[0], hinge[1], hinge[2], hinge[3]]);
-                }
-                let keyframes = times
-                    .into_iter()
-                    .zip(frames.iter())
-                    .map(|(t, rest_v)| {
-                        let angles = hinges
-                            .iter()
-                            .map(|&h| super::builder::hinge_rest_angle(h, rest_v))
-                            .collect();
-                        (t, angles)
-                    })
-                    .collect();
-                BendRestSchedule { index, keyframes }
-            });
+        // The bending rest angles written every step: those that follow an
+        // animated bending rest shape (a shape-key mix that changes over time),
+        // measured as the build measures them, and those of a keyed angle map.
+        let rest_angles = crate::angle_map::Stream::new(
+            &self.mesh.mesh,
+            dataset.prop.hinge.as_slice(),
+            dataset.param_arrays.hinge.as_slice(),
+            &scene.fold_lines,
+            scene
+                .bend_rest_schedule()
+                .map(|(time, vertex, mask)| crate::angle_map::Reference { time, vertex, mask }),
+            &scene.angle_map,
+        );
         #[cfg(cuda_backend)]
         let mut gpu_clock = GpuClockProbe::default();
+        // What the loop below rewrites is not creep, so no checkpoint saves it.
+        self.driven_inv_rest = shrink_rest.is_some() || !rest_shape_keyframes.is_empty();
+        // Shells that start past their strain limit, on a rest shape enlarged
+        // for it. A resumed run goes on with what its checkpoint held.
+        if !resumed && scene.ease_rest {
+            self.state.ease_rest = self.easing_at(&dataset, self.mesh.vertex.as_slice());
+        }
+        // The earlier run's report goes, whichever run this is: one that eases
+        // writes its own below.
+        let path = std::path::Path::new(&program_args.output)
+            .join(ppf_cts_formats::files::REST_EASING);
+        match ppf_cts_disk::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("cannot remove {}: {err}", path.display()),
+        }
+        let mut easing: Option<Vec<Mat2x2f>> = None;
+        if self.state.ease_rest.is_some() {
+            assert!(
+                !self.driven_inv_rest,
+                "a shell easing onto its rest shape cannot be combined with a streamed rest \
+                 shape or a keyframed shrink: both rewrite the rest shape every step"
+            );
+            check_tet_plasticity(
+                dataset.prop.tet.as_slice(),
+                dataset.param_arrays.tet.as_slice(),
+                RestShapeWriter::Easing,
+            );
+            self.driven_inv_rest = true;
+            easing = Some(dataset.inv_rest2x2.as_slice().to_vec());
+            self.report_easing(program_args, easing.as_deref().unwrap());
+        }
+        self.driven_hinges = rest_angles.index.clone();
+
+        let held_corners = scene.held_corner_times();
+        // What a held pin may stand off its contacts in a written frame.
+        let off_line_allowed = 0.01
+            * dataset
+                .param_arrays
+                .vertex
+                .as_slice()
+                .iter()
+                .map(|p| p.ghat)
+                .fold(f32::INFINITY, f32::min);
+        // The step length the scene asks for; `param.dt` is this step's.
+        let mut configured_dt = param.dt;
         loop {
             // GPU clock sampling is meaningful only against a CUDA device, so
             // it is gated on the backend build.rs actually chose, never on a
@@ -1589,6 +2058,28 @@ impl Backend {
                 }
             }
 
+            // THE CLOSED SEAMS JOIN between two steps, with every frame up to
+            // here written.
+            if sim_args.stitch_join_time > 0.0 && self.state.time >= sim_args.stitch_join_time {
+                // Once a frame until none is left: a loaded seam goes on closing.
+                let due = self.join_looked != Some(self.state.curr_frame);
+                if let Some(rows) = scene.joining().filter(|_| due) {
+                    self.join_looked = Some(self.state.curr_frame);
+                    param.dt = configured_dt;
+                    // A join that takes a triangle past its strain limit has it
+                    // ease, unless something else writes or creeps the rest shape.
+                    let may_ease = shrink_rest.is_none()
+                        && rest_shape_keyframes.is_empty()
+                        && !PlasticKinds::of(&dataset).needs_inv_rest();
+                    let next = self.join_seams(
+                        program_args, sim_args, &dataset, &param, &mut scene, rows, may_ease, &timeline_statistics,
+                    );
+                    if let Some((next, dataset)) = next {
+                        return Some((next, dataset, param, scene));
+                    }
+                }
+            }
+
             // save_and_quit / frames-done checks happen at the top now;
             // the previous flow placed them after the frame-write
             // block, but with the write moved post-advance these need
@@ -1602,6 +2093,11 @@ impl Backend {
                     self.state.curr_frame.max(0),
                     self.state.time,
                 );
+                // The request can arrive between two frames, and the positions
+                // held here are those of the step that wrote the last frame.
+                // Saved with the current time, they made a resume lose the
+                // steps taken since.
+                self.fetch_state(&dataset, &param);
                 self.save_state(program_args, sim_args, &dataset, &timeline_statistics);
                 ppf_cts_disk::remove_file(save_and_quit_path).unwrap_or_else(|err| {
                     println!("Failed to delete 'save_and_quit' file: {err}");
@@ -1611,6 +2107,12 @@ impl Backend {
             }
 
             if self.state.curr_frame >= sim_args.frames {
+                if let Some(waiting) = self.state.ease_rest.as_ref().map(|e| e.waiting()) {
+                    log::warn!(
+                        "{waiting} triangles never reached their rest shape: the cloth is held \
+                         open wider than its pattern allows within the strain limit"
+                    );
+                }
                 if sim_args.auto_save > 0 || sim_args.save_state_on_finish {
                     info!("simulation finished, saving state...");
                     self.save_state(program_args, sim_args, &dataset, &timeline_statistics);
@@ -1627,8 +2129,7 @@ impl Backend {
             // assembled once per keyframe rather than once per step.
             if material_keyframes.is_none() {
                 material_keyframes = Some(if scene.has_material_animation() {
-                    let face_area =
-                        crate::triutils::face_areas(&self.mesh.vertex, &self.mesh.mesh.mesh.face);
+                    let face_area = super::builder::material_face_areas(&self.mesh);
                     let tet_volumes =
                         crate::triutils::tet_volumes(&self.mesh.vertex, &self.mesh.mesh.mesh.tet);
                     scene
@@ -1669,6 +2170,7 @@ impl Backend {
                 for (active, writer) in [
                     (shrink_rest.is_some(), RestShapeWriter::Shrink),
                     (!rest_shape_keyframes.is_empty(), RestShapeWriter::Streamed),
+                    (easing.is_some(), RestShapeWriter::Easing),
                 ] {
                     if active {
                         check_rest_writer_face_conflicts(
@@ -1688,7 +2190,22 @@ impl Backend {
             // make_constraint, interp_rest_shape, and advance all use the same,
             // freshly-interpolated param.dt; otherwise a dt keyframe would land
             // one step late, targeting pins/rest at the previous step's dt.
+            param.dt = configured_dt;
             scene.update_param(sim_args, self.state.time, &mut param);
+            configured_dt = param.dt;
+            // End this step where a held pin, a wall or a sphere starts, stops or turns.
+            param.dt = crate::scene::step_to_corner(self.state.time, configured_dt, &held_corners);
+            // And at a frame that would show one off the line its contacts were
+            // solved on.
+            if !param.disable_contact {
+                param.dt = crate::scene::step_to_frame(
+                    self.state.time,
+                    param.dt,
+                    sim_args.fps,
+                    off_line_allowed,
+                    |start, frame, end| scene.held_off_line(start, frame, end),
+                );
+            }
 
             // Pin target = end-of-step time. The implicit integrator
             // pulls pinned vertices toward this constraint during the
@@ -1699,7 +2216,7 @@ impl Backend {
             // target which left every pin one step behind by the end
             // of the step.
             let target_time = self.state.time + param.dt as f64;
-            constraint = scene.make_constraint(target_time, self.state.time);
+            constraint = scene.make_step_constraint(target_time, self.state.time);
             unsafe { update_constraint(&constraint) };
 
             // Stream the time-varying rest shape for this step's target time,
@@ -1716,17 +2233,11 @@ impl Backend {
             // kernels read each hinge's rest angle off the hinge records every
             // Newton iteration, so writing them here drives the fold through
             // the step.
-            if let Some(schedule) = bend_rest_schedule.as_ref() {
-                if !schedule.index.is_empty() {
-                    let angles = interp_bend_rest(schedule, target_time);
-                    unsafe {
-                        update_hinge_rest_angles(
-                            schedule.index.as_ptr(),
-                            angles.as_ptr(),
-                            schedule.index.len() as u32,
-                        )
-                    };
-                }
+            if !rest_angles.index.is_empty() {
+                let angles = rest_angles.at(&scene.angle_map, target_time);
+                unsafe {
+                    update_hinge_rest_angles(rest_angles.index.as_ptr(), angles.as_ptr(), angles.len() as u32)
+                };
             }
 
             // Stream this step's material tables, on the same schedule and for
@@ -1781,15 +2292,54 @@ impl Backend {
                 };
                 unsafe { update_rest_shape(&update) };
             }
+            // The shells easing onto their rest shape, read off the pose this
+            // step starts from.
+            if let (Some(ease), Some(authored)) = (self.state.ease_rest.as_mut(), easing.as_ref())
+            {
+                let face_props = dataset.prop.face.as_slice();
+                let faces = face_now
+                    .as_deref()
+                    .unwrap_or(dataset.param_arrays.face.as_slice());
+                let mut inv2 = authored.clone();
+                ease.advance(
+                    &positions_of(ease.vertices()),
+                    target_time,
+                    authored,
+                    |i| crate::ease_rest::Limit::of(&faces[face_props[i].param_index as usize]),
+                    &mut inv2,
+                );
+                let update = RestShapeUpdate {
+                    inv_rest2x2: CVec::from(&inv2[..]),
+                    inv_rest3x3: CVec::from(dataset.inv_rest3x3.as_slice()),
+                    exclude_face: CVec::from(&[] as &[u8]),
+                    exclude_tet: CVec::from(&[] as &[u8]),
+                };
+                unsafe { update_rest_shape(&update) };
+            }
             // A keyframed PDRD restitution, one value per body, sampled where
             // the material schedules are.
             if let Some(values) = scene.pdrd_restitution_at(target_time) {
                 unsafe { update_pdrd_restitution(values.as_ptr(), values.len() as u32) };
             }
 
-            for (indices, vx, vy, vz) in scene.get_velocity_overrides(self.state.time, param.dt) {
+            // A VELOCITY KEYFRAME FIRES ONCE. The window opens where the last
+            // step's closed, not at this step's start: a step the line search
+            // cut ends before its target time, so windows opened at each start
+            // overlap, and a keyframe in the overlap fired again. The angular
+            // seed adds to the velocity it finds, so the spin doubled.
+            //
+            // The seeds are written over `prev_dt`, the time the integrator
+            // reads the incoming velocity over (`step.velocity`,
+            // `compute_target`). Written over `dt`, a commanded velocity came
+            // out `dt / prev_dt` times too large: after a cut step, and at any
+            // playback other than 1, which `prev_dt` includes and `dt` does not.
+            let (override_from, override_until) =
+                keyframe_window(&mut self.state.keyframes_until, target_time);
+            for (indices, vx, vy, vz) in scene.get_velocity_overrides(override_from, override_until)
+            {
+                let count = indices.len() as u32;
                 unsafe {
-                    override_velocity(indices.as_ptr(), indices.len() as u32, vx, vy, vz, param.dt);
+                    override_velocity(indices.as_ptr(), count, vx, vy, vz, param.prev_dt);
                 }
             }
             // Angular velocity overrides: the spin axis is resolved from the
@@ -1797,9 +2347,9 @@ impl Backend {
             // a principal-axis solve), so it tracks the simulated (rotated /
             // deformed) pose rather than a frame-0 pose. Runs AFTER the linear
             // loop so a keyframe carrying both yields a full rigid-velocity
-            // overwrite: prev = curr - (v_lin + ω × (x - c)) * dt.
+            // overwrite: prev = curr - (v_lin + ω × (x - c)) * prev_dt.
             for (indices, pca_index, speed) in
-                scene.get_angular_velocity_overrides(self.state.time, param.dt)
+                scene.get_angular_velocity_overrides(override_from, override_until)
             {
                 let count = indices.len();
                 let mut positions = vec![0.0f32; count * 3];
@@ -1822,7 +2372,7 @@ impl Backend {
                             c[0],
                             c[1],
                             c[2],
-                            param.dt,
+                            param.prev_dt,
                         );
                     }
                 }
@@ -1832,7 +2382,7 @@ impl Backend {
             // is needed; only the live centroid is gathered for the ω × (x-c)
             // pivot.
             for (indices, omega) in
-                scene.get_angular_velocity_world_overrides(self.state.time, param.dt)
+                scene.get_angular_velocity_world_overrides(override_from, override_until)
             {
                 let count = indices.len();
                 let mut positions = vec![0.0f32; count * 3];
@@ -1854,16 +2404,25 @@ impl Backend {
                             c[0],
                             c[1],
                             c[2],
-                            param.dt,
+                            param.prev_dt,
                         );
                     }
                 }
             }
             unsafe { refresh_collision_active(self.state.time as f32) };
             let mut result = StepResult::default();
-            let _phase = crate::driver::phase::start("solver.advance");
             unsafe { advance(&mut result) };
-            drop(_phase);
+            // The objects are read from the session once, for the first cut step.
+            if let Some(cut) = crate::driver::limiting::take() {
+                let names = cut_names.get_or_insert_with(|| object_names(&program_args.path));
+                let name = |object: Option<u32>| quoted_name(names, object);
+                let scale =
+                    if sim_args.world_scaling > 0.0 { 1.0 / sim_args.world_scaling } else { 1.0 };
+                crate::driver::log::message!(
+                    "{}",
+                    crate::driver::limiting::describe(&cut, f64::from(scale), &name)
+                );
+            }
             if !result.success() {
                 // Derive the crash sub-kind from the StepResult booleans the
                 // backend already returns (no log parsing).
@@ -1890,17 +2449,24 @@ impl Backend {
                 // A STALL THAT A PINNED COLLIDER CAUSED NAMES THE COLLIDER (issue
                 // #160), in the user's words for the objects, so the panel says
                 // what to change rather than which cloth vertex was stuck.
-                if let Some(pinch) = crate::driver::pinch::take() {
+                let pinch = crate::driver::pinch::take();
+                // So does a linear solve that lost a stiff object's inertia.
+                let unresolved = crate::driver::unresolved::take();
+                if pinch.is_some() || unresolved.is_some() {
                     let names = object_names(&program_args.path);
-                    let name = |object: Option<u32>| match object {
-                        Some(index) => match names.get(&index) {
-                            Some(name) => format!("'{name}'"),
-                            None => format!("object {index}"),
-                        },
-                        None => "an unnamed object".to_string(),
-                    };
-                    detail.push_str(". ");
-                    detail.push_str(&crate::driver::pinch::describe(&pinch, &name));
+                    let name = |object: Option<u32>| quoted_name(&names, object);
+                    let unresolved = unresolved
+                        .map(|failed| crate::driver::unresolved::describe(&failed, &name));
+                    if let Some(sentence) = &unresolved {
+                        // The session log's scan shows this line to a Python user.
+                        crate::driver::log::message!("### cg failed. {sentence}");
+                    }
+                    let sentences =
+                        [pinch.map(|pinch| crate::driver::pinch::describe(&pinch, &name)), unresolved];
+                    for sentence in sentences.into_iter().flatten() {
+                        detail.push_str(". ");
+                        detail.push_str(&sentence);
+                    }
                 }
                 // THE INTERSECTION RECORDS GO FIRST, the terminal record after
                 // them. The server reads the records once, as it reads the
@@ -1928,55 +2494,345 @@ impl Backend {
                 crate::status_writer::terminal_crash(kind, detail.clone());
                 panic!("failed to advance");
             }
-            // Step start/end times bracket this advance. `t_prev` is the time
-            // before the step, `t_curr` the (possibly overshot) time after.
-            // Both are handed to write_frame_outputs so each crossed frame is
-            // interpolated onto its exact frame time rather than snapped to the
-            // overshot post-step time (which drifts as a sawtooth in relative
-            // frame time when the substep dt does not divide 1/fps).
+            // Frame detection happens AFTER advance: the post-step state is
+            // what gets recorded, with pin and free verts both at sim time =
+            // self.state.time. `t_prev` is the time before the step, so each
+            // crossed frame is interpolated onto its exact frame time rather
+            // than snapped to the overshot post-step time (which drifts as a
+            // sawtooth in relative frame time when the substep dt does not
+            // divide 1/fps).
             let t_prev = self.state.time;
+            let frame_before = self.state.curr_frame;
             self.state.time = result.time;
-            let t_curr = self.state.time;
-
-            // Frame detection now happens AFTER advance: the post-step
-            // state is what gets recorded, with pin and free verts
-            // both at sim time = self.state.time.
-            let new_frame = (self.state.time * sim_args.fps).floor() as i32;
-            if new_frame > self.state.curr_frame {
-                // A single advance can cross more than one frame boundary when
-                // the timestep spans several frame periods (dt * fps >= 2).
-                // Emit every integer frame in the crossed span so the output
-                // stays contiguous (downstream readers index frames
-                // sequentially); each crossed index is interpolated to its own
-                // exact frame time t_frame = f / fps within [t_prev, t_curr].
-                for f in self.state.curr_frame + 1..=new_frame {
-                    let t_frame = f as f64 / sim_args.fps;
-let _wphase = crate::driver::phase::start("solver.write_frame");
-                    self.write_frame_outputs(
-                        program_args,
-                        sim_args,
-                        &dataset,
-                        &param,
-                        &scene,
-                        &mut last_time,
-                        f,
-                        t_frame,
-                        t_prev,
-                        t_curr,
-                        &mut timeline_statistics,
-                    );
-drop(_wphase);
+            self.write_crossed_frames(
+                program_args,
+                sim_args,
+                &dataset,
+                &param,
+                &scene,
+                &mut last_time,
+                t_prev,
+                &mut timeline_statistics,
+            );
+            if let Some(ease) = self.state.ease_rest.as_ref() {
+                let done = ease.done();
+                if done || self.state.curr_frame != frame_before {
+                    let authored = easing.as_deref().expect("set wherever a shell eases");
+                    self.report_easing(program_args, authored);
                 }
-                self.state.curr_frame = new_frame;
-                crate::status_writer::progress(Phase::Running, new_frame, self.state.time);
-                // Fire the crash injection once on the final frame, preserving
-                // the existing per-advance crash semantics.
-                if self.state.curr_frame == sim_args.fake_crash_frame {
-                    panic!("fake crash!");
+                if done {
+                    info!("every shell has eased onto its rest shape");
+                    self.state.ease_rest = None;
                 }
             }
         }
         write_current_time_to_file(finished_path.to_str().unwrap()).unwrap();
+        None
+    }
+
+    /// Join the closed stitches among `rows`, and hand back the backend and the
+    /// dataset that go on from this one's state. `None` when none can join.
+    #[allow(clippy::too_many_arguments)]
+    fn join_seams(
+        &mut self,
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        dataset: &DataSet,
+        param: &ParamSet,
+        scene: &mut Scene,
+        rows: Vec<(usize, [u32; 2])>,
+        may_ease: bool,
+        statistics: &Option<crate::statistics::TimelineStatistics>,
+    ) -> Option<(Backend, DataSet)> {
+        self.fetch_state(dataset, param);
+        let faces = scene.shell_faces();
+        let vertices = self.mesh.vertex.ncols();
+        let closed = crate::join::closed(self.state.curr_vertex.as_slice(), &faces, &rows);
+        let pairs: Vec<[u32; 2]> = closed.iter().map(|(_, pair)| *pair).collect();
+        let sound = crate::join::joinable(vertices, &faces, &scene.pinned(), &pairs);
+        let near = if may_ease { sound.clone() } else { self.unstretched(dataset, &pairs, sound.clone()) };
+        let kept = self.unblocked(scene, &pairs, near.clone());
+        let row = |k: &usize| closed[*k].0;
+        let apart = rows.iter().map(|(row, _)| *row).filter(|r| closed.iter().all(|(c, _)| c != r));
+        let left = JoinLeft {
+            open: apart.chain(sound.iter().filter(|k| !near.contains(k)).map(row)).collect(),
+            unsound: (0..closed.len()).filter(|k| !sound.contains(k)).map(|k| row(&k)).collect(),
+            blocked: near.iter().filter(|k| !kept.contains(k)).map(row).collect(),
+        };
+        self.write_join_report(program_args, scene, &left);
+        if kept.is_empty() {
+            return None;
+        }
+        info!("joining {} of {} stitches at {} s", kept.len(), rows.len(), self.state.time);
+        let joined = crate::join::Joined {
+            rows: kept.iter().map(|k| row(k) as u32).collect(),
+            join: crate::join::Join::new(vertices, &kept.iter().map(|&k| pairs[k]).collect::<Vec<_>>()),
+        };
+        let authored = self.authored_rest.as_ref().expect("the authored rest shape is taken when the dataset is built");
+        let crept = self.crept(dataset);
+        let after = JoinedScene::new(program_args, sim_args, scene, &self.mesh, dataset, authored, &joined);
+        let (join, elements) = (&joined.join, crate::join::Elements::new(&joined.join, &self.mesh.mesh.mesh, &after.mesh.mesh.mesh));
+        let mut dataset = after.dataset;
+        let pose = |m: &Matrix3xX<f32>| Matrix3xX::from_vec(join.mean::<3>(m.as_slice()));
+
+        let mut next = Backend::new(after.mesh);
+        next.state.curr_vertex = pose(&self.state.curr_vertex);
+        next.state.prev_vertex = pose(&self.state.prev_vertex);
+        next.state.time = self.state.time;
+        next.state.prev_dt = self.state.prev_dt;
+        next.state.curr_frame = self.state.curr_frame;
+        next.state.cut_expectation = self.state.cut_expectation.clone();
+        next.state.keyframes_until = self.state.keyframes_until;
+        next.state.ease_rest = self.state.ease_rest.clone();
+        if let Some(ease) = next.state.ease_rest.as_mut() {
+            ease.renumber(join);
+        }
+        if may_ease {
+            // The triangles at the seam that the join takes past their limit.
+            let moved = join.spread::<3>(next.state.curr_vertex.as_slice());
+            let past = self.easing_at(&dataset, &moved).and_then(|mut ease| {
+                ease.renumber(join);
+                ease.touching(&join.shared())
+            });
+            if let Some(ease) = past {
+                next.state.ease_rest = Some(match next.state.ease_rest.take() {
+                    Some(before) => before.with(ease),
+                    None => ease,
+                });
+            }
+        }
+        let mut carried = crate::driver::carried_snapshot(self.state.keyframes_until);
+        // The solver's grouping is of the old vertices; it makes a new one.
+        carried.schwarz_partition = Vec::new();
+        if let Some(restitution) = carried.restitution.as_mut() {
+            restitution.carrier = join.mean::<3>(&restitution.carrier);
+        }
+        next.state.carried = Some(carried);
+        // A new bend starts where the cloth stands.
+        let hinge = &next.mesh.mesh.mesh.hinge;
+        let bent = |i: usize| {
+            let h = hinge.column(i);
+            super::builder::hinge_rest_angle([h[0], h[1], h[2], h[3]], &next.state.curr_vertex)
+        };
+        // The rest angles as built, before the creep below.
+        let authored_rest: Vec<f32> = dataset.prop.hinge.as_slice().iter().map(|h| h.rest_angle).collect();
+        let slider = crate::driver::bend_friction_snapshot();
+        let nearest = crate::driver::nearest_bend_snapshot();
+        let (slider, nearest) = (
+            crate::driver::bend_friction::Slider {
+                hinge: elements.hinges(&slider.hinge, bent),
+                // The stitches that bend are others now; theirs starts anew.
+                seam: Vec::new(),
+            },
+            crate::driver::plasticity::Nearest {
+                hinge: elements.hinges(&nearest.hinge, |i| {
+                    let turn = std::f32::consts::TAU;
+                    let off = bent(i) - authored_rest[i];
+                    (off - turn * (off / turn).round()).abs()
+                }),
+                rod: if nearest.rod.is_empty() { Vec::new() } else { join.first(&nearest.rod) },
+                hinge_authored: elements.hinges(&nearest.hinge_authored, |i| authored_rest[i]),
+            },
+        );
+        next.state.bend_friction = Some(slider);
+        next.state.nearest_bend = Some(nearest);
+        next.friction_memory = Some(elements.friction(&crate::driver::friction_memory_snapshot()));
+        if crate::driver::run_state_kinds().any() {
+            let mut run = crate::driver::run_state_snapshot();
+            if !run.grain_omega.is_empty() {
+                run.grain_omega = join.mean::<3>(&run.grain_omega);
+            }
+            next.run_state = Some(run);
+        }
+        next.statistics_tracking = statistics.as_ref().map(|s| s.tracking().clone());
+        next.authored_rest = Some(after.authored);
+        PlasticState {
+            hinge_rest_angle: elements.hinges(&crept.hinge_rest_angle, |_| f32::NAN),
+            vertex_rest_bend_angle: if crept.vertex_rest_bend_angle.is_empty() {
+                Vec::new()
+            } else {
+                join.first(&crept.vertex_rest_bend_angle)
+            },
+            ..crept
+        }
+        .apply(&mut dataset);
+        super::builder::copy_to_dataset(&next.state.curr_vertex, &next.state.prev_vertex, &mut dataset);
+        next.joined = Some(match &self.joined {
+            Some(before) => before.then(&joined.join),
+            None => joined.join.clone(),
+        });
+        next.joins = self.joins.clone();
+        next.joins.push(joined);
+        super::save(&next.joins, &format!("{}/{}", program_args.output, ppf_cts_formats::files::JOINED));
+        next.join_looked = self.join_looked;
+        next.goes_on = true;
+        Some((next, dataset))
+    }
+
+    /// Those of `kept`, by their places in `pairs`, whose join takes no triangle
+    /// past its strain limit.
+    fn unstretched(&self, dataset: &DataSet, pairs: &[[u32; 2]], mut kept: Vec<usize>) -> Vec<usize> {
+        // The rest matrices as they are now: crept, streamed or shrunk.
+        unsafe { fetch_inv_rest() };
+        let pose = &self.state.curr_vertex;
+        while !kept.is_empty() {
+            let join = crate::join::Join::new(
+                pose.ncols(), &kept.iter().map(|&k| pairs[k]).collect::<Vec<_>>(),
+            );
+            let moved = join.spread::<3>(&join.mean::<3>(pose.as_slice()));
+            let Some(past) = self.easing_at(dataset, &moved) else {
+                break;
+            };
+            let fault: std::collections::HashSet<u32> = past.faces()
+                .flat_map(|i| self.mesh.mesh.mesh.face.column(i).iter().map(|&v| join.new_of[v]).collect::<Vec<_>>())
+                .collect();
+            let near = kept.len();
+            kept.retain(|&k| !fault.contains(&join.new_of[pairs[k][0] as usize]));
+            // What is past its limit away from the seam is not the join's.
+            if kept.len() == near {
+                break;
+            }
+        }
+        kept
+    }
+
+    /// Those of `kept`, by their places in `pairs`, whose join moves no cloth
+    /// through other cloth, a rod or a collider.
+    fn unblocked(&self, scene: &Scene, pairs: &[[u32; 2]], mut kept: Vec<usize>) -> Vec<usize> {
+        if kept.is_empty() {
+            return kept;
+        }
+        let pose = &self.state.curr_vertex;
+        // What crosses already was allowed to.
+        let before = scene.crossings(pose.as_slice(), &crate::join::Join::new(pose.ncols(), &[]));
+        let faces = &self.mesh.mesh.mesh.face;
+        while !kept.is_empty() {
+            let join = crate::join::Join::new(
+                pose.ncols(), &kept.iter().map(|&k| pairs[k]).collect::<Vec<_>>(),
+            );
+            let mut fault = std::collections::HashSet::new();
+            for pair in scene.crossings(pose.as_slice(), &join).difference(&before) {
+                for i in [pair.0, pair.1] {
+                    if i >= 0 && (i as usize) < faces.ncols() {
+                        fault.extend(faces.column(i as usize).iter().map(|&v| join.new_of[v]));
+                    }
+                }
+            }
+            let sound = kept.len();
+            kept.retain(|&k| !fault.contains(&join.new_of[pairs[k][0] as usize]));
+            // A crossing that no kept pair is part of is not the join's.
+            if kept.len() == sound {
+                break;
+            }
+        }
+        kept
+    }
+
+    /// Write `files::STITCH_JOIN`: `left` are the rows of `scene` that stay.
+    pub fn write_join_report(&self, program_args: &ProgramArgs, scene: &Scene, left: &JoinLeft) {
+        let names = object_names(&program_args.path);
+        let object = |v: u32| {
+            self.mesh.object_vertex_index.get(v as usize).and_then(|index| names.get(index)).cloned()
+        };
+        let mut seams = std::collections::BTreeMap::<i32, ([Option<String>; 2], [Vec<i32>; 3])>::new();
+        let ends: HashMap<usize, [u32; 2]> = scene.joining().into_iter().flatten().collect();
+        for (why, rows) in [&left.open, &left.unsound, &left.blocked].into_iter().enumerate() {
+            for row in rows {
+                let [seam, at] = scene.join_of(*row);
+                let entry = seams.entry(seam).or_insert_with(|| (ends[row].map(object), Default::default()));
+                entry.1[why].push(at);
+            }
+        }
+        let stay = left.open.len() + left.unsound.len() + left.blocked.len();
+        let left: Vec<serde_json::Value> = seams.into_iter().map(|(seam, (objects, [open, unsound, blocked]))| {
+            serde_json::json!({
+                "cross_stitch": (seam > 0).then(|| seam - 1), "objects": objects,
+                "open": open, "unsound": unsound, "blocked": blocked
+            })
+        }).collect();
+        let report = serde_json::json!({
+            "time": self.state.time, "stitches": scene.joins_asked(),
+            "joined": scene.joins_asked() - stay, "left": left
+        });
+        write_whole(&program_args.output, ppf_cts_formats::files::STITCH_JOIN, report.to_string().as_bytes());
+    }
+
+    /// The rest shape's creep since the scene was authored, off the device.
+    fn crept(&self, dataset: &DataSet) -> PlasticState {
+        // Refresh the host arrays from the device right before serializing: the
+        // refresh is a real DOWNLOAD, not a copy out of a host-side mirror. The
+        // plastic commit is a kernel, so the device holds the crept rest shape
+        // and the host copy is stale from that dispatch until this runs. This
+        // is the checkpoint path alone, which is where the shape has to reach
+        // the host anyway.
+        let kinds = PlasticKinds::of(dataset);
+        unsafe {
+            if kinds.needs_inv_rest() {
+                fetch_inv_rest();
+            }
+            if kinds.needs_rest_angles() {
+                fetch_rest_angles();
+            }
+        }
+        let authored = self
+            .authored_rest
+            .as_ref()
+            .expect("the authored rest shape is taken when the dataset is built");
+        let mut crept = authored.crept(dataset);
+        crept.leave_driven(self.driven_inv_rest, &self.driven_hinges);
+        crept
+    }
+}
+
+/// The rows of the scene's stitches that ask to join and stay stitched, by why.
+#[derive(Default)]
+pub struct JoinLeft {
+    open: Vec<usize>,
+    unsound: Vec<usize>,
+    blocked: Vec<usize>,
+}
+
+/// A scene whose closed stitches became shared vertices, built to run.
+pub struct JoinedScene {
+    pub mesh: MeshSet,
+    pub dataset: DataSet,
+    pub authored: PlasticState,
+}
+
+impl JoinedScene {
+    /// Join `scene`, whose `mesh`, `dataset` and `authored` rest shape are those
+    /// of before. What the scene places cannot measure the joined mesh, since a
+    /// seam's sides start apart: each edge and fold keeps the size and the
+    /// angle it had, and a fold on the seam rests at the angle its stitches give.
+    pub fn new(
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        scene: &mut Scene,
+        mesh: &MeshSet,
+        dataset: &DataSet,
+        authored: &PlasticState,
+        joined: &crate::join::Joined,
+    ) -> Self {
+        let rows: Vec<usize> = joined.rows.iter().map(|&row| row as usize).collect();
+        scene.join(mesh, &joined.join, &rows);
+        let after = scene.make_mesh();
+        let mut built = super::build_dataset(program_args, sim_args, scene, &after);
+        let elements = crate::join::Elements::new(&joined.join, &mesh.mesh.mesh, &after.mesh.mesh);
+        let old = dataset.prop.edge.as_slice();
+        for (edge, &new) in old.iter().zip(elements.edges()) {
+            let at = &mut built.prop.edge.as_mut_slice()[new as usize];
+            (at.length, at.initial_length) = (edge.length, edge.initial_length);
+        }
+        let rest = elements.hinges(&authored.hinge_rest_angle, |i| {
+            let hinge = after.mesh.mesh.hinge.column(i);
+            let ends = [hinge[0] as u32, hinge[1] as u32];
+            let (_, side) = super::builder::fold_hinges(&after.mesh, &[ends])[0];
+            side * scene.seam_angle(ends)
+        });
+        for (hinge, rest) in built.prop.hinge.as_mut_slice().iter_mut().zip(rest) {
+            hinge.rest_angle = rest;
+        }
+        Self { authored: PlasticState::authored(&built), mesh: after, dataset: built }
     }
 }
 
@@ -2301,6 +3157,38 @@ fn resolve_principal_axis(positions: &[f32], pca_index: usize) -> Option<([f32; 
     ))
 }
 
+/// Record the translation locks this run holds, one entry per lock group: the
+/// displacement groups it covers, its mode and its axis. A build that keeps the
+/// output for a resume refuses a scene whose locks the saved states were not
+/// simulated under (`frontend/_resume_locks_.py`).
+fn write_translation_locks(output: &str, scene: &Scene) {
+    let locks = translation_lock_record(
+        scene.translation_locks(),
+        scene.translation_lock_modes(),
+        scene.lock_groups(),
+    );
+    let path = std::path::Path::new(output).join(ppf_cts_formats::files::TRANSLATION_LOCKS);
+    ppf_cts_disk::write(&path, locks.to_string())
+        .unwrap_or_else(|err| panic!("cannot write {}: {err}", path.display()));
+}
+
+fn translation_lock_record(axes: &[Vec3f], modes: &[u32], groups: &[u32]) -> serde_json::Value {
+    let locks: Vec<serde_json::Value> = (0..axes.len())
+        .filter(|&r| {
+            groups[r] as usize == r
+                && (modes[r] == super::data::TRANSLATION_LOCK_ALL
+                    || axes[r].iter().any(|&v| f32::from(v) != 0.0))
+        })
+        .map(|r| {
+            let members: Vec<usize> =
+                (0..groups.len()).filter(|&m| groups[m] as usize == r).collect();
+            let axis = [f32::from(axes[r][0]), f32::from(axes[r][1]), f32::from(axes[r][2])];
+            serde_json::json!({ "members": members, "mode": modes[r], "axis": axis })
+        })
+        .collect();
+    serde_json::json!({ "locks": locks })
+}
+
 fn write_current_time_to_file(file_path: &str) -> std::io::Result<()> {
     let now = Local::now();
     let time_str = now.to_rfc3339();
@@ -2405,6 +3293,108 @@ fn write_intersection_records(output_dir: &str, records: &[IntersectionRecord], 
     }
 }
 
+/// The window a step looks the velocity keyframes up in: from where the last
+/// step's window closed to this step's target time. The windows meet, so a
+/// keyframe falls in exactly one, also where the clock's rounding puts a step's
+/// end a little past its target.
+fn keyframe_window(until: &mut f64, target_time: f64) -> (f64, f64) {
+    let from = *until;
+    *until = target_time.max(from);
+    (from, *until)
+}
+
+#[cfg(test)]
+mod keyframe_window_tests {
+    use super::*;
+
+    const DT: f32 = 0.01;
+
+    fn at_rest() -> State {
+        State {
+            curr_vertex: Matrix3xX::zeros(1),
+            prev_vertex: Matrix3xX::zeros(1),
+            dyn_index: Vec::new(),
+            dyn_offset: Vec::new(),
+            time: 0.0,
+            prev_dt: DT,
+            curr_frame: 0,
+            cut_expectation: Default::default(),
+            carried: None,
+            keyframes_until: 0.0,
+            ease_rest: None,
+            bend_friction: None,
+            nearest_bend: None,
+        }
+    }
+
+    /// Step to 0.05 s, each step covering `covered` of its `DT` as `advance`
+    /// moves the clock, and return the start of every step that fired `key`.
+    /// `resume_at` writes and reads a checkpoint before that step.
+    fn firings(key: f64, covered: f32, playback: f32, resume_at: Option<usize>) -> Vec<f64> {
+        let mut state = at_rest();
+        let mut fired = Vec::new();
+        for step in 0.. {
+            if state.time >= 0.05 {
+                return fired;
+            }
+            if resume_at == Some(step) {
+                let carried = crate::driver::carried::Carried {
+                    keyframes_until: state.keyframes_until,
+                    ..Default::default()
+                };
+                let bytes = bincode::serialize(&state.file_contents(&carried, &Default::default(), &Default::default())).unwrap();
+                state = State::parse(&bytes).unwrap();
+            }
+            let target_time = state.time + f64::from(DT);
+            let (from, until) = keyframe_window(&mut state.keyframes_until, target_time);
+            if (from..until).contains(&key) {
+                fired.push(state.time);
+            }
+            state.time += f64::from((DT * playback * covered) / playback);
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn a_keyframe_fires_once_when_steps_are_cut() {
+        // Windows opened at each step's start would cover it four times.
+        assert_eq!(firings(0.0205, 0.25, 1.0, None).len(), 1);
+    }
+
+    #[test]
+    fn a_run_resumed_between_a_firing_and_its_keyframe_does_not_fire_again() {
+        let whole = firings(0.0205, 0.25, 1.0, None);
+        for step in 0..20 {
+            assert_eq!(firings(0.0205, 0.25, 1.0, Some(step)), whole, "resumed at step {step}");
+        }
+    }
+
+    /// The clock moves by `dt * playback / playback`, which rounds to either
+    /// side of `dt`. Every keyframe still falls in one window.
+    #[test]
+    fn a_keyframe_fires_once_at_every_playback() {
+        for playback in [0.1f32, 0.3, 0.5, 0.7, 1.3, 2.0, 3.0] {
+            for k in 0..400 {
+                let key = f64::from(k) * 1e-4;
+                assert_eq!(firings(key, 1.0, playback, None).len(), 1, "{key} at {playback}");
+            }
+            // On the clock itself, where rounding decides the side.
+            let step = f64::from((DT * playback) / playback);
+            for k in 0..4 {
+                assert_eq!(firings(f64::from(k) * step, 1.0, playback, None).len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_without_the_window_opens_it_at_its_own_time() {
+        let mut state = at_rest();
+        state.time = 0.02;
+        let older = bincode::serialize(&(&state, &state.cut_expectation)).unwrap();
+        assert_eq!(State::parse(&older).unwrap().keyframes_until, 0.02);
+    }
+}
+
 #[cfg(test)]
 mod rest_shape_tests {
     use super::*;
@@ -2482,36 +3472,139 @@ mod rest_shape_tests {
         assert!(r.inv_rest2x2.as_slice().is_empty());
         assert!((r.inv_rest3x3.as_slice()[0] - i3 * 3.0).amax() < 1e-6);
     }
+}
 
-    // The animated bending rest angle: endpoints reproduce their keyframe,
-    // interior times interpolate linearly, and times outside clamp.
+#[cfg(test)]
+mod state_file_tests {
+    use super::*;
+
+    /// A run whose last long solve and last two steps make the next step's
+    /// first solve stop early must still expect that after a resume.
     #[test]
-    fn interp_bend_rest_endpoints_midpoint_and_clamp() {
-        let schedule = BendRestSchedule {
-            index: vec![3, 7],
-            keyframes: vec![(0.0, vec![0.0, 0.5]), (2.0, vec![1.0, -0.5])],
+    fn a_checkpoint_carries_the_expectation_and_an_older_one_opens_without_it() {
+        let mut expectation = crate::driver::cut_solve::Expectation::default();
+        expectation.record_full_solve(200);
+        for _ in 0..2 {
+            expectation.begin_step();
+            expectation.record_search(true);
+        }
+        let state = State {
+            curr_vertex: Matrix3xX::zeros(2),
+            prev_vertex: Matrix3xX::zeros(2),
+            dyn_index: Vec::new(),
+            dyn_offset: Vec::new(),
+            time: 0.5,
+            prev_dt: 0.01,
+            curr_frame: 30,
+            cut_expectation: expectation.clone(),
+            carried: None,
+            keyframes_until: 0.5,
+            ease_rest: crate::ease_rest::EaseRest::new(
+                &[[0, 1, 2]],
+                &[0.0, 0.0, 0.0, 1.3, 0.0, 0.0, 0.0, 1.0, 0.0],
+                &[Mat2x2f::identity()],
+                |_| crate::ease_rest::Limit::of(&FaceParam { strainlimit: 0.05, ..Default::default() }),
+            ),
+            bend_friction: None,
+            nearest_bend: None,
         };
-        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
-        assert!(near(&interp_bend_rest(&schedule, 0.0), &[0.0, 0.5]));
-        assert!(near(&interp_bend_rest(&schedule, 2.0), &[1.0, -0.5]));
-        assert!(near(&interp_bend_rest(&schedule, 1.0), &[0.5, 0.0]));
-        assert!(near(&interp_bend_rest(&schedule, -3.0), &[0.0, 0.5]));
-        assert!(near(&interp_bend_rest(&schedule, 9.0), &[1.0, -0.5]));
+        assert!(state.ease_rest.is_some());
+        let carried = crate::driver::carried::Carried {
+            restitution: Some(Default::default()),
+            schwarz_partition: vec![0, 1, 0],
+            friction_capacity: 7,
+            keyframes_until: 0.507,
+        };
+        let slider = crate::driver::bend_friction::Slider { hinge: vec![0.5, -0.25], seam: vec![1.0] };
+        let nearest = crate::driver::plasticity::Nearest {
+            hinge: vec![0.1, 0.0],
+            rod: vec![0.7],
+            hinge_authored: vec![0.0, 0.4],
+        };
+        let bytes = bincode::serialize(&state.file_contents(&carried, &slider, &nearest)).unwrap();
+        let mut resumed = State::parse(&bytes).unwrap();
+        assert_eq!((resumed.time, resumed.curr_frame), (0.5, 30));
+        assert_eq!(resumed.cut_expectation, expectation);
+        assert_eq!(resumed.ease_rest, state.ease_rest);
+        assert_eq!(resumed.bend_friction, Some(slider));
+        assert_eq!(resumed.nearest_bend, Some(nearest));
+        let without = bincode::serialize(&(&state, &expectation, &carried)).unwrap();
+        assert_eq!(State::parse(&without).unwrap().bend_friction, None);
+        assert_eq!(State::parse(&without).unwrap().ease_rest, None);
+        assert_eq!(resumed.carried, Some(carried));
+        assert_eq!(resumed.keyframes_until, 0.507);
+        resumed.cut_expectation.begin_step();
+        assert!(resumed.cut_expectation.may_be_cut());
+
+        // What a solver that did not keep it wrote: the record alone.
+        let older = bincode::serialize(&state).unwrap();
+        let mut resumed = State::parse(&older).unwrap();
+        resumed.cut_expectation.begin_step();
+        assert!(!resumed.cut_expectation.may_be_cut());
+        assert_eq!(resumed.carried, None);
+        let older_with_expectation = bincode::serialize(&(&state, &expectation)).unwrap();
+        let resumed = State::parse(&older_with_expectation).unwrap();
+        assert_eq!((resumed.cut_expectation, resumed.carried), (expectation, None));
+
+        // A file cut short is refused, in either half.
+        assert!(State::parse(&bytes[..bytes.len() - 1]).is_err());
+        assert!(State::parse(&older[..older.len() - 1]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod resume_companion_tests {
+    use super::*;
+
+    fn state(time: f64, curr_frame: i32) -> State {
+        State {
+            curr_vertex: Matrix3xX::zeros(1),
+            prev_vertex: Matrix3xX::zeros(1),
+            dyn_index: Vec::new(),
+            dyn_offset: Vec::new(),
+            time,
+            prev_dt: 0.125,
+            curr_frame,
+            cut_expectation: Default::default(),
+            carried: None,
+            keyframes_until: time,
+            ease_rest: None,
+            bend_friction: None,
+            nearest_bend: None,
+        }
     }
 
-    // A rest angle crossing the +-pi seam of the signed dihedral angle turns
-    // the short way (through pi), not back through zero.
+    // A step from 0.0625 to 0.1875 at 24 fps crosses frames 2, 3 and 4: the
+    // checkpoint of frame 2 keeps the step's start, the one of frame 4 none,
+    // and a later save under frame 2 that owes nothing removes it.
     #[test]
-    fn interp_bend_rest_crosses_the_pi_seam_the_short_way() {
-        let pi = std::f32::consts::PI;
-        let schedule = BendRestSchedule {
-            index: vec![0],
-            keyframes: vec![(0.0, vec![pi - 0.1]), (1.0, vec![-pi + 0.1])],
-        };
-        let mid = interp_bend_rest(&schedule, 0.5)[0];
-        assert!((mid.abs() - pi).abs() < 1e-5, "midpoint {mid} should sit at +-pi");
-        let quarter = interp_bend_rest(&schedule, 0.25)[0];
-        assert!((quarter - (pi - 0.05)).abs() < 1e-5, "quarter {quarter}");
+    fn a_checkpoint_inside_a_step_keeps_the_steps_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap();
+        let path = |n| dir.path().join(ppf_cts_formats::files::stepstart_filename(n));
+        save_step_start(out, &state(0.1875, 2), Some(0.0625), 24.0);
+        let started: f64 = super::super::read(&super::super::read_gz(path(2).to_str().unwrap()));
+        assert_eq!(started, 0.0625);
+        save_step_start(out, &state(0.1875, 4), Some(0.0625), 24.0);
+        assert!(!ppf_cts_disk::exists(path(4)));
+        save_step_start(out, &state(0.1, 2), Some(0.0625), 24.0);
+        assert!(!ppf_cts_disk::exists(path(2)));
+    }
+
+    #[test]
+    fn the_lock_record_holds_the_enabled_lock_groups() {
+        let zero = Vec3f::zeros();
+        let x = Vec3f::new(1.0, 0.0, 0.0);
+        let all = super::super::data::TRANSLATION_LOCK_ALL;
+        // Entry 0 and 1 are one group locked along x, 2 is free, 3 is locked whole.
+        let record = translation_lock_record(&[x, x, zero, zero], &[0, 0, 0, all], &[0, 0, 2, 3]);
+        assert_eq!(
+            record,
+            serde_json::json!({ "locks": [
+                { "members": [0, 1], "mode": 0, "axis": [1.0, 0.0, 0.0] },
+                { "members": [3], "mode": all, "axis": [0.0, 0.0, 0.0] },
+            ] })
+        );
     }
 }
 

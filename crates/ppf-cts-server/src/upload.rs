@@ -59,6 +59,26 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, St
     if let Some(why) = aliasing_name(name) {
         return Err(format!("Invalid project name '{name}': a project name {why}."));
     }
+    let data_dir = data_dir(config)?;
+    let root = data_dir.join(name);
+    if let Some(other) = other_casing(&data_dir, name)? {
+        return Err(format!(
+            "Invalid project name '{name}': it differs from the project '{other}' only in \
+             letter case, and this filesystem keeps one folder for both."
+        ));
+    }
+    // A packaged tree's projects stay inside it, whichever override named
+    // their parent.
+    if let Some(tree) = ppf_cts_core::datamodel::app::current_packaged_root() {
+        ppf_cts_core::datamodel::app::confine_to_tree(&tree, &root, "the project folder")
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(root)
+}
+
+/// The folder the projects live in: [`make_root`] without a project name,
+/// which is also the parent of the upload staging folder.
+pub fn data_dir(config: &crate::EngineConfig) -> Result<PathBuf, String> {
     let repo_root = repo_root_from_exe()?;
     let home_dir = ppf_cts_core::datamodel::app::home_dir();
 
@@ -83,20 +103,7 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, St
         let branch = resolve_branch(&repo_root)?;
         compose_data_dir(&repo_root, home_dir.as_deref(), &branch)
     };
-    let root = data_dir.join(name);
-    if let Some(other) = other_casing(&data_dir, name)? {
-        return Err(format!(
-            "Invalid project name '{name}': it differs from the project '{other}' only in \
-             letter case, and this filesystem keeps one folder for both."
-        ));
-    }
-    // A packaged tree's projects stay inside it, whichever override named
-    // their parent.
-    if let Some(tree) = ppf_cts_core::datamodel::app::current_packaged_root() {
-        ppf_cts_core::datamodel::app::confine_to_tree(&tree, &root, "the project folder")
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(root)
+    Ok(data_dir)
 }
 
 /// Why `name` would reach the disk, or another request, as a different name:

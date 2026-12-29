@@ -100,7 +100,7 @@ class DirectionPreviewManager:
 
             # Sphere wireframe (triangle-based for thickness)
             sphere_verts = _generate_sphere_wireframe(radius, thickness=wire_thickness)
-            sphere_verts = [v + offset for v in sphere_verts]
+            sphere_verts += np.array(offset, dtype=np.float32)
 
             # Arrow -- length proportional to strength
             strength = entry.get("strength", 1.0)

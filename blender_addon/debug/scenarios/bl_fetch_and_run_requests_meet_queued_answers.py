@@ -119,6 +119,7 @@ try:
     runner._clear_scene_fetched_record = record.clear
     com = facade.CommunicatorFacade(engine, runner)
     com._bind_apply_scene = lambda context: None
+    com._bind_report_scene = lambda context: None
     ctx = types.SimpleNamespace(scene=object())
     try:
         # A

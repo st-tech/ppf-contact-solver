@@ -15,12 +15,7 @@ import sys
 
 from pathlib import Path
 
-
-def read_examples(examples_file):
-    """Read examples from the examples.txt file."""
-    with open(examples_file) as f:
-        examples = [line.strip() for line in f if line.strip()]
-    return examples
+from gen_common import read_examples
 
 
 def generate_workflow(template_path, notebook_name, output_path):

@@ -99,6 +99,7 @@ def parse_server_script(script: str) -> tuple[dict, list]:
     return key_values, dropped
 
 
+# [node] action.execute_server_command
 # [feature] op:debug.execute_server
 @refuse_when_unavailable
 class DEBUG_OT_ExecuteServer(AsyncOperator):
@@ -137,6 +138,7 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
         self.report({"INFO"}, iface_("Python script result ready."))
 
 
+# [node] action.execute_shell_command
 # [feature] op:debug.execute_shell
 @refuse_when_unavailable
 class DEBUG_OT_ExecuteShell(Operator):
@@ -164,6 +166,7 @@ class DEBUG_OT_ExecuteShell(Operator):
         return {"FINISHED"}
 
 
+# [node] action.debug_data_send
 # [feature] op:debug.data_send
 @refuse_when_unavailable
 class DEBUG_OT_DataSend(AsyncOperator):
@@ -211,6 +214,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [node] action.debug_data_receive
 # [feature] op:debug.data_receive
 @refuse_when_unavailable
 class DEBUG_OT_DataReceive(AsyncOperator):
@@ -267,6 +271,7 @@ class DEBUG_OT_DataReceive(AsyncOperator):
             self.report({"ERROR"}, iface_("Data received does not match test data."))
 
 
+# [node] action.debug_transfer_without_build
 # [feature] op:debug.transfer_without_build
 @refuse_when_unavailable
 class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
@@ -443,6 +448,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         return {"PASS_THROUGH"}
 
 
+# [node] action.build_remote_scene
 # [feature] op:debug.build
 @refuse_when_unavailable
 class DEBUG_OT_Build(AsyncOperator):
@@ -487,6 +493,7 @@ class DEBUG_OT_Build(AsyncOperator):
         report_build_outcome(self)
 
 
+# [node] action.git_pull_remote
 # [feature] op:debug.git_pull
 @refuse_when_unavailable
 class DEBUG_OT_GitPull(Operator):
@@ -507,6 +514,7 @@ class DEBUG_OT_GitPull(Operator):
         return {"FINISHED"}
 
 
+# [node] action.compile_project
 # [feature] op:debug.compile
 @refuse_when_unavailable
 class DEBUG_OT_Compile(Operator):
@@ -526,6 +534,7 @@ class DEBUG_OT_Compile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.set_console_log_path
 # [feature] op:debug.browse_log_path
 class DEBUG_OT_BrowseLogPath(Operator):
     """Pick a destination for the console log file (enables file logging)."""
@@ -558,6 +567,7 @@ class DEBUG_OT_BrowseLogPath(Operator):
         return {"FINISHED"}
 
 
+# [node] action.set_console_log_path
 # [feature] op:debug.clear_log_path
 @refuse_when_unavailable
 class DEBUG_OT_ClearLogPath(Operator):
@@ -577,6 +587,7 @@ class DEBUG_OT_ClearLogPath(Operator):
         return {"FINISHED"}
 
 
+# [node] action.delete_log_file
 # [feature] op:debug.delete_log
 @refuse_when_unavailable
 class DEBUG_OT_DeleteLog(Operator):
@@ -614,6 +625,7 @@ class DEBUG_OT_DeleteLog(Operator):
         return {"FINISHED"}
 
 
+# [node] action.git_pull_local
 # [feature] op:debug.git_pull_local
 @refuse_when_unavailable
 class DEBUG_OT_GitPullLocal(AsyncOperator):
@@ -723,6 +735,7 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
         AsyncOperator.on_failure(self, context, message)
 
 
+# [node] none: opens a web page
 # [feature] op:wm.open_github_link
 class WM_OT_OpenGitHubLink(Operator):
     """Open the GitHub repository link."""
@@ -735,6 +748,7 @@ class WM_OT_OpenGitHubLink(Operator):
         return {"FINISHED"}
 
 
+# [node] action.run_uuid_migration
 # [feature] op:debug.run_uuid_migration
 class DEBUG_OT_RunUUIDMigration(Operator):
     """Migrate legacy name-based data to UUID-based identification"""
@@ -1072,6 +1086,7 @@ def _expected_frame_paths(context):
     ]
 
 
+# [node] action.render_animation
 # [feature] op:debug.render_animation
 @refuse_when_unavailable
 class DEBUG_OT_RenderAnimation(Operator):
@@ -1168,6 +1183,7 @@ class DEBUG_OT_RenderAnimation(Operator):
         return {"FINISHED"}
 
 
+# [node] action.stop_render_animation
 # [feature] op:debug.stop_render_animation
 @refuse_when_unavailable
 class DEBUG_OT_StopRender(Operator):

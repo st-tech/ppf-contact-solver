@@ -16,8 +16,7 @@
 //!   frame mapping, shared by Python and server.
 //! - [`effects`], [`events`]: side-effect descriptors and the events
 //!   fed back in.
-//! - [`parsers`], [`extra`], [`utils`], [`cancel`] (incl. the
-//!   [`CancelHandle`] re-export): support helpers.
+//! - [`parsers`], [`extra`], [`utils`], [`cancel`]: support helpers.
 //!
 //! Wire and persistence types live in `ppf-cts-formats`; PyO3
 //! bindings in `ppf-cts-py`; the tokio engine host in `ppf-cts-server`.
@@ -25,6 +24,7 @@
 pub mod cancel;
 pub mod datamodel;
 pub mod effects;
+pub mod env_options;
 pub mod events;
 pub mod extra;
 pub mod kernels;
@@ -32,5 +32,3 @@ pub mod parsers;
 pub mod state;
 pub mod transitions;
 pub mod utils;
-
-pub use cancel::CancelHandle;

@@ -47,24 +47,16 @@ pub enum ParamManagerError {
 #[derive(Debug, Clone)]
 pub struct ParamManager {
     holder: ParamHolder,
-    default: ParamHolder,
     dyn_param: BTreeMap<String, Vec<(f64, ParamValue)>>,
 }
 
 impl ParamManager {
     /// Construct with the default `app_param()` defaults.
     pub fn new() -> Self {
-        let holder = app_param();
         Self {
-            default: holder.clone(),
-            holder,
+            holder: app_param(),
             dyn_param: BTreeMap::new(),
         }
-    }
-
-    /// Snapshot copy.
-    pub fn copy(&self) -> Self {
-        self.clone()
     }
 
     /// Set a parameter. Refuses underscore-bearing keys (they're a
@@ -86,37 +78,11 @@ impl ParamManager {
         Ok(self)
     }
 
-    /// Reset every parameter to its default and drop all dynamic
-    /// overrides.
-    pub fn clear_all(&mut self) {
-        self.holder = self.default.clone();
-        self.dyn_param.clear();
-    }
-
-    /// Reset a single key + drop its dynamic overrides.
-    pub fn clear(&mut self, key: &str) -> Result<&mut Self, ParamManagerError> {
-        let default_val = self
-            .default
-            .get(key)
-            .map_err(|_| ParamManagerError::UnknownKey(key.to_string()))?
-            .clone();
-        self.holder
-            .set(key, default_val)
-            .map_err(|_| ParamManagerError::UnknownKey(key.to_string()))?;
-        self.dyn_param.remove(key);
-        Ok(self)
-    }
-
     /// Read a current parameter value.
     pub fn get(&self, key: &str) -> Result<&ParamValue, ParamManagerError> {
         self.holder
             .get(key)
             .map_err(|_| ParamManagerError::UnknownKey(key.to_string()))
-    }
-
-    /// All parameter (key, value) pairs.
-    pub fn items(&self) -> Vec<(&str, &ParamValue)> {
-        self.holder.items()
     }
 
     /// Bulk-replace the dynamic-parameter entries for a single key. The
@@ -304,31 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_resets_one_key() {
-        let mut p = ParamManager::new();
-        p.set("dt", Some(ParamValue::Float(0.005))).unwrap();
-        assert_eq!(p.get("dt").unwrap(), &ParamValue::Float(0.005));
-        p.clear("dt").unwrap();
-        assert_eq!(p.get("dt").unwrap(), &ParamValue::Float(1e-3));
-    }
-
-    #[test]
-    fn clear_all_drops_dyn_param_too() {
-        let mut p = ParamManager::new();
-        p.set("dt", Some(ParamValue::Float(0.005))).unwrap();
-        p.inject_dyn_entries(
-            "playback",
-            vec![(0.0, ParamValue::Float(1.0)), (1.0, ParamValue::Float(0.5))],
-        )
-        .unwrap();
-        assert!(!p.to_dyn_param_string().unwrap().is_empty());
-
-        p.clear_all();
-        assert_eq!(p.get("dt").unwrap(), &ParamValue::Float(1e-3));
-        assert!(p.to_dyn_param_string().unwrap().is_empty());
-    }
-
-    #[test]
     fn dyn_chain_replays_python_example() {
         // The frontend Python ParamManager owns the dyn/time/change/hold
         // cursor; it assembles this list (from the _session_.py docstring
@@ -353,16 +294,6 @@ mod tests {
         assert!(dyn_str.contains("0.0 1.0\n"));
         assert!(dyn_str.contains("2.99 1.0\n"));
         assert!(dyn_str.contains("3.0 0.1\n"));
-    }
-
-    #[test]
-    fn copy_is_independent() {
-        let mut a = ParamManager::new();
-        a.set("dt", Some(ParamValue::Float(0.005))).unwrap();
-        let mut b = a.copy();
-        b.set("dt", Some(ParamValue::Float(0.001))).unwrap();
-        assert_eq!(a.get("dt").unwrap(), &ParamValue::Float(0.005));
-        assert_eq!(b.get("dt").unwrap(), &ParamValue::Float(0.001));
     }
 
     #[test]

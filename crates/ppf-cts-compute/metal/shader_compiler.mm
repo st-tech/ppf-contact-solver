@@ -3,45 +3,10 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// Implementation of the concatenating MSL assembler declared in
-// shader_compiler.hpp, plus the MSL half of the backend macro seam.
-//
-// No Metal type appears here: compilation goes through context_compile_library,
-// which owns the one mathMode = Safe options helper. This file is Objective-C++
-// only because it is part of the Metal backend's build.
-
-#include "shader_compiler.hpp"
-
-#include "diagnostics.hpp"
-#include "metal_context.hpp"
-
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <utility>
-#include <vector>
-
-namespace metal_backend {
-
-namespace {
-
-// ---------------------------------------------------------------------------
-// Prologue part 1: the MSL standard library.
-//
-// Kept separate from the macro seam so a diagnostic inside either is attributed
-// to the right one.
-// ---------------------------------------------------------------------------
-const char *const kMslStandardInclude = R"MSL(
-#include <metal_stdlib>
-#include <metal_math>
-#include <metal_integer>
-#include <metal_atomic>
-#include <metal_simdgroup>
-
-using namespace metal;
-)MSL";
+// The MSL half of the backend macro seam: the text every generated Metal entry
+// point is compiled after. msl_prologue.py copies it out of this file into the
+// prologue the offline `xcrun metal` compile includes, so this file is read as
+// text and no compiler is handed it.
 
 // ---------------------------------------------------------------------------
 // Prologue part 2: the MSL half of the backend macro seam.
@@ -54,25 +19,13 @@ using namespace metal;
 //
 // The inventory is the one the kernel-2 conformance suite proved on both
 // backends (32 PASS, 0 FAIL with no backend-specific fixes), plus the three
-// names the ACCD area added (SM_DIV, SM_NEXTAFTER, SM_ISINF). Names are not
+// names the ACCD area added (SM_DIV and SM_NEXTAFTER among them). Names are not
 // invented here: a rename would have to be carried through every kernel later.
 // ---------------------------------------------------------------------------
 const char *const kMslMacroSeam = R"MSL(
-// Role marker. Metal has no filesystem for the shader compiler: the driver
-// hands newLibraryWithSource: one concatenated string, so an #include in shared
-// device code is a compile error. The host splices those files in itself, in
-// dependency order.
-//
-// A QUOTED include does not need this marker: the assembler neutralizes the
-// line as it splices the segment (neutralize_quoted_includes below), so a
-// kernel body names its dependency unconditionally and carries no conditional.
-// The marker is for the headers whose include block gates more than that, an
-// angle <cmath> among them, which the shader compiler cannot serve either.
+// Role marker: the Metal shader compiler is reading. The shared headers keep
+// behind it the include blocks it cannot serve, an angle <cmath> among them.
 #define SM_MSL_CONCAT 1
-
-// Default file id, in effect until the first segment overrides it. Zero means
-// "not a registered source file", which is what the prologue itself is.
-#define DIAG_FILE_ID 0
 
 #define SM_INLINE inline
 
@@ -81,19 +34,16 @@ const char *const kMslMacroSeam = R"MSL(
 // else, so there is nothing for the distinction to select. It is nvcc that needs
 // three names, because a body marked for both spaces is compiled for both, and
 // widening a device-only body is one of the ways float64 reaches the GPU
-// (cpp/seam/seam_cuda.cuh states the rule with the reason). A kernel therefore
+// (cuda/seam_cuda.cuh states the rule with the reason). A kernel therefore
 // names the spelling it wants and this backend maps all of them onto `inline`.
 //
 // SM_INLINE above is the name a header defines for itself when it carries its
-// own fallback block; the three below are the ones cpp/seam supplies centrally.
-#define SM_INLINE_DEVICE inline
+// own fallback block; the one below is supplied centrally.
 #define SM_INLINE_DEVICE_HOST inline
 
 // Address spaces. MSL requires one on every pointer and reference; the host
-// prologue expands all three to nothing.
+// prologue expands this to nothing.
 #define SM_THREAD thread
-#define SM_DEVICE device
-#define SM_THREADGROUP threadgroup
 
 // Fixed arena ABI: arenas occupy slots 0..28, inline handles use 29, and
 // diagnostics use 30.
@@ -159,39 +109,13 @@ const char *const kMslMacroSeam = R"MSL(
      : (id) == 27u ? arena_27 + (offset)                                  \
                     : arena_28 + (offset))
 
-// Namespace-scope constants must sit in the `constant` address space in MSL. A
-// bare `constexpr float` at file scope is rejected by the Metal compiler, and
-// nvcc imposes the same restriction on namespace-scope constexpr in device
-// code, so the shared spelling satisfies both. Never `__constant__` on the CUDA
-// side: that is device memory the host reference cannot read, and it silently
-// yields 0 on the host.
-#define SM_CONSTANT constant
-
 // Math. MSL puts these in namespace metal (pulled in above), the host in std.
 // The two namespaces do not overlap, so every call site in shared code goes
 // through a macro.
 #define SM_ABS fabs
 #define SM_MAX fmax
 #define SM_MIN fmin
-#define SM_FMA fma
-#define SM_ISNAN isnan
-#define SM_ISINF isinf
 #define SM_NEXTAFTER(a, b) nextafter((a), (b))
-#define SM_ACOS acos
-#define SM_COS cos
-// The bounded-argument sine and cosine. The distinction exists for CUDA's sake:
-// there the library sinf and cosf reduce their argument in 64-bit integer and
-// double arithmetic, so a kernel that merely calls one emits FP64 and trips the
-// release build's SASS guard, and the CUDA seam therefore maps these to
-// fmath::sin_bounded / fmath::cos_bounded, the float-throughout
-// special-function unit. MSL has no double at all, so that hazard cannot exist
-// here and the accurate library forms are both correct and cheap enough. They
-// are also slightly more accurate than CUDA's, which is why the two call sites
-// that use them (the Rodrigues map and the polar fit, both in
-// pdrd_rigid.kernel.cpp) are documented there as the places the backends are
-// not bit-identical.
-#define SM_SIN_BOUNDED sin
-#define SM_COS_BOUNDED cos
 // The unbounded-argument sine, whose one caller is the wind ramp in
 // air_damper.hpp: its argument is 30 times the simulation clock, so it leaves
 // the range a special-function unit resolves within a fraction of a second.
@@ -201,15 +125,9 @@ const char *const kMslMacroSeam = R"MSL(
 // HOST, once per dispatch, and hands the shader the finished wind vector, so
 // the name is here to let the shared header compile rather than to be called.
 #define SM_SIN_PERIODIC(x) sin(x)
-#define SM_CLZ(value) clz(value)
 #define SM_NUMERIC_MAX(T) T(3.402823466e38f)
 #define SM_LOG(value) log(value)
 #define SM_INFINITY as_type<float>(0x7f800000u)
-#define SM_ATAN2(y, x) atan2((y), (x))
-#define SM_EXP(value) exp(value)
-#define FP_INT_ABS(value) ((value) < 0 ? -(value) : (value))
-#define FP_INT_MAX(a, b) ((a) > (b) ? (a) : (b))
-#define FP_INT_MIN(a, b) ((a) < (b) ? (a) : (b))
 
 // Square root and division are the correctly rounded forms, and that is a
 // correctness setting rather than caution.
@@ -222,8 +140,8 @@ const char *const kMslMacroSeam = R"MSL(
 // lost compile flag, and in the ACCD area `metal_precise` was the only one of
 // six backends bit-identical to the host reference on all 47 configurations.
 //
-// They are the whole-unit spelling, not a per-site one, because the backend
-// compiles ONE concatenated translation unit: there is no point at which a
+// They are the whole-unit spelling, not a per-site one, because every
+// translation unit opens with this one prologue: there is no point at which a
 // different definition could be swapped in for a subset of the sources. Since
 // CUDA's `/` and `sqrtf` are already correctly rounded, choosing the precise
 // forms here is what makes the two backends agree by construction. If a future
@@ -231,36 +149,6 @@ const char *const kMslMacroSeam = R"MSL(
 // answer is a second macro name, never a quietly reduced default.
 #define SM_SQRT precise::sqrt
 #define SM_DIV(a, b) precise::divide((a), (b))
-
-// High half of a signed 32x32 multiply. CUDA spells this __mulhi; the host has
-// no intrinsic and widens to 64-bit instead.
-#define SM_MULHI(a, b) mulhi((a), (b))
-
-// Bit casts.
-#define SM_AS_UINT(x) as_type<uint>((x))
-#define SM_AS_FLOAT(x) as_type<float>((x))
-
-#define SM_POPCOUNT(x) popcount((x))
-// Measured: MSL clz(0u) returns 32, matching CUDA __clz(0), so no zero special
-// case is needed on either backend.
-#define SM_CLZ(x) clz((x))
-
-// SIMD geometry. Measured 32 on Apple silicon (threadExecutionWidth and the
-// threads_per_simdgroup attribute agree, including in a live 26-lane trailing
-// simdgroup); entry points re-check it at run time and raise the diagnostic
-// flag rather than trusting this constant.
-#define SM_SIMD_WIDTH 32u
-
-// Lane index. MSL has no expression form: the lane index arrives only as the
-// [[thread_index_in_simdgroup]] kernel-parameter attribute, so shared code
-// derives it from the thread-in-threadgroup index instead. The identity is
-// measured (simdgroups are contiguous 32-thread runs) and entry points
-// cross-check the derivation against the real attribute.
-#define SM_LANE_ID(tid_in_tg) ((tid_in_tg) & (SM_SIMD_WIDTH - 1u))
-#define SM_SHUFFLE_DOWN(value, offset) simd_shuffle_down((value), (offset))
-#define SM_SHUFFLE_UP(value, offset) simd_shuffle_up((value), (offset))
-
-#define SM_THREADGROUP_BARRIER() threadgroup_barrier(mem_flags::mem_threadgroup)
 
 // ---------------------------------------------------------------------------
 // Atomics.
@@ -275,15 +163,12 @@ const char *const kMslMacroSeam = R"MSL(
 // The helpers are FUNCTIONS, not macro bodies, because MSL makes the address
 // space part of the pointer type and gives no way to template over it. Function
 // overloading is the one mechanism that does work, so each operation has a
-// `device` and a `threadgroup` overload and the macro dispatches by argument
-// type.
+// `device` and a `threadgroup` overload and the `compute::` function that
+// calls it dispatches by argument type.
 //
 // Every operation returns the PRE-IMAGE, which is CUDA's native convention and
 // the one the shared contract adopts.
 // ---------------------------------------------------------------------------
-
-#define SM_ATOMIC_UINT atomic_uint
-#define SM_ATOMIC_FLOAT atomic_float
 
 inline uint sm_atomic_load_uint(device atomic_uint *p) {
     return atomic_load_explicit(p, memory_order_relaxed);
@@ -313,130 +198,16 @@ inline uint sm_atomic_max_uint(threadgroup atomic_uint *p, uint v) {
     return atomic_fetch_max_explicit(p, v, memory_order_relaxed);
 }
 
-// Returns the PRE-IMAGE, which is CUDA atomicCAS semantics, not MSL's own. MSL
-// gives a weak compare-exchange returning bool and updating `expected` in
-// place; a weak CAS may fail spuriously, so a bare wrapper would sometimes
-// report "the value was what you expected" while having stored nothing. The
-// retry loop turns it into the strong CAS the shared contract promises.
-inline uint sm_atomic_cas_uint(device atomic_uint *p, uint expected,
-                               uint desired) {
-    uint observed = expected;
-    while (!atomic_compare_exchange_weak_explicit(p, &observed, desired,
-                                                  memory_order_relaxed,
-                                                  memory_order_relaxed)) {
-        if (observed != expected) {
-            return observed;  // genuine failure: report what was there
-        }
-        observed = expected;  // spurious failure: retry
-    }
-    return expected;
-}
-inline uint sm_atomic_cas_uint(threadgroup atomic_uint *p, uint expected,
-                               uint desired) {
-    uint observed = expected;
-    while (!atomic_compare_exchange_weak_explicit(p, &observed, desired,
-                                                  memory_order_relaxed,
-                                                  memory_order_relaxed)) {
-        if (observed != expected) {
-            return observed;
-        }
-        observed = expected;
-    }
-    return expected;
-}
-
 // DEVICE ONLY, and deliberately so. A threadgroup atomic_float DECLARES fine
 // but has no usable operation on this device: atomic_load_explicit,
 // atomic_store_explicit and atomic_fetch_add_explicit all fail to resolve for
 // it (measured). There is therefore no threadgroup overload, and a kernel that
 // tries to float-accumulate in threadgroup memory gets a compile error naming
-// the missing overload instead of a silent wrong path. The sanctioned way to do
-// it is SM_ATOMIC_ADD_FLOAT_VIA_CAS over a threadgroup atomic_uint.
+// the missing overload instead of a silent wrong path.
 inline float sm_atomic_add_float(device atomic_float *p, float v) {
     return atomic_fetch_add_explicit(p, v, memory_order_relaxed);
 }
 
-// Float accumulation carried by an integer CAS loop over the bit pattern. This
-// is the portable fallback and the only threadgroup-memory float accumulator
-// available here. Returns the PRE-IMAGE as a float.
-inline float sm_atomic_add_float_via_cas(device atomic_uint *p, float v) {
-    uint oldbits = sm_atomic_load_uint(p);
-    for (;;) {
-        float oldval = as_type<float>(oldbits);
-        uint newbits = as_type<uint>(oldval + v);
-        uint seen = sm_atomic_cas_uint(p, oldbits, newbits);
-        if (seen == oldbits) {
-            return oldval;
-        }
-        oldbits = seen;
-    }
-}
-inline float sm_atomic_add_float_via_cas(threadgroup atomic_uint *p, float v) {
-    uint oldbits = sm_atomic_load_uint(p);
-    for (;;) {
-        float oldval = as_type<float>(oldbits);
-        uint newbits = as_type<uint>(oldval + v);
-        uint seen = sm_atomic_cas_uint(p, oldbits, newbits);
-        if (seen == oldbits) {
-            return oldval;
-        }
-        oldbits = seen;
-    }
-}
-
-#define SM_ATOMIC_LOAD_UINT(p) sm_atomic_load_uint((p))
-#define SM_ATOMIC_STORE_UINT(p, v) sm_atomic_store_uint((p), (v))
-#define SM_ATOMIC_ADD_UINT(p, v) sm_atomic_add_uint((p), (v))
-#define SM_ATOMIC_ADD_FLOAT(p, v) sm_atomic_add_float((p), (v))
-#define SM_ATOMIC_CAS_UINT(p, expected, desired)                               \
-    sm_atomic_cas_uint((p), (expected), (desired))
-#define SM_ATOMIC_MAX_UINT(p, v) sm_atomic_max_uint((p), (v))
-#define SM_ATOMIC_ADD_FLOAT_VIA_CAS(p, v) sm_atomic_add_float_via_cas((p), (v))
-
-// ---------------------------------------------------------------------------
-// Width-8 segmented reduction.
-//
-// The XOR form is the PRIMARY one because an xor by 4, 2 or 1 only ever flips
-// the low three lane bits, so it structurally CANNOT cross an 8-lane segment
-// boundary on any backend. It needs no width argument, no clamp and no guarding
-// of the segment tail, and it leaves the segment sum in EVERY lane.
-//
-// The accumulation order at the head lane is
-//     ((v0+v4) + (v2+v6)) + ((v1+v5) + (v3+v7))
-// which is bit-for-bit the order CUDA's width-8 tree produces, and that exact
-// order is what keeps the solver's CG_CURVATURE_NOISE_SLACK bound calibrated
-// across the port: the slack is measured against the round-off of THIS sum.
-// ---------------------------------------------------------------------------
-
-inline float sm_seg8_reduce_xor(float v) {
-    v += simd_shuffle_xor(v, (ushort)4);
-    v += simd_shuffle_xor(v, (ushort)2);
-    v += simd_shuffle_xor(v, (ushort)1);
-    return v;
-}
-
-// The shfl_down form, kept only so a conformance case can compare the two.
-// Metal's simd_shuffle_down does NOT clamp at a segment boundary the way CUDA's
-// width-8 __shfl_down_sync does: it is a sliding window over the whole
-// simdgroup, so ONLY lane%8==0 holds the segment sum here, while on CUDA every
-// lane holds something well defined. That asymmetry is why the xor form is
-// primary.
-inline float sm_seg8_reduce_down(float v) {
-    v += simd_shuffle_down(v, (ushort)4);
-    v += simd_shuffle_down(v, (ushort)2);
-    v += simd_shuffle_down(v, (ushort)1);
-    return v;
-}
-
-#define SM_SEG8_REDUCE(v) sm_seg8_reduce_xor((v))
-#define SM_SEG8_REDUCE_DOWN(v) sm_seg8_reduce_down((v))
-
-// Full-simdgroup sum. NOT bit-exact comparable across backends by contract:
-// Metal's simd_sum is a hardware reduction whose association order is
-// unspecified, and CUDA has no equivalent instruction at all (its prologue
-// spells this as an explicit 5-step butterfly). Use SM_SEG8_REDUCE, or an
-// explicit tree, whenever the comparison has to be bitwise.
-#define SM_SIMD_SUM(v) simd_sum((v))
 
 // Ballot, normalized to the low 32 bits as a uint. Metal's simd_vote::vote_t is
 // 64 bits wide (measured) while CUDA's __ballot_sync returns 32, so the shared
@@ -449,7 +220,6 @@ inline uint sm_simd_ballot(bool pred) {
     simd_vote v = simd_ballot(pred);
     return uint(static_cast<simd_vote::vote_t>(v) & 0xffffffffu);
 }
-#define SM_SIMD_BALLOT(pred) sm_simd_ballot((pred))
 
 // ===========================================================================
 // The `fmath` namespace: the same table as ordinary C++ names.
@@ -458,8 +228,8 @@ inline uint sm_simd_ballot(bool pred) {
 // has no preprocessor at all, so it cannot name a macro. It calls these
 // instead, and each backend prologue defines them with that backend's
 // spelling. The replacement text is the same as the macro directly above it,
-// name for name, and cpp/seam/seam_cuda.cuh and cpp/seam/seam_host.h carry the
-// other two columns.
+// name for name, and cuda/seam_cuda.cuh and the solver's kernels/seam/seam_host.h
+// carry the other two columns.
 //
 // Every name below is QUALIFIED against `metal::`. The using-directive at the
 // top of this unit puts the library names at global scope, so an unqualified
@@ -490,7 +260,10 @@ inline float div(float a, float b) { return metal::precise::divide(a, b); }
 
 // The bounded-argument sine and cosine. The distinction exists for CUDA's
 // sake, where the library forms emit FP64; MSL has no double at all, so the
-// accurate library forms are both correct and cheap enough here.
+// accurate library forms are both correct and cheap enough here. They are also
+// slightly more accurate than CUDA's, which is why the two call sites that use
+// them (the Rodrigues map and the polar fit, both in pdrd_rigid.kernel.cpp) are
+// documented there as the places the backends are not bit-identical.
 inline float cos_bounded(float x) { return metal::cos(x); }
 inline float sin_bounded(float x) { return metal::sin(x); }
 inline float sin_periodic(float x) { return metal::sin(x); }
@@ -498,7 +271,6 @@ inline float log(float x) { return metal::log(x); }
 inline float exp(float x) { return metal::exp(x); }
 
 inline float infinity() { return as_type<float>(0x7f800000u); }
-inline float float_max() { return 3.402823466e38f; }
 
 }  // namespace fmath
 
@@ -536,18 +308,13 @@ namespace compute {
 // in the `constant` address space here.
 constant constexpr uint simd_width = 32u;
 
-// Generic over the shuffled type, matching cpp/seam/seam_cuda.cuh: a lane
+// Generic over the shuffled type, matching cuda/seam_cuda.cuh: a lane
 // shuffle moves a value between lanes and does not care what the value means,
 // and warp_reduce (primitives/reduce.kernel.cpp) is a template over the
-// reduced type. metal::simd_shuffle_down is itself templated, so this is the
-// same replacement text SM_SHUFFLE_DOWN carries, one name removed.
+// reduced type. metal::simd_shuffle_down is itself templated.
 template <class T>
 inline T shuffle_down(T value, uint offset) {
     return simd_shuffle_down(value, ushort(offset));
-}
-template <class T>
-inline T shuffle_up(T value, uint offset) {
-    return simd_shuffle_up(value, ushort(offset));
 }
 // THE BALLOT'S TYPE IS NAMED, for the reason seam_cuda.cuh states at its own
 // copy: a ballot is one bit per lane, so its width follows `simd_width` rather
@@ -631,8 +398,8 @@ inline void atomic_max(threadgroup atomic_uint_t *p, float v) {
 // THE SHUFFLE FORM IS THE FULL-SIMDGROUP ONE, which is the case Metal's
 // non-clamping `simd_shuffle_down` handles the same way CUDA's does: a sliding
 // window over the whole simdgroup leaves the total on lane 0 for offsets
-// 16 down to 1. The asymmetry `sm_seg8_reduce_down` documents is a SEGMENT
-// property and does not reach this.
+// 16 down to 1. The down form's failure to clamp at a segment boundary (see
+// `lane_reduce_add` below) is a SEGMENT property and does not reach this.
 //
 // NOT `simd_sum`: its association order is unspecified, so it is not comparable
 // against the CUDA arm run to run. The explicit tree fixes the order, and the
@@ -674,7 +441,8 @@ inline bool is_block_writer(uint thread_index, uint threads_per_group) {
 // The bounded fold `seam_host.h` documents: `lanes` consecutive threads share
 // one work item and this folds their values.
 //
-// THE XOR FORM, WHICH IS WHY `sm_seg8_reduce_xor` ABOVE IS PRIMARY. Metal's
+// THE XOR FORM, because an xor by `reach` only flips low lane bits, so it cannot
+// cross a segment boundary. Metal's
 // `simd_shuffle_down` does not clamp at a segment boundary the way CUDA's
 // width-N `__shfl_down_sync` does, so a down ladder leaves the segment sum on
 // lane%N==0 only. The xor butterfly leaves it on EVERY lane of the run and, at
@@ -701,563 +469,3 @@ inline bool is_lane_writer(uint lane, uint lanes) {
 
 }  // namespace compute
 )MSL";
-
-// Synthetic segment names for the generated prologue. They are not files on
-// disk, so they are never registered with the diagnostic channel; they exist so
-// a compile error inside the prologue names which part of it it came from.
-const char *const kSegStandardInclude = "<metal-backend/msl-stdlib>";
-const char *const kSegMacroSeam = "<metal-backend/macro-seam>";
-const char *const kSegDiagPrologue = "<metal-backend/diagnostics-prologue>";
-
-const char *const kDumpEnvVar = "PPF_METAL_SHADER_DUMP";
-
-// One appended segment, and where its body landed in the assembled text. The
-// mapping is what lets a diagnostic reported against the INJECTED file name be
-// quoted from the text the compiler actually saw.
-struct Segment {
-    std::string path;       // exactly the string in the injected #line
-    size_t first_line = 0;  // 1-based physical line of the body in the unit
-    size_t line_count = 0;
-};
-
-size_t count_lines(const std::string &text) {
-    size_t n = 0;
-    for (char c : text) {
-        if (c == '\n') {
-            ++n;
-        }
-    }
-    return n;
-}
-
-// A path is spliced into a #line directive, so a quote or a newline in it would
-// silently corrupt the directive and mis-attribute every following line.
-bool path_is_directive_safe(const std::string &path, std::string *why) {
-    if (path.empty()) {
-        *why = "path is empty";
-        return false;
-    }
-    for (char c : path) {
-        if (c == '"' || c == '\\' || c == '\n' || c == '\r') {
-            *why = "path contains a character that cannot appear in a #line "
-                   "directive (quote, backslash or newline)";
-            return false;
-        }
-    }
-    return true;
-}
-
-// THE INCLUDE MECHANISM, AND WHY IT LIVES HERE.
-//
-// A quoted #include is how a shared kernel body names the header it depends on,
-// and nvcc and the host compiler both resolve it against the filesystem. The
-// Metal driver is handed one concatenated string with no filesystem behind it,
-// so the same line reaching the shader compiler is a compile error. That is a
-// property of this backend, so this backend answers for it: the assembler
-// neutralizes each quoted include as it splices the segment, and the kernel
-// body carries no conditional of its own.
-//
-// The host IS the include mechanism here. A dependency a shader actually needs
-// is supplied by placing that file earlier in the segment list, which is what
-// the shader_add_segment calls in the backend logic tree do; a
-// dependency it does not need (float_math.hpp, common.hpp) simply never becomes
-// a segment, and the seam macros stand in for its contents.
-//
-// The rewrite REPLACES the line rather than deleting it, so the segment keeps
-// its line count. Segment attribution is a line-for-line mapping onto the file
-// on disk (`#line 1 "<path>"` plus Segment::first_line), so dropping a line
-// would shift every diagnostic and every device assert record below it by one.
-//
-// Angle-bracket includes are left alone. <metal_stdlib> and its siblings are
-// the one form the shader compiler can serve, and any other angle include is a
-// wiring mistake that check-shared-wiring.py reports by name.
-std::string neutralize_quoted_includes(const std::string &body) {
-    static const char kMarker[] = "// [metal] host-resolved include: ";
-    std::string out;
-    out.reserve(body.size() + 64);
-    size_t start = 0;
-    while (start <= body.size()) {
-        size_t nl = body.find('\n', start);
-        size_t end = (nl == std::string::npos) ? body.size() : nl;
-        const char *p = body.data() + start;
-        const char *stop = body.data() + end;
-        auto skip_blank = [&]() {
-            while (p < stop && (*p == ' ' || *p == '\t')) {
-                ++p;
-            }
-        };
-        skip_blank();
-        bool quoted_include = false;
-        if (p < stop && *p == '#') {
-            ++p;
-            skip_blank();
-            const char *word = "include";
-            const size_t word_len = 7;
-            if (static_cast<size_t>(stop - p) >= word_len &&
-                std::strncmp(p, word, word_len) == 0) {
-                p += word_len;
-                skip_blank();
-                quoted_include = (p < stop && *p == '"');
-            }
-        }
-        if (quoted_include) {
-            out += kMarker;
-        }
-        out.append(body, start, end - start);
-        if (nl == std::string::npos) {
-            break;
-        }
-        out += '\n';
-        start = nl + 1;
-    }
-    return out;
-}
-
-std::string line_of(const std::string &text, size_t line_no) {
-    if (line_no == 0) {
-        return std::string();
-    }
-    size_t start = 0;
-    size_t current = 1;
-    while (current < line_no) {
-        size_t nl = text.find('\n', start);
-        if (nl == std::string::npos) {
-            return std::string();
-        }
-        start = nl + 1;
-        ++current;
-    }
-    size_t nl = text.find('\n', start);
-    size_t end = (nl == std::string::npos) ? text.size() : nl;
-    while (end > start && text[end - 1] == '\r') {
-        --end;
-    }
-    return text.substr(start, end - start);
-}
-
-bool read_whole_file(const char *path, std::string *out, std::string *err) {
-    FILE *f = std::fopen(path, "rb");
-    if (!f) {
-        *err = std::string("cannot open shader source '") + path +
-               "': " + std::strerror(errno);
-        return false;
-    }
-    std::string data;
-    char buf[65536];
-    for (;;) {
-        size_t got = std::fread(buf, 1, sizeof(buf), f);
-        data.append(buf, got);
-        if (got != sizeof(buf)) {
-            if (std::ferror(f)) {
-                *err = std::string("read error on shader source '") + path + "'";
-                std::fclose(f);
-                return false;
-            }
-            break;
-        }
-    }
-    std::fclose(f);
-    *out = std::move(data);
-    return true;
-}
-
-}  // namespace
-
-// ---------------------------------------------------------------------------
-// The assembler
-// ---------------------------------------------------------------------------
-
-struct ShaderSource {
-    Context *ctx = nullptr;
-    Diagnostics *diag = nullptr;
-    std::string text;
-    std::vector<Segment> segments;
-    size_t line_count = 0;  // physical lines currently in `text`
-    // First latched failure from a void-returning entry point. While set, the
-    // assembled unit is known incomplete and shader_compile refuses to compile
-    // it, because compiling a unit that is silently missing a segment produces
-    // a "kernel not found" much further downstream.
-    std::string fatal;
-};
-
-namespace {
-
-void latch_fatal(ShaderSource *s, const std::string &msg) {
-    std::fprintf(stderr, "[metal] shader assembly failed: %s\n", msg.c_str());
-    std::fflush(stderr);
-    if (s->fatal.empty()) {
-        s->fatal = msg;
-    }
-}
-
-// Appends one segment with its directives. 'registered' distinguishes a real
-// source file, which gets a DIAG_FILE_ID from the diagnostic channel, from a
-// synthetic prologue segment, which has no file to resolve back to.
-void append_segment(ShaderSource *s, const std::string &path,
-                    const std::string &raw_body, bool registered) {
-    const std::string body = neutralize_quoted_includes(raw_body);
-    std::string why;
-    if (!path_is_directive_safe(path, &why)) {
-        latch_fatal(s, "segment '" + path + "': " + why);
-        return;
-    }
-    if (body.find('\0') != std::string::npos) {
-        latch_fatal(s, "segment '" + path +
-                           "' contains a NUL byte, so it is not MSL source");
-        return;
-    }
-
-    Segment seg;
-    seg.path = path;
-
-    if (registered) {
-        const unsigned file_id = diag_register_file(s->diag, path.c_str());
-        s->text += "#undef  DIAG_FILE_ID\n";
-        s->text += "#define DIAG_FILE_ID " + std::to_string(file_id) + "\n";
-        s->line_count += 2;
-    }
-
-    // Last directive before the body: "#line N" numbers the NEXT line, so any
-    // directive placed after it would consume line numbers belonging to the
-    // file being named.
-    s->text += "#line 1 \"" + path + "\"\n";
-    s->line_count += 1;
-
-    seg.first_line = s->line_count + 1;
-    s->text += body;
-    seg.line_count = count_lines(body);
-    // A segment that does not end in a newline would glue its last line to the
-    // next segment's directive, and a directive is only a directive when it
-    // starts a line.
-    if (!body.empty() && body.back() != '\n') {
-        s->text += '\n';
-        seg.line_count += 1;
-    }
-    s->line_count += seg.line_count;
-    s->segments.push_back(seg);
-}
-
-// Maps a diagnostic's (file, line) back to a physical line of the assembled
-// text. Returns 0 when the reference cannot be placed, which happens for
-// diagnostics reported against Metal's own system headers.
-size_t assembled_line_for(const ShaderSource *s, const std::string &file,
-                          size_t logical_line) {
-    for (const Segment &seg : s->segments) {
-        if (seg.path == file && logical_line >= 1 &&
-            logical_line <= seg.line_count) {
-            return seg.first_line + logical_line - 1;
-        }
-    }
-    // With no #line in effect the compiler numbers the whole source, which it
-    // names "program_source". Nothing in the assembled unit is outside a
-    // segment today, but a future prologue tweak could be.
-    if (file == "program_source" && logical_line >= 1 &&
-        logical_line <= s->line_count) {
-        return logical_line;
-    }
-    return 0;
-}
-
-bool is_digit(char c) {
-    return c >= '0' && c <= '9';
-}
-
-// Collects every "<file>:<line>:" reference in one diagnostic line. This is the
-// clang form the Metal front end emits, and it is the only form worth quoting
-// against.
-//
-// The reference is NOT anchored to the start of the line: the context wraps the
-// compiler's text in its own prefix, so "MSL compilation failed:
-// contact/accd.hpp:4:10: error: ..." is the shape actually seen.
-void collect_diagnostic_refs(
-    const std::string &line,
-    std::vector<std::pair<std::string, size_t>> *refs) {
-    size_t i = 0;
-    while (i < line.size()) {
-        size_t colon = line.find(':', i);
-        if (colon == std::string::npos || colon + 1 >= line.size()) {
-            return;
-        }
-        size_t j = colon + 1;
-        size_t value = 0;
-        while (j < line.size() && is_digit(line[j])) {
-            value = value * 10 + static_cast<size_t>(line[j] - '0');
-            ++j;
-        }
-        // A reference is "<something>:<digits>:", the trailing colon being the
-        // start of the column or of the severity.
-        if (j == colon + 1 || j >= line.size() || line[j] != ':') {
-            i = colon + 1;
-            continue;
-        }
-        // Walk back over the file token. A path holds neither whitespace nor a
-        // colon in anything this backend concatenates.
-        size_t begin = colon;
-        while (begin > 0) {
-            const char c = line[begin - 1];
-            if (c == ' ' || c == '\t' || c == ':' || c == '(' || c == ',') {
-                break;
-            }
-            --begin;
-        }
-        const std::string file = line.substr(begin, colon - begin);
-        bool all_digits = !file.empty();
-        for (char c : file) {
-            all_digits = all_digits && is_digit(c);
-        }
-        if (!file.empty() && !all_digits) {
-            refs->emplace_back(file, value);
-        }
-        // Past the trailing colon, so the "<col>:" half of a
-        // "<file>:<line>:<col>:" reference cannot rematch as its own reference.
-        i = j + 1;
-    }
-}
-
-// Quotes every source line the diagnostic points at, taken from the ASSEMBLED
-// text rather than from disk. The injected file name says which file the
-// compiler thinks it read; the assembled text is what it actually read, and a
-// disagreement between the two is itself the bug.
-std::string quote_referenced_lines(const ShaderSource *s,
-                                   const std::string &diagnostic) {
-    std::vector<std::pair<std::string, size_t>> refs;
-    size_t pos = 0;
-    while (pos <= diagnostic.size()) {
-        size_t nl = diagnostic.find('\n', pos);
-        const std::string line = diagnostic.substr(
-            pos, (nl == std::string::npos ? diagnostic.size() : nl) - pos);
-        pos = (nl == std::string::npos) ? diagnostic.size() + 1 : nl + 1;
-        collect_diagnostic_refs(line, &refs);
-    }
-
-    std::vector<std::pair<std::string, size_t>> seen;
-    std::string out;
-    for (const auto &ref : refs) {
-        const std::string &file = ref.first;
-        const size_t line_no = ref.second;
-        bool dup = false;
-        for (const auto &e : seen) {
-            if (e.first == file && e.second == line_no) {
-                dup = true;
-                break;
-            }
-        }
-        if (dup) {
-            continue;
-        }
-        seen.push_back(ref);
-
-        size_t physical = assembled_line_for(s, file, line_no);
-        char head[512];
-        if (physical == 0) {
-            std::snprintf(head, sizeof(head),
-                          "  %s:%zu -> not a line of the assembled unit",
-                          file.c_str(), line_no);
-            out += head;
-            out += '\n';
-            continue;
-        }
-        std::snprintf(head, sizeof(head), "  %s:%zu (assembled line %zu): ",
-                      file.c_str(), line_no, physical);
-        out += head;
-        out += line_of(s->text, physical);
-        out += '\n';
-    }
-    if (out.empty()) {
-        return std::string();
-    }
-    return "--- offending lines, quoted from the assembled translation unit "
-           "---\n" +
-           out;
-}
-
-}  // namespace
-
-ShaderSource *shader_create(Context *ctx, Diagnostics *diag) {
-    if (!ctx || !diag) {
-        std::fprintf(stderr,
-                     "[metal] shader_create: %s is null; the assembler "
-                     "compiles through the context and takes its file ids from "
-                     "the diagnostic channel\n",
-                     ctx ? "diag" : "ctx");
-        std::fflush(stderr);
-        return nullptr;
-    }
-    ShaderSource *s = new ShaderSource();
-    s->ctx = ctx;
-    s->diag = diag;
-
-    // Prologue first, in the order the shader needs it: the standard library,
-    // then the macro seam that every shared header is written against, then the
-    // diagnostic channel's device-side declarations, which are themselves
-    // written in terms of the seam.
-    append_segment(s, kSegStandardInclude, kMslStandardInclude, false);
-    append_segment(s, kSegMacroSeam, kMslMacroSeam, false);
-    const char *diag_prologue = diag_shader_prologue(diag);
-    if (!diag_prologue) {
-        latch_fatal(s, "the diagnostic channel returned no shader prologue, so "
-                       "no assert or bounds check in this unit would report "
-                       "anything");
-        diag_prologue = "";
-    }
-    append_segment(s, kSegDiagPrologue, diag_prologue, false);
-    return s;
-}
-
-void shader_destroy(ShaderSource *s) {
-    delete s;
-}
-
-void shader_add_segment(ShaderSource *s, const char *path, const char *text) {
-    if (!s) {
-        std::fprintf(stderr, "[metal] shader_add_segment: null assembler\n");
-        std::fflush(stderr);
-        return;
-    }
-    if (!path || !text) {
-        latch_fatal(s, "shader_add_segment called with a null path or text");
-        return;
-    }
-    append_segment(s, path, text, true);
-}
-
-bool shader_add_file(ShaderSource *s, const char *path, std::string *err) {
-    if (!s) {
-        if (err) {
-            *err = "shader_add_file: null assembler";
-        }
-        return false;
-    }
-    if (!path) {
-        latch_fatal(s, "shader_add_file called with a null path");
-        if (err) {
-            *err = s->fatal;
-        }
-        return false;
-    }
-    std::string body;
-    std::string read_err;
-    if (!read_whole_file(path, &body, &read_err)) {
-        latch_fatal(s, read_err);
-        if (err) {
-            *err = read_err;
-        }
-        return false;
-    }
-    const size_t before = s->segments.size();
-    append_segment(s, path, body, true);
-    if (s->segments.size() == before) {
-        if (err) {
-            *err = s->fatal.empty() ? std::string("segment was not appended")
-                                    : s->fatal;
-        }
-        return false;
-    }
-    return true;
-}
-
-const std::string &shader_assembled(ShaderSource *s) {
-    static const std::string empty;
-    if (!s) {
-        return empty;
-    }
-    return s->text;
-}
-
-bool shader_dump(ShaderSource *s, const char *path, std::string *err) {
-    if (!s || !path) {
-        if (err) {
-            *err = "shader_dump: null assembler or path";
-        }
-        return false;
-    }
-    FILE *f = std::fopen(path, "wb");
-    if (!f) {
-        if (err) {
-            *err = std::string("cannot open '") + path +
-                   "' for the shader dump: " + std::strerror(errno);
-        }
-        return false;
-    }
-    const size_t n = s->text.size();
-    const bool wrote = (n == 0) || (std::fwrite(s->text.data(), 1, n, f) == n);
-    const bool closed = (std::fclose(f) == 0);
-    if (!wrote || !closed) {
-        if (err) {
-            *err = std::string("failed to write the shader dump to '") + path +
-                   "'";
-        }
-        return false;
-    }
-    return true;
-}
-
-std::vector<std::string> shader_segment_paths(ShaderSource *s) {
-    std::vector<std::string> paths;
-    if (!s) {
-        return paths;
-    }
-    paths.reserve(s->segments.size());
-    for (const Segment &seg : s->segments) {
-        paths.push_back(seg.path);
-    }
-    return paths;
-}
-
-unsigned shader_compile(ShaderSource *s, std::string *err) {
-    if (err) {
-        err->clear();
-    }
-    if (!s) {
-        if (err) {
-            *err = "shader_compile: null assembler";
-        }
-        return 0;
-    }
-    if (!s->fatal.empty()) {
-        if (err) {
-            *err = "the assembled translation unit is incomplete: " + s->fatal;
-        }
-        return 0;
-    }
-
-    // An explicit opt-in, because a concatenated unit has no file on disk to
-    // look at when a diagnostic does not explain itself.
-    const char *dump_path = std::getenv(kDumpEnvVar);
-    if (dump_path && dump_path[0] != '\0') {
-        std::string dump_err;
-        if (shader_dump(s, dump_path, &dump_err)) {
-            std::fprintf(stderr, "[metal] assembled shader source dumped to %s "
-                                 "(%zu bytes, %zu lines)\n",
-                         dump_path, s->text.size(), s->line_count);
-        } else {
-            std::fprintf(stderr, "[metal] %s is set but the dump failed: %s\n",
-                         kDumpEnvVar, dump_err.c_str());
-        }
-        std::fflush(stderr);
-    }
-
-    // Compilation runs through the context, which owns the single
-    // mathMode = Safe options helper. This module never builds compile options
-    // of its own.
-    std::string diagnostic;
-    const unsigned library =
-        context_compile_library(s->ctx, s->text.c_str(), &diagnostic);
-    if (library == 0) {
-        if (err) {
-            *err = diagnostic;
-            if (!err->empty() && err->back() != '\n') {
-                *err += '\n';
-            }
-            *err += quote_referenced_lines(s, diagnostic);
-            if (!dump_path || dump_path[0] == '\0') {
-                *err += std::string("(set ") + kDumpEnvVar +
-                        "=<path> to dump the assembled translation unit)\n";
-            }
-        }
-        return 0;
-    }
-    return library;
-}
-
-}  // namespace metal_backend

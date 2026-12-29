@@ -5,8 +5,8 @@
 
 //! The aggregate lock's projector.
 //!
-//! A transcription of `FullProjector` in
-//! `src/kernels/solver/translation_lock.hpp`, dispatch for dispatch. That class
+//! A transcription of the reference's `FullProjector`, dispatch for dispatch.
+//! That class
 //! is host orchestration around eleven generated entry points; the entry points
 //! are shared, the orchestration is not, so the Rust driver needs its own copy
 //! for the same reason it has its own Newton loop.
@@ -142,7 +142,7 @@ fn tangent_basis(axis: &Vec3f) -> (Vec3f, Vec3f) {
 
 /// Open a device accumulator at zero, ON THE DEVICE.
 ///
-/// `Vec<T>::clear` in the reference (`vec/vec.hpp:142`) dispatches
+/// `Vec<T>::clear` in the reference dispatches
 /// `kernels::set`, so every accumulator `FullProjector` opens at zero
 /// (`sums_`, `gram_`, `drift_`, `torque_`, the centroid and the inertia) is
 /// cleared by a kernel and never by a transfer. Uploading a host buffer of
@@ -889,12 +889,10 @@ mod tests {
         crate::driver::state::reseed_props(device, state, &scene.data);
         let seeded_pose: Vec<f32> = pose.to_vec();
         // Safety: `seeded_pose` holds `vertices` triples for the whole call.
-        unsafe {
-            state
-                .eval_x
-                .seed(device, &seeded_pose)
-                .expect("the iterate seeds");
-        }
+        state
+            .eval_x
+            .seed(device, &seeded_pose)
+            .expect("the iterate seeds");
         let locks: Vec<TranslationLock> =
             unsafe { super::super::scene::slice(&scene.data.translation_lock) }.to_vec();
         let rows = RowInputs {
@@ -1034,6 +1032,7 @@ mod tests {
                 rows: vertices as u32,
             },
             diagonal: diag_d.handle(),
+            removed: state.dof_mask.handle(),
             difference: None,
             tie: None,
         };
@@ -1313,7 +1312,7 @@ mod tests {
 /// before this runs". That sentence is a claim about this function existing;
 /// without it the kernel's early return is not a safe skip of an impossible
 /// case but a silent discard of a correction the scene asked for.
-/// `solver.cu:1731-1770` is the same check.
+/// The reference's solver makes the same check.
 ///
 /// The bound is an absolute floor plus the fp32 accumulation floor, and it
 /// carries NO displacement term, unlike `check_invariant`: this quantity is a
@@ -1381,10 +1380,9 @@ pub unsafe fn check_hinge_lock_feasible<D: Device>(
 
 /// Verify the absolute translation invariant on a pose, without modifying it.
 ///
-/// A transcription of `translation_lock::check_invariant`
-/// (`src/kernels/solver/translation_lock.hpp:983`), which the reference runs at
-/// two points: on the seeded pose at `main.cu:155`, and on the pose about to be
-/// committed at `main.cu:1627`.
+/// A transcription of the reference's `translation_lock::check_invariant`,
+/// which it runs at two points: on the seeded pose, and on the pose about to be
+/// committed.
 ///
 /// IT IS AN INVARIANT CHECK, NEVER A CORRECTIVE SNAP. Nothing here writes a
 /// position. A snap applied after the CCD line search would move a vertex the

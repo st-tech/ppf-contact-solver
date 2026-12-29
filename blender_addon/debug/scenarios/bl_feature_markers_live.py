@@ -94,7 +94,8 @@ try:
     record("C_lists_match", lists == marked("list"), diff(lists, marked("list")))
 
     declared = set()
-    for base in (bpy.types.PropertyGroup, bpy.types.Operator, bpy.types.AddonPreferences):
+    for base in (bpy.types.PropertyGroup, bpy.types.Operator, bpy.types.AddonPreferences,
+                 bpy.types.NodeTree):
         for cls in every_subclass(base):
             if not ours(cls) or (cls.__name__.startswith("ZOZO_CTS_OT_")
                                  and getattr(cls, "bl_idname", "") not in marked("op")):

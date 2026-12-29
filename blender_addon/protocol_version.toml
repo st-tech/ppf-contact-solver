@@ -18,9 +18,34 @@
 # behavior fix must not be served by a stale binary.
 #
 # Changelog:
-#   0.30: Bend Recovery, Creep Max Speed and Repeatable Runs. A SHELL or ROD group
+#   0.43: Bend Recovery, Creep Max Speed and Repeatable Runs. A SHELL or ROD group
 #         carries "bend-recovery" and "bend-creep-max-speed", and the scene
 #         "repeatable". An older solver refuses the keys.
+#   0.42: Air only. A fluid simulator carries no smoke_weight, smoke_fade or
+#         cooling, and an emitter no smoke or temperature. The frames hold the
+#         air's velocity and pressure, and their version is 2, as is that of
+#         fluid_sim.toml. An older frontend would refuse the missing keys.
+#   0.41: Fluid Simulator. The params may carry "fluid_sim": the scene's fluid
+#         simulators, the objects each influences and the meshes that release
+#         smoke into it. An older frontend would drop the key and simulate the
+#         scene without its air.
+#   0.40: Fold Share. A SHELL group carries "bend-plasticity-share", 0 to 1: how
+#         much of the bend past "bend-plasticity-curvature" the cloth keeps. 1
+#         is what 0.39 does. An older solver refuses the key.
+#   0.39: Layers along seams. The params of a SHELL group may carry
+#         "material-factors": per vertex, what the bending stiffness and the
+#         Young's modulus are multiplied by. An older frontend refuses the key.
+#   0.38: Woven shells. A SHELL group carries warp-scale, weft-scale and
+#         shear-scale, factors on its membrane, and shear-limit, the angle in
+#         degrees warp and weft may leave 90 beside a strain limit. The UV of a SHELL object is laid
+#         along its threads: turned by its Grain, a face drawn face down turned
+#         over. An older frontend would refuse the keys.
+#   0.37: Rest Angle Maps. A SHELL object may carry angle_edge, angle_time and
+#         angle_value: offsets on its bending rest angles, still or keyed. An
+#         older frontend would ignore them.
+#   0.36: Stitch Lines. A SHELL object may carry line_edge, line_id,
+#         line_stretch, line_bend and line_shorten: mesh edges with a stiffness
+#         and a pull of their own. An older frontend would ignore them.
 #   0.21: SOLID pins follow their script exactly. The frontend decoder gives each
 #         pin group of a SOLID its own pin settings, and keeps every exact pin
 #         candidate on a SOLID's pinned surface exact, adjacent candidates
@@ -90,6 +115,41 @@
 #         solver refuses the schedules, so the bump stops it at the handshake.
 #         The keyed PDRD restitution schedule is renamed to
 #         bin/param_anim/body-restitution.bin.
+#   0.30: welded seams. A "cross_stitch" entry gains `weld`, and a SHELL
+#         group's params gain `stitch-weld`, under which the frontend gives the
+#         two vertices of each stitch one simulated vertex. A stale frontend
+#         refuses `stitch-weld` as an unknown parameter and would solve a
+#         welded pair as a soft stitch, so the bump stops it at the handshake.
+#   0.32: a flat pattern. A SHELL object may carry rest_vert, its rest shape in
+#         meters with no transform, read from a UV map, and its per-triangle uv
+#         is then the pattern's. An older decoder would ignore rest_vert and rest
+#         the cloth in its starting pose.
+#   0.34: fold lines inside a piece. A SHELL object may carry fold_edge, vertex
+#         pairs in its own numbering, and fold_angle, the angle each of those
+#         edges rests at in degrees, positive toward the side the face normals
+#         point to, and the scene export may write bin/fold_edge.bin and
+#         bin/fold_angle.bin. An older decoder would ignore them and rest the
+#         edges flat. A "cross_stitch" entry's `bend_angle` may be a list, one
+#         angle per row of `ind`; an older decoder refuses one.
+#   0.33: folded seams. A "cross_stitch" entry with `bend` may carry
+#         `bend_angle`, the angle its seam rests at in degrees, positive toward
+#         the side the source's face normals point to, and the scene export may
+#         write bin/stitch_bend_angle.bin. An older decoder would ignore the
+#         angle and rest the seam flat.
+#         A SHELL group's params gain `ease-rest-shape` beside `strain-limit`:
+#         its cloth may start past the limit and eases onto its flat pattern.
+#         An older frontend does not know the key.
+#         The status response gains an optional `rest_easing` (`waiting`,
+#         `worst_stretch`), present while triangles of the last run have not
+#         reached their pattern, in a run that is going or has ended.
+#   0.35: tacks. A "cross_stitch" entry may carry `rest_length`, the length each
+#         of its stitches rests at, in meters. An older frontend would ignore
+#         it and close the stitch to contact distance, so the bump stops it at
+#         the handshake. 0.34 is taken by fold lines inside a piece.
+#   0.31: bending across sewn seams. A "cross_stitch" entry gains `bend`, and
+#         the scene export may write bin/stitch_bend.bin. A stale frontend
+#         would solve such a seam as a plain stitch, so the bump stops it at
+#         the handshake.
 #   0.20: spatial material maps gain a time axis, a tetrahedral path, and one
 #         unit conversion shared with the values they blend against. A map row
 #         in "material-maps" carries either "weights" ({object UUID: [w per
@@ -242,4 +302,4 @@
 #
 # Credit: The Windows-only pin defect behind 0.11 was reported by
 # enuninstante4-prog, RathalosArt and PhysicalTesting (GitHub issue #73).
-protocol = "0.30"
+protocol = "0.43"

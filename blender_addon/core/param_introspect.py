@@ -54,6 +54,9 @@ MATERIAL_CLIPBOARD_EXCLUDE = frozenset({
     "allow_inter_group_intersection_objects_index",
     "allow_existing_intersection_all_objects",
     "allow_existing_intersection_objects_index",
+    # The parts fluid_sim is stored in, which copies as the simulator's name.
+    "fluid_sim_uuid",
+    "fluid_sim_name",
     "active",
     "material_profile_path",
     "material_profile_selection",

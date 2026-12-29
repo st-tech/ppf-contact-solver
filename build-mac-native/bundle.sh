@@ -29,8 +29,7 @@
 #   THIRD_PARTY_LICENSES.txt
 #   bin/                        libppfbe_metal.dylib, the generated entry
 #                               library ppf_entries.metallib that the backend
-#                               refuses to open without, and any pre-compiled
-#                               shader cache libraries
+#                               refuses to open without
 #   python/                     a relocatable CPython carrying the frontend
 #                               dependencies and jupyterlab, provisioned by
 #                               warmup.sh
@@ -375,69 +374,28 @@ printf 'cpu' > "$PKG/target/cpu/release/.ppf-backend"
 printf '%s\n' "$APP_VERSION" > "$PKG/.ppf-selfcontained"
 printf '  [OK] solver, server, cdylib, backend, and the CPU build beside them\n'
 
-# The .metallib files that travel with the dylib. They sit beside it because
-# that is where the backend looks: library_directory() in
+# The entry library travels with the dylib. It sits beside it because that is
+# where the backend looks: library_directory() in
 # crates/ppf-cts-compute/metal/metal_context.mm resolves the directory through
-# dladdr on its own loaded code, so a moved distribution reads its own
-# neighbors and never the build tree's. The Metal Makefile puts both kinds in
-# $(OUT_DIR)/lib beside the dylib, so one loop copies both.
-#
-# THE TWO KINDS ARE NOT INTERCHANGEABLE, AND ONLY ONE OF THEM IS OPTIONAL. That
-# distinction is the whole reason this block counts them apart:
-#
-#   ppf_entries.metallib  the generated entry library, MANDATORY. `be_open` in
-#                         crates/ppf-cts-compute/metal/backend/backend.mm builds
-#                         <library_dir>/ppf_entries.metallib and fails to open
-#                         the backend when that load fails, so a distribution
-#                         shipped without it would package cleanly here and fail
-#                         at the user's first run with a backend that will not
-#                         open. Asserted by name below.
-#
-#   <hash>.metallib       the pre-compiled shader cache, OPTIONAL. Each is named
-#                         by a hash over the shader text it was compiled from, so
-#                         one that does not match the shipped dylib is simply not
-#                         asked for. The Metal Toolchain that produces them is a
-#                         separate downloadable component, and a distribution
-#                         built without it runs the same way at a slower first
-#                         start.
+# dladdr on its own loaded code, so a moved distribution reads its own neighbor
+# and never the build tree's. `be_open` fails when that load fails, so a
+# distribution shipped without it would package cleanly here and fail at the
+# user's first run. Nothing downstream catches it: the gates in step 10 walk
+# references and the smoke test in step 11 asks the solver which backend it was
+# compiled for, which is answered before any backend is opened.
 ENTRY_METALLIB_NAME="ppf_entries.metallib"
-SHADER_CACHE_COUNT=0
-while IFS= read -r metallib; do
-    [ -n "$metallib" ] || continue
-    cp "$metallib" "$PKG/bin/"
-    metallib_leaf="$(basename "$metallib")"
-    chmod u+w "$PKG/bin/$metallib_leaf"
-    if [ "$metallib_leaf" != "$ENTRY_METALLIB_NAME" ]; then
-        SHADER_CACHE_COUNT=$((SHADER_CACHE_COUNT + 1))
-    fi
-done <<EOF
-$(find "$(dirname "$BACKEND_SRC")" -maxdepth 1 -name '*.metallib' | sort)
-EOF
-
-# The mandatory half, by name and separately from the count above, so the
-# "none present" message below can only ever be about the optional cache. This
-# is a hard failure rather than a warning because nothing downstream catches
-# it: the gates in step 10 walk references and the smoke test in step 11 asks
-# the solver which backend it was compiled for, which is answered before any
-# backend is opened.
-[ -f "$PKG/bin/$ENTRY_METALLIB_NAME" ] || die \
-    "the generated entry library is missing: bin/$ENTRY_METALLIB_NAME" \
-    "It is built beside the backend dylib, and this run resolved that" \
-    "directory as:  $(dirname "$BACKEND_SRC")" \
+ENTRY_METALLIB_SRC="$(dirname "$BACKEND_SRC")/$ENTRY_METALLIB_NAME"
+[ -f "$ENTRY_METALLIB_SRC" ] || die \
+    "the generated entry library is missing: $ENTRY_METALLIB_SRC" \
     "The Metal backend refuses to open without that library, so a" \
     "distribution packaged without it builds here and fails on the user's" \
     "first run." \
     "Re-run build.sh. The Metal Makefile's abi target names this library as a" \
     "hard prerequisite of the dylib, so a directory holding one and not the" \
     "other is from a build that did not run to completion."
+cp "$ENTRY_METALLIB_SRC" "$PKG/bin/"
+chmod u+w "$PKG/bin/$ENTRY_METALLIB_NAME"
 printf '  [OK] %s\n' "$ENTRY_METALLIB_NAME"
-
-if [ "$SHADER_CACHE_COUNT" -gt 0 ]; then
-    printf '  [OK] %s pre-compiled shader cache librar(ies)\n' "$SHADER_CACHE_COUNT"
-else
-    printf '  [--] no pre-compiled shader cache libraries; the payload will\n'
-    printf '       compile its pipelines at run time (build.sh step 4 says why)\n'
-fi
 
 # ---------------------------------------------------------------------------
 step "[4/13] Copying the Python side"
@@ -1935,8 +1893,7 @@ config.sh            the port, and the PPF_CTS_VENV override
 README.txt           this file
 THIRD_PARTY_LICENSES.txt
 bin/                 the Metal backend (libppfbe_metal.dylib), the entry
-                     library it loads (ppf_entries.metallib), and any
-                     pre-compiled shader libraries
+                     library it loads (ppf_entries.metallib)
 target/release/      the solver, the server, and the Python extension module
 python/              the bundled interpreter and its packages
 frontend/            the Python frontend package
@@ -2283,38 +2240,6 @@ $GATE_C_HITS
 EOF
 
 if [ "$escaped" -ne 0 ]; then
-    # The one offender this tree is known to produce, named here so the failure
-    # is a diagnosis rather than a list. It is a real defect and not a gate to
-    # relax: what ships would load the build tree's entry library on this
-    # machine and fail on every other one.
-    if grep -qF -- "$SRC_DIR" "$PKG/target/release/ppf-contact-solver" 2>/dev/null; then
-        printf '\n' >&2
-        printf 'NOTE: ppf-contact-solver carries PPF_BACKEND_LIBRARY_DIR, an absolute\n' >&2
-        printf '      path to this build tree that crates/ppf-cts-solver/build.rs emits\n' >&2
-        printf '      and src/driver/launch.rs reads with option_env! at compile time.\n' >&2
-        printf '      It is handed to the backend as OpenConfig.library_dir, and\n' >&2
-        printf '      be_open loads <library_dir>/ppf_entries.metallib from it and\n' >&2
-        printf '      refuses to open without one. The library itself ships, beside the\n' >&2
-        printf '      backend in bin/, so what is missing is a way to\n' >&2
-        printf '      resolve that directory at RUN time rather than at compile time.\n' >&2
-        printf '\n' >&2
-        printf '      The mechanism is already in this tree and simply unused on this\n' >&2
-        printf '      path: library_directory() in metal_context.mm resolves the\n' >&2
-        printf '      directory of the loaded dylib through dladdr, which is how the\n' >&2
-        printf '      shader cache is already found, and it is exposed as\n' >&2
-        printf '      context_prebuilt_library_dir(). The fix is for be_open to fall\n' >&2
-        printf '      back to that when the caller names no directory, and for build.rs\n' >&2
-        printf '      and launch.rs to stop emitting and reading\n' >&2
-        printf '      PPF_BACKEND_LIBRARY_DIR, so that no absolute string is left in\n' >&2
-        printf '      the binary at all. The abi_device test reads it too and moves in\n' >&2
-        printf '      the same change. Until that lands, this distribution cannot start\n' >&2
-        printf '      on a machine that is not this one.\n' >&2
-        printf '\n' >&2
-        printf '      DO NOT WIDEN THIS GATE TO GET PAST IT. A gate that goes quiet by\n' >&2
-        printf '      being widened is worse than a red build here: it would ship a\n' >&2
-        printf '      program that cannot open its backend, and the first person to find\n' >&2
-        printf '      out would be whoever downloaded it.\n' >&2
-    fi
     die \
         "the distribution is not self-contained" \
         "The references above point back into $SRC_DIR." \

@@ -25,6 +25,7 @@ from ..utils import (
     transform_animation_steps,
     static_mesh_deforms,
     vertex_group_reads,
+    vertices_in_any_group,
     world_matrix,
 )
 from . import (
@@ -36,7 +37,9 @@ from . import (
 )
 from .pin import pin_vertex_indices
 from ..frame_mark import frame_mark
-from .steps import drain, restore_frame
+from .. import edit_record
+from ..grain import thread_uv
+from .steps import drain, restore_frame, sha256_steps
 from ...i18n.text import iface_, join
 
 # Minimal diagonal used for an object with no usable extent: one that does
@@ -227,7 +230,7 @@ def mesh_hash_steps(context):
                 if cache is not None:
                     from ..uuid_registry import get_or_create_object_uuid
                     obj_uuid = get_or_create_object_uuid(obj)
-                    digest = hashlib.sha256(cache.tobytes()).hexdigest()
+                    digest = yield from sha256_steps(cache)
                     group_hash["static_deform"][obj_uuid] = {
                         "n_frames": int(cache.shape[0]),
                         "n_verts": int(cache.shape[1]),
@@ -501,14 +504,9 @@ def _group_pinned_vertex_indices(group, obj, strict=False):
         wanted.add(vg.index)
     # One walk over the vertices for every pin: a walk per pin made this grow
     # with pins times vertices.
-    pinned = set()
     if wanted and hasattr(obj.data, "vertices"):
-        for v in obj.data.vertices:
-            for g in v.groups:
-                if g.group in wanted:
-                    pinned.add(v.index)
-                    break
-    return pinned
+        return vertices_in_any_group(obj, wanted)
+    return set()
 
 
 # Credit: heyitsmeniraj reported a car drape stuck on the first frame, caused
@@ -796,9 +794,10 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state,
     the starting frame, the convention ``transform_animation`` uses.
 
     A ROD group is refused here, by name: the solver animates shell hinge rest
-    angles only. Bend Plasticity, which also rewrites the rest angle, cannot
-    meet it: its gate is closed under From Reference Geometry (``gate_open``).
+    angles only. So is a group with Keeps Folds or Bend Plasticity, which
+    change the rest angle too; a still reference goes with both.
     """
+    from ...models.material_maps import changing_rest_angle
     from ..utils import bend_reference_configured, shape_key_mix_animated
 
     if not bend_reference_configured(group, assigned):
@@ -826,6 +825,15 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state,
                 "animation, or use a Shell group."
             ).format(label=label)
         )
+    changing = changing_rest_angle(group)
+    if changing is not None:
+        raise ValueError(
+            iface_(
+                "{label}: the shape-key mix is animated and {setting} is on; "
+                "both change the rest angle. Turn {setting} off, or remove the "
+                "shape-key animation."
+            ).format(label=label, setting=iface_(changing))
+        )
 
     keep = [
         k for k in range(count)
@@ -846,6 +854,63 @@ def rest_shape_configured(group, assigned) -> bool:
     by name by :func:`_encode_rest_shape_anim` rather than ignored.
     """
     return getattr(assigned, "rest_shape_source", "INITIAL") == "SHAPE_KEY_MIX"
+
+
+def pattern_configured(assigned) -> bool:
+    """Whether *assigned* rests in a flat pattern read from a UV map."""
+    return getattr(assigned, "rest_shape_source", "INITIAL") == "UV_PATTERN"
+
+
+def grain_of(group, assigned) -> float:
+    """The grain angle of *assigned* in radians, 0 outside a SHELL group, whose
+    faces alone have threads."""
+    return float(assigned.grain_angle) if group.object_type == "SHELL" else 0.0
+
+
+def no_grain_reason(obj) -> str:
+    """Why *obj* can have no grain angle: it has no UV map to measure it on."""
+    return iface_("The Grain of '{object}' is an angle on its UV map, and it has none. "
+                  "Unwrap it, or set its Grain to 0").format(object=obj.name)
+
+
+def _encode_pattern(group, assigned, obj, vert, tri):
+    """``(rest_vert, uv)`` of an object cut from a flat pattern: its rest shape
+    in meters on a plane, and the pattern as the UV of each triangle, as it is
+    drawn: ``core.grain.thread_uv`` lays the threads on it.
+
+    Refused by name: a UV map that is no pattern
+    (``core.pattern.read_pattern``), and a start pose far from the pattern or
+    past the group's Strain Limit unless Ease In is on. A Strain Limit that varies over
+    the cloth is checked triangle by triangle by the scene build, which has its
+    values. The limit is measured against the pattern, and the pattern does not
+    move, so unlike a shape-key rest shape the two go together.
+    """
+    from ...models.material_maps import eases_in, starting_shear_limit
+    from ..numpy_mesh_utils import loop_triangulate_mesh
+    from ..pattern import PatternError, assigned_pattern, pattern_threads, refuse_overstretched_start
+
+    label = iface_("Rest Shape of '{object}' in group '{group}'").format(object=obj.name, group=group.name)
+    try:
+        rest, rest_tri = assigned_pattern(assigned, obj)
+        if not np.array_equal(rest_tri, tri):
+            raise PatternError(iface_(
+                "The pattern of '{object}' has other triangles than its mesh. "
+                "Apply the modifiers that change its faces").format(object=obj.name))
+        matrix = np.array(obj.matrix_world, dtype=np.float64)
+        start = np.asarray(vert, dtype=np.float64) @ matrix[:3, :3].T + matrix[:3, 3]
+        limit = None
+        if group.enable_strain_limit and not any(
+                item.parameter == "strain-limit" for item in group.material_maps):
+            limit = float(group.strain_limit_percent) / 100.0
+        shear = starting_shear_limit(group)
+        refuse_overstretched_start(obj, start, rest, rest_tri, limit, eases_in(group), shear,
+                                   pattern_threads(assigned, obj) if shear else None)
+    except PatternError as exc:
+        raise ValueError(f"{label}: {exc}") from exc
+    return (
+        np.ascontiguousarray(rest, dtype=np.float32),
+        loop_triangulate_mesh(obj.data, assigned.pattern_uv_map)[1] * np.float32(assigned.pattern_scale),
+    )
 
 
 def _encode_rest_shape_anim(group, assigned, source_obj, context, state,
@@ -944,6 +1009,20 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
     scene = context.scene
     state = get_addon_data(scene).state
 
+    # The boundary a Hair Curves stack was measured at is read off modifier
+    # inputs its signature does not cover: each encode measures it again.
+    from ..hair_curves import forget_cache_boundary
+
+    forget_cache_boundary()
+
+    # An object still in Edit Mode keeps its edits in the edit mesh: its mesh
+    # data holds the last flush, so the topology, vertex groups and pin
+    # indices read below were those of the mesh before the edit, beside
+    # positions that included it.
+    for ob in scene.objects:
+        if ob.type == "MESH" and ob.mode == "EDIT":
+            ob.update_from_editmode()
+
     # Check for duplicate object names across active groups, and for
     # Linked Duplicates (Alt-D / shallow copies) sneaking in via paths
     # that bypass ``OBJECT_OT_AddObjectsToGroup`` (older saves, MCP
@@ -954,9 +1033,8 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
     # block.
     from ..uuid_registry import resolve_assigned
     from ..utils import (
-        count_duplicate_faces,
         DegenerateTessellationError,
-        find_degenerate_tessellation,
+        duplicate_face_steps,
         find_linked_duplicate_siblings,
     )
     seen = {}
@@ -1025,7 +1103,7 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                 # validators do not apply.
                 dup_count = (
                     0 if group.object_type == "SAND"
-                    else count_duplicate_faces(obj)
+                    else (yield from duplicate_face_steps(obj))
                 )
                 yield
                 # Credit: SuvrangshuBarua reported the bare solver panic that
@@ -1061,7 +1139,7 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                         _group_pinned_vertex_indices(group, obj)
                         if group.object_type == "SHELL" else set()
                     )
-                    hanging = detect_hanging_stitch_vertices(obj.data, pinned)
+                    hanging = yield from hanging_stitch_steps(obj.data, pinned)
                     if hanging:
                         preview = ", ".join(str(i) for i in hanging[:8])
                         if len(hanging) > 8:
@@ -1087,6 +1165,13 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                                 preview=preview,
                             )
                         )
+                if obj.type == "MESH" and group.object_type == "PDRD" and detect_stitch_edges(obj.data):
+                    # A rigid body moves as one, so the engine refuses its
+                    # loose edges, which would be stitches of its own.
+                    raise ValueError(
+                        iface_("Object '{object}' in group '{group}' has edges without faces, "
+                               "which a rigid body cannot take. Delete them or give the object to another group.")
+                        .format(object=obj.name, group=group.name))
                 if obj.type == "MESH" and group.object_type == "STATIC":
                     # A STATIC collider with stray vertices (in no triangle)
                     # crashes the solver's collision-mesh build, which averages
@@ -1137,6 +1222,7 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
         # Held, like the topology summary, until the upload is accepted.
         if persist_topology_hash:
             state.set_pending_transfer_world(_transfer_world_matrices(scene))
+            state.set_pending_transfer_edits(edit_record.digests(scene))
         return tree
 
 
@@ -1180,7 +1266,7 @@ def _refuse_degenerate_tessellation(context, scene, state):
     """
     from ..utils import (
         DegenerateTessellationError,
-        find_degenerate_tessellation,
+        degenerate_tessellation_steps,
     )
     from ..uuid_registry import resolve_assigned
 
@@ -1223,7 +1309,7 @@ def _refuse_degenerate_tessellation(context, scene, state):
                     group.object_type == "SOLID"
                     and getattr(assigned, "tet_backend", "FTETWILD") == "TETGEN"
                 )
-                degenerate = find_degenerate_tessellation(
+                degenerate = yield from degenerate_tessellation_steps(
                     obj,
                     local_verts=_start_frame_eval_local_verts(
                         obj, context, state, group.object_type
@@ -1379,6 +1465,18 @@ def _encode_obj_inner(context, scene, state, data):
             obj = resolve_assigned(assigned)
             assert obj is not None, f"Object {assigned.name} not found."
             mat = world_matrix(obj)
+            pattern_verts = None
+            _has_folds = False
+            _has_lines = False
+            _has_maps = False
+            if pattern_configured(assigned) and group.object_type != "SHELL":
+                raise ValueError(
+                    iface_(
+                        "Rest Shape of '{object}' in group '{group}': a flat "
+                        "pattern applies to Shell groups only. Set its Rest "
+                        "Shape to Starting Pose, or use a Shell group."
+                    ).format(object=obj.name, group=group.name)
+                )
 
             # For CURVE objects in ROD groups, sample in local space.
             # The "transform" field (full world_matrix) is sent separately
@@ -1516,9 +1614,21 @@ def _encode_obj_inner(context, scene, state, data):
                     # Likewise an object whose rest shape follows its
                     # shape-key mix ships keyframes in its own vertex order.
                     _has_rest_anim = rest_shape_configured(group, assigned)
+                    # And one cut from a flat pattern ships the pattern.
+                    _has_pattern = pattern_configured(assigned)
+                    # And one with fold lines ships its own edges.
+                    from ...mesh_ops import fold_ops
+                    _has_folds = fold_ops.folded(group, obj)
+                    # And one with stitch lines too.
+                    from ...mesh_ops import stitch_line_ops
+                    _has_lines = stitch_line_ops.lined(group, obj)
+                    # And one with a rest angle map.
+                    from ...mesh_ops import angle_map_ops
+                    _has_maps = angle_map_ops.mapped(group, obj)
                     _dedup_ok = (
                         not _has_sd and not _has_deform and not _has_bend_ref
-                        and not _has_rest_anim
+                        and not _has_rest_anim and not _has_pattern
+                        and not _has_folds and not _has_lines and not _has_maps
                     )
 
                     # Deduplication: check if this mesh is a duplicate
@@ -1526,7 +1636,9 @@ def _encode_obj_inner(context, scene, state, data):
                         _local_mesh_hash(obj)
                     )
                     yield
-                    dedup_key = (group.object_type, content_hash)
+                    # Two pieces alike but for their grain are two materials.
+                    grain = grain_of(group, assigned)
+                    dedup_key = (group.object_type, content_hash, grain)
                     if dedup_key in canonical_meshes and _dedup_ok:
                         # Duplicate: reference the canonical mesh, send only transform
                         mesh_ref = canonical_meshes[dedup_key]
@@ -1552,6 +1664,15 @@ def _encode_obj_inner(context, scene, state, data):
                         )
                         yield
                         stitch_data = detect_stitch_edges(mesh)
+                        if _has_pattern:
+                            pattern_verts, uv = _encode_pattern(
+                                group, assigned, obj, vert, tri,
+                            )
+                        if group.object_type == "SHELL":
+                            if len(uv) > 0:
+                                uv = thread_uv(uv, grain)
+                            elif grain:
+                                raise ValueError(no_grain_reason(obj))
 
             info = {}
             if group.object_type == "STATIC":
@@ -1594,17 +1715,9 @@ def _encode_obj_inner(context, scene, state, data):
                                 mesh_count=len(mesh.vertices),
                             )
                         )
-                    from ..pc2 import get_static_deform_record
-                    from .capture_refusal import (
-                        capture_refusal,
-                        static_capture_label,
-                    )
-                    why = capture_refusal(
-                        static_capture_label(obj),
-                        get_static_deform_record(obj), int(cache.shape[0]),
-                        obj, scene, context.evaluated_depsgraph_get(),
-                        start_frame,
-                    )
+                    from .capture_refusal import static_capture_refusal
+                    why = static_capture_refusal(
+                        obj, scene, context.evaluated_depsgraph_get(), start_frame)
                     if why:
                         raise ValueError(why)
                     info["static_deform_animation"] = {
@@ -1836,12 +1949,39 @@ def _encode_obj_inner(context, scene, state, data):
                 if bend_ref_anim is not None:
                     info["bend_rest_vert_anim"] = bend_ref_anim
 
+            # Per-object fold lines (SHELL): edges that rest at an angle of
+            # their own, in degrees, whatever the group's Rest Angle is.
+            if _has_folds:
+                info["fold_edge"], info["fold_angle"] = fold_ops.payload(obj)
+
+            # Per-object stitch lines (SHELL): edges with a stiffness and a
+            # pull of their own, five arrays over the same edges.
+            if _has_lines:
+                info.update(stitch_line_ops.payload(obj))
+
+            # Per-object rest angle maps (SHELL): degrees added to the rest
+            # angle of edges, at one time or at the keys of their strengths.
+            if _has_maps:
+                info.update(angle_map_ops.payload(group, obj, vert, tri, mat, state))
+
+            # Per-object flat pattern (SHELL): the static rest shape, in meters
+            # and with no object transform applied to it.
+            if pattern_verts is not None:
+                info["rest_vert"] = pattern_verts
+
             # Per-object animated rest shape (SHELL): the shape-key mix over
             # the solve, which the elastic rest shape follows with no pin.
             rest_anim = yield from _encode_rest_shape_anim(
                 group, assigned, obj, context, state, mix_frames,
             )
             if rest_anim is not None:
+                if _has_lines:
+                    raise ValueError(
+                        iface_(
+                            "'{object}' has stitch lines and an animated Rest Shape, "
+                            "which cannot be set together. Remove one of them"
+                        ).format(object=obj.name)
+                    )
                 if vert is None:
                     raise ValueError(
                         iface_(

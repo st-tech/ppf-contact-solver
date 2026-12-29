@@ -16,12 +16,14 @@
 #      just before it, with no timer tick between.
 #   B. a_lowered_maximum_bounds_the_lines_at_once: after set_console_max_lines
 #      lowers the maximum below the line count, get_console_lines returns no
-#      more than that many lines (plus the one the text always ends with).
+#      exactly that many lines, the last one written last.
 #   C. a_maximum_that_holds_everything_keeps_it: a raised maximum drops none.
 #   D. a_huge_line_is_cut_and_says_so: Blender's Text.write is quadratic in the
 #      length of a line (5 MB took four minutes of the main thread), so a line
 #      past MAX_CONSOLE_LINE_CHARS is cut with a note of what was left out and
 #      is flushed in well under a second.
+#   E. an_empty_console_has_no_lines: a console text nothing was written to
+#      reports no line, not the empty one its cursor is on.
 
 from __future__ import annotations
 
@@ -63,8 +65,8 @@ try:
     tool("set_console_max_lines", {"max_console_lines": 8})
     after = tool("get_console_lines")
     check("B_a_lowered_maximum_bounds_the_lines_at_once",
-          before > 20 and after["line_count"] <= 9
-          and "probe-line" in after["console_lines"][-2:],
+          before > 20 and after["line_count"] == 8
+          and after["console_lines"][-1] == "probe-line",
           {"before": before, "after": after["line_count"]})
 
     tool("set_console_max_lines", {"max_console_lines": 500})
@@ -73,6 +75,13 @@ try:
     check("C_a_maximum_that_holds_everything_keeps_it",
           again["line_count"] >= 9 and "one more" in again["console_lines"][-2:],
           {"count": again["line_count"]})
+
+    import bpy
+    console.process_messages()
+    bpy.data.texts[console.console_name].clear()
+    empty = tool("get_console_lines")
+    check("E_an_empty_console_has_no_lines",
+          empty["line_count"] == 0 and empty["console_lines"] == [], empty)
 
     import time as _time
     limit = models_console.MAX_CONSOLE_LINE_CHARS

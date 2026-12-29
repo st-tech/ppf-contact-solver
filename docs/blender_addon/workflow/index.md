@@ -1,13 +1,15 @@
 # 🔄 Workflow
 
 With a running solver and a live [connection](../connections/index.md), the
-day-to-day loop is:
+day-to-day loop has nine steps.
+
+## Set Up the Scene
 
 1. Make object groups: **Solid**, **Shell**,
    **Rod**, **PDRD**, **Sand**, or **Static**.
 2. Set each group's material parameters.
 3. Set scene parameters: **Gravity (m/s²)**, **Wind**, **Step Size**,
-   **Frame Count**, **Air Density (kg/m³)**, and **Air Friction**. <!-- [feature] prop:State.air_density -->
+   **Frame Count**, **Air Drag**, and **Air Friction**. <!-- [feature] prop:State.air_density -->
 4. Add pins and operations: **Move By**, **Spin**, **Scale**,
    or **Torque**. (Keyframing a pin by hand attaches **[Embedded] Move**;
    the Add menu does not offer it.)
@@ -16,6 +18,9 @@ day-to-day loop is:
 6. *(Optional)* Sew two objects with soft stitches in the
    **Snap and Merge** panel. **Snap A to B** moves one object next to the
    other and records the stitch.
+
+## Solve and Keep the Result
+
 7. **Transfer** geometry and parameters to the solver. The build starts
    automatically once the upload completes.
 8. **Run** the simulation, then attach the frames to your objects with
@@ -42,6 +47,8 @@ The same nine steps, laid out by phase. Optional steps have dashed borders.
 - [Parameters](params/index.md): parameters, presets, force fields.
 - [Constraints](constraints/index.md): pins, colliders, snap and merge.
 - [Simulation and Output](sim/index.md): solving, baking, export.
+- [Node Interface](node_editor.md): the whole setup as a node graph.
+- [Node Reference](node_reference.md): every node, formula and map recipe.
 
 ## Coordinate System
 
@@ -90,7 +97,8 @@ MCP tools:
 - `get_visualization_settings` and `set_visualization_settings`: these five
   switches, plus `preview_gravity_direction` and `preview_wind_direction`.
 - `get_viewport_previews` and `set_viewport_preview`: the single eye icons.
-- `capture_viewport_image`: shows what remains drawn.
+- `capture_viewport_image`: saves a picture of the 3D view, without these drawings.
+  For the air of a Fluid Simulator, use `save_flow_pictures`.
 
 ## Buttons That Take a While
 
@@ -100,6 +108,8 @@ On a heavy scene, these buttons work in slices so Blender keeps redrawing:
 - **Snap A to B** and **Re-snap**
 - **Make Keyframe**, **Delete All Keyframes** and the scene-wide
   **Bake Single Frame**
+- **Check Start Pose**, **Resolve All Intersections** and **Save Flow Pictures**
+- Tailor's **Arrange** and **Bring Pieces Together**
 
 While one runs:
 
@@ -115,19 +125,37 @@ While one runs:
 
 The [Tour of the UI](../getting_started/tour.md) lists what every panel holds.
 
+### Connection and Scene
+
 | Panel | What it holds | Docs |
 | ----- | ------------- | ---- |
 | **Backend Communicator** | Solver connection and status. | [Connections](../connections/index.md) |
 | **Scene Configuration** | Gravity, step size, frame count, solver tolerances, air, auto-save. | [Scene Parameters](params/scene.md) |
-| **Scene Configuration** *(keyframed sliders)* | Keyframed gravity, wind, air density, air friction, vertex air damping, and step size. | [Dynamic Parameters](params/dynamic.md) |
+| **Scene Configuration** *(keyframed sliders)* | Keyframed gravity, wind, air drag, air friction, vertex air damping, and step size. | [Dynamic Parameters](params/dynamic.md) |
+| **Scene Configuration → Force Fields** | **Force**, **Wind**, **Vortex**, **Turbulence** objects and one Python script. | [Force Fields](params/force_fields.md) |
+| **Scene Configuration → Invisible Colliders** | Walls and spheres with keyframed position and radius. | [Invisible Colliders](constraints/colliders.md) |
+| **Fluid Simulator** | Air that pushes the objects and is pushed by them. | [Fluid Simulator](params/fluid_simulator.md) |
+| **Fluid Simulator → Flow View** | How the 3D View draws the air. | [Flow View](sim/flow_view.md) |
+
+### Groups and Constraints
+
+| Panel | What it holds | Docs |
+| ----- | ------------- | ---- |
 | **Dynamics Groups** | Type, **Preset**, material, **Spatial Material Maps**, **Velocity Overwrite**, locks, color. | [Object Groups](scene/object_groups.md), [Material Parameters](params/material.md), [Fabric Presets](params/fabric_presets.md) |
 | **Dynamics Groups → Pins** *(**Pins & Motion** on a PDRD group)* | Pins and the operations that move them. | [Pins and Operations](constraints/pins.md) |
 | **Dynamics Groups → Transform** *(Static only)* | Per-object **Move By**, **Spin** and **Scale**. | [Static Objects](scene/static_objects.md) |
-| **Scene Configuration → Force Fields** | **Force**, **Wind**, **Vortex**, **Turbulence** objects and one Python script. | [Force Fields](params/force_fields.md) |
-| **Scene Configuration → Invisible Colliders** | Walls and spheres with keyframed position and radius. | [Invisible Colliders](constraints/colliders.md) |
 | **Snap and Merge** | Snap and merge pairs with optional stitch stiffness. | [Snap and Merge](constraints/snap_merge.md) |
-| **Solver** | Transfer, run, fetch, bake. | [Running the Simulation](sim/simulating.md), [Baking Animation](sim/baking.md) |
+| **Tailor** | Cut pieces sewn into garments: seams, finished view, trimmings. | [Tailor Mode](tailor.md) |
+| **Stitch Lines** | Lines of thread on a shell with their own stiffness. | [Stitch Lines](constraints/stitch_lines.md) |
+| **Rest Angle Maps** | Wrinkles a shell rests with, random or painted, still or keyed. | [Rest Angle Maps](constraints/rest_angle_maps.md) |
 | **Mesh Repair** | **Mesh Cleaning**, **Symmetric Triangulate**, **Intersection Correction**, **Resolve All Intersections**. | [Mesh Cleaning](scene/mesh_cleaning.md) |
+
+### Solving and Inspecting
+
+| Panel | What it holds | Docs |
+| ----- | ------------- | ---- |
+| **Solver** | Transfer, run, fetch, bake. | [Running the Simulation](sim/simulating.md), [Baking Animation](sim/baking.md) |
+| **Solver → Multi-Pass Cloth** | Simulate several times, with more triangles where the cloth needs them. | [Run in Passes](sim/refine.md) |
 | **Visualization** | Overlay hiding. | [Hiding Viewport Overlays](#hiding-viewport-overlays) |
 | **Object Statistics** | Read-only values for one object at the current frame. | [Reading Per-Frame Statistics](sim/simulating.md#reading-per-frame-statistics) | <!-- [feature] panel:STATISTICS_PT_Statistics -->
 

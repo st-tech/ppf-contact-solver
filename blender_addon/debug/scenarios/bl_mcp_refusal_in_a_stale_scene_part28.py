@@ -15,6 +15,7 @@ from . import bl_mcp_refusal_in_a_stale_scene as base
 
 NEEDS_BLENDER = True
 BACKENDS = ("real",)
+ON_DEMAND = True
 # headless-ok: the driver runs synchronously when there is no event loop.
 
 SHARD = (27, 36)

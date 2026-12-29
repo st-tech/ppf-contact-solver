@@ -17,16 +17,6 @@
 
 namespace cubic {
 
-__device__ static float energy(float g, float ghat, float offset) {
-    g -= offset;
-    float y = g - ghat;
-    if (y < 0.0f) {
-        return SM_DIV(-2.0f * (y * y * y), 3.0f * ghat);
-    } else {
-        return 0.0f;
-    }
-}
-
 __device__ static float gradient(float g, float ghat, float offset) {
     g -= offset;
     float y = g - ghat;

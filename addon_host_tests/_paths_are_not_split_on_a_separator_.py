@@ -33,12 +33,12 @@ _CUTTERS = {"split", "rsplit", "partition", "rpartition"}
 ALLOWED = {
     ("core/ssh_command.py", "_set_destination"):
         "the path part of an ssh:// URI, which is always written with '/'",
-    ("core/backends.py", "_require_published_port"):
-        "a Docker port key such as '8080/tcp'",
     ("core/effect_runner.py", "_count_remote_frames"):
         "a listing printed by the remote POSIX shell",
     ("mcp/http_handler.py", "_quality"):
         "a media type, 'application/json'",
+    ("nodes/graph.py", "shown_node"):
+        "a node id, 'subgraph/node'",
 }
 
 

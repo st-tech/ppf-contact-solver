@@ -25,6 +25,8 @@
 LOCKABLE_MATERIAL_PROPS = (
     "bend",
     "bend_creep_max_speed",
+    "bend_friction",
+    "bend_friction_range",
     "bend_plasticity",
     "bend_plasticity_threshold",
     "bend_recovery",
@@ -36,6 +38,8 @@ LOCKABLE_MATERIAL_PROPS = (
     "contact_offset",
     "contact_offset_rat",
     "deformation_damping",
+    "fold_radius",
+    "fold_share",
     "friction",
     "inflate_pressure",
     "length_factor",
@@ -47,6 +51,8 @@ LOCKABLE_MATERIAL_PROPS = (
     "rod_young_modulus",
     "sand_friction",
     "sand_particle_mass",
+    "shear_limit_degrees",
+    "shear_ratio",
     "shell_density",
     "shell_poisson_ratio",
     "shell_young_modulus",
@@ -61,6 +67,8 @@ LOCKABLE_MATERIAL_PROPS = (
     "solid_young_modulus",
     "stitch_stiffness",
     "strain_limit_percent",
+    "warp_scale",
+    "weft_scale",
 )
 
 
@@ -92,6 +100,7 @@ LOCKABLE_MATERIAL_PROPS = (
 # defect this whole branch exists to remove.
 ANIMATABLE_MATERIAL_PROPS = (
     "bend",
+    "bend_friction",
     "bend_plasticity",
     "bend_plasticity_threshold",
     "bend_recovery",
@@ -109,6 +118,7 @@ ANIMATABLE_MATERIAL_PROPS = (
     "plasticity",
     "plasticity_threshold",
     "rod_young_modulus",
+    "shear_ratio",
     "shell_poisson_ratio",
     "shell_young_modulus",
     "shrink",
@@ -117,6 +127,8 @@ ANIMATABLE_MATERIAL_PROPS = (
     "solid_poisson_ratio",
     "solid_young_modulus",
     "strain_limit_percent",
+    "warp_scale",
+    "weft_scale",
 )
 
 

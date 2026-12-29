@@ -34,7 +34,13 @@ import inspect
 import math
 import struct
 
-from ..core.limits import MAX_SAMPLE_ROWS, MAX_TIMELINE_FRAME, MAX_VERTEX_ROWS
+from ..core.gpu_devices import MAX_DEVICE_INDEX
+from ..core.limits import (
+    MAX_MAP_VALUES,
+    MAX_SAMPLE_ROWS,
+    MAX_TIMELINE_FRAME,
+    MAX_VERTEX_ROWS,
+)
 
 # Tool name -> (RNA struct, {argument: property, or None}).
 #
@@ -63,7 +69,31 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
             "preview_resolution": "force_field_preview_resolution",
         },
     ),
+    "set_fluid_sim": ("FluidSimItem", {}),
+    "set_fluid_emitter": ("FluidEmitterItem", {}),
     "set_visualization_settings": ("State", {}),
+    "set_flow_view_settings": (
+        "State",
+        {
+            "show": "flow_view_show",
+            "kind": "flow_view_kind",
+            "quantity": "flow_view_quantity",
+            "axis": "flow_view_axis",
+            "position": "flow_view_position",
+            "density": "flow_view_density",
+            "opacity": "flow_view_opacity",
+            "auto_range": "flow_view_auto_range",
+            "largest_value": "flow_view_top",
+            "show_grid": "fluid_grid_show",
+            "tracer_release": "flow_tracer_release",
+            "tracer_object": "flow_tracer_object",
+            "tracer_steady": "flow_tracer_steady",
+            "tracer_frame": "flow_tracer_frame",
+            "tracer_count": "flow_tracer_count",
+            "tracer_life": "flow_tracer_life",
+            "tracer_trail": "flow_tracer_trail",
+        },
+    ),
     "set_viewport_preview": (
         "ObjectGroup",
         {
@@ -122,6 +152,8 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
     "set_collision_window": ("CollisionWindowEntry", {}),
     "set_object_locks": ("AssignedObject", {}),
     "set_object_included": ("AssignedObject", {}),
+    "set_object_refine_in_passes": ("AssignedObject", {}),
+    "set_rest_shape_source": ("AssignedObject", {}),
     "set_pdrd_hinge": (
         "AssignedObject",
         {
@@ -136,6 +168,11 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
     "add_material_map": ("MaterialMapItem", {"parameter": None}),
     "set_material_map": ("MaterialMapItem", {"parameter": None}),
     "add_material_map_sample": ("MaterialMapSample", {}),
+    "add_rest_angle_map": ("RestAngleMapItem", {}),
+    "set_rest_angle_map": ("RestAngleMapItem", {}),
+    "key_rest_angle_map": ("RestAngleMapItem", {}),
+    "refine_shells": ("State", {"max_increase": "run_max_increase"}),
+    "run_simulation": ("State", {"passes": "run_passes", "max_increase": "run_max_increase"}),
     "set_use_collision_windows": (
         "ObjectGroup", {"enable": "use_collision_windows"},
     ),
@@ -214,6 +251,39 @@ PROPERTY_ROUTES: dict[tuple[str, str], str] = {
     ("State", "checkpoint_frames"): "list_checkpoint_frames",
     ("CheckpointFrameItem", "frame"): "resume_simulation_from.frame",
     ("State", "merge_pairs"): "list_merge_pairs",
+    ("State", "fluid_sims"): "list_fluid_sims",
+    ("FluidSimItem", "emitters"): "list_fluid_sims",
+    ("FluidEmitterItem", "name"): "set_fluid_emitter.object_name",
+    ("State", "tacks"): "list_tacks",
+    ("TackItem", "name"): "tack.name",
+    ("TackItem", "object_a"): "tack.object_a",
+    ("TackItem", "object_b"): "tack.object_b",
+    ("TackItem", "point_a"): "tack.at_a",
+    ("TackItem", "point_b"): "tack.at_b",
+    ("TackItem", "radius"): "tack.radius",
+    ("TackItem", "distance"): "tack.distance",
+    ("TackItem", "strength"): "tack.strength",
+    ("State", "finished_smoothness"): "add_finished_view.smoothness",
+    ("State", "finished_thickness"): "add_finished_view.thickness",
+    ("State", "finished_seam_lines"): "add_finished_view.seam_lines",
+    ("State", "finished_lining"): "add_finished_view.lining",
+    ("State", "finished_facing"): "add_finished_view.facing",
+    ("State", "finished_edge"): "add_finished_view.edge",
+    ("State", "finished_handmade"): "add_finished_view.handmade",
+    ("State", "finished_stitch_dents"): "add_finished_view.stitch_dents",
+    ("State", "finished_wear"): "add_finished_view.wear",
+    ("State", "finished_fuzz"): "add_finished_view.fuzz",
+    ("TailorPiece", "plies"): "add_finished_view.plies",
+    ("FinishedLook", "smoothness"): "add_finished_view.smoothness",
+    ("FinishedLook", "thickness"): "add_finished_view.thickness",
+    ("FinishedLook", "seam_lines"): "add_finished_view.seam_lines",
+    ("FinishedLook", "lining"): "add_finished_view.lining",
+    ("FinishedLook", "facing"): "add_finished_view.facing",
+    ("FinishedLook", "edge"): "add_finished_view.edge",
+    ("FinishedLook", "handmade"): "add_finished_view.handmade",
+    ("FinishedLook", "stitch_dents"): "add_finished_view.stitch_dents",
+    ("FinishedLook", "wear"): "add_finished_view.wear",
+    ("FinishedLook", "fuzz"): "add_finished_view.fuzz",
     ("State", "dyn_params"): "list_dynamic_params",
     ("State", "invisible_colliders"): "list_invisible_colliders",
     ("State", "snap_object_a"): "snap_to_vertices.object_a",
@@ -259,6 +329,7 @@ PROPERTY_ROUTES: dict[tuple[str, str], str] = {
     ("AssignedObject", "static_ops"): "add_static_op",
     ("AssignedObject", "bend_ref_source"): "set_bend_reference_shape_key_mix",
     ("AssignedObject", "rest_shape_source"): "set_rest_shape_source.source",
+    ("AssignedObject", "grain_angle"): "set_grain_angle.angle",
     ("AssignedObject", "bend_ref_uuid"): "set_bend_reference.reference_object_name",
     ("AssignedObject", "bend_ref_name"): "set_bend_reference.reference_object_name",
     ("AssignedObject", "bend_ref_shape_key"): "set_bend_reference_shape_key.shape_key_name",
@@ -285,8 +356,16 @@ PROPERTY_ROUTES: dict[tuple[str, str], str] = {
     # ----- pins
     ("PinVertexGroupItem", "name"): "rename_pin_vertex_group.new_name",
     ("PinVertexGroupItem", "operations"): "add_pin_operation",
+    ("PinVertexGroupItem", "follow_uuid"): "set_pin_settings.follow_surface",
+    ("PinVertexGroupItem", "follow_name"): "set_pin_settings.follow_surface",
     ("PinOperation", "op_type"): "add_pin_operation.op_type",
     ("MaterialMapItem", "parameter"): "add_material_map.parameter",
+    # A stitch line's defaults are its preset's, not the row's.
+    ("StitchLineItem", "name"): "add_stitch_line.name",
+    ("StitchLineItem", "stretch"): "add_stitch_line.stretch",
+    ("StitchLineItem", "bend"): "add_stitch_line.bend",
+    ("StitchLineItem", "shorten"): "add_stitch_line.shorten",
+    ("StitchLineItem", "color"): "add_stitch_line.color",
     # ----- scene lists
     ("InvisibleColliderItem", "collider_type"): "add_invisible_wall",
     ("InvisibleColliderItem", "keyframes"): "add_collider_keyframe",
@@ -579,6 +658,9 @@ _ANGULAR_AXIS = {"anyOf": [
      "enum": ["PC1", "PC2", "PC3", "X", "Y", "Z", "CUSTOM"]},
 ]}
 ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
+    "add_air_nozzle": {"location": _VECTOR_3, "direction": _VECTOR_3, "speed": {"minimum": 0}},
+    "aim_air_nozzle": {"point": _VECTOR_3},
+    "resize_air_nozzle": {"radius": {"exclusiveMinimum": 0}, "axis": {"enum": ["X", "Y"]}},
     "add_collider_keyframe": {"index": _INDEX},
     "add_material_map_sample": {"index": _INDEX},
     "list_collider_keyframes": {"index": _INDEX},
@@ -609,6 +691,12 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     },
     "resume_simulation_from": {"frame": {"maximum": MAX_TIMELINE_FRAME}},
     "set_collision_window": {"index": _INDEX},
+    "set_current_frame": {"frame": {"minimum": -MAX_TIMELINE_FRAME,
+                                    "maximum": MAX_TIMELINE_FRAME}},
+    "start_from_frame": {"frame": {"minimum": -MAX_TIMELINE_FRAME,
+                                   "maximum": MAX_TIMELINE_FRAME}},
+    "key_rest_angle_map": {"frame": {"minimum": -MAX_TIMELINE_FRAME,
+                                     "maximum": MAX_TIMELINE_FRAME}},
     "set_curve_material": {"spline_index": _INDEX},
     "set_material_map": {"index": _INDEX},
     "set_pin_operation": {"index": _INDEX},
@@ -622,6 +710,10 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
         "limit": {"minimum": 0, "maximum": MAX_VERTEX_ROWS},
         "indices": {"items": _INDEX}},
     "capture_viewport_image": {"max_size": {"minimum": 4}},
+    "get_node_maps": {
+        "offset": _INDEX,
+        "limit": {"minimum": 1, "maximum": MAX_MAP_VALUES},
+    },
     "create_curve": {"bevel_depth": {"minimum": 0.0, "maximum": 100.0}},
     "add_curve_spline": {
         "points": {"minItems": 2, "items": {"minItems": 3, "maxItems": 3}}},
@@ -644,9 +736,59 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     "set_pin_animation": {"positions": {"items": {"items": {
         "type": "array", "items": {"type": "number"},
         "minItems": 3, "maxItems": 3}}}},
+    # Tailoring: the limits the seam handlers enforce (handlers/seam.py).
+    "sew_seam": {"stride": {"minimum": 1, "maximum": 100000},
+                 "ease_power": {"minimum": 1.0, "maximum": 100.0},
+                 "fold_angle": {"minimum": -180.0, "maximum": 180.0},
+                 "allowance_width": {"minimum": 0.0001, "maximum": 1.0},
+                 "stitch_stiffness": {"minimum": 0.0}},
+    "update_seam": {"index": _INDEX, "corner_degrees": {"minimum": 5.0, "maximum": 170.0},
+                    "stride": {"minimum": 1, "maximum": 100000},
+                    "ease_power": {"minimum": 1.0, "maximum": 100.0},
+                    "fold_angle": {"minimum": -180.0, "maximum": 180.0},
+                    "allowance_width": {"minimum": 0.0001, "maximum": 1.0}},
+    "remove_seam": {"index": _INDEX},
+    **{tool: {"stretch": {"minimum": 0.0, "maximum": 1.0e9}, "bend": {"minimum": 0.0, "maximum": 1.0e9},
+              "shorten": {"minimum": 0.0, "maximum": 0.5}} for tool in ("add_stitch_line",)},
+    "set_stitch_line": {"stretch": {"minimum": 0.0, "maximum": 1.0e9}, "bend": {"minimum": 0.0, "maximum": 1.0e9},
+                        "shorten": {"minimum": 0.0, "maximum": 0.5},
+                        "color": {"items": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                                  "minItems": 3, "maxItems": 3}},
+    **{tool: {"strength_keys": {"items": {"type": "array", "items": {"type": "number"},
+                                          "minItems": 2, "maxItems": 2}}}
+       for tool in ("add_rest_angle_map", "set_rest_angle_map")},
+    "set_fold_lines": {"angle": {"minimum": -180.0, "maximum": 180.0}},
+    "set_grain_angle": {"angle": {"minimum": -180.0, "maximum": 180.0}},
+    "bring_pieces_together": {"index": {"minimum": -1}},
+    "arrange_on": {"clearance": {"minimum": 0.0, "maximum": 0.1}},
+    "add_finished_view": {"smoothness": {"minimum": 0, "maximum": 3},
+                          "thickness": {"minimum": 0.0, "maximum": 1000.0},
+                          "handmade": {"minimum": 0.0, "maximum": 1.0},
+                          "stitch_dents": {"minimum": 0.0, "maximum": 1.0},
+                          "wear": {"minimum": 0.0, "maximum": 1.0},
+                          "fuzz": {"minimum": 0.0, "maximum": 1.0}},
+    "fasten": {"lift": {"minimum": -1000.0, "maximum": 1000.0}, "turn": {"minimum": -360.0, "maximum": 360.0},
+               "grams": {"minimum": 1e-3, "maximum": 1e4}, "tacks": {"minimum": 1, "maximum": 64},
+               "stiffness": {"minimum": 1e-3, "maximum": 1e4}, "gap": {"minimum": 0.001, "maximum": 0.01},
+               "thread": {"minimum": 0.0, "maximum": 0.1}},
+    "sew_trimming": {"stiffness": {"minimum": 1e-3, "maximum": 1e4}, "gap": {"minimum": 0.001, "maximum": 0.01},
+                     "thread": {"minimum": 0.0, "maximum": 0.1}, "grams": {"minimum": 1e-3, "maximum": 1e4}},
+    "topstitch": {"offset": {"minimum": -1.0, "maximum": 1.0}, "length": {"minimum": 0.0005, "maximum": 1.0},
+                  "gap": {"minimum": 0.0, "maximum": 1.0}, "thread": {"minimum": 0.00005, "maximum": 0.1},
+                  "lift": {"minimum": -1000.0, "maximum": 1000.0}},
+    "bar_tack": {"width": {"minimum": 0.0001, "maximum": 1.0}, "thread": {"minimum": 0.00005, "maximum": 0.1},
+                  "lift": {"minimum": -1000.0, "maximum": 1000.0}},
+    "buttonhole": {"width": {"minimum": 0.0001, "maximum": 1.0}, "thread": {"minimum": 0.00005, "maximum": 0.1},
+                   "lift": {"minimum": -1000.0, "maximum": 1000.0}},
+    "turn_edge": {"width": {"minimum": 0.0, "maximum": 1.0}, "layers": {"minimum": 1.0, "maximum": 10.0}},
+    "tack": {"radius": {"minimum": 0.0005, "maximum": 1.0}, "distance": {"minimum": 0.0001, "maximum": 1.0},
+             "strength": {"minimum": 0.0, "maximum": 1.0e6}},
+    "suggest_seams": {"min_score": {"minimum": 0.0, "maximum": 1.0},
+                      "max_ease_percent": {"minimum": 0.0, "maximum": 1000.0}},
     "set_pdrd_hinge": {"pca_axis": {"minimum": 0, "maximum": 2}},
     "set_scene_parameters": {"schwarz_levels": {"minimum": 1, "maximum": 2}},
-    "set_solver_gpu": {"index": {"minimum": -1}},
+    "set_solver_gpu": {
+        "index": {"minimum": -1, "maximum": MAX_DEVICE_INDEX}},
     "set_save_checkpoint_frames": {
         "frames": {"items": {"maximum": MAX_TIMELINE_FRAME}},
     },
@@ -986,6 +1128,12 @@ def check_arguments(tool_name: str, func, passed: dict) -> None:
         value = passed.get(name)
         if value is None:
             continue
-        refusal = value_refusal(prop, name, value)
+        # A vector of another length or a choice the property does not have
+        # raises at the assignment, after the settings before it were
+        # written, so both are refused here.
+        refusal = None
+        if getattr(prop, "array_length", 0) or prop.type == "ENUM":
+            refusal = assignment_refusal(prop, name, value)
+        refusal = refusal or value_refusal(prop, name, value)
         if refusal is not None:
             raise ValidationError(refusal)

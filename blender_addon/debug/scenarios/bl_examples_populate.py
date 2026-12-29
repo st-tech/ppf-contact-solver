@@ -7,6 +7,9 @@
 # `examples/blender/`, draws a field for each of its parameters, and its
 # Populate button builds the example into a scene the solver would accept.
 #
+# The examples are populated in four shares, `_part2` to `_part4` being the
+# others; the checks that are of no one example run here.
+#
 # Assertion-only: no server, no build, no run. `bl_blender_examples` is the
 # on-demand scenario that solves each example; this one stops at the payload,
 # so it is cheap enough for every sweep and still catches an example the panel
@@ -56,6 +59,11 @@ from . import REPO_ROOT_POSIX
 NEEDS_BLENDER = True
 
 BACKENDS = ("real",)
+ON_DEMAND = True
+
+# Populating every example took 590 s on a Windows box, at the bound, so
+# the examples are dealt over this scenario and its _partN ones.
+SHARD = (0, 4)
 
 
 _DRIVER_BODY = r"""
@@ -70,6 +78,10 @@ result.setdefault("errors", [])
 result.setdefault("checks", {})
 LOCAL_PATH = "<<LOCAL_PATH>>"
 EXAMPLES_DIR = os.path.join(LOCAL_PATH, "examples", "blender")
+# Which share of the examples this scenario populates. The checks of the
+# panel and of the operator itself run in the first.
+SHARE_INDEX, SHARE_COUNT = <<SHARE>>
+FIRST_SHARE = SHARE_INDEX == 0
 
 
 class MockLayout:
@@ -243,67 +255,68 @@ try:
         "no_params": no_params, "default_mismatch": mismatched,
     })
 
-    # draw:<key>
-    ctx = types.SimpleNamespace(
-        window_manager=bpy.context.window_manager,
-        region=types.SimpleNamespace(width=320),
-        preferences=bpy.context.preferences,
-    )
-    for e in examples:
+    if FIRST_SHARE:
+        # draw:<key>
+        ctx = types.SimpleNamespace(
+            window_manager=bpy.context.window_manager,
+            region=types.SimpleNamespace(width=320),
+            preferences=bpy.context.preferences,
+        )
+        for e in examples:
+            try:
+                state.example = e.key
+                ex.load_params(state)
+                layout = MockLayout()
+                ex.EXAMPLES_PT_Examples.draw(types.SimpleNamespace(layout=layout), ctx)
+                fields = [s for s in layout.sink if s[0] == "prop" and s[1].endswith("_value")
+                          and s[1] != "use_value"]
+                ops = [s[1] for s in layout.sink if s[0] == "operator"]
+                props = [s[1] for s in layout.sink if s[0] == "prop"]
+                ok = (len(fields) == len(e.params)
+                      and "examples.populate" in ops
+                      and "target" in props and "example" in props)
+                dh.record(f"draw:{e.key}", ok, {
+                    "fields": len(fields), "params": len(e.params),
+                    "operators": ops, "props": sorted(set(props)),
+                })
+            except Exception as exc:
+                dh.record(f"draw:{e.key}", False, {
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "traceback": traceback.format_exc()[-1500:]})
+
+        # confirm_dialog
         try:
-            state.example = e.key
+            state.example = examples[0].key
             ex.load_params(state)
-            layout = MockLayout()
-            ex.EXAMPLES_PT_Examples.draw(types.SimpleNamespace(layout=layout), ctx)
-            fields = [s for s in layout.sink if s[0] == "prop" and s[1].endswith("_value")
-                      and s[1] != "use_value"]
-            ops = [s[1] for s in layout.sink if s[0] == "operator"]
-            props = [s[1] for s in layout.sink if s[0] == "prop"]
-            ok = (len(fields) == len(e.params)
-                  and "examples.populate" in ops
-                  and "target" in props and "example" in props)
-            dh.record(f"draw:{e.key}", ok, {
-                "fields": len(fields), "params": len(e.params),
-                "operators": ops, "props": sorted(set(props)),
-            })
+            seen = {}
+            for target in ("NEW", "CURRENT"):
+                state.target = target
+                layout = MockLayout()
+                ctx = types.SimpleNamespace(
+                    window_manager=bpy.context.window_manager, scene=bpy.context.scene)
+                ex.EXAMPLES_OT_Populate.draw(types.SimpleNamespace(layout=layout), ctx)
+                seen[target] = {
+                    "labels": [x[1] for x in layout.sink if x[0] == "label"],
+                    "operators": [x[1] for x in layout.sink if x[0] == "operator"],
+                }
+            new_scene = ex._unique_scene_name(examples[0].title)
+            ok = (
+                hasattr(ex.EXAMPLES_OT_Populate, "invoke")
+                and all("wm.save_as_mainfile" in v["operators"] for v in seen.values())
+                and any(new_scene in t for t in seen["NEW"]["labels"])
+                and any("solver setup" in t and bpy.context.scene.name in t
+                        for t in seen["CURRENT"]["labels"])
+                and not any("solver setup" in t for t in seen["NEW"]["labels"])
+            )
+            dh.record("confirm_dialog", ok, seen)
         except Exception as exc:
-            dh.record(f"draw:{e.key}", False, {
+            dh.record("confirm_dialog", False, {
                 "error": f"{type(exc).__name__}: {exc}",
                 "traceback": traceback.format_exc()[-1500:]})
-
-    # confirm_dialog
-    try:
-        state.example = examples[0].key
-        ex.load_params(state)
-        seen = {}
-        for target in ("NEW", "CURRENT"):
-            state.target = target
-            layout = MockLayout()
-            ctx = types.SimpleNamespace(
-                window_manager=bpy.context.window_manager, scene=bpy.context.scene)
-            ex.EXAMPLES_OT_Populate.draw(types.SimpleNamespace(layout=layout), ctx)
-            seen[target] = {
-                "labels": [x[1] for x in layout.sink if x[0] == "label"],
-                "operators": [x[1] for x in layout.sink if x[0] == "operator"],
-            }
-        new_scene = ex._unique_scene_name(examples[0].title)
-        ok = (
-            hasattr(ex.EXAMPLES_OT_Populate, "invoke")
-            and all("wm.save_as_mainfile" in v["operators"] for v in seen.values())
-            and any(new_scene in t for t in seen["NEW"]["labels"])
-            and any("solver setup" in t and bpy.context.scene.name in t
-                    for t in seen["CURRENT"]["labels"])
-            and not any("solver setup" in t for t in seen["NEW"]["labels"])
-        )
-        dh.record("confirm_dialog", ok, seen)
-    except Exception as exc:
-        dh.record("confirm_dialog", False, {
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc()[-1500:]})
-    state.target = "NEW"
+        state.target = "NEW"
 
     # <key>
-    for e in examples:
+    for e in examples[SHARE_INDEX::SHARE_COUNT]:
         before_scenes = set(bpy.data.scenes.keys())
         before_objects = _objects(base)
         try:
@@ -341,95 +354,97 @@ try:
             for n in set(bpy.data.scenes.keys()) - before_scenes:
                 _drop_scene(bpy.data.scenes[n], base)
 
-    # failure_cleans_up
-    try:
-        broken = os.path.join(os.path.dirname(os.path.abspath(PROBE_DIR)), "broken_example.py")
-        with open(broken, "w", encoding="utf-8") as handle:
-            handle.write(
-                "import bpy\n\n\n"
-                "def build(count: int = 2):\n"
-                "    '''Broken.\n\n    Adds objects, then raises.\n    '''\n"
-                "    for i in range(count):\n"
-                "        mesh = bpy.data.meshes.new(f'broken.{i}')\n"
-                "        bpy.context.scene.collection.objects.link(\n"
-                "            bpy.data.objects.new(f'broken.{i}', mesh))\n"
-                "    raise RuntimeError('this example fails on purpose')\n")
-        entry = cat.read_example(broken)
-        ex._CATALOG.append(entry)
-        ex._ITEMS.append((entry.key, entry.title, entry.description))
-        before_scenes = set(bpy.data.scenes.keys())
-        before_objects = _objects(base)
-        outcome = _populate(entry.key, "NEW")
-        made = sorted(set(bpy.data.scenes.keys()) - before_scenes)
-        dh.record("failure_cleans_up",
-                  outcome == {"CANCELLED"} and not made and window.scene == base
-                  and _objects(base) == before_objects, {
-                      "outcome": sorted(outcome), "scenes_left": made,
-                      "window_scene": window.scene.name,
-                  })
-        for n in made:
-            _drop_scene(bpy.data.scenes[n], base)
-    except Exception as exc:
-        dh.record("failure_cleans_up", False, {
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc()[-1500:]})
-
-    # param_applies. Pressed in a scene whose backend fields are set, so
-    # `backend_untouched` reads the NEW target off these same populates.
-    backend_seen = {}
-    try:
-        counts = {}
-        work = bpy.data.scenes.new("examples-param-applies")
-        window.scene = work
-        defaults = _backend(work)
-        _set_backend(work)
-        want = _backend(work)
-        for n_links in (None, 3):
-            window.scene = work
+    if FIRST_SHARE:
+        # failure_cleans_up
+        try:
+            broken = os.path.join(os.path.dirname(os.path.abspath(PROBE_DIR)), "broken_example.py")
+            with open(broken, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "import bpy\n\n\n"
+                    "def build(count: int = 2):\n"
+                    "    '''Broken.\n\n    Adds objects, then raises.\n    '''\n"
+                    "    for i in range(count):\n"
+                    "        mesh = bpy.data.meshes.new(f'broken.{i}')\n"
+                    "        bpy.context.scene.collection.objects.link(\n"
+                    "            bpy.data.objects.new(f'broken.{i}', mesh))\n"
+                    "    raise RuntimeError('this example fails on purpose')\n")
+            entry = cat.read_example(broken)
+            ex._CATALOG.append(entry)
+            ex._ITEMS.append((entry.key, entry.title, entry.description))
             before_scenes = set(bpy.data.scenes.keys())
-            outcome = _populate("pdrd_chain", "NEW",
-                                {"n_links": n_links} if n_links else None)
-            scene = bpy.data.scenes[(set(bpy.data.scenes.keys()) - before_scenes).pop()]
-            counts[str(n_links or "default")] = (sorted(outcome), len(scene.objects))
-            backend_seen["NEW"] = _backend_report(work, defaults, want, scene)
-            _drop_scene(scene, work)
-        _drop_scene(work, base)
-        dh.record("param_applies",
-                  counts["default"][1] - counts["3"][1] == 5, {"counts": counts})
-    except Exception as exc:
-        dh.record("param_applies", False, {
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc()[-1500:]})
+            before_objects = _objects(base)
+            outcome = _populate(entry.key, "NEW")
+            made = sorted(set(bpy.data.scenes.keys()) - before_scenes)
+            dh.record("failure_cleans_up",
+                      outcome == {"CANCELLED"} and not made and window.scene == base
+                      and _objects(base) == before_objects, {
+                          "outcome": sorted(outcome), "scenes_left": made,
+                          "window_scene": window.scene.name,
+                      })
+            for n in made:
+                _drop_scene(bpy.data.scenes[n], base)
+        except Exception as exc:
+            dh.record("failure_cleans_up", False, {
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc()[-1500:]})
 
-    # current_target
-    try:
-        work = bpy.data.scenes.new("examples-current-target")
-        window.scene = work
-        defaults = _backend(work)
-        _set_backend(work)
-        want = _backend(work)
-        before_scenes = set(bpy.data.scenes.keys())
-        outcome = _populate("pdrd_chain", "CURRENT")
-        backend_seen["CURRENT"] = _backend_report(work, defaults, want, work)
-        groups = _group_report(work)
-        ok = (outcome == {"FINISHED"} and set(bpy.data.scenes.keys()) == before_scenes
-              and window.scene == work and len(work.objects) > 0 and bool(groups))
-        dh.record("current_target", ok, {
-            "outcome": sorted(outcome), "n_objects": len(work.objects),
-            "groups": {g: len(n) for g, n in groups.items()},
-            "new_scenes": sorted(set(bpy.data.scenes.keys()) - before_scenes),
-        })
-        _drop_scene(work, base)
-    except Exception as exc:
-        dh.record("current_target", False, {
-            "error": f"{type(exc).__name__}: {exc}",
-            "traceback": traceback.format_exc()[-1500:]})
+        # param_applies. Pressed in a scene whose backend fields are set, so
+        # `backend_untouched` reads the NEW target off these same populates.
+        backend_seen = {}
+        try:
+            counts = {}
+            work = bpy.data.scenes.new("examples-param-applies")
+            window.scene = work
+            defaults = _backend(work)
+            _set_backend(work)
+            want = _backend(work)
+            for n_links in (None, 3):
+                window.scene = work
+                before_scenes = set(bpy.data.scenes.keys())
+                outcome = _populate("pdrd_chain", "NEW",
+                                    {"n_links": n_links} if n_links else None)
+                scene = bpy.data.scenes[(set(bpy.data.scenes.keys()) - before_scenes).pop()]
+                counts[str(n_links or "default")] = (sorted(outcome), len(scene.objects))
+                backend_seen["NEW"] = _backend_report(work, defaults, want, scene)
+                _drop_scene(scene, work)
+            _drop_scene(work, base)
+            dh.record("param_applies",
+                      counts["default"][1] - counts["3"][1] == 5, {"counts": counts})
+        except Exception as exc:
+            dh.record("param_applies", False, {
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc()[-1500:]})
 
-    # backend_untouched: read off the populates the two checks above made.
-    dh.record("backend_untouched", sorted(backend_seen) == ["CURRENT", "NEW"] and all(
-        len(v["set_away_from_default"]) >= 16
-        and not v["changed_in_populated"] and not v["changed_in_source"]
-        for v in backend_seen.values()), backend_seen)
+        # current_target
+        try:
+            work = bpy.data.scenes.new("examples-current-target")
+            window.scene = work
+            defaults = _backend(work)
+            _set_backend(work)
+            want = _backend(work)
+            before_scenes = set(bpy.data.scenes.keys())
+            outcome = _populate("pdrd_chain", "CURRENT")
+            backend_seen["CURRENT"] = _backend_report(work, defaults, want, work)
+            groups = _group_report(work)
+            ok = (outcome == {"FINISHED"} and set(bpy.data.scenes.keys()) == before_scenes
+                  and window.scene == work and len(work.objects) > 0 and bool(groups))
+            dh.record("current_target", ok, {
+                "outcome": sorted(outcome), "n_objects": len(work.objects),
+                "groups": {g: len(n) for g, n in groups.items()},
+                "new_scenes": sorted(set(bpy.data.scenes.keys()) - before_scenes),
+            })
+            _drop_scene(work, base)
+        except Exception as exc:
+            dh.record("current_target", False, {
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc()[-1500:]})
+
+        # backend_untouched: read off the populates the two checks above made.
+        dh.record("backend_untouched", sorted(backend_seen) == ["CURRENT", "NEW"] and all(
+            len(v["set_away_from_default"]) >= 16
+            and not v["changed_in_populated"] and not v["changed_in_source"]
+            for v in backend_seen.values()), backend_seen)
+
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")
     result["errors"].append(traceback.format_exc())
@@ -439,12 +454,13 @@ except Exception as exc:
 _DRIVER_TEMPLATE = dl.DRIVER_LIB + _DRIVER_BODY
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return _DRIVER_TEMPLATE.replace("<<LOCAL_PATH>>", REPO_ROOT_POSIX)
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return (_DRIVER_TEMPLATE.replace("<<LOCAL_PATH>>", REPO_ROOT_POSIX)
+            .replace("<<SHARE>>", repr(shard)))
 
 
 def run(ctx: r.ScenarioContext) -> dict:
-    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 600.0))
+    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 900.0))
     if err is not None:
         return err
     return r.report_named_checks(result.get("checks", {}))

@@ -41,6 +41,7 @@
 
 import numpy as np
 
+from ..core.op_reports import told
 from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
 from ..core.selection import mode as context_mode
@@ -54,7 +55,7 @@ from ..core.intersection_correction import Body, resolve_steps
 from ..core.stepped import drain
 from ..core.stepped_op import SteppedOperator
 from ..core.utils import _may_move
-from ..core.uuid_registry import resolve_assigned, resolve_pin
+from ..core.uuid_registry import index_memo, resolve_assigned, resolve_pin
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .cleaning_ops import find_surface_defects
 from ..core.availability import refuse_when_unavailable
@@ -76,14 +77,55 @@ _last_report = None
 _busy = None
 
 
+# What the objects a run moved looked like when it ended, for
+# `outcome_was_undone`. Set with the report, dropped with it.
+_stamp = None
+
+
+def _placement(name: str):
+    """Where *name* stands now: its local transform and its vertex coordinates,
+    or None when no such object exists. The stored transform, not the world
+    matrix, which a step leaves for the next depsgraph evaluation."""
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        return None
+    coords = None
+    if obj.type == "MESH" and obj.data is not None and not obj.data.is_editmode:
+        flat = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+        obj.data.vertices.foreach_get("co", flat)
+        coords = hash(flat.tobytes())
+    return (tuple(v for row in obj.matrix_basis for v in row), coords)
+
+
+def stamp_outcome(*moved) -> None:
+    """Remember where the objects a finished run moved now stand.
+
+    *moved* are the reports' ``moved`` dicts. An undo or redo step restores
+    them as an earlier step held them, which makes the report describe moves
+    the scene no longer has.
+    """
+    global _stamp
+    names = sorted({name for part in moved if part for name in part})
+    _stamp = {name: _placement(name) for name in names}
+
+
+def outcome_was_undone() -> bool:
+    """True when an object the last run moved no longer stands where the run
+    left it, which is what an undo or redo step across the run does."""
+    return _stamp is not None and any(
+        _placement(name) != placed for name, placed in _stamp.items()
+    )
+
+
 def get_last_report():
     """The outcome of the last Resolve Intersections run, or None."""
     return _last_report
 
 
 def clear_last_report():
-    global _last_report
+    global _last_report, _stamp
     _last_report = None
+    _stamp = None
 
 
 def resolve_start_refusal() -> str:
@@ -106,6 +148,16 @@ def resolve_start_refusal() -> str:
 def _no_scene_job() -> bool:
     """False while :func:`resolve_start_refusal` refuses."""
     return not resolve_start_refusal()
+
+
+# The Resolve Intersections button's run while it goes, {"job", "cancel"}, or
+# None. Apart from ``_busy``, which is Resolve All's and draws its panel rows.
+_rigid_run = None
+
+
+def rigid_run():
+    """The Resolve Intersections button's run in progress, or None."""
+    return _rigid_run
 
 
 def get_busy():
@@ -161,6 +213,16 @@ def volumetric_entries(scene):
             obj = resolve_assigned(assigned)
             if obj is not None and obj.type == "MESH" and obj.data is not None:
                 yield group, assigned, obj
+
+
+def volumetric_count(scene) -> int:
+    """How many objects :func:`volumetric_entries` lists, walked once per
+    panel draw: the Mesh Repair panel asks it for two of its boxes, and each
+    walk resolves every object of the volumetric groups."""
+    return index_memo(
+        ("volumetric_count", scene.as_pointer()),
+        lambda: sum(1 for _entry in volumetric_entries(scene)),
+    )
 
 
 def _is_pinned(group, obj) -> bool:
@@ -361,6 +423,7 @@ def clearance_note(report: dict) -> str | None:
     ).format(percent=f"{100.0 * scale:.3g}")
 
 
+# [node] action.resolve_intersections
 # [feature] op:object.resolve_intersections
 @refuse_when_unavailable
 class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
@@ -371,6 +434,8 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
     linked from another file, stay where they are and the others move around
     them"""
 
+    #: ``told`` keeps each report as this job's outcome.
+    outcome_job = "resolve_intersections"
     bl_idname = "object.resolve_intersections"
     bl_label = "Resolve Intersections"
     bl_options = {"REGISTER", "UNDO"}
@@ -414,15 +479,42 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
     def poll(cls, context):
         return context_mode(context) == "OBJECT" and _busy is None and _no_scene_job()
 
+    def cancel(self, context):
+        from ..ui.dynamics.job_outcomes import RESOLVE, record_canceled
+
+        record_canceled(RESOLVE)
+        super().cancel(context)
+
     def invoke(self, context, event):
         push_undo_before("Resolve Intersections (before)")
         return super().invoke(context, event)
 
+    def modal(self, context, event):
+        runner = self._runner
+        if (_rigid_run is not None and _rigid_run["cancel"]
+                and event.type == "TIMER"
+                and runner is not None and runner.running):
+            # Stopped as Esc stops it.
+            return self._stop(context)
+        return super().modal(context, event)
+
     def steps(self, context, job):
+        global _rigid_run
+        run = _rigid_run = {"job": job, "cancel": False}
+        try:
+            return (yield from self._resolve_steps(context, job))
+        finally:
+            if _rigid_run is run:
+                _rigid_run = None
+
+    def _resolve_steps(self, context, job):
         global _last_report
         # The panel shows what the last press did: a press that is refused or
         # fails leaves no earlier run's outcome behind it.
         _last_report = None
+        from ..ui.dynamics.job_outcomes import RESOLVE, clear_outcome
+
+        clear_outcome(RESOLVE)
         try:
             report, stopped = yield from run_rigid_steps(
                 context, selected_only=self.selected_only,
@@ -430,31 +522,32 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
                 job=job,
             )
         except ValueError as e:
-            self.report({"ERROR"}, str(e))
+            told(self).report({"ERROR"}, str(e))
             return {"CANCELLED"}
         if stopped == STOPPED_FEW:
             # [feature] msg:OBJECT_OT_ResolveIntersections.needs_two_or_more_closed_objects
-            self.report(
+            told(self).report(
                 {"WARNING"},
                 iface_("Needs two or more closed objects in SOLID or PDRD groups"),
             )
             return {"CANCELLED"}
         if stopped == STOPPED_HELD:
             # [feature] msg:OBJECT_OT_ResolveIntersections.every_solid_or_pdrd_object_is
-            self.report(
+            told(self).report(
                 {"WARNING"},
                 iface_("Every SOLID or PDRD object is held in place"),
             )
             return {"CANCELLED"}
 
         _last_report = report
+        stamp_outcome(report["moved"])
         moved, left = len(report["moved"]), len(report["remaining_pairs"])
         note = clearance_note(report)
         if not report["initial_pairs"]:
             # [feature] msg:OBJECT_OT_ResolveIntersections.no_overlapping_objects_found
-            self.report({"INFO"}, iface_("No overlapping objects found"))
+            told(self).report({"INFO"}, iface_("No overlapping objects found"))
         elif left:
-            self.report(
+            told(self).report(
                 {"WARNING"},
                 join(". ", [iface_(
                     "Moved {moved} object(s); {left} pair(s) still overlap "
@@ -463,7 +556,7 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
                     *([note] if note else [])]),
             )
         else:
-            self.report(
+            told(self).report(
                 {"INFO"},
                 join(". ", [iface_(
                     "Moved {moved} object(s) in {passes} pass(es); no overlap "
@@ -493,7 +586,7 @@ def draw_intersection_correction(layout, context):
     col.prop(state, "intersection_fix_clearance")
     box.prop(state, "intersection_fix_selected_only")
 
-    count = sum(1 for _entry in volumetric_entries(scene))
+    count = volumetric_count(scene)
     col = box.column()
     col.enabled = (context_mode(context) == "OBJECT" and count >= 2 and _busy is None
                    and _no_scene_job())

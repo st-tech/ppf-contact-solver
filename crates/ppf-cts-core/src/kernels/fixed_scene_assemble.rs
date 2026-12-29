@@ -110,13 +110,11 @@ pub struct AssembleInput<'a> {
 }
 
 /// One self-intersecting tri/rod-tri pair, with the world-space
-/// triangle vertices laid out for the violation viewer. `is_rod` is
-/// true for rod-triangle hits (`pair[0] == -1` in the kernel's
-/// output).
+/// triangle vertices laid out for the violation viewer. A rod-triangle hit
+/// (`pair[0] == -1` in the kernel's output) carries the triangle alone.
 #[derive(Debug, Clone)]
 pub struct SelfIntersectionEntry {
     pub tri_positions: Vec<[f64; 3]>,
-    pub is_rod: bool,
 }
 
 /// One contact-offset violating pair. `ei`/`ej` use the proximity
@@ -541,7 +539,6 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
             out.has_self_intersection = true;
             let mut tri_data: Vec<SelfIntersectionEntry> = Vec::new();
             for &(p0, p1) in pairs.iter().take(100) {
-                let is_rod = p0 == -1;
                 let mut positions: Vec<[f64; 3]> = Vec::new();
                 for &ti in [p0, p1].iter() {
                     if ti >= 0 && (ti as usize) < n_tris {
@@ -561,7 +558,6 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
                 }
                 tri_data.push(SelfIntersectionEntry {
                     tri_positions: positions,
-                    is_rod,
                 });
             }
             let mut n_rod_tri = 0;

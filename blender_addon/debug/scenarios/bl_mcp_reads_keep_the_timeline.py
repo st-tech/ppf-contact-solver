@@ -133,6 +133,7 @@ try:
               and all(s.get("status") == "success" for s in statuses.values()),
               {"kept": kept, "statuses": statuses})
 
+    tool("create_node_graph", {"name": "Graph"})
     folder = tempfile.mkdtemp()
     samples = {
         "group_uuid": shell, "object_name": "Cloth", "object_names": ["Cloth"],
@@ -140,6 +141,7 @@ try:
         "filepath": os.path.join(folder, "shot.png"), "kind": "MATERIAL",
         "channels": ["x"], "channel": "x", "value": "x", "job_id": "none",
         "param_type": "GRAVITY", "index": 0, "frame": 1,
+        "name": "Graph", "type": "math",
     }
     schemas = {s["name"]: s["inputSchema"]
                for s in integration.get_integrated_tools_list()}

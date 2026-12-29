@@ -24,7 +24,8 @@ file::
 A dialog, popup, menu or viewport overlay is ``panel = "WINDOW"`` with
 ``action = "open_thing.py"`` (a script in docs/tools, see ``--action`` in
 capture.sh) and optionally ``crop = "changed" | "viewport" | "sidebar" |
-"window"``.
+"editor" | "window"``. ``trim = true`` cuts a node editor shot to its nodes. ``shows = ["PANEL_ID"]`` names a panel it shows that is not in the
+3D Viewport's sidebar.
 
 Each runs through ``blender_addon/capture.sh`` on a private Xvfb screen. Shots
 with the same scene and options share one Blender run. An image whose pixels
@@ -52,7 +53,7 @@ SHOTS = TOOLS / "shots"
 CAPTURE = ROOT / "blender_addon" / "capture.sh"
 PROJECT_NAME = "cloth-demo"
 KEYS = {"image", "panel", "widget", "pre", "env", "expand", "sidebar_width",
-        "action", "crop"}
+        "action", "crop", "shows", "trim"}
 
 
 def load_shots() -> list[dict]:
@@ -141,6 +142,29 @@ def capture(run: list[dict], out: Path) -> dict[str, Path]:
     return {k: v for k, v in found.items() if v.is_file()}
 
 
+# A node editor's header height, and how far a pixel is from its background
+# before it belongs to a node or a link and not to the grid.
+HEADER_PX, EDGE_PX, MARGIN_PX, NODE_CONTRAST = 40, 36, 22, 12
+GRID_DOT_PX = 7  # an erosion this wide leaves no grid dot and every node
+
+
+def trim_to_nodes(source: Path) -> None:
+    """Cut a node editor capture to what is drawn on its canvas."""
+    from PIL import Image, ImageChops, ImageFilter
+
+    with Image.open(source) as im:
+        rgb = im.convert("RGB")
+    canvas = rgb.crop((EDGE_PX, HEADER_PX, rgb.width - EDGE_PX, rgb.height - EDGE_PX))
+    background = Image.new("RGB", canvas.size, canvas.getpixel((canvas.width // 2, 4)))
+    drawn = ImageChops.difference(canvas, background).convert("L").point(
+        lambda v: 255 if v > NODE_CONTRAST else 0).filter(
+        ImageFilter.MinFilter(GRID_DOT_PX)).getbbox()
+    if drawn:
+        rgb.crop((max(EDGE_PX + drawn[0] - MARGIN_PX, 0), max(HEADER_PX + drawn[1] - MARGIN_PX, HEADER_PX),
+                  min(EDGE_PX + drawn[2] + MARGIN_PX, rgb.width),
+                  min(HEADER_PX + drawn[3] + MARGIN_PX, rgb.height))).save(source)
+
+
 def install(source: Path, image: str) -> str:
     """Copy a capture into the docs, shrunk; skip it when no pixel changed."""
     from PIL import Image, ImageChops
@@ -192,6 +216,8 @@ def main() -> int:
             found = capture(run, Path(tmp))
             for shot in run:
                 if shot["image"] in found:
+                    if shot.get("trim"):
+                        trim_to_nodes(found[shot["image"]])
                     print(f"{install(found[shot['image']], shot['image'])}: {shot['image']}")
                 else:
                     failed.append(shot["image"])

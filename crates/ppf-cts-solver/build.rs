@@ -14,6 +14,7 @@ use std::process::Command;
 // The build RECIPE for every target. This script names its own sources and its
 // own output directory and decides nothing else about how they are compiled.
 use ppf_cts_compute as compute;
+use compute::build::toolkit::cuda_toolkit_present;
 
 /// Which C++ backend this build links. The whole backend swap is this one
 /// value: it picks a source directory and a library name and nothing else in
@@ -57,12 +58,16 @@ impl Backend {
         }
     }
 
+    /// The Windows import library's stem (`lib<name>.lib`), the name
+    /// `build-win-native` gives the backend DLL. Only the Windows link names a
+    /// library this way; the other platforms name `ppfbe_<backend>` directly.
+    /// Metal never builds on Windows.
+    #[cfg(target_os = "windows")]
     fn lib_name(self) -> Option<&'static str> {
         match self {
             Backend::Cuda => Some("simbackend_cuda"),
-            Backend::Metal => Some("simbackend_metal"),
             Backend::Rocm => Some("ppfbe_rocm"),
-            Backend::Cpu => None,
+            Backend::Metal | Backend::Cpu => None,
         }
     }
 
@@ -90,11 +95,8 @@ impl Backend {
 
 /// True when this machine can build the ROCm backend.
 ///
-/// SPELLED THE SAME WAY IN `ppf-cts-compute/build.rs`, for the reason that
-/// script's `cuda_toolkit_present` states: the two must agree about whether a
-/// `be_*` library will be on the link line, and they cannot share code because
-/// that crate is this script's build dependency. A disagreement surfaces as an
-/// undefined `be_open` at link.
+/// `ppf-cts-compute/build.rs` needs no ROCm probe: it reads the `rocm` feature,
+/// so only this script asks the host.
 ///
 /// BOTH SPELLINGS OF THE DRIVER ARE TESTED, because Windows names it
 /// `hipcc.exe` and a check for the extensionless name alone answers NO on every
@@ -121,54 +123,6 @@ fn rocm_toolkit_present() -> bool {
         }
     }
     std::process::Command::new("hipcc")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-/// True when this machine can build the real CUDA backend.
-///
-/// THE QUESTION IS ABOUT THE PATH THE RECIPE COMPILES THROUGH, NOT ABOUT
-/// ``PATH``. `ppf-cts-compute/cuda/Makefile` compiles with
-/// ``$(PPF_CUDA_ROOT)/bin/nvcc``, which is ``/usr/local/cuda/bin/nvcc`` unless
-/// that variable names another root, and it consults ``PATH`` for nothing. A
-/// provisioned Linux host carries the toolkit at that default root and puts its
-/// ``bin`` on the ``PATH`` of login shells only, so a non-interactive step (a
-/// GitHub Actions `run:` line, a plain `ssh host cmd`) finds no ``nvcc`` on
-/// ``PATH`` while the recipe beside it compiles fine. Asking ``PATH`` alone
-/// therefore answers NO on a machine that builds CUDA, and the automatic arm of
-/// [`select_backend`] refuses the build for want of a toolkit that is installed.
-/// Measured on the self-hosted CI runner, whose toolkit is at that default root:
-/// `cuobjdump` is not on ``PATH`` there either, which is the same fact reported
-/// by the arch and FP64 guards as a skipped check.
-///
-/// Windows exposes the toolkit via ``CUDA_PATH``. ``PATH`` is still asked, last,
-/// so a toolkit reachable only that way still selects CUDA and
-/// [`require_cuda_release`] then names the path the recipe uses, which is the
-/// actionable half.
-///
-/// Spelled exactly as `ppf-cts-compute/build.rs` spells it, which says why the
-/// two must agree.
-///
-/// A set ``PPF_CUDA_ROOT`` answers yes without looking inside it: naming a
-/// toolkit root asks for CUDA, and [`require_cuda_release`] then fails by name
-/// if that root holds no ``nvcc`` of the pinned release, rather than a
-/// different backend being selected quietly.
-fn cuda_toolkit_present() -> bool {
-    if env::var("CUDA_PATH").map_or(false, |p| !p.trim().is_empty()) {
-        return true;
-    }
-    if env::var("PPF_CUDA_ROOT").map_or(false, |p| !p.trim().is_empty()) {
-        return true;
-    }
-    // The recipe's own default root. macOS is excluded because a default build
-    // there is Metal: a CUDA toolkit under this path would take a Mac off its
-    // own backend, and the automatic arm asks about CUDA first.
-    if !cfg!(target_os = "macos") && Path::new("/usr/local/cuda/bin/nvcc").exists() {
-        return true;
-    }
-    Command::new("nvcc")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -524,15 +478,9 @@ fn guard_cpu() {
 /// that gives a body a caller in one of the `entrypoints/*.cpp` shims. A body with
 /// no caller there is one this backend has not reached yet, which is the same
 /// statement `src/driver/refusal.rs` makes to a user at run time.
-/// Some of the neutral bodies are deliberately ABSENT and their absence is not
-/// a gap to close. `primitives/{reduce,scan}` are device-only by design: each is
-/// written against a warp or threadgroup primitive that `seam_host.h` leaves
-/// undefined on purpose, so they do not compile here. THE SCAN IS ONE THAT CAME
-/// BACK, and it came back by splitting rather than by weakening:
-/// `primitives/scan_levels` is the element-wise multi-level scan the driver
-/// dispatches and it is in the list below, while `primitives/scan` keeps the
-/// cooperative transcription that no backend can run on all three targets at
-/// once.
+/// THE SCAN ONCE DID NOT COMPILE HERE and it came back by splitting rather than
+/// by weakening: `primitives/scan_levels` is the element-wise multi-level scan
+/// the driver dispatches and it is in the list below.
 ///
 /// `primitives/radix` IS THE OTHER ONE, and it came back by a different route:
 /// the one authorized lane exception admits a SERIAL
@@ -540,20 +488,17 @@ fn guard_cpu() {
 /// a form this host compiles. **The reason it was excluded was that it did not
 /// compile here, and that reason is gone**; leaving it out on the strength of a
 /// stale rationale would have kept the CPU backend on a bitonic network for no
-/// remaining reason. The other three,
-/// `energy/model/{pdrd_rigid,pdrd_lock_projector}` and `schwarz/schwarz` DO
-/// compile on this host (measured);
-/// they are left out because this backend does not implement the capabilities
-/// they serve, and `src/driver/refusal.rs` says so by name at `initialize()`. An
-/// entry here for a refused capability would be reachable code for a feature
-/// that cannot run.
+/// remaining reason.
 ///
-/// THE LIST SHRINKS AS REFUSALS COME OFF, and the two that left it are the
-/// worked examples: `energy/model/face_pressure` and `energy/model/torque` are
-/// both in the list below now, each having landed in the change that removed its
-/// entry from `refusal.rs`. `sand_rigid` needs `contact/grain_pair` with it,
-/// the per-grain angular accumulators being contact's to produce.
-const KERNELS: [&str; 90] = [
+/// A body for a capability `src/driver/refusal.rs` refuses at `initialize()`
+/// stays out of the list: an entry here for a refused capability would be
+/// reachable code for a feature that cannot run. Every capability once refused
+/// that way (`energy/model/face_pressure`, `energy/model/torque`,
+/// `energy/model/{pdrd_rigid,pdrd_lock_projector}`, `schwarz/schwarz`) came in
+/// with the change that removed its refusal. `sand_rigid` needs
+/// `contact/grain_pair` with it, the per-grain angular accumulators being
+/// contact's to produce.
+const KERNELS: [&str; 105] = [
     // The linear solve.
     "solver/spmv",
     "solver/block_jacobi",
@@ -594,12 +539,11 @@ const KERNELS: [&str; 90] = [
     // the smoother's blocks and the passes of one V-cycle.
     "multigrid/multigrid",
     "main/dirichlet",
-    "main/fix_xz_drag",
     "main/position_step",
     "main/position_accept",
-    // The stretch indicator's rod half. Its ungated body is what
-    // `cpp/main/main.cu` calls, so the two backends report one number for one
-    // pose, which is the whole reason a diagnostic is a kernel body.
+    // The stretch indicator's rod half. Its ungated body is what every
+    // backend calls, so they report one number for one pose, which is the
+    // whole reason a diagnostic is a kernel body.
     "main/stretch",
     // Elasticity: the deformation gradients, the SVDs, the spectral
     // decompositions and the material-frame converters.
@@ -623,17 +567,12 @@ const KERNELS: [&str; 90] = [
     // so a neutral source this backend compiles can only include a
     // `.kernel.cpp` that is also rendered into the mirrored tree.
     "energy/elastic_model",
-    // The material diff table, one body per element arity. Each composes its
-    // material in `energy/model/{arap,stvk,snhk}.hpp`, which the fused bodies in
-    // `energy/face_force.kernel.cpp` and `energy/tet_force.kernel.cpp` also
-    // call, so the two arrangements of the same material share one definition.
-    "energy/model/material_diff_table",
     // The per-face inflation pressure. NO LONGER ABSENT: the doc above listed
     // it among the bodies this backend does not implement, and the entry beside
     // it is what removed that refusal.
     "energy/model/face_pressure",
-    // The torque group's frame. Its nine bodies were already neutral and
-    // reached by `energy.cu`; what this adds is the per-group entry that runs
+    // The torque group's frame. Its nine bodies were already neutral; what
+    // this adds is the per-group entry that runs
     // the three walks, which is the pre-pass the momentum row's torque term
     // needs before any member's row is assembled.
     "energy/model/torque",
@@ -726,15 +665,32 @@ const KERNELS: [&str; 90] = [
     "utility/rod_scatter",
     "utility/stitch_scatter",
     "utility/vertex_scatter",
-    // LAST ON PURPOSE: the canonical kernel id order is this list's order,
-    // and these three carry the three highest ids. Inserting a file
-    // mid-list renumbers every entry below it, which the driver TABLE
-    // then contradicts, because a kernel id is a table INDEX.
+    // The primitives. This list's ORDER decides nothing: the recipe sorts
+    // the declaring stems, and the kernel ids come from the sorted walk of
+    // the tree that every backend's table is built from.
     "primitives/reduce_scalar",
     "primitives/reduce_bounds",
     "primitives/radix",
     "primitives/scan_levels",
     "contact/friction_frame",
+    // The fluid simulator.
+    "fluid/fluid_advect",
+    "fluid/fluid_ask",
+    "fluid/fluid_band",
+    "fluid/fluid_beside",
+    "fluid/fluid_emit",
+    "fluid/fluid_grid",
+    "fluid/fluid_hair",
+    "fluid/fluid_pocket",
+    "fluid/fluid_pressure",
+    "fluid/fluid_refine",
+    "fluid/fluid_report",
+    "fluid/fluid_rub",
+    "fluid/fluid_solid",
+    "fluid/fluid_surface",
+    "fluid/fluid_tree",
+    "fluid/fluid_vorticity",
+    "fluid/fluid_wall",
 ];
 
 /// Buffer fields the driver fills with an (arena, offset) handle rather than a
@@ -757,6 +713,1062 @@ const KERNELS: [&str; 90] = [
 /// typo cannot quietly leave a buffer unmigrated: the transcompiler prints the
 /// buffer fields that file does declare.
 const HANDLE_FIELDS: &[(&str, &str)] = &[
+    // The fluid simulator.
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.coord"),
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.side_kind"),
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.side_node"),
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.word"),
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.value"),
+    ("fluid/fluid_advect", "FluidCarrierCellArgs.carrier"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.level"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.coord"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.side_kind"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.side_node"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.word"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_level"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_coord"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_parent"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_child"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_around"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_side_kind"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_side_node"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_word"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.old_near"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.guide"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.hit_triangle"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.hit_place"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.triangle"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.past"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.pose"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.value"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.carrier"),
+    ("fluid/fluid_advect", "FluidAdvectCellArgs.next_value"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.level"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.coord"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.side_kind"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.side_node"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.word"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_level"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_coord"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_parent"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_child"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_around"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_side_kind"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_side_node"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_word"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.old_near"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.guide"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.hit_triangle"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.hit_place"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.triangle"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.past"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.pose"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.value"),
+    ("fluid/fluid_advect", "FluidHoldCellArgs.held"),
+    ("fluid/fluid_advect", "FluidStillCellArgs.value"),
+    ("fluid/fluid_advect", "FluidStillCellArgs.held"),
+    ("fluid/fluid_ask", "FluidWideAskCountArgs.triangle"),
+    ("fluid/fluid_ask", "FluidWideAskCountArgs.pose"),
+    ("fluid/fluid_ask", "FluidWideAskCountArgs.asks"),
+    ("fluid/fluid_ask", "FluidWideAskFillArgs.triangle"),
+    ("fluid/fluid_ask", "FluidWideAskFillArgs.pose"),
+    ("fluid/fluid_ask", "FluidWideAskFillArgs.asks"),
+    ("fluid/fluid_ask", "FluidWideAskFillArgs.request"),
+    ("fluid/fluid_band", "FluidBandCellArgs.word"),
+    ("fluid/fluid_band", "FluidBandCellArgs.cut"),
+    ("fluid/fluid_band", "FluidBandCellArgs.band"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.band"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.level"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.side_kind"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.word"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.cut"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.cut_face"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.ease"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.scale"),
+    ("fluid/fluid_band", "FluidBandScaleArgs.lightness"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.band"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.level"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.coord"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.side_kind"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.side_node"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.word"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.cut"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.cut_face"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.speed"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.scale"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.b"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.z"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.rest"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.sum"),
+    ("fluid/fluid_band", "FluidBandFirstArgs.wave"),
+    ("fluid/fluid_band", "FluidBandStepArgs.band"),
+    ("fluid/fluid_band", "FluidBandStepArgs.level"),
+    ("fluid/fluid_band", "FluidBandStepArgs.coord"),
+    ("fluid/fluid_band", "FluidBandStepArgs.side_kind"),
+    ("fluid/fluid_band", "FluidBandStepArgs.side_node"),
+    ("fluid/fluid_band", "FluidBandStepArgs.word"),
+    ("fluid/fluid_band", "FluidBandStepArgs.cut"),
+    ("fluid/fluid_band", "FluidBandStepArgs.cut_face"),
+    ("fluid/fluid_band", "FluidBandStepArgs.speed"),
+    ("fluid/fluid_band", "FluidBandStepArgs.scale"),
+    ("fluid/fluid_band", "FluidBandStepArgs.rest"),
+    ("fluid/fluid_band", "FluidBandStepArgs.sum"),
+    ("fluid/fluid_band", "FluidBandStepArgs.wave"),
+    ("fluid/fluid_band", "FluidBandStepArgs.next"),
+    ("fluid/fluid_band", "FluidBandPutArgs.band"),
+    ("fluid/fluid_band", "FluidBandPutArgs.sum"),
+    ("fluid/fluid_band", "FluidBandPutArgs.z"),
+    ("fluid/fluid_band", "FluidBandAddArgs.band"),
+    ("fluid/fluid_band", "FluidBandAddArgs.sum"),
+    ("fluid/fluid_band", "FluidBandAddArgs.z"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.level"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.coord"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.side_kind"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.side_node"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.word"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.cut"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.cut_face"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.speed"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.b"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.x"),
+    ("fluid/fluid_band", "FluidLeftCellArgs.r"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.level"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.coord"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.side_kind"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.side_node"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.face_record"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.full"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.closed"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.place"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.load"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.velocity"),
+    ("fluid/fluid_beside", "FluidBesideFaceArgs.beside"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.pairs"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.hits"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.hit_key"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.hit_face"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.hit_place"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.hit_share"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.triangle"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.pose"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.beside"),
+    ("fluid/fluid_beside", "FluidBesideTriangleArgs.corner"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.pairs"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.hits"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.hit_key"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.hit_face"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.hit_place"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.hit_share"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.beside"),
+    ("fluid/fluid_beside", "FluidBesideWholeArgs.corner"),
+    ("fluid/fluid_beside", "FluidBesideKeepArgs.gathered"),
+    ("fluid/fluid_beside", "FluidBesideKeepArgs.carried"),
+    ("fluid/fluid_beside", "FluidBesideVertexArgs.give"),
+    ("fluid/fluid_beside", "FluidBesideVertexArgs.carried"),
+    ("fluid/fluid_beside", "FluidBesideVertexArgs.velocity"),
+    ("fluid/fluid_beside", "FluidBesideVertexArgs.inverse"),
+    ("fluid/fluid_beside", "FluidBesideVertexArgs.lead"),
+    ("fluid/fluid_emit", "FluidEmitPlaceArgs.local"),
+    ("fluid/fluid_emit", "FluidEmitPlaceArgs.transform"),
+    ("fluid/fluid_emit", "FluidEmitPlaceArgs.placed"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.level"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.coord"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.side_kind"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.word"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.cut"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.cut_face"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.face_record"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.run"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.hit_place"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.triangle"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.placed"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.state"),
+    ("fluid/fluid_emit", "FluidEmitNodeArgs.value"),
+    ("fluid/fluid_grid", "FluidAverageCellArgs.child"),
+    ("fluid/fluid_grid", "FluidAverageCellArgs.value"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.segment"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.owner"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.along"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.pose"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.level"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.coord"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.child"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.side_kind"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.side_node"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.word"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.cut"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.cut_face"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.face_record"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.run"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.hit_triangle"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.hit_place"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.triangle"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.sheet_pose"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.near_sheet"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairPlaceArgs.mark"),
+    ("fluid/fluid_hair", "FluidHairLeaveArgs.full"),
+    ("fluid/fluid_hair", "FluidHairLeaveArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairLeaveArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairLeafArgs.mark"),
+    ("fluid/fluid_hair", "FluidHairLeafArgs.side_kind"),
+    ("fluid/fluid_hair", "FluidHairLeafArgs.side_node"),
+    ("fluid/fluid_hair", "FluidHairLeafArgs.place"),
+    ("fluid/fluid_hair", "FluidHairHomeArgs.place"),
+    ("fluid/fluid_hair", "FluidHairHomeArgs.home"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.owner"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.length"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.thick"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.strands"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.level"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.place"),
+    ("fluid/fluid_hair", "FluidHairFillArgs.sum"),
+    ("fluid/fluid_hair", "FluidHairValueArgs.sum"),
+    ("fluid/fluid_hair", "FluidHairValueArgs.value"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.segment"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.owner"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.along"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.length"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.thick"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.strands"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.pose"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.moving"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.level"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.place"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.filled"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.velocity"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.hold"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.pull"),
+    ("fluid/fluid_hair", "FluidHairPullArgs.lag"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.point_offset"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.point"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.along"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.pull"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.give"),
+    ("fluid/fluid_hair", "FluidHairHoldArgs.hold"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.segment"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.owner"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.along"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.moving"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.hold"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.pull"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.lag"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.level"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.place"),
+    ("fluid/fluid_hair", "FluidHairLoadArgs.sum"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.home"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.place"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.coord"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.side_kind"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.side_node"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.load"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.word"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.cut"),
+    ("fluid/fluid_hair", "FluidHairMarkArgs.cut_face"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.home"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.place"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.level"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.coord"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.side_kind"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.side_node"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.word"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.cut"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.cut_face"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.load"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.velocity"),
+    ("fluid/fluid_hair", "FluidHairInflowArgs.b"),
+    ("fluid/fluid_hair", "FluidHairSideArgs.home"),
+    ("fluid/fluid_hair", "FluidHairSideArgs.word"),
+    ("fluid/fluid_hair", "FluidHairSideArgs.cut"),
+    ("fluid/fluid_hair", "FluidHairSideArgs.cut_face"),
+    ("fluid/fluid_hair", "FluidHairSideArgs.cut_side"),
+    ("fluid/fluid_hair", "FluidHairSlowArgs.home"),
+    ("fluid/fluid_hair", "FluidHairSlowArgs.load"),
+    ("fluid/fluid_hair", "FluidHairSlowArgs.velocity"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.home"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.place"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.level"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.coord"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.side_kind"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.side_node"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.word"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.cut"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.cut_face"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.load"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.velocity"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.x"),
+    ("fluid/fluid_hair", "FluidHairCorrectArgs.corrected"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.corner"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.weight"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.velocity"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.pull"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.lag"),
+    ("fluid/fluid_hair", "FluidHairMeetArgs.push"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.source"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.point_offset"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.point"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.along"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.pull"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.push"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.hold"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.give"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.moving"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.acceleration"),
+    ("fluid/fluid_hair", "FluidHairAccelerateArgs.kept"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.segment"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.owner"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.along"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.length"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.thick"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.strands"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.pose"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.child"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.cover"),
+    ("fluid/fluid_hair", "FluidHairCoverArgs.inner"),
+    ("fluid/fluid_hair", "FluidHairScoreArgs.cover"),
+    ("fluid/fluid_hair", "FluidHairScoreArgs.inner"),
+    ("fluid/fluid_hair", "FluidHairScoreArgs.level"),
+    ("fluid/fluid_hair", "FluidHairScoreArgs.loss"),
+    ("fluid/fluid_hair", "FluidHairScoreArgs.mean"),
+    ("fluid/fluid_pocket", "FluidRegionFirstArgs.word"),
+    ("fluid/fluid_pocket", "FluidRegionFirstArgs.node_cut"),
+    ("fluid/fluid_pocket", "FluidRegionFirstArgs.link"),
+    ("fluid/fluid_pocket", "FluidRegionJumpArgs.link"),
+    ("fluid/fluid_pocket", "FluidRegionJumpArgs.root"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.coord"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.side_kind"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.side_node"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.word"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.node_cut"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.root"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.link"),
+    ("fluid/fluid_pocket", "FluidRegionHookArgs.unsettled"),
+    ("fluid/fluid_pocket", "FluidRegionEdgeArgs.side_kind"),
+    ("fluid/fluid_pocket", "FluidRegionEdgeArgs.word"),
+    ("fluid/fluid_pocket", "FluidRegionEdgeArgs.root"),
+    ("fluid/fluid_pocket", "FluidRegionEdgeArgs.outside"),
+    ("fluid/fluid_pocket", "FluidRegionFlagArgs.root"),
+    ("fluid/fluid_pocket", "FluidRegionFlagArgs.outside"),
+    ("fluid/fluid_pocket", "FluidRegionFlagArgs.number"),
+    ("fluid/fluid_pocket", "FluidRegionNumberArgs.root"),
+    ("fluid/fluid_pocket", "FluidRegionNumberArgs.outside"),
+    ("fluid/fluid_pocket", "FluidRegionNumberArgs.number"),
+    ("fluid/fluid_pocket", "FluidRegionNumberArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.coord"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.side_kind"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.side_node"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.face_record"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.run"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.hit_triangle"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.hit_place"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.triangle"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.pose"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidHitSideArgs.hit_side"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.pairs"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.hits"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.hit_side"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.sharer"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.share"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.side"),
+    ("fluid/fluid_pocket", "FluidSideVoteArgs.away"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.beside"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.triangle"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.pose"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.side"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.away"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.next"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.next_away"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.sharer"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.share"),
+    ("fluid/fluid_pocket", "FluidSideSpreadArgs.unsettled"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.pairs"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.hits"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.hit_side"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.side"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.away"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.next"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.next_away"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.sharer"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.share"),
+    ("fluid/fluid_pocket", "FluidSideAgreeArgs.disagree"),
+    ("fluid/fluid_pocket", "FluidTallyNodeArgs.level"),
+    ("fluid/fluid_pocket", "FluidTallyNodeArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidTallyNodeArgs.tally"),
+    ("fluid/fluid_pocket", "FluidTallyOpenArgs.beside"),
+    ("fluid/fluid_pocket", "FluidTallyOpenArgs.side"),
+    ("fluid/fluid_pocket", "FluidTallyOpenArgs.sharer"),
+    ("fluid/fluid_pocket", "FluidTallyOpenArgs.share"),
+    ("fluid/fluid_pocket", "FluidTallyOpenArgs.tally"),
+    ("fluid/fluid_pocket", "FluidHeldFindArgs.held"),
+    ("fluid/fluid_pocket", "FluidHeldFindArgs.sharer"),
+    ("fluid/fluid_pocket", "FluidHeldFindArgs.share"),
+    ("fluid/fluid_pocket", "FluidHeldFindArgs.part_of"),
+    ("fluid/fluid_pocket", "FluidHeldTakeArgs.side"),
+    ("fluid/fluid_pocket", "FluidHeldTakeArgs.part_of"),
+    ("fluid/fluid_pocket", "FluidHeldTakeArgs.held"),
+    ("fluid/fluid_pocket", "FluidHeldCellArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidHeldCellArgs.part_of"),
+    ("fluid/fluid_pocket", "FluidHeldCellArgs.air"),
+    ("fluid/fluid_pocket", "FluidHeldRunArgs.triangle"),
+    ("fluid/fluid_pocket", "FluidHeldRunArgs.pose"),
+    ("fluid/fluid_pocket", "FluidHeldRunArgs.held"),
+    ("fluid/fluid_pocket", "FluidHeldRunArgs.apex"),
+    ("fluid/fluid_pocket", "FluidHeldRunArgs.tally"),
+    ("fluid/fluid_pocket", "FluidPocketMeanPartArgs.level"),
+    ("fluid/fluid_pocket", "FluidPocketMeanPartArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketMeanPartArgs.inverse"),
+    ("fluid/fluid_pocket", "FluidPocketMeanPartArgs.x"),
+    ("fluid/fluid_pocket", "FluidPocketMeanPartArgs.sum"),
+    ("fluid/fluid_pocket", "FluidPocketSettleArgs.sum"),
+    ("fluid/fluid_pocket", "FluidPocketSettleArgs.value"),
+    ("fluid/fluid_pocket", "FluidPocketShiftArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketShiftArgs.value"),
+    ("fluid/fluid_pocket", "FluidPocketShiftArgs.x"),
+    ("fluid/fluid_pocket", "FluidPocketShiftArgs.y"),
+    ("fluid/fluid_pocket", "FluidPocketForceArgs.triangle"),
+    ("fluid/fluid_pocket", "FluidPocketForceArgs.pose"),
+    ("fluid/fluid_pocket", "FluidPocketForceArgs.held"),
+    ("fluid/fluid_pocket", "FluidPocketForceArgs.value"),
+    ("fluid/fluid_pocket", "FluidPocketForceArgs.third"),
+    ("fluid/fluid_pocket", "FluidPocketChangeArgs.corner_offset"),
+    ("fluid/fluid_pocket", "FluidPocketChangeArgs.corner_index"),
+    ("fluid/fluid_pocket", "FluidPocketChangeArgs.third"),
+    ("fluid/fluid_pocket", "FluidPocketChangeArgs.inverse"),
+    ("fluid/fluid_pocket", "FluidPocketChangeArgs.change"),
+    ("fluid/fluid_pocket", "FluidPocketFlowArgs.triangle"),
+    ("fluid/fluid_pocket", "FluidPocketFlowArgs.pose"),
+    ("fluid/fluid_pocket", "FluidPocketFlowArgs.held"),
+    ("fluid/fluid_pocket", "FluidPocketFlowArgs.velocity"),
+    ("fluid/fluid_pocket", "FluidPocketFlowArgs.sum"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.level"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.coord"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.side_kind"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.side_node"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.face_record"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.speed"),
+    ("fluid/fluid_pocket", "FluidPocketFaceFlowArgs.sum"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.level"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.inverse"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.more"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.flow"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.x"),
+    ("fluid/fluid_pocket", "FluidPocketBalanceArgs.y"),
+    ("fluid/fluid_pocket", "FluidPocketSlideSumArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketSlideSumArgs.slide"),
+    ("fluid/fluid_pocket", "FluidPocketSlideSumArgs.sum"),
+    ("fluid/fluid_pocket", "FluidPocketSlideEvenArgs.level"),
+    ("fluid/fluid_pocket", "FluidPocketSlideEvenArgs.pocket"),
+    ("fluid/fluid_pocket", "FluidPocketSlideEvenArgs.inverse"),
+    ("fluid/fluid_pocket", "FluidPocketSlideEvenArgs.flow"),
+    ("fluid/fluid_pocket", "FluidPocketSlideEvenArgs.slide"),
+    ("fluid/fluid_pressure", "FluidFaceEaseArgs.push"),
+    ("fluid/fluid_pressure", "FluidFaceEaseArgs.speed"),
+    ("fluid/fluid_pressure", "FluidFaceEaseArgs.ease"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.ease"),
+    ("fluid/fluid_pressure", "FluidDiagonalCellArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.speed"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidApplyCellArgs.y"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.speed"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.velocity"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.stored"),
+    ("fluid/fluid_pressure", "FluidInflowCellArgs.b"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.face_record"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.run"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.hit_triangle"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.hit_place"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.hit_share"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.triangle"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.pose"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.motion"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.velocity"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.closed"),
+    ("fluid/fluid_pressure", "FluidSlideCellArgs.slide"),
+    ("fluid/fluid_pressure", "FluidSlideAddArgs.slide"),
+    ("fluid/fluid_pressure", "FluidSlideAddArgs.b"),
+    ("fluid/fluid_pressure", "FluidSlideChangeArgs.slide"),
+    ("fluid/fluid_pressure", "FluidSlideChangeArgs.next"),
+    ("fluid/fluid_pressure", "FluidSlideChangeArgs.b"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.face_record"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.run"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.hit_triangle"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.hit_place"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.hit_share"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.triangle"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.pose"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.motion"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.speed"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.velocity"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.closed"),
+    ("fluid/fluid_pressure", "FluidCorrectCellArgs.corrected"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.ease"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.b"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidSweepCellArgs.next"),
+    ("fluid/fluid_pressure", "FluidSweepFirstArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidSweepFirstArgs.b"),
+    ("fluid/fluid_pressure", "FluidSweepFirstArgs.next"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.level"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.coord"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.cut"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.ease"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.b"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidResidualCellArgs.r"),
+    ("fluid/fluid_pressure", "FluidLabelCellArgs.word"),
+    ("fluid/fluid_pressure", "FluidLabelCellArgs.label"),
+    ("fluid/fluid_pressure", "FluidLabelFirstArgs.label"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.parent"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.cube"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.start"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.length"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.column"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.label"),
+    ("fluid/fluid_pressure", "FluidLabelPassArgs.next"),
+    ("fluid/fluid_pressure", "FluidLabelCountArgs.label"),
+    ("fluid/fluid_pressure", "FluidLabelCountArgs.used"),
+    ("fluid/fluid_pressure", "FluidLabelFlagArgs.used"),
+    ("fluid/fluid_pressure", "FluidGroupCountArgs.label"),
+    ("fluid/fluid_pressure", "FluidGroupCountArgs.used"),
+    ("fluid/fluid_pressure", "FluidGroupCountArgs.group"),
+    ("fluid/fluid_pressure", "FluidGroupCountArgs.members"),
+    ("fluid/fluid_pressure", "FluidMemberClaimArgs.group"),
+    ("fluid/fluid_pressure", "FluidMemberClaimArgs.members"),
+    ("fluid/fluid_pressure", "FluidMemberClaimArgs.cursor"),
+    ("fluid/fluid_pressure", "FluidMemberClaimArgs.member"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.parent"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.coord"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.cube"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.members"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.member"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.next_cube"),
+    ("fluid/fluid_pressure", "FluidMemberSortArgs.color"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.level"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.coord"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.word"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.cut"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.ease"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.group"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.members"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.member"),
+    ("fluid/fluid_pressure", "FluidFirstCountArgs.slots"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.level"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.coord"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.side_kind"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.side_node"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.word"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.cut"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.cut_face"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.ease"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.group"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.members"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.member"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.start"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.length"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.column"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.value"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidFirstFillArgs.stores"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.start"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.length"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.column"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.group"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.members"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.member"),
+    ("fluid/fluid_pressure", "FluidNextCountArgs.slots"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.start"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.length"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.column"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.value"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.stores"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.group"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.members"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.member"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_begin"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_length"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_column"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_value"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_diagonal"),
+    ("fluid/fluid_pressure", "FluidNextFillArgs.next_stores"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.start"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.length"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.column"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.value"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.color"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.b"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.x"),
+    ("fluid/fluid_pressure", "FluidSweepRowArgs.next"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.start"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.length"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.column"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.value"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.b"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.x"),
+    ("fluid/fluid_pressure", "FluidResidualRowArgs.r"),
+    ("fluid/fluid_pressure", "FluidRestrictRowArgs.members"),
+    ("fluid/fluid_pressure", "FluidRestrictRowArgs.member"),
+    ("fluid/fluid_pressure", "FluidRestrictRowArgs.r"),
+    ("fluid/fluid_pressure", "FluidRestrictRowArgs.b"),
+    ("fluid/fluid_pressure", "FluidRestrictRowArgs.x"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.members"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.member"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.r"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.color"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.b"),
+    ("fluid/fluid_pressure", "FluidRestrictTurnArgs.next"),
+    ("fluid/fluid_pressure", "FluidProlongRowArgs.group"),
+    ("fluid/fluid_pressure", "FluidProlongRowArgs.coarse"),
+    ("fluid/fluid_pressure", "FluidProlongRowArgs.x"),
+    ("fluid/fluid_pressure", "FluidDotLineArgs.a"),
+    ("fluid/fluid_pressure", "FluidDotLineArgs.b"),
+    ("fluid/fluid_pressure", "FluidDotLineArgs.sum"),
+    ("fluid/fluid_pressure", "FluidSumBlockArgs.input"),
+    ("fluid/fluid_pressure", "FluidSumBlockArgs.output"),
+    ("fluid/fluid_pressure", "FluidStepLengthArgs.scalar"),
+    ("fluid/fluid_pressure", "FluidStepTurnArgs.scalar"),
+    ("fluid/fluid_pressure", "FluidAdvanceCellArgs.scalar"),
+    ("fluid/fluid_pressure", "FluidAdvanceCellArgs.p"),
+    ("fluid/fluid_pressure", "FluidAdvanceCellArgs.q"),
+    ("fluid/fluid_pressure", "FluidAdvanceCellArgs.x"),
+    ("fluid/fluid_pressure", "FluidAdvanceCellArgs.r"),
+    ("fluid/fluid_pressure", "FluidDirectionCellArgs.scalar"),
+    ("fluid/fluid_pressure", "FluidDirectionCellArgs.z"),
+    ("fluid/fluid_pressure", "FluidDirectionCellArgs.p"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.start"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.length"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.column"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.value"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.diagonal"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.color"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.b"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.x"),
+    ("fluid/fluid_pressure", "FluidSmallSweepsArgs.r"),
+    ("fluid/fluid_refine", "FluidTriangleAskCountArgs.triangle"),
+    ("fluid/fluid_refine", "FluidTriangleAskCountArgs.pose"),
+    ("fluid/fluid_refine", "FluidTriangleAskCountArgs.asks"),
+    ("fluid/fluid_refine", "FluidTriangleAskFillArgs.triangle"),
+    ("fluid/fluid_refine", "FluidTriangleAskFillArgs.pose"),
+    ("fluid/fluid_refine", "FluidTriangleAskFillArgs.asks"),
+    ("fluid/fluid_refine", "FluidTriangleAskFillArgs.request"),
+    ("fluid/fluid_refine", "FluidLineTypicalArgs.value"),
+    ("fluid/fluid_refine", "FluidLineTypicalArgs.lines"),
+    ("fluid/fluid_refine", "FluidLeafTypicalArgs.lines"),
+    ("fluid/fluid_refine", "FluidLeafTypicalArgs.typical"),
+    ("fluid/fluid_refine", "FluidLeafTypicalArgs.mean"),
+    ("fluid/fluid_refine", "FluidMostBlockArgs.input"),
+    ("fluid/fluid_refine", "FluidMostBlockArgs.output"),
+    ("fluid/fluid_refine", "FluidLineLossArgs.word"),
+    ("fluid/fluid_refine", "FluidLineLossArgs.around"),
+    ("fluid/fluid_refine", "FluidLineLossArgs.value"),
+    ("fluid/fluid_refine", "FluidLineLossArgs.lines"),
+    ("fluid/fluid_refine", "FluidLeafLossArgs.lines"),
+    ("fluid/fluid_refine", "FluidLeafLossArgs.scale"),
+    ("fluid/fluid_refine", "FluidLeafLossArgs.loss"),
+    ("fluid/fluid_refine", "FluidLeafAskArgs.level"),
+    ("fluid/fluid_refine", "FluidLeafAskArgs.coord"),
+    ("fluid/fluid_refine", "FluidLeafAskArgs.mean"),
+    ("fluid/fluid_refine", "FluidLeafAskArgs.loss"),
+    ("fluid/fluid_refine", "FluidLeafAskArgs.request"),
+    ("fluid/fluid_refine", "FluidEvenAskArgs.request"),
+    ("fluid/fluid_report", "FluidSpeedNodeArgs.value"),
+    ("fluid/fluid_report", "FluidSpeedNodeArgs.fastest"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.level"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.word"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.cut"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.cut_face"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.face_record"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.run"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.hit_triangle"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.hit_place"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.hit_share"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.triangle"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.pose"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.motion"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.full"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.corrected"),
+    ("fluid/fluid_rub", "FluidRubCellArgs.velocity"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.level"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.coord"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.side_kind"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.side_node"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.word"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.cut"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.cut_face"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.face_record"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.run"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.hit_triangle"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.hit_place"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.hit_share"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.triangle"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.pose"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.motion"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.full"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.corrected"),
+    ("fluid/fluid_rub", "FluidRubFaceArgs.rub"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.pairs"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.hits"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.hit_face"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.hit_place"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.hit_share"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.rub"),
+    ("fluid/fluid_rub", "FluidRubTriangleArgs.corner"),
+    ("fluid/fluid_rub", "FluidRubVertexArgs.force"),
+    ("fluid/fluid_rub", "FluidRubVertexArgs.give"),
+    ("fluid/fluid_rub", "FluidRubVertexArgs.change"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.coord"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.side_kind"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.side_node"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.face_record"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.run"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.hit_triangle"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.hit_place"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.triangle"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.pose"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.material"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.root"),
+    ("fluid/fluid_solid", "FluidSolidVoteArgs.vote"),
+    ("fluid/fluid_solid", "FluidSolidCellArgs.root"),
+    ("fluid/fluid_solid", "FluidSolidCellArgs.vote"),
+    ("fluid/fluid_solid", "FluidSolidCellArgs.full"),
+    ("fluid/fluid_solid", "FluidSolidCellArgs.outside"),
+    ("fluid/fluid_solid", "FluidSolidClearArgs.full"),
+    ("fluid/fluid_solid", "FluidSolidClearArgs.value"),
+    ("fluid/fluid_solid", "FluidRigidRunArgs.run_start"),
+    ("fluid/fluid_solid", "FluidRigidRunArgs.member"),
+    ("fluid/fluid_solid", "FluidRigidRunArgs.change"),
+    ("fluid/fluid_solid", "FluidRigidRunArgs.part"),
+    ("fluid/fluid_solid", "FluidRigidBodyArgs.body_start"),
+    ("fluid/fluid_solid", "FluidRigidBodyArgs.part"),
+    ("fluid/fluid_solid", "FluidRigidBodyArgs.share"),
+    ("fluid/fluid_solid", "FluidRigidBodyArgs.more"),
+    ("fluid/fluid_solid", "FluidRigidVertexArgs.body"),
+    ("fluid/fluid_solid", "FluidRigidVertexArgs.more"),
+    ("fluid/fluid_solid", "FluidRigidVertexArgs.change"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.source"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.current"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.previous"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.prop"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.fix"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.acceleration"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.pose"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.past"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.velocity"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.give"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.last_velocity"),
+    ("fluid/fluid_surface", "FluidSurfaceVertexArgs.drift"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.triangle"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.pose"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.level"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.coord"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.child"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.next"),
+    ("fluid/fluid_surface", "FluidPairCountArgs.pairs"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.triangle"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.pose"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.level"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.coord"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.child"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.next"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.pairs"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.pair_triangle"),
+    ("fluid/fluid_surface", "FluidPairFillArgs.pair_node"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.triangle"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.pose"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.level"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.coord"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.pair_triangle"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.pair_node"),
+    ("fluid/fluid_surface", "FluidHitCountArgs.hits"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.triangle"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.pose"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.level"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.coord"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.pair_triangle"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.pair_node"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.hits"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.hit_triangle"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidHitFillArgs.owned"),
+    ("fluid/fluid_surface", "FluidHitClaimArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidHitClaimArgs.owned"),
+    ("fluid/fluid_surface", "FluidHitClaimArgs.cursor"),
+    ("fluid/fluid_surface", "FluidHitClaimArgs.run"),
+    ("fluid/fluid_surface", "FluidRunSortArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidRunSortArgs.owned"),
+    ("fluid/fluid_surface", "FluidRunSortArgs.run"),
+    ("fluid/fluid_surface", "FluidRunSortArgs.faces"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.owned"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.run"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.faces"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.face_record"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.hit_face"),
+    ("fluid/fluid_surface", "FluidFaceFillArgs.hit_share"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.coord"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.side_node"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.faces"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.face_record"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.word"),
+    ("fluid/fluid_surface", "FluidMarkCellArgs.cut"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.coord"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.side_node"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.faces"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.face_record"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.word"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.cut"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.parent"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.cut_face"),
+    ("fluid/fluid_surface", "FluidCutFillArgs.node_cut"),
+    ("fluid/fluid_surface", "FluidNodeNearArgs.parent"),
+    ("fluid/fluid_surface", "FluidNodeNearArgs.coord"),
+    ("fluid/fluid_surface", "FluidNodeNearArgs.around"),
+    ("fluid/fluid_surface", "FluidNodeNearArgs.node_cut"),
+    ("fluid/fluid_surface", "FluidNodeNearArgs.near_sheet"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.pocket"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.part_of"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.word"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.cut"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.cut_face"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.closed"),
+    ("fluid/fluid_surface", "FluidSideCloseArgs.cut_side"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.face_record"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.run"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.hit_triangle"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.hit_share"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.triangle"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.velocity"),
+    ("fluid/fluid_surface", "FluidFaceWholeArgs.speed"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.face_record"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.run"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.hit_triangle"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.hit_share"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.triangle"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.pose"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.velocity"),
+    ("fluid/fluid_surface", "FluidFaceGatherArgs.speed"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.level"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.coord"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.side_node"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.face_record"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.x"),
+    ("fluid/fluid_surface", "FluidFaceJumpArgs.push"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.level"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.coord"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.side_node"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.face_record"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.closed"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.x"),
+    ("fluid/fluid_surface", "FluidFaceSplitArgs.push"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.pairs"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.hits"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.hit_face"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.hit_share"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.triangle"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.pose"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.push"),
+    ("fluid/fluid_surface", "FluidTrianglePushArgs.corner"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.pairs"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.hits"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.hit_key"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.hit_face"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.hit_share"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.push"),
+    ("fluid/fluid_surface", "FluidTriangleWholeArgs.corner"),
+    ("fluid/fluid_surface", "FluidVertexPushArgs.corner_offset"),
+    ("fluid/fluid_surface", "FluidVertexPushArgs.corner_index"),
+    ("fluid/fluid_surface", "FluidVertexPushArgs.corner"),
+    ("fluid/fluid_surface", "FluidVertexPushArgs.force"),
+    ("fluid/fluid_surface", "FluidMeanTriangleArgs.triangle"),
+    ("fluid/fluid_surface", "FluidMeanTriangleArgs.weight"),
+    ("fluid/fluid_surface", "FluidMeanTriangleArgs.velocity"),
+    ("fluid/fluid_surface", "FluidMeanTriangleArgs.mean"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.corner_offset"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.corner_index"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.weight"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.inverse_area"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.mean"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.velocity"),
+    ("fluid/fluid_surface", "FluidMeanVertexArgs.next"),
+    ("fluid/fluid_surface", "FluidSpreadTriangleArgs.triangle"),
+    ("fluid/fluid_surface", "FluidSpreadTriangleArgs.weight"),
+    ("fluid/fluid_surface", "FluidSpreadTriangleArgs.inverse_area"),
+    ("fluid/fluid_surface", "FluidSpreadTriangleArgs.force"),
+    ("fluid/fluid_surface", "FluidSpreadTriangleArgs.mean"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.corner_offset"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.corner_index"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.weight"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.inverse_area"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.mean"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.force"),
+    ("fluid/fluid_surface", "FluidSpreadVertexArgs.next"),
+    ("fluid/fluid_surface", "FluidVertexChangeArgs.force"),
+    ("fluid/fluid_surface", "FluidVertexChangeArgs.inverse"),
+    ("fluid/fluid_surface", "FluidVertexChangeArgs.change"),
+    ("fluid/fluid_surface", "FluidVertexAccelerateArgs.source"),
+    ("fluid/fluid_surface", "FluidVertexAccelerateArgs.change"),
+    ("fluid/fluid_surface", "FluidVertexAccelerateArgs.acceleration"),
+    ("fluid/fluid_surface", "FluidVertexAccelerateArgs.kept"),
+    ("fluid/fluid_surface", "FluidVertexDriftArgs.pose"),
+    ("fluid/fluid_surface", "FluidVertexDriftArgs.built"),
+    ("fluid/fluid_surface", "FluidVertexDriftArgs.drifted"),
+    ("fluid/fluid_surface", "FluidVertexSettleArgs.change"),
+    ("fluid/fluid_surface", "FluidVertexSettleArgs.velocity"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.level"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.coord"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.word"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.cut"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.cut_face"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.face_record"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.run"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.hit_triangle"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.triangle"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.pose"),
+    ("fluid/fluid_surface", "FluidGuideFirstArgs.guide"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.level"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.coord"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.side_kind"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.side_node"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.word"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.near_sheet"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.hit_triangle"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.hit_place"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.triangle"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.pose"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.guide"),
+    ("fluid/fluid_surface", "FluidGuidePassArgs.next"),
+    ("fluid/fluid_tree", "FluidSplitAskArgs.split"),
+    ("fluid/fluid_tree", "FluidSplitAskArgs.offset"),
+    ("fluid/fluid_tree", "FluidSplitAskArgs.splits"),
+    ("fluid/fluid_tree", "FluidSplitAskArgs.request"),
+    ("fluid/fluid_tree", "FluidSplitAskArgs.asked"),
+    ("fluid/fluid_tree", "FluidSplitFlagArgs.sorted"),
+    ("fluid/fluid_tree", "FluidSplitFlagArgs.flag"),
+    ("fluid/fluid_tree", "FluidSplitKeepArgs.sorted"),
+    ("fluid/fluid_tree", "FluidSplitKeepArgs.flag"),
+    ("fluid/fluid_tree", "FluidSplitKeepArgs.split"),
+    ("fluid/fluid_tree", "FluidSplitKeepArgs.splits"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.split"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.offset"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.splits"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.first_leaf"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.first_inner"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.level_of"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.coord"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.parent"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.child"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.around"),
+    ("fluid/fluid_tree", "FluidBlockFillArgs.next"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.level_of"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.coord"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.parent"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.child"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.around"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.side_kind"),
+    ("fluid/fluid_tree", "FluidBlockSidesArgs.side_node"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.level"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.coord"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.side_kind"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.side_node"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.word"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.value"),
+    ("fluid/fluid_vorticity", "FluidSwirlCellArgs.swirl"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.level"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.coord"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.side_kind"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.side_node"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.word"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.swirl"),
+    ("fluid/fluid_vorticity", "FluidSwirlHoldArgs.hold"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.level"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.coord"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.side_kind"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.side_node"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.word"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.hold"),
+    ("fluid/fluid_vorticity", "FluidSwirlPushArgs.value"),
+    ("fluid/fluid_wall", "FluidLevelGainArgs.level"),
+    ("fluid/fluid_wall", "FluidLevelGainArgs.coord"),
+    ("fluid/fluid_wall", "FluidLevelGainArgs.near_sheet"),
+    ("fluid/fluid_wall", "FluidLevelGainArgs.old_child"),
+    ("fluid/fluid_wall", "FluidLevelGainArgs.gain"),
     // TIE CONSTRAINTS (`solver/tie`), every buffer device-resident in
     // `driver/tie.rs` or borrowed from the operator.
     ("solver/tie", "TieExpandRowArgs.tie_of"),
@@ -825,38 +1837,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/tie", "TieEdgeBlockRowArgs.edge_block"),
     // THE FRICTION'S MEMORY (`contact/friction_memory`), device-resident
     // in `driver/friction_memory.rs`.
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.memory_word0"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.memory_word1"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.memory_slip"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.record_word0"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.record_word1"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.record_vertex"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.record_float"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.record_count"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.memory_word0"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.memory_word1"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.memory_slip"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.record_word0"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.record_word1"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.record_vertex"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.record_float"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.record_count"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.memory_word0"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.memory_word1"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.memory_slip"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.record_word0"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.record_word1"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.record_vertex"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.record_float"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.record_count"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.memory_word0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.memory_word1"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.memory_slip"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.record_word0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.record_word1"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.record_vertex"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.record_float"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.record_count"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.memory_word0"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.memory_word1"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.memory_slip"),
@@ -929,8 +1909,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/contact_narrow", "FrictionFrozenEmbedArgs.frame_gradient"),
     ("contact/contact_narrow", "FrictionFrozenEmbedArgs.frame_self_block"),
     ("contact/contact_narrow", "FrictionFrozenEmbedArgs.frozen_stiffness"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.edge_slot"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge_slot"),
     ("contact/friction_frame", "FrictionFrameApplyArgs.x0"),
     ("contact/friction_frame", "FrictionFrameApplyArgs.record_vertex"),
     ("contact/friction_frame", "FrictionFrameApplyArgs.record_float"),
@@ -1006,29 +1984,16 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/external_field_implicit", "ExternalFieldImplicitArgs.diagonal"),
     ("main/target", "ComputeTargetSeedArgs.external"),
     ("main/momentum", "MomentumEmbedArgs.field_air_velocity"),
+    ("main/momentum", "MomentumEmbedArgs.air_coupled"),
     ("main/velocity", "VelocityTermsArgs.prop"),
     ("main/dx_seed", "DxSeedArgs.prop"),
     // THE INVERSE REST MATRICES. Both sides write them: the creep scatters
     // from a kernel and a checkpoint restore writes them wholesale, which
     // ReadbackBuffer serves now that it has a host seed.
     ("utility/face_deformation", "FaceDeformationGradientArgs.inverse_rest"),
-    // THE COMPOSED SPECTRAL HESSIAN, which reaches the same buffers as the
-    // pair it replaces and so is device-resident on the same terms.
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.gradient_sigma"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.hessian_sigma"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.u"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.sigma"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.vt"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.inverse_rest"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.mass"),
-    ("energy/tet_force", "TetSpectralConvertHessianArgs.hessian"),
-    ("utility/tet_convert", "TetConvertForceArgs.inverse_rest"),
-    // THE PER-ELEMENT MASS, gathered by the converter so the scale rides the
-    // conversion rather than a second pass over the materialized pack.
-    ("utility/tet_convert", "TetConvertForceArgs.mass"),
     ("utility/tet_convert", "TetDeformationGradientArgs.inverse_rest"),
     // THE PER-OBJECT STATISTICS CHANNEL. The counter is written by an ATOMIC
-    // from inside the contact kernels, exactly as `contact.cu` writes it, so
+    // from inside the contact kernels, exactly as the reference writes it, so
     // it is device-resident on every backend rather than a host fold over a
     // downloaded pair list. Its two index maps are read on the device beside
     // it.
@@ -1037,14 +2002,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // THE RESIDUAL THE FRICTION ANCHOR IS READ OFF. It is a COPY of the force
     // vector, made on the device by the same `fill`/`copy` the force itself
     // lives under, so it is device-resident on exactly the terms `force` is.
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.friction_load"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.friction_cone"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.friction_load"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.friction_cone"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.friction_load"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.friction_cone"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.friction_load"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.friction_cone"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.friction_load"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.friction_cone"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.friction_load"),
@@ -1113,7 +2070,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/vertex_constraint", "VertexConstraintSweepArgs.x1"),
     ("main/velocity", "VelocityTermsArgs.current"),
     ("main/velocity", "VelocityTermsArgs.previous"),
-    ("main/fix_xz_drag", "FixXzDragArgs.previous"),
     ("contact/aabb", "AabbLeafFaceArgs.x0"),
     ("contact/aabb", "AabbLeafFaceArgs.x1"),
     ("contact/aabb", "AabbLeafEdgeArgs.x0"),
@@ -1134,6 +2090,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("plasticity/plasticity", "PlasticityHingeFromRecordsArgs.hinge_param"),
     ("plasticity/plasticity", "PlasticityHingeFromRecordsArgs.plasticity"),
     ("plasticity/plasticity", "PlasticityHingeFromRecordsArgs.threshold"),
+    ("plasticity/plasticity", "PlasticityHingeFromRecordsArgs.share"),
     ("plasticity/plasticity", "PlasticityRodFromRecordsArgs.site_edge"),
     ("plasticity/plasticity", "PlasticityRodFromRecordsArgs.edge_prop"),
     ("plasticity/plasticity", "PlasticityRodFromRecordsArgs.edge_param"),
@@ -1157,6 +2114,9 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.built"),
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.threshold"),
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.plasticity"),
+    ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.share"),
+    ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.authored"),
+    ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.nearest"),
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.recovery"),
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.gate"),
     ("plasticity/plasticity", "PlasticityRelaxRestAngleArgs.rest_angle"),
@@ -1177,7 +2137,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/model/rod_bend", "RodBendEmbedArgs.refused"),
     ("energy/model/rod_bend", "RodBendEmbedArgs.witness"),
     ("energy/model/rod_bend", "RodBendEmbedArgs.hess_slots"),
-    ("main/fix_xz_drag", "FixXzDragArgs.eval_x"),
     ("main/position_accept", "PositionAcceptArgs.origin"),
     ("main/position_accept", "PositionAcceptArgs.proposed"),
     ("main/target", "ComputeTargetSeedArgs.current"),
@@ -1195,10 +2154,9 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // reading a host address while the rest read a handle.
     ("main/momentum", "MomentumEmbedArgs.eval_x"),
     ("main/momentum", "MomentumEmbedArgs.current"),
+    ("main/momentum", "MomentumEmbedArgs.previous"),
     ("main/momentum", "MomentumEmbedArgs.target"),
     ("utility/tet_convert", "TetDeformationGradientArgs.x"),
-    ("utility/tet_damping", "TetDampingArgs.x"),
-    ("utility/tet_damping", "TetDampingArgs.current"),
     ("utility/face_deformation", "FaceDeformationGradientArgs.x"),
     ("energy/model/stitch", "StitchForceHessianGatheredArgs.x"),
     ("strainlimiting/rod_strain", "RodStrainForceHessianGatedArgs.x"),
@@ -1228,6 +2186,8 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/vertex_constraint", "VertexConstraintArgs.fixed_value"),
     ("contact/vertex_constraint", "VertexConstraintArgs.vertex_param"),
     ("plasticity/plasticity", "PlasticityCreepRestAngleArgs.rest_angle"),
+    ("plasticity/plasticity", "PlasticityCreepRestAngleArgs.nearest"),
+    ("plasticity/plasticity", "PlasticityCreepRestAngleArgs.authored"),
     ("main/override_seed", "OverrideVelocitySeedListedArgs.indices"),
     ("main/override_seed", "OverrideAngularSeedListedArgs.indices"),
     ("main/override_seed", "GatherPositionAbsoluteArgs.indices"),
@@ -1254,15 +2214,18 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/rod_force", "RodStretchEmbedArgs.refused"),
     ("energy/rod_force", "RodStretchEmbedArgs.witness"),
     ("contact/aabb", "AabbLeafActiveArgs.nodes"),
+    ("contact/aabb", "AabbLeafActiveArgs.place"),
     ("contact/aabb", "AabbLeafActiveArgs.aabb"),
     ("lbvh/lbvh", "LbvhNodesArgs.nodes"),
     ("contact/aabb", "AabbLeafFaceArgs.nodes"),
+    ("contact/aabb", "AabbLeafFaceArgs.place"),
     ("contact/aabb", "AabbLeafFaceArgs.aabb"),
     ("contact/aabb", "AabbLeafEdgeArgs.nodes"),
+    ("contact/aabb", "AabbLeafEdgeArgs.place"),
     ("contact/aabb", "AabbLeafEdgeArgs.aabb"),
     ("contact/aabb", "AabbLeafVertexArgs.nodes"),
+    ("contact/aabb", "AabbLeafVertexArgs.place"),
     ("contact/aabb", "AabbLeafVertexArgs.aabb"),
-    ("contact/aabb", "AabbMergeLevelArgs.nodes"),
     ("contact/aabb", "AabbMergeLevelArgs.aabb"),
     // THE CCD LINE SEARCH'S SIX FUSED SWEEPS. Every buffer they name was
     // already a device allocation before this entry existed; what the sweeps
@@ -1279,7 +2242,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.vertex_prop"),
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.face_prop"),
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.edge_prop"),
-    ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.node"),
+    ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.order"),
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.aabb"),
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.query"),
     ("contact/intersect_geometry", "IntersectScanFaceEdgeArgs.flag"),
@@ -1290,7 +2253,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.vertex_prop"),
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.edge_prop"),
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.edge_param"),
-    ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.node"),
+    ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.order"),
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.aabb"),
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.query"),
     ("contact/intersect_geometry", "IntersectScanEdgeEdgeArgs.flag"),
@@ -1299,7 +2262,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.vert"),
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.vertex_prop"),
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.vertex_param"),
-    ("contact/intersect_geometry", "IntersectScanPointPointArgs.node"),
+    ("contact/intersect_geometry", "IntersectScanPointPointArgs.order"),
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.aabb"),
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.query"),
     ("contact/intersect_geometry", "IntersectScanPointPointArgs.flag"),
@@ -1311,7 +2274,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.edge_prop"),
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.collider_vertex"),
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.collider_face"),
-    ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.node"),
+    ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.order"),
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.aabb"),
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.query"),
     ("contact/intersect_geometry", "IntersectScanCollisionMeshArgs.flag"),
@@ -1323,7 +2286,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.face_prop"),
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.collider_vertex"),
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.collider_edge"),
-    ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.node"),
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.aabb"),
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.records"),
     ("contact/intersect_geometry", "IntersectScanCollisionEdgeArgs.counter"),
@@ -1334,8 +2296,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdPointFaceArgs.face_prop"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.vertex_param"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.face_param"),
-    ("contact/ccd_sweep", "CcdPointFaceArgs.vertex_node"),
-    ("contact/ccd_sweep", "CcdPointFaceArgs.node"),
+    ("contact/ccd_sweep", "CcdPointFaceArgs.order"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.aabb"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.active"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.out_toi"),
@@ -1353,7 +2314,8 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdPointPointArgs.x1"),
     ("contact/ccd_sweep", "CcdPointPointArgs.vertex_prop"),
     ("contact/ccd_sweep", "CcdPointPointArgs.vertex_param"),
-    ("contact/ccd_sweep", "CcdPointPointArgs.node"),
+    ("contact/ccd_sweep", "CcdPointPointArgs.order"),
+    ("contact/ccd_sweep", "CcdPointPointArgs.place"),
     ("contact/ccd_sweep", "CcdPointPointArgs.aabb"),
     ("contact/ccd_sweep", "CcdPointPointArgs.active"),
     ("contact/ccd_sweep", "CcdPointPointArgs.out_toi"),
@@ -1366,7 +2328,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdPointEdgeArgs.vertex_param"),
     ("contact/ccd_sweep", "CcdPointEdgeArgs.edge_param"),
     ("contact/ccd_sweep", "CcdPointEdgeArgs.edgeless_vertex"),
-    ("contact/ccd_sweep", "CcdPointEdgeArgs.node"),
     ("contact/ccd_sweep", "CcdPointEdgeArgs.aabb"),
     ("contact/ccd_sweep", "CcdPointEdgeArgs.active"),
     ("contact/ccd_sweep", "CcdPointEdgeArgs.out_toi"),
@@ -1377,7 +2338,8 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.vertex_prop"),
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.edge_prop"),
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.edge_param"),
-    ("contact/ccd_sweep", "CcdEdgeEdgeArgs.node"),
+    ("contact/ccd_sweep", "CcdEdgeEdgeArgs.order"),
+    ("contact/ccd_sweep", "CcdEdgeEdgeArgs.place"),
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.aabb"),
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.active"),
     ("contact/ccd_sweep", "CcdEdgeEdgeArgs.out_toi_ee"),
@@ -1390,7 +2352,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.collider_face_prop"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.vertex_param"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.collider_face_param"),
-    ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.node"),
+    ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.order"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.aabb"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.active"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceM2cArgs.out_toi"),
@@ -1404,7 +2366,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.collider_vertex_prop"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.face_param"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.collider_vertex_param"),
-    ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.node"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.aabb"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.out_toi"),
     ("contact/ccd_sweep", "CcdCollisionPointFaceC2mArgs.out_overlap"),
@@ -1418,12 +2379,11 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.collider_edge_prop"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.edge_param"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.collider_edge_param"),
-    ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.node"),
+    ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.order"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.aabb"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.active"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.out_toi_ee"),
     ("contact/ccd_sweep", "CcdCollisionEdgeEdgeArgs.out_overlap_ee"),
-    ("contact/aabb_traversal", "AabbQueryPairsArgs.node"),
     ("contact/aabb_traversal", "AabbQueryPairsArgs.aabb"),
     ("contact/aabb_traversal", "AabbQueryPairsArgs.query"),
     ("contact/aabb_traversal", "AabbQueryPairsArgs.out"),
@@ -1434,8 +2394,13 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("lbvh/lbvh", "LbvhMortonFromBoundsArgs.codes"),
     ("lbvh/lbvh", "LbvhNodesArgs.morton"),
     ("lbvh/lbvh", "LbvhNodesArgs.sorted"),
-    ("lbvh/lbvh", "LbvhNodeDepthArgs.parent"),
-    ("lbvh/lbvh", "LbvhNodeDepthArgs.depth"),
+    ("lbvh/lbvh", "LbvhNodesArgs.extent"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.nodes"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.extent"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.place"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.tree"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.parent"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.depth"),
     ("contact/aabb", "AabbMergeLevelArgs.level"),
     ("strainlimiting/strain_toi", "ShellMaxStrainArgs.deformation"),
     ("strainlimiting/strain_toi", "ShellMaxStrainArgs.strain"),
@@ -1612,10 +2577,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/model/pdrd_rigid", "PdrdRestrictRowArgs.full"),
     ("energy/model/pdrd_rigid", "PdrdRestrictRowArgs.cloth_out"),
     ("energy/model/pdrd_rigid", "PdrdRestrictRowArgs.reduced"),
-    ("energy/model/pdrd_rigid", "PdrdSeedRestrictRowArgs.vertex_body"),
-    ("energy/model/pdrd_rigid", "PdrdSeedRestrictRowArgs.cloth_offset"),
-    ("energy/model/pdrd_rigid", "PdrdSeedRestrictRowArgs.full"),
-    ("energy/model/pdrd_rigid", "PdrdSeedRestrictRowArgs.reduced"),
     ("energy/model/pdrd_rigid", "PdrdCopyProjectedClothRowArgs.vertex_body"),
     ("energy/model/pdrd_rigid", "PdrdCopyProjectedClothRowArgs.cloth_offset"),
     ("energy/model/pdrd_rigid", "PdrdCopyProjectedClothRowArgs.full"),
@@ -1798,10 +2759,11 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("lbvh/lbvh", "LbvhCountLevelsArgs.depth"),
     ("lbvh/lbvh", "LbvhCountLevelsArgs.counts"),
     ("lbvh/lbvh", "LbvhScatterLevelsArgs.depth"),
+    ("lbvh/lbvh", "LbvhScatterLevelsArgs.place"),
     ("lbvh/lbvh", "LbvhScatterLevelsArgs.level_offset"),
     ("lbvh/lbvh", "LbvhScatterLevelsArgs.cursor"),
     ("lbvh/lbvh", "LbvhScatterLevelsArgs.level_data"),
-    ("lbvh/lbvh", "LbvhNodeDepthArgs.root"),
+    ("lbvh/lbvh", "LbvhLayoutArgs.root"),
     // THE CENTROID BOUNDS, device resident: `bounds_leaf` and `bounds_merge`
     // reduce them and the Morton pass reads them, with no host step between.
     ("lbvh/lbvh", "LbvhMortonFromBoundsArgs.bounds"),
@@ -2102,19 +3064,10 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/aabb", "AabbPointContactQueryArgs.x"),
     ("contact/aabb", "AabbEdgeContactQueryMaskedArgs.x"),
     ("contact/aabb", "AabbEdgeContactQueryArgs.x"),
-    // `state.tet.gradient_f` and `state.tet.hessian_f`: the tet elastic force
-    // and Hessian in the deformation-gradient basis. Written by the spectral
-    // stage and read by the converter, with no host access in between, and
-    // every record naming either is generated. That last part is what decides
-    // the order rather than the size: a HAND-WRITTEN entry point takes flat
-    // pointers, so its shim can be handed an address and cannot be handed a
-    // handle, and a buffer one of them names cannot move until its entry point
-    // is generated.
-    ("eigenanalysis/tet_eigenanalysis", "TetSpectralForceArgs.force"),
     // THE TET SPECTRAL CHAIN'S INTERMEDIATES: the reflection-corrected SVD's
-    // `U` and `V^T`, and the material diff table's two derivative arrays. Each
-    // is written by one dispatch and read by the next with no host access
-    // between them, and every record naming any of them is generated.
+    // `U` and `V^T`. Each is written by one dispatch and read by the next with
+    // no host access between them, and every record naming any of them is
+    // generated.
     //
     // THE SINGULAR VALUES ARE HERE TOO, so the three arrays one factorization
     // writes now move together. They were held back while
@@ -2125,18 +3078,11 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // released the whole component.
     //
     // THE FACE ANALOGUE IS RELEASED THE SAME WAY. It was blocked by
-    // `ShellStrainRestoreSigmaArgs` and `ShellStretchTermsArgs`, which name
-    // `state.face.svd_sigma` and were both hand-written; generating them freed
-    // the component exactly as generating `PlasticityCreepSingular3Args` freed
-    // the tet one. It is a THREE-buffer component, and the two fields that
-    // chain it are worth naming: `Svd3x2Args.sigma` is dispatched over both
-    // `state.face.svd_sigma` and `state.stretch.sigma`, and
-    // `FaceSpectralHessianArgs.sigma` over both `state.face.svd_sigma` and
-    // `state.face_strain.restored_sigma`, so no two of the three could have
-    // moved apart from the third.
+    // `ShellStretchTermsArgs`, which names `state.face.svd_sigma` and was
+    // hand-written; generating it freed the component exactly as generating
+    // `PlasticityCreepSingular3Args` freed the tet one. `Svd3x2Args.sigma` is
+    // dispatched over both `state.face.svd_sigma` and `state.stretch.sigma`.
     ("utility/svd3x2", "Svd3x2Args.sigma"),
-    ("utility/svd3x2", "ShellStrainRestoreSigmaArgs.restored"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.sigma"),
     ("utility/face_deformation", "ShellStretchTermsArgs.sigma"),
     // `state.rod_strain.strain`: the per-rod strain reading, written by the
     // gated force-and-Hessian pass and read by the stiffness pass, with no host
@@ -2167,6 +3113,8 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // stiffness: host-written once per constraint update, kernel-read after.
     ("energy/model/stitch", "StitchForceHessianGatheredArgs.rest_length"),
     ("energy/model/stitch", "StitchForceHessianGatheredArgs.has_rest_length"),
+    ("energy/model/stitch", "StitchForceHessianGatheredArgs.start"),
+    ("energy/model/stitch", "StitchForceHessianGatheredArgs.closing"),
     // The rest of the stitch inputs. The slot indices are host-written AND
     // host-read (the slot bound check, and the CSR push that reads a row and
     // column out of them), which a `StagedBuffer` serves: `host()` answers off
@@ -2261,7 +3209,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // fourteen buffers are written and read only by kernels; the fourteenth,
     // `state.rod.stiffness`, is host-gathered and is staged.
     ("primitives/vec_ops", "ElementAddScaledArgs.source"),
-    ("utility/tet_convert", "TetConvertForceArgs.force"),
     ("strainlimiting/rod_strain", "RodStrainForceHessianGatedArgs.force"),
     ("strainlimiting/rod_strain", "RodStrainForceHessianGatedArgs.hessian"),
     ("utility/face_deformation", "ShellStretchTermsArgs.largest"),
@@ -2306,15 +3253,12 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // and each is read back by the host pass that scatters it into the matrix.
     // The damping records name the same arrays, so they convert with it.
     ("primitives/vec_ops", "ElementAddScaledArgs.destination"),
-    ("utility/tet_damping", "TetDampingArgs.gradient"),
-    ("utility/tet_damping", "TetDampingArgs.hessian"),
     // The Dirichlet mask: which vertices had their per-vertex DOF eliminated.
     // Host-written once per step from the vertex props, host-SUMMED for the
-    // one-time count, and read by the lift, the prescribe and the drag. A
-    // `StagedBuffer` serves all three: the sum reads the copy `at()` just wrote.
+    // one-time count, and read by the lift and the prescribe. A
+    // `StagedBuffer` serves both: the sum reads the copy `at()` just wrote.
     ("main/dirichlet", "DirichletLiftRowArgs.dof_mask"),
     ("main/dirichlet", "DirichletPrescribeGatedArgs.dof_mask"),
-    ("main/fix_xz_drag", "FixXzDragArgs.dof_removed"),
     // The analytic collider pass's four per-vertex outputs. The kernel writes
     // them and the serial deposit below reads all four, so they refresh together
     // after the launch rather than one at a time.
@@ -2403,6 +3347,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/spmv", "OperatorApplyDynamicArgs.value"),
     ("solver/spmv", "OperatorApplyDynamicArgs.transpose_pair"),
     ("solver/spmv", "OperatorApplyDynamicArgs.transpose_offset"),
+    ("solver/spmv", "OperatorApplyDynamicArgs.removed"),
     // The FOLDED pair. Same buffers as the element forms above and the same
     // residency, plus the two per-GROUP partial arrays the fold that follows
     // reads: one float per group rather than one per row.
@@ -2457,6 +3402,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/spmv", "OperatorApplyFoldedArgs.value"),
     ("solver/spmv", "OperatorApplyFoldedArgs.transpose_pair"),
     ("solver/spmv", "OperatorApplyFoldedArgs.transpose_offset"),
+    ("solver/spmv", "OperatorApplyFoldedArgs.removed"),
     ("solver/spmv", "OperatorApplyFoldedArgs.diagonal"),
     ("solver/spmv", "OperatorApplyFoldedArgs.x"),
     ("solver/spmv", "OperatorApplyFoldedArgs.result"),
@@ -2475,6 +3421,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.value"),
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.transpose_pair"),
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.transpose_offset"),
+    ("solver/spmv", "OperatorApplyDynamicFoldedArgs.removed"),
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.diagonal"),
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.x"),
     ("solver/spmv", "OperatorApplyDynamicFoldedArgs.result"),
@@ -2487,6 +3434,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.index"),
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.offset"),
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.value"),
+    ("solver/spmv", "OperatorApplySymmetricFoldedArgs.removed"),
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.diagonal"),
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.x"),
     ("solver/spmv", "OperatorApplySymmetricFoldedArgs.result"),
@@ -2504,6 +3452,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/spmv", "OperatorApplyArgs.value"),
     ("solver/spmv", "OperatorApplyArgs.transpose_pair"),
     ("solver/spmv", "OperatorApplyArgs.transpose_offset"),
+    ("solver/spmv", "OperatorApplyArgs.removed"),
     ("csrmat/fixed_csr", "PrecondDiagonalArgs.index"),
     ("csrmat/fixed_csr", "PrecondDiagonalArgs.offset"),
     ("csrmat/fixed_csr", "PrecondDiagonalArgs.value"),
@@ -2529,8 +3478,8 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // one of these fields names a span of the workspace's scalar buffer or of
     // the fold scratch beside it, both device allocations sized once at
     // `initialize()`; the host reads one small probe per iteration instead of
-    // four full-length vectors. `cg_device` (`cpp/solver/solver.cu:921`) keeps
-    // the same thirteen floats on the GPU for a whole solve.
+    // four full-length vectors. The reference's `cg_device` kept the same
+    // thirteen floats on the GPU for a whole solve.
     ("primitives/vec_ops", "VecBlockSumArgs.source"),
     ("primitives/vec_ops", "VecBlockSumU32Args.source"),
     ("primitives/vec_ops", "VecBlockSumU32Args.total"),
@@ -2588,30 +3537,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("solver/pcg", "PcgFoldBetaArgs.break_iteration"),
     ("solver/pcg", "PcgFoldBetaArgs.break_fired"),
     ("solver/pcg", "PcgFoldBetaArgs.latch"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.active"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.index"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.hessian"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.fixed_index"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.fixed_offset"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.fixed_value"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.refused"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksArgs.witness"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksAtArgs.active"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksAtArgs.slots"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksAtArgs.hessian"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksAtArgs.fixed_value"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedAtArgs.live"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedAtArgs.slots"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedAtArgs.hessian"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedAtArgs.fixed_value"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.live"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.index"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.hessian"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.fixed_index"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.fixed_offset"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.fixed_value"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.refused"),
-    ("csrmat/fixed_csr", "FixedPushElementBlocksGatedArgs.witness"),
     ("csrmat/fixed_csr", "FixedPushElementBlocksLiveArgs.live"),
     ("csrmat/fixed_csr", "FixedPushElementBlocksLiveArgs.index"),
     ("csrmat/fixed_csr", "FixedPushElementBlocksLiveArgs.hessian"),
@@ -2756,7 +3681,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.statistics_contact_count"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.statistics_object_index"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.statistics_static_object_index"),
-    ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.node"),
+    ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.order"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.tree_aabb"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.query"),
     ("contact/collision_narrow", "CollisionPointFaceM2cTraverseArgs.assembled"),
@@ -2782,7 +3707,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.statistics_contact_count"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.statistics_object_index"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.statistics_static_object_index"),
-    ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.node"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.tree_aabb"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.query"),
     ("contact/collision_narrow", "CollisionPointFaceC2mTraverseArgs.assembled"),
@@ -2809,7 +3733,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.statistics_contact_count"),
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.statistics_object_index"),
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.statistics_static_object_index"),
-    ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.node"),
+    ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.order"),
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.tree_aabb"),
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.query"),
     ("contact/collision_narrow", "CollisionEdgeEdgeTraverseArgs.assembled"),
@@ -2820,116 +3744,174 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("utility/rod_scatter", "RodLiveEmbedForceArgs.edge"),
     ("utility/rod_scatter", "RodLiveEmbedForceArgs.gradient"),
     ("utility/rod_scatter", "RodLiveEmbedForceArgs.force"),
-    ("utility/hinge_scatter", "HingeLiveEmbedForceArgs.live"),
-    ("utility/hinge_scatter", "HingeLiveEmbedForceArgs.hinge"),
-    ("utility/hinge_scatter", "HingeLiveEmbedForceArgs.gradient"),
-    ("utility/hinge_scatter", "HingeLiveEmbedForceArgs.force"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.statistics_contact_count"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.statistics_object_index"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.fixed_index"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.fixed_offset"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_param"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_prop"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.face"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.edge"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.x0"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.x"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_edge_index"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_edge_offset"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_face_index"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.vertex_face_offset"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.fixed_value"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.grain_inv_inertia"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.grain_omega"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.out_vertex_force"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.out_fixed_value"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.dyn_claim"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.dyn_row"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.dyn_column"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.dyn_block"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.grain_torque_vertex"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.grain_stiffness_vertex"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.grain_normal_vertex"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.node"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.tree_aabb"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.query"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.assembled"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.out_overlap"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.statistics_contact_count"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.statistics_object_index"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.fixed_index"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.fixed_offset"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge_prop"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.vertex_param"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge_param"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.vertex_prop"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.face"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.x0"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.x"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge_face_index"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.edge_face_offset"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.fixed_value"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.out_vertex_force"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.out_fixed_value"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.dyn_claim"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.dyn_row"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.dyn_column"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.dyn_block"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.node"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.tree_aabb"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.query"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.assembled"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.out_overlap"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.statistics_contact_count"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.statistics_object_index"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.fixed_index"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.fixed_offset"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.face_prop"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.vertex_param"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.face_param"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.vertex_prop"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.face"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.x0"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.x"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.fixed_value"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.out_vertex_force"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.out_fixed_value"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.dyn_claim"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.dyn_row"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.dyn_column"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.dyn_block"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.node"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.tree_aabb"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.query"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.assembled"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.out_overlap"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.statistics_contact_count"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.statistics_object_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.fixed_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.fixed_offset"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.edge_prop"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.edge_param"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.vertex_prop"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.edge"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.x0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.x"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.fixed_value"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.out_vertex_force"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.out_fixed_value"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.dyn_claim"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.dyn_row"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.dyn_column"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.dyn_block"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.node"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.tree_aabb"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.query"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.assembled"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.out_overlap"),
-    // THE EDGE-EDGE PAIR CACHE's two passes (`contact_edge_edge_collect`,
-    // `contact_edge_edge_replay`): the fused traversal's buffers, which are
-    // device-resident already, and the cache's three, allocated in
-    // `driver/contact.rs`.
+    // THE LISTED FORM of the contact passes: the fused traversals' buffers and
+    // the pair list, all device-resident (`driver/contact.rs`).
+    ("contact/contact_narrow", "ContactPointFaceListArgs.x0"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.x"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.face"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.face_prop"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.face_param"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.order"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.tree_aabb"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.query"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.claim"),
+    ("contact/contact_narrow", "ContactPointFaceListArgs.pair"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.x0"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.x"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.face"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.face_prop"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.face_param"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.fixed_index"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.fixed_offset"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.fixed_value"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.memory_word0"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.memory_word1"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.memory_slip"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.record_word0"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.record_word1"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.record_vertex"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.record_float"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.record_count"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.friction_load"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.friction_cone"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.out_vertex_force"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.out_fixed_value"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.dyn_claim"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.dyn_row"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.dyn_column"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.dyn_block"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.statistics_contact_count"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.statistics_object_index"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.pair"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.claim"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.assembled"),
+    ("contact/contact_narrow", "ContactPointFacePairsArgs.out_overlap"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.x0"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.x"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.edge"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.edge_prop"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.edge_param"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.order"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.tree_aabb"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.query"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.claim"),
+    ("contact/contact_narrow", "ContactPointEdgeListArgs.pair"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.x0"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.x"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.face"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge_prop"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge_param"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge_slot"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge_face_index"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.edge_face_offset"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.fixed_index"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.fixed_offset"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.fixed_value"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.memory_word0"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.memory_word1"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.memory_slip"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.record_word0"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.record_word1"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.record_vertex"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.record_float"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.record_count"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.friction_load"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.friction_cone"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.out_vertex_force"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.out_fixed_value"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.dyn_claim"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.dyn_row"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.dyn_column"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.dyn_block"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.statistics_contact_count"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.statistics_object_index"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.pair"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.claim"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.assembled"),
+    ("contact/contact_narrow", "ContactPointEdgePairsArgs.out_overlap"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.x0"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.x"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.order"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.tree_aabb"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.query"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.claim"),
+    ("contact/contact_narrow", "ContactPointPointListArgs.pair"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.x0"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.x"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.face"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.edge"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_param"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_edge_index"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_edge_offset"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_face_index"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.vertex_face_offset"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.fixed_index"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.fixed_offset"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.fixed_value"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.memory_word0"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.memory_word1"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.memory_slip"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.record_word0"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.record_word1"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.record_vertex"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.record_float"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.record_count"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.friction_load"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.friction_cone"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.grain_inv_inertia"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.grain_omega"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.out_vertex_force"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.out_fixed_value"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.dyn_claim"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.dyn_row"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.dyn_column"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.dyn_block"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.statistics_contact_count"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.statistics_object_index"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.grain_torque_vertex"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.grain_stiffness_vertex"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.grain_normal_vertex"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.pair"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.claim"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.assembled"),
+    ("contact/contact_narrow", "ContactPointPointPairsArgs.out_overlap"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.x0"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.x"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.edge"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.edge_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.edge_param"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.order"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.tree_aabb"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.query"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.claim"),
+    ("contact/contact_narrow", "ContactEdgeEdgeListArgs.pair"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.x0"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.x"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.edge"),
@@ -2938,50 +3920,64 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.start_link_offset"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.edge_prop"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.edge_param"),
-    ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.node"),
+    ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.order"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.tree_aabb"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.query"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.cache_count"),
     ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.cache_other"),
-    ("contact/contact_narrow", "ContactEdgeEdgeCollectArgs.cache_weight"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.memory_word0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.memory_word1"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.memory_slip"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.record_word0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.record_word1"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.record_vertex"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.record_float"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.record_count"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.edge_slot"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.friction_load"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.friction_cone"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.statistics_contact_count"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.statistics_object_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.fixed_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.fixed_offset"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.edge_prop"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.edge_param"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.vertex_prop"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.edge"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.x0"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.x"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.fixed_value"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.out_vertex_force"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.out_fixed_value"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.dyn_claim"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.dyn_row"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.dyn_column"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.dyn_block"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.node"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.tree_aabb"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.query"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.assembled"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.out_overlap"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.start_link_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.start_link_offset"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.cache_count"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.cache_other"),
-    ("contact/contact_narrow", "ContactEdgeEdgeReplayArgs.cache_weight"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.x0"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.x"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.edge"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.edge_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.edge_param"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.order"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.tree_aabb"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.query"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.cache_count"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.cache_other"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.claim"),
+    ("contact/contact_narrow", "ContactEdgeEdgeGatherArgs.pair"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.x0"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.x"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.edge"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.vertex_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.start_link_index"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.start_link_offset"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.edge_prop"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.edge_param"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.edge_slot"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.fixed_index"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.fixed_offset"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.fixed_value"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.memory_word0"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.memory_word1"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.memory_slip"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.record_word0"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.record_word1"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.record_vertex"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.record_float"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.record_count"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.friction_load"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.friction_cone"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.out_vertex_force"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.out_fixed_value"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.dyn_claim"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.dyn_row"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.dyn_column"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.dyn_block"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.statistics_contact_count"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.statistics_object_index"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.pair"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.claim"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.assembled"),
+    ("contact/contact_narrow", "ContactEdgeEdgePairsArgs.out_overlap"),
+    // THE EDGE-EDGE PAIR CACHE's two passes (`contact_edge_edge_collect`,
+    // `contact_edge_edge_replay`): the fused traversal's buffers, which are
+    // device-resident already, and the cache's three, allocated in
+    // `driver/contact.rs`.
     // The collision-mesh half, the same six buffers through the same Stage.
     // THE COLLISION-WINDOW MASKS, recomputed on the host from the clock every
     // step and read only by the masked broad-phase queries and the leaf pass.
@@ -3008,7 +4004,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("strainlimiting/strain_toi", "RodStrainToiGatedArgs.edge"),
     ("main/stretch", "RodStretchRatioGatedArgs.edge"),
     ("energy/model/shell_bend_stiffness", "ShellBendArealDensityFromRecordsArgs.hinge"),
-    ("utility/tet_damping", "TetDampingArgs.tet"),
     ("utility/tet_convert", "TetDeformationGradientArgs.tet"),
     ("main/dirichlet", "DirichletPrescribeGatedArgs.diagonal"),
     ("solver/spmv", "OperatorApplyArgs.diagonal"),
@@ -3022,48 +4017,9 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("utility/svd3x3", "Svd3x3RvArgs.u"),
     ("utility/svd3x3", "Svd3x3RvArgs.sigma"),
     ("utility/svd3x3", "Svd3x3RvArgs.vt"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.sigma"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.gradient_sigma"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.hessian_sigma"),
-    ("eigenanalysis/tet_eigenanalysis", "TetSpectralForceArgs.gradient_sigma"),
-    ("eigenanalysis/tet_eigenanalysis", "TetSpectralForceArgs.u"),
-    ("eigenanalysis/tet_eigenanalysis", "TetSpectralForceArgs.vt"),
     ("plasticity/plasticity", "PlasticityCreepSingular3Args.singular_values"),
     ("plasticity/plasticity", "PlasticityTetInverseRestArgs.u"),
     ("plasticity/plasticity", "PlasticityTetInverseRestArgs.vt"),
-    // THE PER-ELEMENT MATERIAL CONSTANTS, tet and shell. Each is BUILT ON THE
-    // HOST out of the scene's material table and rebuilt every iteration,
-    // because which elements are in is rebuilt every iteration, so each is a
-    // `StagedBuffer` for the reason the bending sets are.
-    //
-    // TWO RECORDS READ THE SHELL SET AND ONE READS THE TET SET, which is the
-    // whole of why the shell half could not move earlier: the BaraffWitkin arm
-    // is the second reader, and it was a hand-written entry point until its
-    // declaration moved beside its body.
-    //
-    // THE VERDICT ARRAYS, and no host code reads either one. Each is the
-    // `[[seam::scatter]]` destination its table stage's return value is written
-    // to, which a generated entry over a value-returning body has to carry, and
-    // the body returns the verdict so that an unrecognized model id cannot fall
-    // through to SNHk for any caller of the shared body.
-    //
-    // THE HOST SETTLES THE SAME QUESTION AT `initialize()`, in
-    // `src/driver/refusal.rs`, because the verdict is a pure function of
-    // `model` and `model` is built on the host out of the scene's material
-    // table. Downloading it instead would charge a synchronization per NEWTON
-    // ITERATION, since which elements are active is rebuilt every iteration:
-    // on a host backend that is a `memcpy`, and on a queued backend it is a
-    // wait for the queue to drain. A verdict the host cannot derive is a
-    // different case and belongs on the seam rather than around it, which is
-    // what `ReadbackBuffer` is for.
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.model"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.mu"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.lambda"),
-    ("energy/model/material_diff_table", "TetMaterialDiffTableArgs.accepted"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.model"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.mu"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.lambda"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.dispatch"),
     // THE STEP'S THREE PER-VERTEX SCRATCH ARRAYS AND THE PIN INDEX GATHER.
     //
     // The start-of-step VELOCITY is a device allocation nothing reads: the pass
@@ -3082,7 +4038,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     //
     // ONE BUFFER, TWO RECORD FIELDS, for `state.scalar`: the start-of-step pass
     // writes it as `speed_squared` and the Newton loop writes it as
-    // `magnitude`, which is main.cu's own reuse of one scratch array.
+    // `magnitude`, which is the reference's own reuse of one scratch array.
     //
     // THE PIN INDEX IS STAGED: the gather at the top of a step copies it out of
     // the scene's vertex props and the three `compute_target` calls in that
@@ -3117,6 +4073,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("plasticity/plasticity", "PlasticityCreepSingular2Args.threshold"),
     ("plasticity/plasticity", "PlasticityCreepSingular3Args.threshold"),
     ("plasticity/plasticity", "PlasticityCreepRestAngleArgs.threshold"),
+    ("plasticity/plasticity", "PlasticityCreepRestAngleArgs.share"),
     // THE FACE SVD'S `U` AND `V^T`, the shell analogue of the tet pair above
     // and a wider component than it: four owners (the membrane's, the strain
     // limiter's, the stretch indicator's and the plastic creep's) and five
@@ -3132,15 +4089,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // it could move while it stood.
     ("utility/svd3x2", "Svd3x2Args.u"),
     ("utility/svd3x2", "Svd3x2Args.vt"),
-    // THE LARGEST SHIFTED SINGULAR VALUE, a readback: the host reads it to
-    // build the strain limiter's active list, which is the second half of
-    // that layer's entry gate. One float per face per Newton iteration.
-    // `state.face_strain.shifted_sigma`: the singular values shifted by one,
-    // which is the strain the limiter barrier is a function of. Written by the
-    // SVD stage and read by the three strain stages with no host access in
-    // between, so it completes the component its neighbors `svd_u` and
-    // `svd_vt` were already in.
-    ("utility/svd3x2", "ShellStrainRestoreSigmaArgs.shifted"),
     ("plasticity/plasticity", "PlasticityFaceInverseRestArgs.u"),
     ("plasticity/plasticity", "PlasticityFaceInverseRestArgs.vt"),
     // THE CREPT REST MATRICES, the other direction again and the one place
@@ -3161,32 +4109,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("utility/tet_convert", "TetDeformationGradientArgs.deformation"),
     ("utility/svd3x2", "Svd3x2Args.input"),
     ("utility/svd3x3", "Svd3x3RvArgs.input"),
-    ("utility/tet_convert", "TetConvertForceArgs.gradient_f"),
-    // `state.face.gradient_f` and `state.face.hessian_f`, the shell membrane's
-    // force and Hessian in the deformation-gradient basis. The same shape as
-    // the tet pair above and moved for the same reason, once the last of the
-    // four records naming them stopped being hand-written: the spectral force,
-    // the spectral Hessian and the BaraffWitkin arm write them, the two
-    // converters read them, and no host code touches them in between.
-    // THE MATERIAL DIFF TABLE IN THE SINGULAR-VALUE BASIS, the shell analogue
-    // of `state.tet.gradient_sigma` and `state.tet.hessian_sigma`, which have
-    // been device allocations since the tet chain moved. Two owners, the
-    // membrane's and the strain limiter's, and seven record fields between
-    // them, because the limiter's writer names the pair `deda` and `d2ed2a`,
-    // the barrier's own coordinates rather than the material's. In each owner
-    // one stage writes the pair and the spectral force and Hessian read it,
-    // with no host access in between.
-    //
-    // THE GATED DIFF TABLE IS WHAT UNBLOCKED THEM. It was the one record in the
-    // component whose entry point was hand-written, so nothing else in it could
-    // move while it stood.
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.gradient_sigma"),
-    ("energy/model/material_diff_table", "FaceMaterialDiffTableArgs.hessian_sigma"),
-    // THE AUTHORED STRAIN LIMIT, the barrier's own coordinate origin. STAGED:
-    // the gate loop fills it on the host out of the scene's material table, and
-    // the diff table is the only record that names it. The EFFECTIVE limit
-    // beside it, the shrink-corrected one, cannot follow: two hand-written
-    // records name that.
     // THE CREEP STEP FRACTION AND THE CREPT SINGULAR VALUES, the two device
     // intermediates of the plastic chain. `plasticity_alpha` computes the
     // fraction from the scene's rate and the step and the three creep passes
@@ -3229,6 +4151,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/model/shell_bend", "ShellBendEmbedArgs.quad"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.prop"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.hinge_param"),
+    ("energy/model/shell_bend", "ShellBendEmbedArgs.slider"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.vertex_prop"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.kind"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.force"),
@@ -3238,6 +4161,11 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("energy/model/shell_bend", "ShellBendEmbedArgs.refused"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.witness"),
     ("energy/model/shell_bend", "ShellBendEmbedArgs.hess_slots"),
+    ("energy/model/shell_bend", "ShellBendSlideArgs.x"),
+    ("energy/model/shell_bend", "ShellBendSlideArgs.hinge"),
+    ("energy/model/shell_bend", "ShellBendSlideArgs.prop"),
+    ("energy/model/shell_bend", "ShellBendSlideArgs.hinge_param"),
+    ("energy/model/shell_bend", "ShellBendSlideArgs.slider"),
     // THE HINGE'S AREAL DENSITY AND THE TWO PER-VERTEX ARRAYS IT AVERAGES. The
     // density is a device allocation of the plainest kind: the gather writes it,
     // the stiffness pass below reads it, and no host code touches it in between,
@@ -3319,7 +4247,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // plastic creep rewrites, and read by the rod bending pass at both poses.
     // Each host copy stays readable through `StagedBuffer::host`, which is what
     // the scatters' index gathers and the CSR push loops read.
-    ("utility/tet_damping", "TetDampingArgs.beta"),
     // THE FUSED TET ELASTIC LAYER. Every buffer it names is already a device
     // allocation: the two position buffers and the tet table the staged chain
     // used, the inverse rest matrices, the five staged material arrays, the
@@ -3365,7 +4292,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // THE DYNAMIC CONTACT MATRIX, whose storage moved from a host `Vec` per row
     // to the reference's flat slab: one row-offset array, one flat column array
     // and one flat block array, with a `Row` reduced to an offset into them. The
-    // six passes below are the whole of `cpp/csrmat/csrmat.cu`'s lifecycle, so
+    // six passes below are the whole of the reference matrix's lifecycle, so
     // every array a step of that lifecycle touches is named here at once; a
     // field left behind would leave one pass reading a host address while the
     // rest read a handle, which is the shape that cannot be dispatched at all.
@@ -3396,6 +4323,7 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.fixed_index"),
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.dyn_offset"),
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.dyn_index"),
+    ("csrmat/dynamic_csr", "DynRowCompactPassArgs.dyn_arrival"),
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.dyn_value"),
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.head"),
     ("csrmat/dynamic_csr", "DynRowCompactPassArgs.split"),
@@ -3410,14 +4338,6 @@ const HANDLE_FIELDS: &[(&str, &str)] = &[
     // ALLOW EXISTING INTERSECTIONS' LINK TABLE, which every contact, CCD and
     // intersection-scan record reads through `pair_filter.kernel.cpp`. Built
     // once at scene build and staged once, like the neighbor adjacencies.
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.start_link_index"),
-    ("contact/contact_narrow", "ContactPointFaceTraverseArgs.start_link_offset"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.start_link_index"),
-    ("contact/contact_narrow", "ContactPointEdgeTraverseArgs.start_link_offset"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.start_link_index"),
-    ("contact/contact_narrow", "ContactPointPointTraverseArgs.start_link_offset"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.start_link_index"),
-    ("contact/contact_narrow", "ContactEdgeEdgeTraverseArgs.start_link_offset"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.start_link_index"),
     ("contact/ccd_sweep", "CcdPointFaceArgs.start_link_offset"),
     ("contact/ccd_sweep", "CcdPointPointArgs.start_link_index"),
@@ -3501,11 +4421,6 @@ fn build_kernels() {
             // includes the traversal body, and that macro would otherwise be in
             // scope for every other body the shim compiles.
             "entrypoints/shim_contact.cpp",
-            // Geometry outside the solved namespace: the analytic sphere and
-            // floor colliders and the rest-pose static collision mesh. Its own
-            // translation unit because it includes `energy/model/fix.hpp`, whose
-            // functions are declared without `inline`, so a second file
-            // including it would be a duplicate symbol at link.
         ],
         out_dir: &out_dir,
         lib_name: "ppf_kernels",
@@ -3620,10 +4535,7 @@ fn check_recognizer_agreement(artifact: &compute::build::host::HostShimArtifact)
         let source = read(&kernel_root.join(format!("{kernel}.kernel.cpp")));
         let lexical = source
             .lines()
-            .filter(|l| {
-                l.starts_with("[[seam::args]]") || l.starts_with("[[seam::entry]]")
-                    || l.starts_with("[[seam::entry(")
-            })
+            .filter(|l| compute::build::host::is_entry_declaration(l))
             .count();
         let parsed = read(&generated.join(format!("{kernel}.kernel.cpp")))
             .matches(ENTRY_MARKER)
@@ -3728,6 +4640,26 @@ fn check_entry_coverage(artifact: &compute::build::host::HostShimArtifact) {
     }
 }
 
+/// The neutral sources that declare an entry, for the backend recipes to read.
+///
+/// **THE RECIPES USED TO GREP FOR THE ATTRIBUTE SPELLING, AND A SPELLING CHANGE
+/// LEFT THE SET SHORT RATHER THAN EMPTY.** Their own guard catches an EMPTY set,
+/// which is the loud case; a set missing only the declarations whose spelling
+/// moved compiles a library that references every absent `<name>_entry_launch`
+/// and links clean, and the binary is what fails, naming symbols rather than the
+/// cause. This list is the RENDERER's own answer, one line per source it
+/// actually rendered an entry for, so no recipe has to recognize a spelling.
+fn write_entry_source_list(artifact: &compute::build::host::HostShimArtifact) {
+    let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
+    let path = Path::new(&out_dir).join("entry-sources.txt");
+    let mut body = String::new();
+    for kernel in &artifact.declaring {
+        body.push_str(kernel);
+        body.push_str(".kernel.cpp\n");
+    }
+    std::fs::write(&path, body).expect("writing entry-sources.txt");
+}
+
 /// Writes the manifest `src/driver/generated_entries.rs` includes: every `rust`
 /// entry rendering, and a stand-in id for every entry point they name.
 ///
@@ -3757,7 +4689,7 @@ fn check_entry_coverage(artifact: &compute::build::host::HostShimArtifact) {
 /// TWO RENDERINGS CLAIMING ONE ID IS NOT CHECKED HERE, and the reason is that
 /// nothing can reach the check. An id name is its entry point's name, so two
 /// claimants are two entry points with one symbol. Within a file the
-/// transcompiler refuses the second by name. Across files both `entry.cpp`
+/// transcompiler refuses the second by name. Across files both `*.entry.cpp`
 /// renderings are included by `entrypoints/entries.cpp`, which
 /// `check_entry_coverage` requires, so the host C++ compiler meets the
 /// duplicated argument record before this function runs: measured by declaring
@@ -3765,26 +4697,6 @@ fn check_entry_coverage(artifact: &compute::build::host::HostShimArtifact) {
 /// `redefinition of 'struct DxMagnitudeArgs'`. If that translation unit is
 /// ever split, a duplicate still fails loudly, as a duplicate `const` in the
 /// generated `mod id`.
-/// The neutral sources that declare an entry, for the backend recipes to read.
-///
-/// **THE RECIPES USED TO GREP FOR THE ATTRIBUTE SPELLING, AND A SPELLING CHANGE
-/// LEFT THE SET SHORT RATHER THAN EMPTY.** Their own guard catches an EMPTY set,
-/// which is the loud case; a set missing only the declarations whose spelling
-/// moved compiles a library that references every absent `<name>_entry_launch`
-/// and links clean, and the binary is what fails, naming symbols rather than the
-/// cause. This list is the RENDERER's own answer, one line per source it
-/// actually rendered an entry for, so no recipe has to recognize a spelling.
-fn write_entry_source_list(artifact: &compute::build::host::HostShimArtifact) {
-    let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
-    let path = Path::new(&out_dir).join("entry-sources.txt");
-    let mut body = String::new();
-    for kernel in &artifact.declaring {
-        body.push_str(kernel);
-        body.push_str(".kernel.cpp\n");
-    }
-    std::fs::write(&path, body).expect("writing entry-sources.txt");
-}
-
 fn write_entry_manifest(artifact: &compute::build::host::HostShimArtifact) {
     let generated = &artifact.generated_root;
     let mut ids: Vec<(String, &str)> = Vec::new();
@@ -3823,37 +4735,6 @@ fn write_entry_manifest(artifact: &compute::build::host::HostShimArtifact) {
         .unwrap_or_else(|e| panic!("build.rs: cannot write {}: {e}", path.display()));
 }
 
-/// The compute crate's library directory, read back through the `links`
-/// manifest channel.
-///
-/// THIS IS AN ASSERTION, NOT A LOOKUP, and the reason is the cargo rule that
-/// decides how this workspace links. `cargo:rustc-link-arg` emitted by a
-/// DEPENDENCY never reaches the dependent binary's link, while
-/// `rustc-link-lib` and `rustc-link-search` do. Two flags a C++ backend needs
-/// are exactly the kind that does not propagate: `-Wl,-rpath,<libdir>`, and on
-/// macOS `-Wl,-exported_symbol,_print_rust`, without which the backend dylib's
-/// undefined `print_rust` resolves to address zero and the solver segfaults at
-/// its first log line. So the directory travels as metadata and THIS script
-/// emits the flags.
-///
-/// A missing key means the `links` key was dropped from
-/// `crates/ppf-cts-compute/Cargo.toml`, and the failure that would follow is
-/// silent on the build that drops it and fatal at load time on the next macOS
-/// backend build. Naming it here, on every build and on every host, is what
-/// turns a load-time crash into a build-time message.
-fn compute_libdir() -> std::path::PathBuf {
-    let dir = env::var("DEP_PPFCTSCOMPUTE_LIBDIR").unwrap_or_else(|_| {
-        panic!(
-            "build.rs: DEP_PPFCTSCOMPUTE_LIBDIR is unset, so ppf-cts-compute is \
-             not publishing its library directory. Restore the `links` key in \
-             crates/ppf-cts-compute/Cargo.toml: the two link arguments a C++ \
-             backend needs cannot be emitted by the crate that produces the \
-             library, so they travel through this channel and are emitted here."
-        )
-    });
-    std::path::PathBuf::from(dir)
-}
-
 /// The hand-written Rust seam must agree with the entry declarations.
 ///
 /// `driver/launch.rs` declares an `extern` for every generated entry point and
@@ -3875,15 +4756,14 @@ fn compute_libdir() -> std::path::PathBuf {
 /// builds clean on CUDA and on the host and fails the shader compile at run
 /// time, on a Mac, after every build leg has gone green.
 ///
-/// They are skipped when python3 is absent rather than failing the build, on
-/// the same terms as any other optional check: the host target already needs
-/// python3 to render its kernels, so a build that got this far has it.
+/// A check that cannot run stops the build, as a failing one does: every build
+/// already needs python3 to render its kernels, and both scripts are in the
+/// tree this crate is built from.
 fn check_launch_seam() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .map(Path::to_path_buf);
-    let Some(root) = root else { return };
+        .expect("ppf-cts-solver sits two levels below the repository root");
     println!("cargo:rerun-if-changed=src/driver/launch.rs");
     // BOTH CHECKS ANSWER THE SAME QUESTION FROM OPPOSITE SIDES, which is why
     // they run together: one compares the Rust seam against the declaration and
@@ -3900,18 +4780,15 @@ fn check_launch_seam() {
           time and nothing earlier"),
     ] {
         let script = root.join(".github/workflows/scripts").join(name);
-        if !script.exists() {
-            continue;
-        }
         println!("cargo:rerun-if-changed={}", script.display());
         // -B: a check imports the transcompiler, and a `__pycache__` written into
         // the compute crate is a new file under a directory `arch_literal_guard`
         // watches, which reruns this script and relinks the backend next build.
-        let out = match Command::new("python3").arg("-B").arg(&script).output() {
-            Ok(out) => out,
-            // No python3 is not this check's failure to report.
-            Err(_) => continue,
-        };
+        let out = Command::new("python3")
+            .arg("-B")
+            .arg(&script)
+            .output()
+            .unwrap_or_else(|e| panic!("ppf-cts-solver: cannot run python3 {}: {e}", script.display()));
         if !out.status.success() {
             panic!(
                 "ppf-cts-solver: {what}.\n{}{}",
@@ -3936,11 +4813,9 @@ fn check_launch_seam() {
 /// include, because it describes groups of kernels and no single declaration
 /// knows it.
 fn generate_launch_externs() {
-    let Some(body) = render_kernel_fragments("externs", |line| {
+    let body = render_kernel_fragments("externs", |line| {
         line.starts_with("    fn ") || line.starts_with("        ") || line == "    );"
-    }) else {
-        return;
-    };
+    });
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
     let target = Path::new(&out_dir).join("launch_externs.rs");
     let text = format!(
@@ -3973,11 +4848,9 @@ fn generate_launch_externs() {
 /// on naming a record the declaration has stopped carrying, because there is no
 /// second place for the two to disagree.
 fn generate_launch_thunks() {
-    let Some(body) = render_kernel_fragments("thunks", |line| {
+    let body = render_kernel_fragments("thunks", |line| {
         line.starts_with("generated_thunk") || line.starts_with("    ") || line == ");"
-    }) else {
-        return;
-    };
+    });
     let out_dir = env::var("OUT_DIR").expect("OUT_DIR");
     let target = Path::new(&out_dir).join("launch_thunks.rs");
     let text = format!(
@@ -3995,13 +4868,14 @@ fn generate_launch_thunks() {
 /// source renders into a fragment file of its own, because the renderings run
 /// in parallel and `compute::build::kernelgen::render` hands them back in job
 /// order, so the concatenation is the serial one.
-fn render_kernel_fragments(emit: &str, keep: impl Fn(&str) -> bool) -> Option<String> {
+///
+/// Every failure stops the build by name. A skipped rendering would leave the
+/// previous build's `launch_*.rs` in `OUT_DIR`, and the driver would compile
+/// against a seam from another tree.
+fn render_kernel_fragments(emit: &str, keep: impl Fn(&str) -> bool) -> String {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let generator = compute::build::kernelgen::transcompiler();
     let kernels = manifest.join("src/kernels");
-    if !generator.exists() || !kernels.is_dir() {
-        return None;
-    }
     let out_dir = std::path::PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let fragments = out_dir.join(format!("launch_{emit}.fragments"));
     let mut sources: Vec<std::path::PathBuf> = Vec::new();
@@ -4028,7 +4902,13 @@ fn render_kernel_fragments(emit: &str, keep: impl Fn(&str) -> bool) -> Option<St
     let outcomes = compute::build::kernelgen::render(&jobs, &out_dir.join("kernelgen-cache"));
     let mut body = String::new();
     for (outcome, job) in outcomes.into_iter().zip(&jobs) {
-        let Ok(out) = outcome else { return None };
+        let out = outcome.unwrap_or_else(|e| {
+            panic!(
+                "ppf-cts-solver: cannot run python3 {}: {e}. The launch seam is \
+                 rendered at build time, so python3 is a build requirement.",
+                generator.display()
+            )
+        });
         if !out.success {
             panic!(
                 "ppf-cts-solver: rendering the {} block for {} failed.\n{}{}",
@@ -4038,16 +4918,17 @@ fn render_kernel_fragments(emit: &str, keep: impl Fn(&str) -> bool) -> Option<St
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        if let Ok(text) = std::fs::read_to_string(&job.out) {
-            for line in text.lines() {
-                if keep(line) {
-                    body.push_str(line);
-                    body.push('\n');
-                }
+        let text = std::fs::read_to_string(&job.out).unwrap_or_else(|e| {
+            panic!("ppf-cts-solver: cannot read {}: {e}", job.out.display())
+        });
+        for line in text.lines() {
+            if keep(line) {
+                body.push_str(line);
+                body.push('\n');
             }
         }
     }
-    Some(body)
+    body
 }
 
 fn collect_kernel_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -4063,7 +4944,10 @@ fn collect_kernel_sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 fn main() {
-    // First, before anything writes to OUT_DIR: a build directory whose
+    // Before any path below is read: this program is the one of this tree.
+    source_freshness::check_tree(env!("CARGO_MANIFEST_DIR"));
+
+    // Before anything writes to OUT_DIR: a build directory whose
     // recorded inputs changed under an unchanged time is emptied, so nothing
     // below is built over objects from another tree (`source_freshness`).
     source_freshness::check(Path::new(&env::var("OUT_DIR").expect("cargo sets OUT_DIR for a build script")));
@@ -4080,7 +4964,6 @@ fn main() {
     generate_launch_externs();
     generate_launch_thunks();
     check_launch_seam();
-    compute_libdir();
     let backend = select_backend();
     record_backend(backend);
     // Publish the chosen backend to the Rust side. The driver in backend.rs is
@@ -4110,66 +4993,52 @@ fn main() {
     // through it: no `make`, no CUDA toolkit pin, no arch guard, no FP64 SASS
     // guard, and no `rustc-link-lib` for a backend library. `cc` emits its own
     // link directives for the kernel entry points it just compiled.
-    // THE ABI FEATURE IS CHECKED BEFORE ANY BACKEND RETURNS, because the
-    // failure it prevents is a link error two crates away: the feature turns on
-    // the compute crate's `extern "C"` block, and if this build then produces
-    // no library exporting `be_*` the binary fails to link with a list of
-    // undefined symbols and nothing naming the feature that asked for them.
-    if env::var("CARGO_FEATURE_CUDA_ABI").is_ok() {
-        if backend != Backend::Cuda {
-            panic!(
-                "\n\n  --features cuda-abi builds the CUDA target's C ABI \
-                 library, and this build selected {} instead. The two \
-                 artifacts come from one recipe and one toolchain, so the \
-                 feature cannot be combined with another backend.\n\n",
-                backend.label()
-            );
-        }
-        if cfg!(target_os = "windows") {
-            panic!(
-                "\n\n  --features cuda-abi has no Windows path yet: the C ABI \
-                 library is produced by the make recipe, and the Windows build \
-                 goes through build-win-native/build.bat instead.\n\n"
-            );
-        }
-    }
-    if env::var("CARGO_FEATURE_METAL_ABI").is_ok() && backend != Backend::Metal {
-        panic!(
-            "\n\n  --features metal-abi builds the Metal target's C ABI \
-             library, and this build selected {} instead. The two artifacts \
-             come from one recipe and one toolchain, so the feature cannot be \
-             combined with another backend.\n\n",
-            backend.label()
-        );
-    }
-    if backend == Backend::Cpu {
-        build_kernels();
-        return;
-    }
     // THE DRIVER'S HOST ARM NEEDS ITS ENTRY POINTS ON EVERY BACKEND, because
     // every backend compiles the driver: the C++ orchestrators it replaced are
     // deleted, so no build has another `advance()`. `launch.rs` declares the
     // generated entry points and the remaining hand-written shims in an
     // unconditional `extern "C"` block, so a build with the driver live and
     // this call skipped fails at link with a list of undefined symbols naming
-    // every one of them. That is the loud direction, and it is why this sits
-    // beside the CPU return rather than inside it.
+    // every one of them. That is the loud direction, and it is why this runs
+    // before the CPU return rather than inside it.
     //
-    // The objects it produces are not what a C ABI build DISPATCHES through:
-    // that goes through `be_encode_dispatch` into the linked library. They are
-    // what the host arm and the driver's own tests bind to.
+    // The objects it produces are not what a CUDA, Metal or ROCm build
+    // DISPATCHES through: that goes through `be_encode_dispatch` into the linked
+    // library. They are what the host arm and the driver's own tests bind to.
     build_kernels();
+    if backend == Backend::Cpu {
+        return;
+    }
 
     // Safe for every remaining backend: only `Backend::Cpu` answers `None`, and
     // it returned above.
     let cpp_dir = backend.cpp_dir().expect("a C++ backend names a directory");
-    let lib_name = backend.lib_name().expect("a C++ backend names a library");
-    // Set beside every `abi_backend_linked` emission below, and asserted at the
-    // end of this function. The two link blocks are written per PLATFORM, so a
-    // cfg emitted in one and forgotten in the other compiles and tests clean
-    // everywhere; this is what turns that into a build failure.
-    #[allow(unused_mut)]
-    let mut abi_linked = false;
+    // THE DISPATCH PATH IS A cfg, NOT A LINK, AND OMITTING IT RUNS THE
+    // WHOLE SOLVE ON THE HOST. `driver/launch.rs` selects
+    // `Backend = HostDevice` under `cfg(not(abi_backend_linked))` and
+    // `Backend = AbiDevice` under it, so a build that LINKS the backend
+    // library without setting this dispatches to the statically linked
+    // host renderings instead and never calls the library it linked.
+    // The note at the top of this file already describes the shape:
+    // the binary's own definitions win and "every value gate then stays
+    // green over a path nothing takes".
+    //
+    // MEASURED, AND IT SHIPPED, when each platform's link block emitted it on
+    // its own. Windows omitted it while every other platform emitted it, so
+    // the Windows bundle ran the neutral kernels on the CPU under a binary
+    // that answers `--backend cuda`. On
+    // `examples/headless.py`, one commit, one L40S: 84 msec per step on
+    // Linux against 14,583 msec in the Windows bundle, with identical
+    // physics counters (newton_steps 8, iter 175 against 155,
+    // num_contact 5663 against 5587) and the GPU sitting at its 210 MHz
+    // idle clock rather than 2520 MHz. Nothing was red: the host
+    // renderings compute the same numbers, only about 170x slower, so
+    // the whole CI suite passed over a GPU that was never used.
+    //
+    // Emitted ONCE, here, for every backend that links a library, rather than
+    // beside each platform's link lines below, so no platform can link the
+    // library and forget the cfg.
+    println!("cargo:rustc-cfg=abi_backend_linked");
 
     #[cfg(not(target_os = "windows"))]
     {
@@ -4178,7 +5047,7 @@ fn main() {
         println!("cargo:rerun-if-changed={cpp_dir}");
         // EVERY C++ BACKEND COMPILES THE NEUTRAL TREE, so every one of them
         // watches it. It holds the shared headers and the kernel bodies
-        // (data.hpp, the shared linear algebra, SimpleLog). Without this, cargo
+        // (data.hpp, the shared linear algebra). Without this, cargo
         // skips re-running make when a shared struct like FixPair or ParamSet
         // changes, leaving a stale library whose layout disagrees with the Rust
         // repr(C) structs, which surfaces as a SIGBUS at run time rather than
@@ -4256,28 +5125,13 @@ fn main() {
         if backend == Backend::Cuda {
             require_cuda_release(cpp_dir, &kernel_root_arg);
         }
-        // THE C ABI LIBRARY IS A SECOND ARTIFACT FROM THE SAME RECIPE, asked
-        // for by name so a build that is not routing the driver at this target
-        // does not pay a second five-architecture device link for an image it
-        // will not load.
-        // Already validated above, before any backend returned.
-        // EITHER FEATURE ASKS THE RECIPE FOR THE ABI LIBRARY, and which one is
-        // valid was already settled above: the pre-flight panics if the feature
-        // and the selected backend disagree, so reading both here cannot ask a
-        // recipe for an artifact it does not build.
-        let abi_backend = env::var("CARGO_FEATURE_CUDA_ABI").is_ok()
-            || env::var("CARGO_FEATURE_METAL_ABI").is_ok();
         let mut make = Command::new("make");
         make.current_dir(cpp_dir)
             .arg(format!("OUT_DIR={}", out_dir_arg.display()))
-            .arg(format!("KERNEL_ROOT={}", kernel_root_arg.display()));
-        if backend == Backend::Cuda || backend == Backend::Metal || abi_backend {
-            // THE ABI LIBRARY AND NOTHING ELSE. On CUDA `all` builds an
-            // orchestrator that no longer exists; on Metal the feature that
-            // asks for this library is the same one that routes the driver at
-            // it, so the orchestrator it would replace is not built either.
-            make.arg("abi");
-        }
+            .arg(format!("KERNEL_ROOT={}", kernel_root_arg.display()))
+            // THE LIBRARY AND NOTHING ELSE: the Metal recipe's default goal also
+            // builds its entry-library gate.
+            .arg("abi");
         let output = make
             .arg(format!("-j{num_threads}"))
             .output()
@@ -4312,21 +5166,10 @@ fn main() {
 
         // Both guards below read a CUDA cubin image, so they are gated on the
         // CUDA backend specifically. A Metal build produces
-        // libsimbackend_metal.dylib, which
-        // carries no cubins at all, so either guard would be reading the wrong
-        // artifact there.
-        // THE METAL ABI LIBRARY IS THE ONLY ONE, so this is no longer a
-        // question the caller answers.
-        let abi_metal = backend == Backend::Metal;
+        // libppfbe_metal.dylib, which carries no cubins at all, so either guard
+        // would be reading the wrong artifact there.
         if backend == Backend::Cuda {
-            // THE IMAGE THE GUARD READS is whichever library this backend
-            // built: CUDA builds the ABI one now and Metal still builds its
-            // orchestrator.
-            let image = if backend == Backend::Cuda {
-                dir.join("libppfbe_cuda.so")
-            } else {
-                dir.join(format!("lib{lib_name}.so"))
-            };
+            let image = dir.join("libppfbe_cuda.so");
             // The image must carry exactly the architectures the manifest asked
             // for. Checked before the SASS scan below, since that scan
             // enumerates the same architectures and a mis-enumeration there is
@@ -4347,78 +5190,18 @@ fn main() {
         // the CUDA one embeds its kernels and never needed a path at all.
         match backend {
             Backend::Metal => {
-                // Dynamic, like the CUDA backend, and here it is required
-                // rather than preferred: the dylib deliberately leaves
-                // print_rust undefined so it binds to this binary's exported
-                // symbol at load time. Measured over six link configurations:
-                // a dylib carrying its own stub swallows every backend log line
-                // instead. SimpleLog is compiled into the dylib, so unlike the
-                // CUDA arm there is no separate simplelog library to link.
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
-                if !abi_metal {
-                    println!("cargo:rustc-link-lib=dylib={lib_name}");
-                }
-                // The other half of that seam, and it is load-bearing: the
-                // BINARY has to export _print_rust for the dylib's undefined
-                // reference to bind to. It does not by default here, because
-                // the workspace release profile sets strip = "symbols", and an
-                // unbound dynamic_lookup reference resolves to address 0, so
-                // the first log line from the backend jumps to null. Measured:
-                // without this flag the solver segfaults inside initialize()
-                // at its first logging::info.
-                //
-                // `-bins`, NOT the unscoped form, because the unscoped one
-                // reaches every target of this crate INCLUDING the test
-                // binaries, and only the `[[bin]]` defines `print_rust`
-                // (`main.rs:65`). Asking the linker to export a symbol a test
-                // binary does not have makes it an `<initial-undefines>` and
-                // the link fails, so `cargo test` did not build at all on
-                // macOS: measured on `kernel_gates`, `Undefined symbols for
-                // architecture arm64: "_print_rust"`. The tests still link the
-                // dylib and still get the rpath above; they simply never call
-                // into it, every gate under `tests/kernels/` being a host C++
-                // program the harness compiles itself.
-                println!("cargo:rustc-link-arg-bins=-Wl,-exported_symbol,_print_rust");
-                if abi_metal {
-                    // INSTEAD OF THE ORCHESTRATOR, NOT BESIDE IT. Linking both
-                    // is neither a compile nor a link error and the binary's
-                    // own `advance()` wins, so the orchestrator's would be dead
-                    // weight nothing calls and nothing reports.
-                    println!("cargo:rustc-link-lib=dylib=ppfbe_metal");
-                    println!("cargo:rustc-cfg=abi_backend_linked");
-                    abi_linked = true;
-                }
+                println!("cargo:rustc-link-lib=dylib=ppfbe_metal");
             }
             Backend::Cuda => {
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
-                println!("cargo:rustc-link-lib=dylib=simplelog");
                 // THE ABI LIBRARY IS THE ONLY ONE. The orchestrator's
                 // `libsimbackend_cuda` is gone with the tree that built it.
                 println!("cargo:rustc-link-lib=dylib=ppfbe_cuda");
-                println!("cargo:rustc-cfg=abi_backend_linked");
-                abi_linked = true;
-                if false {
-                    // The rpath above already names this directory, so the ABI
-                    // library needs only to be put on the link line. It is a
-                    // SECOND library beside the orchestrator's rather than a
-                    // replacement: nothing in the binary calls it, and what
-                    // reaches it is the seam's own `extern "C"` block, which
-                    // the cfg below turns on.
-                    println!("cargo:rustc-link-lib=dylib=ppfbe_cuda");
-                    println!("cargo:rustc-cfg=abi_backend_linked");
-                }
             }
-            // `abi_backend_linked` IS EMITTED HERE AND NOWHERE ELSE FOR THIS
-            // BACKEND, and forgetting it is a defect that shipped once:
-            // `driver/launch.rs` resolves `Backend` to
-            // `HostDevice` without this cfg, so a build that LINKS the library
-            // and omits the cfg runs the whole solve on the host renderings
-            // while both identity strings still say the accelerated backend.
             Backend::Rocm => {
                 println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
                 println!("cargo:rustc-link-lib=dylib=ppfbe_rocm");
-                println!("cargo:rustc-cfg=abi_backend_linked");
-                abi_linked = true;
             }
             Backend::Cpu => unreachable!("the CPU backend links no backend library"),
         }
@@ -4435,7 +5218,20 @@ fn main() {
         );
         println!("cargo:rustc-link-search=native={lib_dir}");
 
+        // The driver's half of the kernel table. build-win-native writes it
+        // beside the library, and tests/abi_device.rs includes it from OUT_DIR,
+        // where the other platforms' recipes put theirs.
+        let table = Path::new(&lib_dir)
+            .with_file_name("kernelgen")
+            .join("kernel_table.rs");
+        println!("cargo:rerun-if-changed={}", table.display());
+        let own = Path::new(&env::var("OUT_DIR").unwrap()).join("kernelgen");
+        std::fs::create_dir_all(&own)
+            .and_then(|()| std::fs::copy(&table, own.join("kernel_table.rs")))
+            .unwrap_or_else(|e| panic!("build.rs: cannot copy {}: {e}", table.display()));
+
         {
+            let lib_name = backend.lib_name().expect("a C++ backend names a library");
             println!("cargo:rustc-link-lib=dylib=lib{lib_name}");
             // THE SOLVER ITSELF IMPORTS A DEVICE RUNTIME ONLY ON CUDA. It calls
             // nothing but the `be_*` ABI, and which runtime the backend DLL
@@ -4454,48 +5250,8 @@ fn main() {
                 println!("cargo:rustc-link-search=native={cuda_lib_path}");
                 println!("cargo:rustc-link-lib=dylib=cudart");
             }
-            // THE DISPATCH PATH IS A cfg, NOT A LINK, AND OMITTING IT RUNS THE
-            // WHOLE SOLVE ON THE HOST. `driver/launch.rs` selects
-            // `Backend = HostDevice` under `cfg(not(abi_backend_linked))` and
-            // `Backend = AbiDevice` under it, so a build that LINKS the backend
-            // library without setting this dispatches to the statically linked
-            // host renderings instead and never calls the library it linked.
-            // The note at the top of this file already describes the shape:
-            // the binary's own definitions win and "every value gate then stays
-            // green over a path nothing takes".
-            //
-            // MEASURED, AND IT SHIPPED. Windows omitted this while every other
-            // platform emitted it, so the Windows bundle ran the neutral kernels
-            // on the CPU under a binary that answers `--backend cuda`. On
-            // `examples/headless.py`, one commit, one L40S: 84 msec per step on
-            // Linux against 14,583 msec in the Windows bundle, with identical
-            // physics counters (newton_steps 8, iter 175 against 155,
-            // num_contact 5663 against 5587) and the GPU sitting at its 210 MHz
-            // idle clock rather than 2520 MHz. Nothing was red: the host
-            // renderings compute the same numbers, only about 170x slower, so
-            // the whole CI suite passed over a GPU that was never used.
-            println!("cargo:rustc-cfg=abi_backend_linked");
-            abi_linked = true;
         }
     }
-
-    // A GPU BACKEND THAT DID NOT SET `abi_backend_linked` IS A HOST-EXECUTING
-    // BUILD WEARING A GPU NAME, so it fails HERE rather than shipping. This is
-    // a property of the backend rather than of the platform, which is what the
-    // Windows omission above proved the hard way: the two link blocks are
-    // written per platform, so a cfg emitted in one and forgotten in the other
-    // is invisible to every compiler and every test. `Backend::Cpu` returns
-    // long before this point, and Metal reaches it only through the
-    // `abi_metal` arm that sets the cfg beside its link line.
-    assert!(
-        !matches!(backend, Backend::Cuda | Backend::Metal | Backend::Rocm) || abi_linked,
-        "the {} build links its backend library but never set \
-         `abi_backend_linked`, so `driver::launch::Backend` would resolve to \
-         `HostDevice` and the solve would run on the CPU with the library \
-         linked and never called. Emit `cargo:rustc-cfg=abi_backend_linked` \
-         beside the link lines for this platform.",
-        backend.label()
-    );
 }
 
 // Guard against double precision reaching the GPU.
@@ -4707,7 +5463,7 @@ mod arch_guard {
     /// while a tool that answers with nothing is reporting an image with no
     /// device code. Collapsing the two into an empty list is how a check comes
     /// to pass on no evidence.
-    fn image_arches(image: &Path) -> Option<Vec<u32>> {
+    pub(super) fn image_arches(image: &Path) -> Option<Vec<u32>> {
         let out = Command::new("cuobjdump").arg("--list-elf").arg(image).output().ok()?;
         let listing = String::from_utf8_lossy(&out.stdout);
         let mut archs: Vec<u32> = Vec::new();
@@ -4814,13 +5570,8 @@ mod fp64_guard {
     // cross product of widths.
     const FP64_MODIFIER: &str = ".F64";
 
-    // No kernel may contain FP64. The list is empty and is meant to stay that
-    // way: the device runs single precision, and the transcendentals that used
-    // to break that are replaced in float_math.hpp. It exists as a list rather
-    // than as a bare zero so that a site which genuinely cannot avoid double
-    // has somewhere to be recorded and argued about, not so that one can be
-    // added to quiet a failure.
-    const KNOWN: [&str; 0] = [];
+    // No kernel may contain FP64: the device runs single precision, and the
+    // transcendentals that used to break that are replaced in float_math.hpp.
 
     // Whether `line` contains `op` as a whole mnemonic rather than as part of a
     // longer one. Without this, DMNMX matches inside VIADDMNMX.U32, a 32-bit
@@ -4862,35 +5613,6 @@ mod fp64_guard {
         false
     }
 
-    // The architectures whose SASS the image carries, as the image itself
-    // reports them. Reading the list off the artifact rather than repeating the
-    // Makefile's -gencode list means the two cannot drift: an arch added there
-    // is checked here without a second edit, and one dropped is not looked for.
-    fn image_arches(image: &Path) -> Vec<String> {
-        let Ok(out) = Command::new("cuobjdump").arg("--list-elf").arg(image).output() else {
-            return Vec::new();
-        };
-        let listing = String::from_utf8_lossy(&out.stdout);
-        let mut archs: Vec<String> = Vec::new();
-        for line in listing.lines() {
-            let mut from = 0;
-            while let Some(rel) = line[from..].find("sm_") {
-                let s = from + rel;
-                let digits: String =
-                    line[s + 3..].chars().take_while(|c| c.is_ascii_digit()).collect();
-                from = s + 3;
-                if digits.is_empty() {
-                    continue;
-                }
-                let arch = format!("sm_{digits}");
-                if !archs.contains(&arch) {
-                    archs.push(arch);
-                }
-            }
-        }
-        archs
-    }
-
     // Whether `line` is a disassembled instruction, which cuobjdump prefixes
     // with its address as `/*0a30*/`. It also emits a continuation line holding
     // the raw encoding, `/* 0x000e220000000800 */`, and that one must not count:
@@ -4926,9 +5648,6 @@ mod fp64_guard {
             } else if FP64_OPS.iter().any(|op| contains_mnemonic(line, op))
                 || contains_fp64_modifier(line)
             {
-                if KNOWN.iter().any(|k| current.contains(k)) {
-                    continue;
-                }
                 match offenders.iter_mut().find(|(f, _)| *f == current) {
                     Some((_, n)) => *n += 1,
                     None => offenders.push((current.clone(), 1)),
@@ -4970,7 +5689,18 @@ mod fp64_guard {
         // would silently check nothing. Every arch is therefore required to
         // yield instructions, and anything short of that falls back to the one
         // whole-image dump below rather than reporting a pass it did not earn.
-        let archs = image_arches(image);
+        //
+        // The architectures come off the image itself (`arch_guard` reads the
+        // same listing), so an arch added to the -gencode list is dumped here
+        // without a second edit.
+        let Some(archs) = super::arch_guard::image_arches(image) else {
+            // A CUDA install without cuobjdump cannot answer the question.
+            // Say so, rather than passing silently on no evidence.
+            println!("cargo:warning=cuobjdump not found: the device \
+                      single-precision check did not run");
+            return;
+        };
+        let archs: Vec<String> = archs.into_iter().map(|a| format!("sm_{a}")).collect();
         let mut offenders: Vec<(String, usize)> = Vec::new();
         let mut instr = 0usize;
         if !archs.is_empty() {
@@ -5047,8 +5777,7 @@ mod fp64_guard {
             println!("cargo:warning=FP64 in device code: {n} instruction(s) in {f}");
         }
         panic!(
-            "double precision reached the GPU in {} kernel(s) not previously \
-             carrying it. The solver runs single precision on the device. A \
+            "double precision reached the GPU in {} kernel(s). The solver runs single precision on the device. A \
              common cause is a library call whose argument reduction is double \
              (sinf, cosf, expf, logf): use the float-only intrinsic, or reduce \
              the argument in float first. Another is an integer widened to \
@@ -5086,6 +5815,10 @@ mod fp64_guard {
 //   * A lie in another crate's sources cannot be repaired from here: cargo
 //     compiled that crate before running this script. Its files get the present
 //     time, so the next build recompiles them, and the build stops naming them.
+//
+//   * A build script compiled in ANOTHER CLONE that shares the target directory
+//     names that clone's files. Cargo takes it when this clone's files are older
+//     than that build. All of them get the present time, and the build stops.
 //
 // It runs only when cargo runs this script, which is itself decided by time, so
 // it does not replace a copy that keeps times honest (`rsync -rlpc`, which
@@ -5247,15 +5980,7 @@ mod source_freshness {
             write_record(&record_path, &now);
             return;
         }
-        let present = SystemTime::now();
-        for name in &elsewhere {
-            let file = std::fs::File::options()
-                .write(true)
-                .open(name)
-                .unwrap_or_else(|e| panic!("build.rs: opening {name} to refresh its time: {e}"));
-            file.set_modified(present)
-                .unwrap_or_else(|e| panic!("build.rs: refreshing the time of {name}: {e}"));
-        }
+        refresh(&elsewhere);
         write_record(&record_path, &sources());
         panic!(
             "\n\n  {} source file(s) outside this crate's recipe changed content without their modification time \
@@ -5266,6 +5991,35 @@ mod source_freshness {
             elsewhere.len(),
             listing(&elsewhere)
         );
+    }
+
+    /// Stops a build whose script was compiled for another tree than the one it
+    /// runs in, `compiled` being where it was compiled, and refreshes the
+    /// sources here so that the next build compiles its own.
+    pub fn check_tree(compiled: &str) {
+        let here = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR for a build script");
+        if here == compiled {
+            return;
+        }
+        refresh(&sources().keys().collect::<Vec<_>>());
+        panic!(
+            "\n\n  cargo ran the build script compiled in {compiled} for {here}: the two share a target directory, \
+             or the tree was moved, and the files here are older than that build. Their times are now the present \
+             one, so building again compiles them.\n\n"
+        );
+    }
+
+    /// Gives the named files the present time.
+    fn refresh(names: &[&String]) {
+        let present = SystemTime::now();
+        for name in names {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(name)
+                .unwrap_or_else(|e| panic!("build.rs: opening {name} to refresh its time: {e}"));
+            file.set_modified(present)
+                .unwrap_or_else(|e| panic!("build.rs: refreshing the time of {name}: {e}"));
+        }
     }
 
     /// Removes everything under `dir`, keeping `dir` itself, which cargo made.

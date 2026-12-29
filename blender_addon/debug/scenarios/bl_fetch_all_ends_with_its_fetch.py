@@ -117,6 +117,7 @@ try:
             runner._anim_map = {"rig-uuid": numpy.zeros(1, dtype=numpy.int64)}
             runner._anim_upload_id = "u1"
             runner._anim_statistics_manifest = b""
+            runner._ensure_fluid_scene = lambda *_: b""
         runner._count_remote_frames = lambda root: 3
         runner.project_name = "rig-fetch-all-a"
         runner._backend = stub

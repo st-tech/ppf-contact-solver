@@ -34,8 +34,8 @@
 // file be compiled ALONE as a generated `*.entry.cu`. `accd.hpp` reaches
 // `distance.hpp` and through it `data.hpp`, so `Vec3f`, `Vec3u`, `Vec2u`, the
 // property and parameter records and `AABB` are all declared by the time the
-// bodies below name them. Under MSL every one of these includes is neutralized
-// as the shader is spliced and the prologue supplies the same names.
+// bodies below name them. The MSL rendering comments these includes out, and
+// metal/entry_harness.py includes each named file ahead of this one.
 #include "accd.hpp"
 #include "aabb_traversal.kernel.cpp"
 #include "pair_filter.kernel.cpp"
@@ -43,6 +43,23 @@
 // ---------------------------------------------------------------------------
 // The overlap report.
 // ---------------------------------------------------------------------------
+
+// What a written record says, in its `flagged` word: a pair that began the step
+// overlapping, or the pair that set the query's time of impact. An overlap is
+// never replaced by the other.
+enum : unsigned { CCD_RECORD_OVERLAP = 1u, CCD_RECORD_LIMIT = 2u };
+
+// The seven pair kinds of a limit record, as `ccd::decode_limit` reads them.
+// `elem0` is the query's own index and `elem1` the index of what it met.
+enum : unsigned {
+    CCD_LIMIT_VERTEX_FACE = 10u,
+    CCD_LIMIT_VERTEX_VERTEX = 11u,
+    CCD_LIMIT_VERTEX_EDGE = 12u,
+    CCD_LIMIT_EDGE_EDGE = 13u,
+    CCD_LIMIT_VERTEX_COLLIDER_FACE = 14u,
+    CCD_LIMIT_COLLIDER_VERTEX_FACE = 15u,
+    CCD_LIMIT_EDGE_COLLIDER_EDGE = 16u
+};
 
 // Record the first flagged pair this QUERY saw.
 //
@@ -61,13 +78,28 @@
 [[seam::device_fn]] inline void ccd_record_overlap(
     CcdOverlapRecord &record, unsigned kind, unsigned elem0,
     unsigned elem1, const accd::OverlapInfo &info) {
-    if (info.flagged != 0u && record.flagged == 0u) {
-        record.flagged = 1u;
+    if (info.flagged != 0u && record.flagged != CCD_RECORD_OVERLAP) {
+        record.flagged = CCD_RECORD_OVERLAP;
         record.kind = kind;
         record.elem0 = elem0;
         record.elem1 = elem1;
         record.d2 = info.d2;
         record.offset = info.offset;
+    }
+}
+
+// Keep the pair that lowered this query's time of impact. Lengths are the
+// scene's own: the pair's contact gap in `d2`, and its offset.
+[[seam::device_fn]] inline void ccd_record_limit(
+    CcdOverlapRecord &record, unsigned kind, unsigned elem0, unsigned elem1,
+    float ghat, float offset) {
+    if (record.flagged != CCD_RECORD_OVERLAP) {
+        record.flagged = CCD_RECORD_LIMIT;
+        record.kind = kind;
+        record.elem0 = elem0;
+        record.elem1 = elem1;
+        record.d2 = ghat;
+        record.offset = offset;
     }
 }
 
@@ -154,10 +186,13 @@ enum : unsigned {
     float *out_toi,
     CcdOverlapRecord *out_overlap, unsigned slot, float toi,
     const CcdOverlapRecord &record) {
-    out_toi[slot] = ccd_toi_min(out_toi[slot], toi);
-    if (record.flagged != 0u && out_overlap[slot].flagged == 0u) {
+    const unsigned held = out_overlap[slot].flagged;
+    if (held != CCD_RECORD_OVERLAP &&
+        (record.flagged == CCD_RECORD_OVERLAP ||
+         (record.flagged == CCD_RECORD_LIMIT && toi < out_toi[slot]))) {
         out_overlap[slot] = record;
     }
+    out_toi[slot] = ccd_toi_min(out_toi[slot], toi);
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +201,7 @@ enum : unsigned {
 // BOTH METHODS CARRY THE EXECUTION SPACE, and neither may go without it:
 // `test` calls `aabb_overlap`, which is `[[seam::device_fn]]`, and a member
 // function with no annotation is a HOST function to nvcc. Only
-// `--features cuda-abi` catches that.
+// a CUDA build catches that.
 //
 // EVERY VISITOR BOUNDS-CHECKS THE LEAF PRIMITIVE INDEX. It is DATA rather than
 // the thread index, so the entry's `[[seam::count]]` guard says nothing about
@@ -224,6 +259,8 @@ struct CcdPointFaceVisitor {
         info.offset = 0.0f;
         info.flagged = 0u;
         float result = max_t;
+        float offset = 2.0f * vparam.offset;
+        float ghat = vparam.ghat;
         unsigned kind = CCD_SWEEP_POINT_TRIANGLE;
         // A VERTEX OF THE FACE ITSELF IS NOT SKIPPED, it is swept against the
         // OPPOSITE EDGE. The two share a triangle, so they can never collide
@@ -238,8 +275,8 @@ struct CcdPointFaceVisitor {
         }
         if (dup == 3u) {
             const FaceParam fparam = face_param[fprop.param_index];
-            const float offset = vparam.offset + fparam.offset;
-            const float ghat = 0.5f * (vparam.ghat + fparam.ghat);
+            offset = vparam.offset + fparam.offset;
+            ghat = 0.5f * (vparam.ghat + fparam.ghat);
             const Vec3f p0 = x0[vertex_index];
             const Vec3f p1 = x1[vertex_index];
             const Vec3f t00 = x0[f[0]];
@@ -256,8 +293,6 @@ struct CcdPointFaceVisitor {
                                               t12, offset, ghat, max_t, toi,
                                               ccd_eps, &info);
         } else {
-            const float offset = 2.0f * vparam.offset;
-            const float ghat = vparam.ghat;
             const unsigned j = (dup + 1u) % 3u;
             const unsigned k = (dup + 2u) % 3u;
             const Vec3f p0 = x0[f[dup]];
@@ -272,6 +307,10 @@ struct CcdPointFaceVisitor {
         }
         ccd_record_overlap(overlap, kind, vertex_index, f[0], info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_VERTEX_FACE, vertex_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -311,15 +350,14 @@ struct CcdPointPointVisitor {
         if (index >= vertex_count) {
             return false;
         }
-        // THE UPPER-TRIANGULAR HALVING: each unordered pair is swept once, by
-        // the thread whose own index is the larger of the two.
-        if (!(index < vertex_index)) {
-            return false;
-        }
-        const VertexProp a = vertex_prop[vertex_index];
-        const VertexProp b = vertex_prop[index];
-        if (!contact_pair_admitted(pair_side_of_vertex(a, vertex_index),
-                                   pair_side_of_vertex(b, index),
+        // The walk hands each unordered pair over once, in the tree's order;
+        // the pair is formed in index order, the larger first.
+        const unsigned i = index < vertex_index ? vertex_index : index;
+        const unsigned j = index < vertex_index ? index : vertex_index;
+        const VertexProp a = vertex_prop[i];
+        const VertexProp b = vertex_prop[j];
+        if (!contact_pair_admitted(pair_side_of_vertex(a, i),
+                                   pair_side_of_vertex(b, j),
                                    start_link_index, start_link_offset,
                                    has_start_link)) {
             return false;
@@ -332,15 +370,18 @@ struct CcdPointPointVisitor {
         info.d2 = 0.0f;
         info.offset = 0.0f;
         info.flagged = 0u;
-        const Vec3f a0 = x0[vertex_index];
-        const Vec3f a1 = x1[vertex_index];
-        const Vec3f b0 = x0[index];
-        const Vec3f b1 = x1[index];
+        const Vec3f a0 = x0[i];
+        const Vec3f a1 = x1[i];
+        const Vec3f b0 = x0[j];
+        const Vec3f b1 = x1[j];
         const float result = accd::point_point_ccd(a0, a1, b0, b1, offset, ghat,
                                                    max_t, toi, ccd_eps, &info);
-        ccd_record_overlap(overlap, CCD_SWEEP_POINT_POINT, vertex_index, index,
-                           info);
+        ccd_record_overlap(overlap, CCD_SWEEP_POINT_POINT, i, j, info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_VERTEX_VERTEX, vertex_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -433,6 +474,10 @@ struct CcdPointEdgeVisitor {
         ccd_record_overlap(overlap, CCD_SWEEP_POINT_EDGE, vertex_index, e[0],
                            info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_VERTEX_EDGE, vertex_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -471,13 +516,14 @@ struct CcdEdgeEdgeVisitor {
         if (index >= edge_count) {
             return false;
         }
-        if (!(edge_index < index)) {
-            return false;
-        }
-        const Vec2u e0 = edge[edge_index];
-        const Vec2u e1 = edge[index];
-        const EdgeProp pa = edge_prop[edge_index];
-        const EdgeProp pb = edge_prop[index];
+        // The walk hands each unordered pair over once, in the tree's order;
+        // the pair is formed in index order.
+        const unsigned lo = edge_index < index ? edge_index : index;
+        const unsigned hi = edge_index < index ? index : edge_index;
+        const Vec2u e0 = edge[lo];
+        const Vec2u e1 = edge[hi];
+        const EdgeProp pa = edge_prop[lo];
+        const EdgeProp pb = edge_prop[hi];
         const VertexProp anchor_a = vertex_prop[e0[0]];
         const VertexProp anchor_b = vertex_prop[e1[0]];
         if (!contact_pair_admitted(pair_side_of_edge(anchor_a, pa, e0),
@@ -539,6 +585,10 @@ struct CcdEdgeEdgeVisitor {
         }
         ccd_record_overlap(overlap, kind, e0[0], e1[0], info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_EDGE_EDGE, edge_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -618,6 +668,10 @@ struct CcdCollisionPointFaceM2cVisitor {
         ccd_record_overlap(overlap, CCD_SWEEP_POINT_TRIANGLE, vertex_index,
                            f[0], info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_VERTEX_COLLIDER_FACE, vertex_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -700,6 +754,10 @@ struct CcdCollisionPointFaceC2mVisitor {
         ccd_record_overlap(overlap, CCD_SWEEP_POINT_TRIANGLE, f[0],
                            vertex_index, info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_COLLIDER_VERTEX_FACE, vertex_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -779,6 +837,10 @@ struct CcdCollisionEdgeEdgeVisitor {
                                 ghat, max_t, toi, ccd_eps, &info);
         ccd_record_overlap(overlap, CCD_SWEEP_EDGE_EDGE, e0[0], e1[0], info);
         if (!(result >= max_t)) {
+            if (result < toi) {
+                ccd_record_limit(overlap, CCD_LIMIT_EDGE_COLLIDER_EDGE, edge_index,
+                                 index, ghat, offset);
+            }
             toi = ccd_toi_min(toi, result);
             return true;
         }
@@ -794,9 +856,8 @@ struct CcdCollisionEdgeEdgeVisitor {
 // adjacent lanes get spatially adjacent queries and their traversals touch
 // overlapping node sets. The per-query result and its output slot are
 // unchanged. `aabb_leaf_active` already relies on the same leaf layout.
-// It is applied on the point-face, point-point and edge-edge dispatches, each
-// of which opens with `ccd_morton_remap`, and NOT on the three collision-mesh
-// ones, which index by `element` directly.
+// It is applied wherever the queries are the primitives of a tree of the solved
+// mesh, and not to a collider's own vertices, which no tree orders.
 // ---------------------------------------------------------------------------
 
 // Read the primitive a leaf slot names, checked against the index space it may
@@ -815,18 +876,44 @@ struct CcdCollisionEdgeEdgeVisitor {
     return biased - 1u;
 }
 
-// A vertex's swept query box, inflated by that vertex's own contact margin and
-// masked against the collision window.
+// THE MARGIN OF A SWEEP'S QUERY BOX, which is smaller than a contact margin.
+//
+// The leaves serve two walks: this one, and the next iteration's contact
+// assembly, which needs a pair as soon as it is within `ghat`, so a leaf
+// reaches `0.5 * ghat + offset` past its primitive (`aabb_leaf_margin`). A sweep
+// needs far less. `ccd_helper` answers `max_t` for a pair that never comes
+// within its parking distance, `offset + max(2 * eps, park_floor(ghat))` with
+// both sides' offsets and the mean `ghat`, so a pair farther apart than that
+// over the whole motion cannot lower the minimum and need not be visited.
+//
+// The leaf's part of the reach is therefore taken back out of the query's.
+// `tree_ghat` is the SMALLEST `ghat` of the tree's primitives, so with `g` and
+// `h >= tree_ghat` the two sides' gaps, `e` the query's offset and `f` the
+// leaf's, the two margins add up to
+//
+//   (e + 2 eps + g/20 - (9/20) tree_ghat) + (h/2 + f)
+//     >= e + f + 2 eps + (g + h) / 20,
+//
+// ten times the `(g + h) / 200` that `park_floor` asks for. The surplus is for
+// the round-off of the box corners. The margin may be negative and the box then
+// inverted in a thin dimension; the overlap test compares sums of the two
+// margins, so it stays exact.
+[[seam::device_fn]] inline float ccd_query_margin(float ghat, float offset,
+                                                  float ccd_eps,
+                                                  float tree_ghat) {
+    return offset + 2.0f * ccd_eps + 0.05f * ghat - 0.45f * tree_ghat;
+}
+
+// A vertex's swept query box, inflated by `margin` and masked against the
+// collision window.
 [[seam::device_fn]] inline AABB ccd_point_box(
     const Vec3f *x0, const Vec3f *x1,
-    const VertexParam &vparam, float extrapolate,
+    float margin, float extrapolate,
     const unsigned *active, unsigned has_active,
     unsigned element) {
     const Vec3f a = x0[element];
     const Vec3f b = x1[element];
-    AABB box = aabb_make_swept_point(a, b, extrapolate,
-                                     aabb_leaf_margin(vparam.ghat,
-                                                      vparam.offset));
+    AABB box = aabb_make_swept_point(a, b, extrapolate, margin);
     if (has_active != 0u && active[element] == 0u) {
         box.active = false;
     }
@@ -837,16 +924,14 @@ struct CcdCollisionEdgeEdgeVisitor {
 [[seam::device_fn]] inline AABB ccd_edge_box(
     const Vec3f *x0, const Vec3f *x1,
     const Vec2u &e,
-    const EdgeParam &eparam, float extrapolate,
+    float margin, float extrapolate,
     const unsigned *active, unsigned has_active,
     unsigned element) {
     const Vec3f a0 = x0[e[0]];
     const Vec3f a1 = x0[e[1]];
     const Vec3f b0 = x1[e[0]];
     const Vec3f b1 = x1[e[1]];
-    AABB box = aabb_make_swept_edge(a0, a1, b0, b1, extrapolate,
-                                    aabb_leaf_margin(eparam.ghat,
-                                                     eparam.offset));
+    AABB box = aabb_make_swept_edge(a0, a1, b0, b1, extrapolate, margin);
     if (has_active != 0u && active[element] == 0u) {
         box.active = false;
     }
@@ -865,14 +950,14 @@ struct CcdCollisionEdgeEdgeVisitor {
     const FaceProp *face_prop,
     const VertexParam *vertex_param,
     const FaceParam *face_param,
-    const unsigned *vertex_node,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active, float max_t,
     float ccd_eps, float *out_toi,
     CcdOverlapRecord *out_overlap, unsigned query_count,
     DiagHandle diag, unsigned element) {
-    const unsigned i = ccd_morton_remap(vertex_node, element, query_count, diag);
+    const unsigned i = ccd_morton_remap(order, element, query_count, diag);
     const VertexParam vparam = vertex_param[vertex_prop[i].param_index];
     CcdPointFaceVisitor op;
     op.x0 = x0;
@@ -893,8 +978,11 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.overlap = ccd_no_overlap();
     op.diag = diag;
     const AABB box =
-        ccd_point_box(x0, x1, vparam, max_t, active, has_active, i);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        ccd_point_box(x0, x1,
+                      ccd_query_margin(vparam.ghat, vparam.offset, ccd_eps,
+                                       tree_ghat),
+                      max_t, active, has_active, i);
+    aabb_query(aabb, node_count, op, box, diag);
     ccd_commit(out_toi, out_overlap, i, op.toi, op.overlap);
 }
 
@@ -907,15 +995,14 @@ struct CcdCollisionEdgeEdgeVisitor {
     const unsigned *start_link_offset,
     unsigned has_start_link,
     const VertexParam *vertex_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order, const unsigned *place,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active, float max_t,
     float ccd_eps, float *out_toi,
     CcdOverlapRecord *out_overlap, unsigned query_count,
     DiagHandle diag, unsigned element) {
-    // The remap tree and the traversal tree are the SAME here, which is why one
-    // node array serves both.
-    const unsigned i = ccd_morton_remap(node, element, query_count, diag);
+    const unsigned i = ccd_morton_remap(order, element, query_count, diag);
     const VertexParam vparam = vertex_param[vertex_prop[i].param_index];
     CcdPointPointVisitor op;
     op.x0 = x0;
@@ -933,8 +1020,11 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.overlap = ccd_no_overlap();
     op.diag = diag;
     const AABB box =
-        ccd_point_box(x0, x1, vparam, max_t, active, has_active, i);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        ccd_point_box(x0, x1,
+                      ccd_query_margin(vparam.ghat, vparam.offset, ccd_eps,
+                                       tree_ghat),
+                      max_t, active, has_active, i);
+    aabb_query_after(aabb, node_count, place[element], op, box, diag);
     ccd_commit(out_toi, out_overlap, i, op.toi, op.overlap);
 }
 
@@ -958,8 +1048,8 @@ struct CcdCollisionEdgeEdgeVisitor {
     const VertexParam *vertex_param,
     const EdgeParam *edge_param,
     const unsigned *edgeless_vertex, unsigned vertex_count,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active, float max_t,
     float ccd_eps, float *out_toi,
     CcdOverlapRecord *out_overlap,
@@ -991,8 +1081,11 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.overlap = ccd_no_overlap();
     op.diag = diag;
     const AABB box =
-        ccd_point_box(x0, x1, vparam, max_t, active, has_active, i);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        ccd_point_box(x0, x1,
+                      ccd_query_margin(vparam.ghat, vparam.offset, ccd_eps,
+                                       tree_ghat),
+                      max_t, active, has_active, i);
+    aabb_query(aabb, node_count, op, box, diag);
     ccd_commit(out_toi, out_overlap, i, op.toi, op.overlap);
 }
 
@@ -1014,14 +1107,15 @@ struct CcdCollisionEdgeEdgeVisitor {
     unsigned has_start_link,
     const EdgeProp *edge_prop,
     const EdgeParam *edge_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order, const unsigned *place,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active,
     float t_vf_seed, float max_t, float ccd_eps,
     float *out_toi_ee,
     CcdOverlapRecord *out_overlap_ee, unsigned query_count,
     DiagHandle diag, unsigned element) {
-    const unsigned i = ccd_morton_remap(node, element, query_count, diag);
+    const unsigned i = ccd_morton_remap(order, element, query_count, diag);
     const Vec2u e = edge[i];
     const EdgeParam eparam = edge_param[edge_prop[i].param_index];
     CcdEdgeEdgeVisitor op;
@@ -1042,8 +1136,11 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.overlap = ccd_no_overlap();
     op.diag = diag;
     const AABB box =
-        ccd_edge_box(x0, x1, e, eparam, t_vf_seed, active, has_active, i);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        ccd_edge_box(x0, x1, e,
+                     ccd_query_margin(eparam.ghat, eparam.offset, ccd_eps,
+                                      tree_ghat),
+                     t_vf_seed, active, has_active, i);
+    aabb_query_after(aabb, node_count, place[element], op, box, diag);
     ccd_commit(out_toi_ee, out_overlap_ee, i, op.toi, op.overlap);
 }
 
@@ -1053,7 +1150,7 @@ struct CcdCollisionEdgeEdgeVisitor {
 // `vprop.fix_index != 0u` return below: a vertex no solve can move contributes
 // no time of impact, so traversing the tree for it can only produce hits to
 // discard.
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void ccd_collision_point_face_m2c(
     const Vec3f *x0, const Vec3f *x1,
     const Vec3f *collider_vertex,
@@ -1065,12 +1162,14 @@ struct CcdCollisionEdgeEdgeVisitor {
     const FaceProp *collider_face_prop,
     const VertexParam *vertex_param,
     const FaceParam *collider_face_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active, float max_t,
     float ccd_eps, float *out_toi,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
-    unsigned element) {
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const VertexProp vprop = vertex_prop[element];
     if (vprop.fix_index != 0u) {
         return;
@@ -1099,8 +1198,11 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.overlap = ccd_no_overlap();
     op.diag = diag;
     const AABB box =
-        ccd_point_box(x0, x1, vparam, max_t, active, has_active, element);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        ccd_point_box(x0, x1,
+                      ccd_query_margin(vparam.ghat, vparam.offset, ccd_eps,
+                                       tree_ghat),
+                      max_t, active, has_active, element);
+    aabb_query(aabb, node_count, op, box, diag);
     ccd_commit(out_toi, out_overlap, element, op.toi, op.overlap);
 }
 
@@ -1123,8 +1225,8 @@ struct CcdCollisionEdgeEdgeVisitor {
     const VertexProp *collider_vertex_prop,
     const FaceParam *face_param,
     const VertexParam *collider_vertex_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root, float max_t,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat, float max_t,
     float ccd_eps, float *out_toi,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
     unsigned element) {
@@ -1152,14 +1254,15 @@ struct CcdCollisionEdgeEdgeVisitor {
     const VertexParam vparam =
         collider_vertex_param[collider_vertex_prop[element].param_index];
     const AABB box =
-        aabb_make_point(q, aabb_leaf_margin(vparam.ghat, vparam.offset));
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+        aabb_make_point(q, ccd_query_margin(vparam.ghat, vparam.offset, ccd_eps,
+                                            tree_ghat));
+    aabb_query(aabb, node_count, op, box, diag);
     ccd_commit(out_toi, out_overlap, element, op.toi, op.overlap);
 }
 
 // A dynamic edge against the collider edge tree, seeded from `t_vf_seed` like
 // the dynamic edge sweep.
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void ccd_collision_edge_edge(
     const Vec3f *x0, const Vec3f *x1,
     const Vec2u *edge,
@@ -1173,13 +1276,15 @@ struct CcdCollisionEdgeEdgeVisitor {
     const EdgeProp *collider_edge_prop,
     const EdgeParam *edge_param,
     const EdgeParam *collider_edge_param,
-    const unsigned *node, unsigned node_count,
-    const AABB *aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *aabb, unsigned node_count,
+    float tree_ghat,
     const unsigned *active, unsigned has_active,
     float t_vf_seed, float max_t, float ccd_eps,
     float *out_toi_ee,
     CcdOverlapRecord *out_overlap_ee, DiagHandle diag,
-    unsigned element) {
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const Vec2u e = edge[element];
     const EdgeProp eprop = edge_prop[element];
     const VertexProp anchor = vertex_prop[e[0]];
@@ -1208,9 +1313,12 @@ struct CcdCollisionEdgeEdgeVisitor {
     op.toi = t_vf_seed;
     op.overlap = ccd_no_overlap();
     op.diag = diag;
-    const AABB box = ccd_edge_box(x0, x1, e, eparam, t_vf_seed, active,
+    const AABB box = ccd_edge_box(x0, x1, e,
+                     ccd_query_margin(eparam.ghat, eparam.offset, ccd_eps,
+                                      tree_ghat),
+                     t_vf_seed, active,
                                   has_active, element);
-    aabb_query(node, node_count, aabb, root, op, box, diag);
+    aabb_query(aabb, node_count, op, box, diag);
     ccd_commit(out_toi_ee, out_overlap_ee, element, op.toi, op.overlap);
 }
 

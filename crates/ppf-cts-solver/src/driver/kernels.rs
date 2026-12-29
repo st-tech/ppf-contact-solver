@@ -41,6 +41,164 @@ use ppf_cts_compute::{Handle, HostRef, KernelArgs, KernelDecl, KernelId, Scatter
 /// The ids, dense from zero so the table can be indexed by them.
 pub mod id {
     use super::KernelId;
+    pub const FLUID_CARRIER_CELL: KernelId = KernelId(123);
+    pub const FLUID_ADVECT_CELL: KernelId = KernelId(124);
+    pub const FLUID_HOLD_CELL: KernelId = KernelId(125);
+    pub const FLUID_STILL_CELL: KernelId = KernelId(126);
+    pub const FLUID_WIDE_ASK_COUNT: KernelId = KernelId(127);
+    pub const FLUID_WIDE_ASK_FILL: KernelId = KernelId(128);
+    pub const FLUID_BAND_CELL: KernelId = KernelId(129);
+    pub const FLUID_BAND_SCALE: KernelId = KernelId(130);
+    pub const FLUID_BAND_FIRST: KernelId = KernelId(131);
+    pub const FLUID_BAND_STEP: KernelId = KernelId(132);
+    pub const FLUID_BAND_PUT: KernelId = KernelId(133);
+    pub const FLUID_BAND_ADD: KernelId = KernelId(134);
+    pub const FLUID_LEFT_CELL: KernelId = KernelId(135);
+    pub const FLUID_BESIDE_FACE: KernelId = KernelId(136);
+    pub const FLUID_BESIDE_TRIANGLE: KernelId = KernelId(137);
+    pub const FLUID_BESIDE_WHOLE: KernelId = KernelId(138);
+    pub const FLUID_BESIDE_KEEP: KernelId = KernelId(139);
+    pub const FLUID_BESIDE_VERTEX: KernelId = KernelId(140);
+    pub const FLUID_EMIT_PLACE: KernelId = KernelId(141);
+    pub const FLUID_EMIT_NODE: KernelId = KernelId(142);
+    pub const FLUID_AVERAGE_CELL: KernelId = KernelId(143);
+    pub const FLUID_HAIR_PLACE: KernelId = KernelId(144);
+    pub const FLUID_HAIR_LEAVE: KernelId = KernelId(145);
+    pub const FLUID_HAIR_LEAF: KernelId = KernelId(146);
+    pub const FLUID_HAIR_HOME: KernelId = KernelId(147);
+    pub const FLUID_HAIR_FILL: KernelId = KernelId(148);
+    pub const FLUID_HAIR_VALUE: KernelId = KernelId(149);
+    pub const FLUID_HAIR_PULL: KernelId = KernelId(150);
+    pub const FLUID_HAIR_HOLD: KernelId = KernelId(151);
+    pub const FLUID_HAIR_LOAD: KernelId = KernelId(152);
+    pub const FLUID_HAIR_MARK: KernelId = KernelId(153);
+    pub const FLUID_HAIR_INFLOW: KernelId = KernelId(154);
+    pub const FLUID_HAIR_SIDE: KernelId = KernelId(155);
+    pub const FLUID_HAIR_SLOW: KernelId = KernelId(156);
+    pub const FLUID_HAIR_CORRECT: KernelId = KernelId(157);
+    pub const FLUID_HAIR_MEET: KernelId = KernelId(158);
+    pub const FLUID_HAIR_ACCELERATE: KernelId = KernelId(159);
+    pub const FLUID_HAIR_COVER: KernelId = KernelId(160);
+    pub const FLUID_HAIR_SCORE: KernelId = KernelId(161);
+    pub const FLUID_REGION_FIRST: KernelId = KernelId(162);
+    pub const FLUID_REGION_JUMP: KernelId = KernelId(163);
+    pub const FLUID_REGION_HOOK: KernelId = KernelId(164);
+    pub const FLUID_REGION_EDGE: KernelId = KernelId(165);
+    pub const FLUID_REGION_FLAG: KernelId = KernelId(166);
+    pub const FLUID_REGION_NUMBER: KernelId = KernelId(167);
+    pub const FLUID_HIT_SIDE: KernelId = KernelId(168);
+    pub const FLUID_SIDE_VOTE: KernelId = KernelId(169);
+    pub const FLUID_SIDE_SPREAD: KernelId = KernelId(170);
+    pub const FLUID_SIDE_AGREE: KernelId = KernelId(171);
+    pub const FLUID_TALLY_NODE: KernelId = KernelId(172);
+    pub const FLUID_TALLY_OPEN: KernelId = KernelId(173);
+    pub const FLUID_HELD_FIND: KernelId = KernelId(174);
+    pub const FLUID_HELD_TAKE: KernelId = KernelId(175);
+    pub const FLUID_HELD_CELL: KernelId = KernelId(176);
+    pub const FLUID_HELD_RUN: KernelId = KernelId(177);
+    pub const FLUID_POCKET_MEAN_PART: KernelId = KernelId(178);
+    pub const FLUID_POCKET_SETTLE: KernelId = KernelId(179);
+    pub const FLUID_POCKET_SHIFT: KernelId = KernelId(180);
+    pub const FLUID_POCKET_FORCE: KernelId = KernelId(181);
+    pub const FLUID_POCKET_CHANGE: KernelId = KernelId(182);
+    pub const FLUID_POCKET_FLOW: KernelId = KernelId(183);
+    pub const FLUID_POCKET_FACE_FLOW: KernelId = KernelId(184);
+    pub const FLUID_POCKET_BALANCE: KernelId = KernelId(185);
+    pub const FLUID_POCKET_SLIDE_SUM: KernelId = KernelId(186);
+    pub const FLUID_POCKET_SLIDE_EVEN: KernelId = KernelId(187);
+    pub const FLUID_FACE_EASE: KernelId = KernelId(188);
+    pub const FLUID_DIAGONAL_CELL: KernelId = KernelId(189);
+    pub const FLUID_APPLY_CELL: KernelId = KernelId(190);
+    pub const FLUID_INFLOW_CELL: KernelId = KernelId(191);
+    pub const FLUID_SLIDE_CELL: KernelId = KernelId(192);
+    pub const FLUID_SLIDE_ADD: KernelId = KernelId(193);
+    pub const FLUID_SLIDE_CHANGE: KernelId = KernelId(194);
+    pub const FLUID_CORRECT_CELL: KernelId = KernelId(195);
+    pub const FLUID_SWEEP_CELL: KernelId = KernelId(196);
+    pub const FLUID_SWEEP_FIRST: KernelId = KernelId(197);
+    pub const FLUID_RESIDUAL_CELL: KernelId = KernelId(198);
+    pub const FLUID_LABEL_CELL: KernelId = KernelId(199);
+    pub const FLUID_LABEL_FIRST: KernelId = KernelId(200);
+    pub const FLUID_LABEL_PASS: KernelId = KernelId(201);
+    pub const FLUID_LABEL_COUNT: KernelId = KernelId(202);
+    pub const FLUID_LABEL_FLAG: KernelId = KernelId(203);
+    pub const FLUID_GROUP_COUNT: KernelId = KernelId(204);
+    pub const FLUID_MEMBER_CLAIM: KernelId = KernelId(205);
+    pub const FLUID_MEMBER_SORT: KernelId = KernelId(206);
+    pub const FLUID_FIRST_COUNT: KernelId = KernelId(207);
+    pub const FLUID_FIRST_FILL: KernelId = KernelId(208);
+    pub const FLUID_NEXT_COUNT: KernelId = KernelId(209);
+    pub const FLUID_NEXT_FILL: KernelId = KernelId(210);
+    pub const FLUID_SWEEP_ROW: KernelId = KernelId(211);
+    pub const FLUID_RESIDUAL_ROW: KernelId = KernelId(212);
+    pub const FLUID_RESTRICT_ROW: KernelId = KernelId(213);
+    pub const FLUID_RESTRICT_TURN: KernelId = KernelId(214);
+    pub const FLUID_PROLONG_ROW: KernelId = KernelId(216);
+    pub const FLUID_DOT_LINE: KernelId = KernelId(217);
+    pub const FLUID_SUM_BLOCK: KernelId = KernelId(218);
+    pub const FLUID_STEP_LENGTH: KernelId = KernelId(219);
+    pub const FLUID_STEP_TURN: KernelId = KernelId(220);
+    pub const FLUID_ADVANCE_CELL: KernelId = KernelId(221);
+    pub const FLUID_DIRECTION_CELL: KernelId = KernelId(222);
+    pub const FLUID_SMALL_SWEEPS: KernelId = KernelId(215);
+    pub const FLUID_TRIANGLE_ASK_COUNT: KernelId = KernelId(223);
+    pub const FLUID_TRIANGLE_ASK_FILL: KernelId = KernelId(224);
+    pub const FLUID_LINE_TYPICAL: KernelId = KernelId(225);
+    pub const FLUID_LEAF_TYPICAL: KernelId = KernelId(226);
+    pub const FLUID_MOST_BLOCK: KernelId = KernelId(227);
+    pub const FLUID_LINE_LOSS: KernelId = KernelId(228);
+    pub const FLUID_LEAF_LOSS: KernelId = KernelId(229);
+    pub const FLUID_LEAF_ASK: KernelId = KernelId(230);
+    pub const FLUID_EVEN_ASK: KernelId = KernelId(231);
+    pub const FLUID_SPEED_NODE: KernelId = KernelId(232);
+    pub const FLUID_RUB_CELL: KernelId = KernelId(233);
+    pub const FLUID_RUB_FACE: KernelId = KernelId(234);
+    pub const FLUID_RUB_TRIANGLE: KernelId = KernelId(235);
+    pub const FLUID_RUB_VERTEX: KernelId = KernelId(236);
+    pub const FLUID_SOLID_VOTE: KernelId = KernelId(237);
+    pub const FLUID_SOLID_CELL: KernelId = KernelId(238);
+    pub const FLUID_SOLID_CLEAR: KernelId = KernelId(239);
+    pub const FLUID_RIGID_RUN: KernelId = KernelId(240);
+    pub const FLUID_RIGID_BODY: KernelId = KernelId(241);
+    pub const FLUID_RIGID_VERTEX: KernelId = KernelId(242);
+    pub const FLUID_SURFACE_VERTEX: KernelId = KernelId(243);
+    pub const FLUID_PAIR_COUNT: KernelId = KernelId(244);
+    pub const FLUID_PAIR_FILL: KernelId = KernelId(245);
+    pub const FLUID_HIT_COUNT: KernelId = KernelId(246);
+    pub const FLUID_HIT_FILL: KernelId = KernelId(247);
+    pub const FLUID_HIT_CLAIM: KernelId = KernelId(248);
+    pub const FLUID_RUN_SORT: KernelId = KernelId(249);
+    pub const FLUID_FACE_FILL: KernelId = KernelId(250);
+    pub const FLUID_MARK_CELL: KernelId = KernelId(251);
+    pub const FLUID_CUT_FILL: KernelId = KernelId(252);
+    pub const FLUID_NODE_NEAR: KernelId = KernelId(253);
+    pub const FLUID_SIDE_CLOSE: KernelId = KernelId(254);
+    pub const FLUID_FACE_WHOLE: KernelId = KernelId(255);
+    pub const FLUID_FACE_GATHER: KernelId = KernelId(256);
+    pub const FLUID_FACE_JUMP: KernelId = KernelId(257);
+    pub const FLUID_FACE_SPLIT: KernelId = KernelId(258);
+    pub const FLUID_TRIANGLE_PUSH: KernelId = KernelId(259);
+    pub const FLUID_TRIANGLE_WHOLE: KernelId = KernelId(260);
+    pub const FLUID_VERTEX_PUSH: KernelId = KernelId(261);
+    pub const FLUID_MEAN_TRIANGLE: KernelId = KernelId(262);
+    pub const FLUID_MEAN_VERTEX: KernelId = KernelId(263);
+    pub const FLUID_SPREAD_TRIANGLE: KernelId = KernelId(264);
+    pub const FLUID_SPREAD_VERTEX: KernelId = KernelId(265);
+    pub const FLUID_VERTEX_CHANGE: KernelId = KernelId(266);
+    pub const FLUID_VERTEX_ACCELERATE: KernelId = KernelId(267);
+    pub const FLUID_VERTEX_DRIFT: KernelId = KernelId(268);
+    pub const FLUID_VERTEX_SETTLE: KernelId = KernelId(269);
+    pub const FLUID_GUIDE_FIRST: KernelId = KernelId(270);
+    pub const FLUID_GUIDE_PASS: KernelId = KernelId(271);
+    pub const FLUID_SPLIT_ASK: KernelId = KernelId(272);
+    pub const FLUID_SPLIT_FLAG: KernelId = KernelId(273);
+    pub const FLUID_SPLIT_KEEP: KernelId = KernelId(274);
+    pub const FLUID_BLOCK_FILL: KernelId = KernelId(275);
+    pub const FLUID_BLOCK_SIDES: KernelId = KernelId(276);
+    pub const FLUID_SWIRL_CELL: KernelId = KernelId(277);
+    pub const FLUID_SWIRL_HOLD: KernelId = KernelId(278);
+    pub const FLUID_SWIRL_PUSH: KernelId = KernelId(279);
+    pub const FLUID_LEVEL_GAIN: KernelId = KernelId(280);
     pub const AABB_LEAF_FACE: KernelId = KernelId(0);
     pub const AABB_LEAF_EDGE: KernelId = KernelId(1);
     pub const AABB_LEAF_VERTEX: KernelId = KernelId(2);
@@ -72,56 +230,54 @@ pub mod id {
     pub const CCD_COLLISION_POINT_FACE_M2C: KernelId = KernelId(19);
     pub const CCD_COLLISION_POINT_FACE_C2M: KernelId = KernelId(20);
     pub const CCD_COLLISION_EDGE_EDGE: KernelId = KernelId(21);
-    pub const CONTACT_POINT_FACE_TRAVERSE: KernelId = KernelId(25);
-    pub const CONTACT_POINT_EDGE_TRAVERSE: KernelId = KernelId(26);
-    pub const CONTACT_POINT_POINT_TRAVERSE: KernelId = KernelId(27);
-    pub const CONTACT_EDGE_EDGE_TRAVERSE: KernelId = KernelId(28);
-    /// The edge-edge pair cache's two passes, DISPATCHED by
-    /// `super::contact` through `Device::launch_staged` on a backend that
-    /// orders its deposits. The values are renumbered from the canonical walk
-    /// by `renumber-kernel-ids.py`.
-    pub const CONTACT_EDGE_EDGE_COLLECT: KernelId = KernelId(29);
-    pub const CONTACT_EDGE_EDGE_REPLAY: KernelId = KernelId(30);
+    /// The contact passes, a list and an embed a kind (`super::contact`).
+    /// COLLECT and GATHER fill the edge-edge list on a device that orders its
+    /// claims (`Device::launch_or_staged`).
+    pub const CONTACT_POINT_FACE_LIST: KernelId = KernelId(25);
+    pub const CONTACT_POINT_FACE_PAIRS: KernelId = KernelId(26);
+    pub const CONTACT_POINT_EDGE_LIST: KernelId = KernelId(27);
+    pub const CONTACT_POINT_EDGE_PAIRS: KernelId = KernelId(28);
+    pub const CONTACT_POINT_POINT_LIST: KernelId = KernelId(29);
+    pub const CONTACT_POINT_POINT_PAIRS: KernelId = KernelId(30);
+    pub const CONTACT_EDGE_EDGE_LIST: KernelId = KernelId(31);
+    pub const CONTACT_EDGE_EDGE_COLLECT: KernelId = KernelId(32);
+    pub const CONTACT_EDGE_EDGE_GATHER: KernelId = KernelId(33);
+    pub const CONTACT_EDGE_EDGE_PAIRS: KernelId = KernelId(34);
     /// The final penetration gate's five fused walks, one per (query kind,
     /// tree) pair. Each walks a BVH with the intersection tester as a per-hit
     /// device functor and claims a record slot out of one shared counter; the
     /// first four also set their query element's flag.
-    pub const INTERSECT_SCAN_FACE_EDGE: KernelId = KernelId(40);
-    pub const INTERSECT_SCAN_EDGE_EDGE: KernelId = KernelId(41);
-    pub const INTERSECT_SCAN_POINT_POINT: KernelId = KernelId(42);
-    pub const INTERSECT_SCAN_COLLISION_MESH: KernelId = KernelId(43);
+    pub const INTERSECT_SCAN_FACE_EDGE: KernelId = KernelId(44);
+    pub const INTERSECT_SCAN_EDGE_EDGE: KernelId = KernelId(45);
+    pub const INTERSECT_SCAN_POINT_POINT: KernelId = KernelId(46);
+    pub const INTERSECT_SCAN_COLLISION_MESH: KernelId = KernelId(47);
     /// A collider EDGE against the dynamic face tree, the crossing the walk
     /// above cannot see.
-    pub const INTERSECT_SCAN_COLLISION_EDGE: KernelId = KernelId(44);
-    pub const VERTEX_CONSTRAINT: KernelId = KernelId(45);
-    pub const VERTEX_CONSTRAINT_SWEEP: KernelId = KernelId(46);
-    pub const SPHERE_FEATURE_CONSTRAINT: KernelId = KernelId(47);
-    pub const SPHERE_FEATURE_SWEEP: KernelId = KernelId(48);
-    pub const SPHERE_FEATURE_GATE: KernelId = KernelId(49);
-    pub const DYN_COUNT_TRANSPOSE_PASS: KernelId = KernelId(50);
-    pub const DYN_SCATTER_TRANSPOSE_PASS: KernelId = KernelId(51);
-    pub const DYN_ORDER_TRANSPOSE_PASS: KernelId = KernelId(52);
+    pub const INTERSECT_SCAN_COLLISION_EDGE: KernelId = KernelId(48);
+    pub const VERTEX_CONSTRAINT: KernelId = KernelId(49);
+    pub const VERTEX_CONSTRAINT_SWEEP: KernelId = KernelId(50);
+    pub const SPHERE_FEATURE_CONSTRAINT: KernelId = KernelId(51);
+    pub const SPHERE_FEATURE_SWEEP: KernelId = KernelId(52);
+    pub const SPHERE_FEATURE_GATE: KernelId = KernelId(53);
+    pub const DYN_COUNT_TRANSPOSE_PASS: KernelId = KernelId(54);
+    pub const DYN_SCATTER_TRANSPOSE_PASS: KernelId = KernelId(55);
+    pub const DYN_ORDER_TRANSPOSE_PASS: KernelId = KernelId(56);
     /// The dynamic contact matrix, as six element-wise passes over flat device
     /// storage: order the carried pattern and open each row's reserve, count one
     /// slot per contribution the pattern does not already hold, lay the pattern
     /// into the slab, fill, compact, and hand on the merged pattern with the
     /// contiguous copy the sparse matvec reads. The two scans between those
     /// passes are `super::scan::ScanScratch::exclusive`.
-    pub const DYN_ROW_BEGIN_PASS: KernelId = KernelId(53);
-    pub const DYN_DRY_PUSH_PASS: KernelId = KernelId(54);
-    pub const DYN_ROW_SEED_PASS: KernelId = KernelId(55);
-    pub const DYN_PUSH_PASS: KernelId = KernelId(56);
-    pub const DYN_ROW_COMPACT_PASS: KernelId = KernelId(57);
-    pub const DYN_ROW_EMIT_PASS: KernelId = KernelId(58);
+    pub const DYN_ROW_BEGIN_PASS: KernelId = KernelId(57);
+    pub const DYN_DRY_PUSH_PASS: KernelId = KernelId(58);
+    pub const DYN_ROW_SEED_PASS: KernelId = KernelId(59);
+    pub const DYN_PUSH_PASS: KernelId = KernelId(60);
+    pub const DYN_ROW_COMPACT_PASS: KernelId = KernelId(61);
+    pub const DYN_ROW_EMIT_PASS: KernelId = KernelId(62);
     pub const FIXED_CSR_ATOMIC_PUSH: KernelId = KernelId(64);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS: KernelId = KernelId(63);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_AT: KernelId = KernelId(59);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT: KernelId = KernelId(60);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED: KernelId = KernelId(62);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_LIVE: KernelId = KernelId(61);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS_LIVE: KernelId = KernelId(63);
     pub const PRECOND_DIAGONAL: KernelId = KernelId(65);
     pub const PRECOND_DIAGONAL_DYNAMIC: KernelId = KernelId(66);
-    pub const TET_SPECTRAL_FORCE: KernelId = KernelId(67);
     /// The shell membrane layer of ONE face: the deformation gradient, the
     /// SVD, the material table, the spectral force, the PSD-projected 6x6
     /// Hessian, the material-frame conversion, the Rayleigh damping block, the
@@ -129,132 +285,129 @@ pub mod id {
     /// crosses to the host zero times.
     /// The same embed reading its material off `FaceProp` and `FaceParam`
     /// rather than off six arrays the host flattened and uploaded every pass.
-    pub const FACE_ELASTIC_EMBED_FROM_RECORDS: KernelId = KernelId(70);
-    pub const TET_MATERIAL_DIFF_TABLE: KernelId = KernelId(89);
-    pub const TET_MATERIAL_FROM_RECORDS: KernelId = KernelId(126);
-    pub const FACE_MATERIAL_DIFF_TABLE: KernelId = KernelId(90);
+    pub const FACE_ELASTIC_EMBED_FROM_RECORDS: KernelId = KernelId(69);
+    pub const TET_MATERIAL_FROM_RECORDS: KernelId = KernelId(122);
     /// `pdrd_project_body_dofs_row`: each body's forbidden degrees of freedom
     /// removed from a reduced vector, which every vector the reduced solve
     /// touches passes through.
-    pub const PDRD_PROJECT_BODY_DOFS_ROW: KernelId = KernelId(91);
+    pub const PDRD_PROJECT_BODY_DOFS_ROW: KernelId = KernelId(88);
     /// `cosserat_shear_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_SHEAR_ROW: KernelId = KernelId(71);
+    pub const COSSERAT_SHEAR_ROW: KernelId = KernelId(70);
     /// `cosserat_inertia_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_INERTIA_ROW: KernelId = KernelId(72);
+    pub const COSSERAT_INERTIA_ROW: KernelId = KernelId(71);
     /// `cosserat_bend_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_BEND_ROW: KernelId = KernelId(73);
+    pub const COSSERAT_BEND_ROW: KernelId = KernelId(72);
     /// `cosserat_dirichlet_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_DIRICHLET_ROW: KernelId = KernelId(74);
+    pub const COSSERAT_DIRICHLET_ROW: KernelId = KernelId(73);
     /// `cosserat_apply_slot_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_APPLY_SLOT_ROW: KernelId = KernelId(76);
+    pub const COSSERAT_APPLY_SLOT_ROW: KernelId = KernelId(75);
     /// `cosserat_apply_site_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_APPLY_SITE_ROW: KernelId = KernelId(77);
+    pub const COSSERAT_APPLY_SITE_ROW: KernelId = KernelId(76);
     /// `cosserat_site_self_row`, one bend site's own blocks onto its two frames.
-    pub const COSSERAT_SITE_SELF_ROW: KernelId = KernelId(78);
+    pub const COSSERAT_SITE_SELF_ROW: KernelId = KernelId(77);
     /// `friction_frozen_embed`, one entry of the step's frozen friction record.
-    pub const FRICTION_FROZEN_EMBED: KernelId = KernelId(31);
+    pub const FRICTION_FROZEN_EMBED: KernelId = KernelId(35);
     /// `friction_frame_apply`, one frozen record entry's frame coupling in the
     /// augmented solve's operator (`contact/friction_frame`, which sorts here).
-    pub const FRICTION_FRAME_APPLY: KernelId = KernelId(32);
+    pub const FRICTION_FRAME_APPLY: KernelId = KernelId(36);
     /// `friction_memory_gather_word`, one entry of the friction memory's sort.
-    pub const FRICTION_MEMORY_GATHER_WORD: KernelId = KernelId(33);
+    pub const FRICTION_MEMORY_GATHER_WORD: KernelId = KernelId(37);
     /// `friction_memory_settle`, one entry of the friction's committed memory.
-    pub const FRICTION_MEMORY_SETTLE: KernelId = KernelId(34);
+    pub const FRICTION_MEMORY_SETTLE: KernelId = KernelId(38);
     /// `friction_memory_head`, one sorted entry's run flag.
-    pub const FRICTION_MEMORY_HEAD: KernelId = KernelId(35);
+    pub const FRICTION_MEMORY_HEAD: KernelId = KernelId(39);
     /// `friction_memory_merge`, one run of equal keys kept as one entry.
-    pub const FRICTION_MEMORY_MERGE: KernelId = KernelId(36);
+    pub const FRICTION_MEMORY_MERGE: KernelId = KernelId(40);
     /// `friction_cone_gather`, one record entry into its vertices' cone sums.
-    pub const FRICTION_CONE_GATHER: KernelId = KernelId(38);
+    pub const FRICTION_CONE_GATHER: KernelId = KernelId(42);
     /// `friction_load_settle`, one vertex's non-friction contact load.
-    pub const FRICTION_LOAD_SETTLE: KernelId = KernelId(39);
+    pub const FRICTION_LOAD_SETTLE: KernelId = KernelId(43);
     /// `friction_load_prepare`, one vertex's friction load for the contact passes.
-    pub const FRICTION_LOAD_PREPARE: KernelId = KernelId(37);
+    pub const FRICTION_LOAD_PREPARE: KernelId = KernelId(41);
     /// `cosserat_prescribe_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_PRESCRIBE_ROW: KernelId = KernelId(75);
+    pub const COSSERAT_PRESCRIBE_ROW: KernelId = KernelId(74);
     /// `cosserat_schwarz_factor_row`, one Cosserat edge's block.
-    pub const COSSERAT_SCHWARZ_FACTOR_ROW: KernelId = KernelId(79);
+    pub const COSSERAT_SCHWARZ_FACTOR_ROW: KernelId = KernelId(78);
     /// `cosserat_vertex_precond_row`, one vertex on no Cosserat edge.
-    pub const COSSERAT_VERTEX_PRECOND_ROW: KernelId = KernelId(80);
+    pub const COSSERAT_VERTEX_PRECOND_ROW: KernelId = KernelId(79);
     /// `cosserat_schwarz_apply_row`, one Cosserat edge's block.
-    pub const COSSERAT_SCHWARZ_APPLY_ROW: KernelId = KernelId(81);
+    pub const COSSERAT_SCHWARZ_APPLY_ROW: KernelId = KernelId(80);
     /// `cosserat_torque_scale_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_TORQUE_SCALE_ROW: KernelId = KernelId(82);
+    pub const COSSERAT_TORQUE_SCALE_ROW: KernelId = KernelId(81);
     /// `cosserat_roll_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_ROLL_ROW: KernelId = KernelId(83);
+    pub const COSSERAT_ROLL_ROW: KernelId = KernelId(82);
     /// `cosserat_chain_dot_row`, one chain of the Cosserat rod's frames.
-    pub const COSSERAT_CHAIN_DOT_ROW: KernelId = KernelId(84);
+    pub const COSSERAT_CHAIN_DOT_ROW: KernelId = KernelId(83);
     /// `cosserat_chain_add_row`, one chain of the Cosserat rod's frames.
-    pub const COSSERAT_CHAIN_ADD_ROW: KernelId = KernelId(85);
+    pub const COSSERAT_CHAIN_ADD_ROW: KernelId = KernelId(84);
     /// `cosserat_project_fixed_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_PROJECT_FIXED_ROW: KernelId = KernelId(86);
+    pub const COSSERAT_PROJECT_FIXED_ROW: KernelId = KernelId(85);
     /// `cosserat_step_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_STEP_ROW: KernelId = KernelId(87);
+    pub const COSSERAT_STEP_ROW: KernelId = KernelId(86);
     /// `cosserat_drive_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_DRIVE_ROW: KernelId = KernelId(88);
+    pub const COSSERAT_DRIVE_ROW: KernelId = KernelId(87);
     /// `pdrd_copy_state_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COPY_STATE_ROTATION_ROW: KernelId = KernelId(92);
+    pub const PDRD_COPY_STATE_ROTATION_ROW: KernelId = KernelId(89);
     /// `pdrd_compose_running_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COMPOSE_RUNNING_ROTATION_ROW: KernelId = KernelId(93);
+    pub const PDRD_COMPOSE_RUNNING_ROTATION_ROW: KernelId = KernelId(90);
     /// `pdrd_prolong_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PROLONG_ROW: KernelId = KernelId(94);
+    pub const PDRD_PROLONG_ROW: KernelId = KernelId(91);
     /// `pdrd_restrict_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RESTRICT_ROW: KernelId = KernelId(95);
-    /// `pdrd_seed_restrict_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_SEED_RESTRICT_ROW: KernelId = KernelId(96);
+    pub const PDRD_RESTRICT_ROW: KernelId = KernelId(92);
     /// `pdrd_copy_projected_cloth_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COPY_PROJECTED_CLOTH_ROW: KernelId = KernelId(97);
+    pub const PDRD_COPY_PROJECTED_CLOTH_ROW: KernelId = KernelId(93);
     /// `pdrd_translation_lock_particular_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_TRANSLATION_LOCK_PARTICULAR_ROW: KernelId = KernelId(98);
+    pub const PDRD_TRANSLATION_LOCK_PARTICULAR_ROW: KernelId = KernelId(94);
     /// `pdrd_extract_body_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_EXTRACT_BODY_ROTATION_ROW: KernelId = KernelId(99);
+    pub const PDRD_EXTRACT_BODY_ROTATION_ROW: KernelId = KernelId(95);
     /// `pdrd_scatter_rotated_rest_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_SCATTER_ROTATED_REST_ROW: KernelId = KernelId(100);
+    pub const PDRD_SCATTER_ROTATED_REST_ROW: KernelId = KernelId(96);
     /// `pdrd_precond_body_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PRECOND_BODY_ROW: KernelId = KernelId(101);
+    pub const PDRD_PRECOND_BODY_ROW: KernelId = KernelId(97);
     /// `pdrd_precond_cloth_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PRECOND_CLOTH_ROW: KernelId = KernelId(102);
+    pub const PDRD_PRECOND_CLOTH_ROW: KernelId = KernelId(98);
     /// `pdrd_rigidify_centroid_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RIGIDIFY_CENTROID_ROW: KernelId = KernelId(103);
+    pub const PDRD_RIGIDIFY_CENTROID_ROW: KernelId = KernelId(99);
     /// `pdrd_rigidify_write_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RIGIDIFY_WRITE_ROW: KernelId = KernelId(104);
+    pub const PDRD_RIGIDIFY_WRITE_ROW: KernelId = KernelId(100);
     /// `pdrd_fit_centroid_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_CENTROID_ROW: KernelId = KernelId(105);
+    pub const PDRD_FIT_CENTROID_ROW: KernelId = KernelId(101);
     /// `pdrd_fit_covariance_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_COVARIANCE_ROW: KernelId = KernelId(106);
+    pub const PDRD_FIT_COVARIANCE_ROW: KernelId = KernelId(102);
     /// `pdrd_fit_finish_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_FINISH_ROW: KernelId = KernelId(107);
+    pub const PDRD_FIT_FINISH_ROW: KernelId = KernelId(103);
     /// `pdrd_assemble_inertia_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_ASSEMBLE_INERTIA_ROW: KernelId = KernelId(108);
+    pub const PDRD_ASSEMBLE_INERTIA_ROW: KernelId = KernelId(104);
     /// `pdrd_assemble_sandwich_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_ASSEMBLE_SANDWICH_ROW: KernelId = KernelId(109);
-    pub const ROD_BEND_ANGLE: KernelId = KernelId(110);
-    pub const ROD_BEND_EMBED: KernelId = KernelId(111);
-    pub const ROD_BEND_STIFFNESS: KernelId = KernelId(112);
+    pub const PDRD_ASSEMBLE_SANDWICH_ROW: KernelId = KernelId(105);
+    pub const ROD_BEND_ANGLE: KernelId = KernelId(106);
+    pub const ROD_BEND_EMBED: KernelId = KernelId(107);
+    pub const ROD_BEND_STIFFNESS: KernelId = KernelId(108);
     /// One grain's post-solve spin integrate, from the converged friction torque.
     ///
-    /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
-    /// them: the condense after the whole Newton system is assembled, the
+    /// DISPATCHED by `super::step`, at the three points the reference
+    /// dispatches them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_INTEGRATE_ROW: KernelId = KernelId(113);
+    pub const SAND_GRAIN_INTEGRATE_ROW: KernelId = KernelId(109);
     /// One grain's spin condensed out of the Newton system, before the solve.
     ///
-    /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
-    /// them: the condense after the whole Newton system is assembled, the
+    /// DISPATCHED by `super::step`, at the three points the reference
+    /// dispatches them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_CONDENSE_ROW: KernelId = KernelId(114);
+    pub const SAND_GRAIN_CONDENSE_ROW: KernelId = KernelId(110);
     /// One grain's angular velocity recovered from the solved translation increment.
     ///
-    /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
-    /// them: the condense after the whole Newton system is assembled, the
+    /// DISPATCHED by `super::step`, at the three points the reference
+    /// dispatches them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_RECOVER_ROW: KernelId = KernelId(115);
-    pub const SHELL_BEND_EMBED: KernelId = KernelId(116);
-    pub const SHELL_BEND_ANGLE: KernelId = KernelId(117);
-    pub const SHELL_BEND_REMAP: KernelId = KernelId(118);
-    pub const SHELL_BEND_STIFFNESS_AND_DAMPING: KernelId = KernelId(119);
-    pub const SHELL_BEND_AREAL_DENSITY_FROM_RECORDS: KernelId = KernelId(120);
-    pub const STITCH_FORCE_HESSIAN_GATHERED: KernelId = KernelId(121);
+    pub const SAND_GRAIN_RECOVER_ROW: KernelId = KernelId(111);
+    pub const SHELL_BEND_EMBED: KernelId = KernelId(112);
+    pub const SHELL_BEND_ANGLE: KernelId = KernelId(113);
+    pub const SHELL_BEND_SLIDE: KernelId = KernelId(114);
+    pub const SHELL_BEND_REMAP: KernelId = KernelId(115);
+    pub const SHELL_BEND_STIFFNESS_AND_DAMPING: KernelId = KernelId(116);
+    pub const SHELL_BEND_AREAL_DENSITY_FROM_RECORDS: KernelId = KernelId(117);
+    pub const STITCH_FORCE_HESSIAN_GATHERED: KernelId = KernelId(118);
     /// The number of ids [`super::TABLE`] and the backend's launch table cover.
     /// One torque group's centroid, principal axis and radius normalization.
     ///
@@ -263,21 +416,21 @@ pub mod id {
     /// member's row is assembled. It is one thread per group, and the three
     /// walks cannot be fused: the covariance is about the centroid and the
     /// perpendicular radius is about the axis the covariance produces.
-    pub const TORQUE_GROUP_FRAME: KernelId = KernelId(122);
-    pub const ROD_STRETCH_EMBED: KernelId = KernelId(123);
+    pub const TORQUE_GROUP_FRAME: KernelId = KernelId(119);
+    pub const ROD_STRETCH_EMBED: KernelId = KernelId(120);
     /// The tet elastic layer of ONE element: the deformation gradient, its
     /// factorization, the material table, the spectral force, the fused 12x12
     /// Hessian, the Rayleigh damping block and the two scatters, in one
     /// dispatch, and it crosses to the host zero times.
-    pub const TET_ELASTIC_EMBED: KernelId = KernelId(125);
-    pub const LBVH_MORTON_FROM_BOUNDS: KernelId = KernelId(127);
-    pub const LBVH_NODES: KernelId = KernelId(128);
-    pub const LBVH_NODE_DEPTH: KernelId = KernelId(129);
-    pub const FACE_CENTROID: KernelId = KernelId(130);
-    pub const EDGE_CENTROID: KernelId = KernelId(131);
-    pub const VERTEX_CENTROID: KernelId = KernelId(132);
-    pub const DIRICHLET_PRESCRIBE_GATED: KernelId = KernelId(137);
-    pub const DIRICHLET_LIFT_ROW: KernelId = KernelId(138);
+    pub const TET_ELASTIC_EMBED: KernelId = KernelId(121);
+    pub const LBVH_MORTON_FROM_BOUNDS: KernelId = KernelId(281);
+    pub const LBVH_NODES: KernelId = KernelId(282);
+    pub const LBVH_LAYOUT: KernelId = KernelId(283);
+    pub const FACE_CENTROID: KernelId = KernelId(284);
+    pub const EDGE_CENTROID: KernelId = KernelId(285);
+    pub const VERTEX_CENTROID: KernelId = KernelId(286);
+    pub const DIRICHLET_PRESCRIBE_GATED: KernelId = KernelId(291);
+    pub const DIRICHLET_LIFT_ROW: KernelId = KernelId(292);
     /// Declared by the neutral tree and NOT dispatched by this driver.
     ///
     /// It carries a row because a library built from this tree carries one:
@@ -288,36 +441,35 @@ pub mod id {
     /// A row is not an invitation. `KernelArgs::KERNEL` ties an id to its
     /// record TYPE, so the only way to dispatch this is to construct its own
     /// arguments, which is a deliberate act rather than a slip.
-    pub const DUMP_LINSYS_ROW_TO_COO: KernelId = KernelId(139);
-    pub const DX_MAGNITUDE: KernelId = KernelId(140);
-    pub const DX_SEED: KernelId = KernelId(141);
-    pub const FIX_XZ_DRAG: KernelId = KernelId(142);
-    pub const MOMENTUM_EMBED: KernelId = KernelId(143);
-    pub const GATHER_POSITION_ABSOLUTE: KernelId = KernelId(144);
-    pub const OVERRIDE_VELOCITY_SEED_LISTED: KernelId = KernelId(145);
-    pub const OVERRIDE_ANGULAR_SEED_LISTED: KernelId = KernelId(146);
-    pub const POSITION_ACCEPT: KernelId = KernelId(147);
-    pub const POSITION_STEP: KernelId = KernelId(148);
-    pub const REWIND_FIX: KernelId = KernelId(149);
-    pub const ROD_STRETCH_RATIO_GATED: KernelId = KernelId(150);
-    pub const COMPUTE_TARGET_SEED: KernelId = KernelId(151);
-    pub const EXTERNAL_FIELD: KernelId = KernelId(68);
-    pub const EXTERNAL_FIELD_IMPLICIT: KernelId = KernelId(69);
-    pub const VELOCITY_TERMS: KernelId = KernelId(152);
-    pub const PLASTICITY_ALPHA: KernelId = KernelId(166);
-    pub const PLASTICITY_FACE_FROM_RECORDS: KernelId = KernelId(174);
-    pub const PLASTICITY_TET_FROM_RECORDS: KernelId = KernelId(176);
-    pub const PLASTICITY_HINGE_FROM_RECORDS: KernelId = KernelId(175);
-    pub const PLASTICITY_ROD_FROM_RECORDS: KernelId = KernelId(177);
-    pub const PLASTICITY_HINGE_RELAX_FROM_RECORDS: KernelId = KernelId(178);
-    pub const PLASTICITY_ROD_RELAX_FROM_RECORDS: KernelId = KernelId(179);
-    pub const PLASTICITY_CREEP_GATE: KernelId = KernelId(180);
-    pub const PLASTICITY_RELAX_REST_ANGLE: KernelId = KernelId(181);
-    pub const PLASTICITY_FACE_INVERSE_REST: KernelId = KernelId(167);
-    pub const PLASTICITY_TET_INVERSE_REST: KernelId = KernelId(168);
-    pub const PLASTICITY_CREEP_SINGULAR2: KernelId = KernelId(169);
-    pub const PLASTICITY_CREEP_SINGULAR3: KernelId = KernelId(170);
-    pub const PLASTICITY_CREEP_REST_ANGLE: KernelId = KernelId(171);
+    pub const DUMP_LINSYS_ROW_TO_COO: KernelId = KernelId(293);
+    pub const DX_MAGNITUDE: KernelId = KernelId(294);
+    pub const DX_SEED: KernelId = KernelId(295);
+    pub const MOMENTUM_EMBED: KernelId = KernelId(296);
+    pub const GATHER_POSITION_ABSOLUTE: KernelId = KernelId(297);
+    pub const OVERRIDE_VELOCITY_SEED_LISTED: KernelId = KernelId(298);
+    pub const OVERRIDE_ANGULAR_SEED_LISTED: KernelId = KernelId(299);
+    pub const POSITION_ACCEPT: KernelId = KernelId(300);
+    pub const POSITION_STEP: KernelId = KernelId(301);
+    pub const REWIND_FIX: KernelId = KernelId(302);
+    pub const ROD_STRETCH_RATIO_GATED: KernelId = KernelId(303);
+    pub const COMPUTE_TARGET_SEED: KernelId = KernelId(304);
+    pub const EXTERNAL_FIELD: KernelId = KernelId(67);
+    pub const EXTERNAL_FIELD_IMPLICIT: KernelId = KernelId(68);
+    pub const VELOCITY_TERMS: KernelId = KernelId(305);
+    pub const PLASTICITY_ALPHA: KernelId = KernelId(319);
+    pub const PLASTICITY_FACE_FROM_RECORDS: KernelId = KernelId(327);
+    pub const PLASTICITY_TET_FROM_RECORDS: KernelId = KernelId(329);
+    pub const PLASTICITY_HINGE_FROM_RECORDS: KernelId = KernelId(328);
+    pub const PLASTICITY_ROD_FROM_RECORDS: KernelId = KernelId(330);
+    pub const PLASTICITY_HINGE_RELAX_FROM_RECORDS: KernelId = KernelId(331);
+    pub const PLASTICITY_ROD_RELAX_FROM_RECORDS: KernelId = KernelId(332);
+    pub const PLASTICITY_CREEP_GATE: KernelId = KernelId(333);
+    pub const PLASTICITY_RELAX_REST_ANGLE: KernelId = KernelId(334);
+    pub const PLASTICITY_FACE_INVERSE_REST: KernelId = KernelId(320);
+    pub const PLASTICITY_TET_INVERSE_REST: KernelId = KernelId(321);
+    pub const PLASTICITY_CREEP_SINGULAR2: KernelId = KernelId(322);
+    pub const PLASTICITY_CREEP_SINGULAR3: KernelId = KernelId(323);
+    pub const PLASTICITY_CREEP_REST_ANGLE: KernelId = KernelId(324);
     /// `p = z + beta p` with `beta` read from a device scalar.
     ///
     /// DISPATCHED. It stood here undispatched for a while, with the boilerplate
@@ -331,12 +483,12 @@ pub mod id {
     /// SERIAL ASCENDING PASS, so the first dispatch of it ran a `3 * vertices`
     /// vector update single-threaded beside chunked neighbors. Check the row
     /// against the BODY when you give a kernel its first caller.
-    pub const VEC_COMBINE_INDIRECT: KernelId = KernelId(194);
+    pub const VEC_COMBINE_INDIRECT: KernelId = KernelId(347);
     /// `x += alpha p` and `r -= alpha Ap` with `alpha` still on the device.
-    pub const VEC_ADD_SCALED_INDIRECT: KernelId = KernelId(195);
-    pub const VEC_COPY: KernelId = KernelId(196);
-    pub const VEC_ADD_SCALED: KernelId = KernelId(197);
-    pub const VEC_COMBINE: KernelId = KernelId(198);
+    pub const VEC_ADD_SCALED_INDIRECT: KernelId = KernelId(348);
+    pub const VEC_COPY: KernelId = KernelId(349);
+    pub const VEC_ADD_SCALED: KernelId = KernelId(350);
+    pub const VEC_COMBINE: KernelId = KernelId(351);
     /// `vec_fill` writes one value to every element.
     ///
     /// DISPATCHED, unlike the ids below it. It is what SEEDS a device buffer the
@@ -345,215 +497,215 @@ pub mod id {
     /// the kernel, then read back. Neither staged nor readback storage covers
     /// that on its own, so the seed is a dispatch rather than a fourth buffer
     /// type. CUDA's own `fill_kernel` reaches the same body.
-    pub const VEC_FILL: KernelId = KernelId(199);
-    /// DISPATCHED by `super::dyncsr`, at 12 call sites (dyncsr.rs:860, ...).
+    pub const VEC_FILL: KernelId = KernelId(352);
+    /// DISPATCHED by `super::dyncsr`, at 12 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const VEC_FILL_U32: KernelId = KernelId(200);
-    pub const ELEMENT_ADD_SCALED: KernelId = KernelId(201);
+    pub const VEC_FILL_U32: KernelId = KernelId(353);
+    pub const ELEMENT_ADD_SCALED: KernelId = KernelId(354);
     /// One level of a blocked fold: one element sums one block of the input.
     ///
     /// A reduction reaches this backend only as a body written without a
     /// threadgroup barrier, which `crates/ppf-cts-compute/src/device.rs`
     /// states; a caller folds to a scalar by dispatching this level by level
     /// with kernel completion as the barrier.
-    pub const VEC_BLOCK_SUM: KernelId = KernelId(202);
-    pub const VEC_BLOCK_SUM_U32: KernelId = KernelId(203);
-    pub const VEC_BLOCK_SUM_COOPERATIVE: KernelId = KernelId(204);
-    pub const RADIX_HISTOGRAM: KernelId = KernelId(182);
-    pub const RADIX_SCATTER: KernelId = KernelId(183);
-    pub const VEC_BLOCK_SUM_ABS_COOPERATIVE: KernelId = KernelId(205);
-    pub const VEC_BLOCK_SUM_DUAL_COOPERATIVE: KernelId = KernelId(206);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:86).
+    pub const VEC_BLOCK_SUM: KernelId = KernelId(355);
+    pub const VEC_BLOCK_SUM_U32: KernelId = KernelId(356);
+    pub const VEC_BLOCK_SUM_COOPERATIVE: KernelId = KernelId(357);
+    pub const RADIX_HISTOGRAM: KernelId = KernelId(335);
+    pub const RADIX_SCATTER: KernelId = KernelId(336);
+    pub const VEC_BLOCK_SUM_ABS_COOPERATIVE: KernelId = KernelId(358);
+    pub const VEC_BLOCK_SUM_DUAL_COOPERATIVE: KernelId = KernelId(359);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COUNT_MEMBERS: KernelId = KernelId(207);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:115).
+    pub const SCHWARZ_COUNT_MEMBERS: KernelId = KernelId(360);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_SCATTER_MEMBERS: KernelId = KernelId(208);
+    pub const SCHWARZ_SCATTER_MEMBERS: KernelId = KernelId(361);
     /// Dispatched by `super::schwarz` on a device that orders its claims.
-    pub const SCHWARZ_ORDER_MEMBERS: KernelId = KernelId(209);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:125).
+    pub const SCHWARZ_ORDER_MEMBERS: KernelId = KernelId(362);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_DOMAIN_INVERSE_SIZE: KernelId = KernelId(210);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:206, ...).
+    pub const SCHWARZ_DOMAIN_INVERSE_SIZE: KernelId = KernelId(363);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FINE_GRAPH_COUNT: KernelId = KernelId(211);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:229, ...).
+    pub const SCHWARZ_FINE_GRAPH_COUNT: KernelId = KernelId(364);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FINE_GRAPH_FILL: KernelId = KernelId(212);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:306, ...).
+    pub const SCHWARZ_FINE_GRAPH_FILL: KernelId = KernelId(365);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_GATHER: KernelId = KernelId(213);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:370).
+    pub const SCHWARZ_FACTOR_GATHER: KernelId = KernelId(366);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_FLOOR: KernelId = KernelId(214);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:381).
+    pub const SCHWARZ_FACTOR_FLOOR: KernelId = KernelId(367);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_CHOLESKY_DIAGONAL: KernelId = KernelId(215);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:398).
+    pub const SCHWARZ_FACTOR_CHOLESKY_DIAGONAL: KernelId = KernelId(368);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_CHOLESKY_COLUMN: KernelId = KernelId(216);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:410).
+    pub const SCHWARZ_FACTOR_CHOLESKY_COLUMN: KernelId = KernelId(369);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_INVERSE_COLUMN: KernelId = KernelId(217);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:421).
+    pub const SCHWARZ_FACTOR_INVERSE_COLUMN: KernelId = KernelId(370);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_PACK: KernelId = KernelId(218);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:471, ...).
+    pub const SCHWARZ_FACTOR_PACK: KernelId = KernelId(371);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_GATHER: KernelId = KernelId(219);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:482, ...).
+    pub const SCHWARZ_APPLY_GATHER: KernelId = KernelId(372);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_LOWER: KernelId = KernelId(220);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:494, ...).
+    pub const SCHWARZ_APPLY_LOWER: KernelId = KernelId(373);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_UPPER: KernelId = KernelId(221);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:613, ...).
+    pub const SCHWARZ_APPLY_UPPER: KernelId = KernelId(374);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_RESTRICT_ROW: KernelId = KernelId(222);
-    /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:643, ...).
+    pub const SCHWARZ_RESTRICT_ROW: KernelId = KernelId(375);
+    /// DISPATCHED by `super::schwarz`, at 2 call sites.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_PROLONG_ROW: KernelId = KernelId(223);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:670).
+    pub const SCHWARZ_PROLONG_ROW: KernelId = KernelId(376);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COMPOSE_MAP_ROW: KernelId = KernelId(224);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:725).
+    pub const SCHWARZ_COMPOSE_MAP_ROW: KernelId = KernelId(377);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_LEVEL0_COUNT: KernelId = KernelId(225);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:749).
+    pub const SCHWARZ_LEVEL0_COUNT: KernelId = KernelId(378);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_LEVEL0_FILL: KernelId = KernelId(226);
-    /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:1132).
+    pub const SCHWARZ_LEVEL0_FILL: KernelId = KernelId(379);
+    /// DISPATCHED by `super::schwarz`, at 1 call site.
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
     /// launches is written conservatively, because neither the scatter nor
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COARSE_GATHER: KernelId = KernelId(227);
+    pub const SCHWARZ_COARSE_GATHER: KernelId = KernelId(380);
     /// The Galerkin coarsening's four rows, all DISPATCHED by
     /// [`super::schwarz::galerkin`]: the keys and their identity permutation,
     /// the equal-key run flags, each run's head, and the segmented sum of the
     /// nine floats each run carries.
-    pub const SCHWARZ_GALERKIN_KEY: KernelId = KernelId(228);
-    pub const SCHWARZ_GALERKIN_EDGE_FLAG: KernelId = KernelId(229);
-    pub const SCHWARZ_GALERKIN_EDGE_HEAD: KernelId = KernelId(230);
-    pub const SCHWARZ_GALERKIN_SEGMENT_SUM: KernelId = KernelId(231);
+    pub const SCHWARZ_GALERKIN_KEY: KernelId = KernelId(381);
+    pub const SCHWARZ_GALERKIN_EDGE_FLAG: KernelId = KernelId(382);
+    pub const SCHWARZ_GALERKIN_EDGE_HEAD: KernelId = KernelId(383);
+    pub const SCHWARZ_GALERKIN_SEGMENT_SUM: KernelId = KernelId(384);
     /// One row of the block-Jacobi preconditioner, inverted on the device.
     ///
     /// DISPATCHED. It replaces a per-row HOST loop that called the same shared
     /// body through a C-ABI helper, which is why the neutral body predates the
     /// entry point: the physics was already single-sourced and only the walk
     /// over the rows was the driver's.
-    pub const BLOCK_JACOBI_INVERT_ROW: KernelId = KernelId(232);
-    pub const PCG_DOT_TERMS: KernelId = KernelId(233);
+    pub const BLOCK_JACOBI_INVERT_ROW: KernelId = KernelId(385);
+    pub const PCG_DOT_TERMS: KernelId = KernelId(386);
     /// One PDRD body's six reduced wrench rows, folded into an L1 norm on the
     /// DEVICE. The value is renumbered from the canonical walk by
     /// `renumber-kernel-ids.py`; what matters here is that the name exists.
-    pub const PCG_RIGID_GROUP_L1: KernelId = KernelId(240);
-    pub const PCG_UPDATE_ROW_FOLDED: KernelId = KernelId(234);
-    pub const PCG_FOLD_ALPHA: KernelId = KernelId(237);
-    pub const PCG_FOLD_BETA: KernelId = KernelId(239);
-    pub const PCG_ALPHA_TERMS: KernelId = KernelId(235);
+    pub const PCG_RIGID_GROUP_L1: KernelId = KernelId(393);
+    pub const PCG_UPDATE_ROW_FOLDED: KernelId = KernelId(387);
+    pub const PCG_FOLD_ALPHA: KernelId = KernelId(390);
+    pub const PCG_FOLD_BETA: KernelId = KernelId(392);
+    pub const PCG_ALPHA_TERMS: KernelId = KernelId(388);
     /// The same two coefficients over scalars that never leave the device.
     ///
     /// They call the same `pcg_alpha` and `pcg_beta` the parameter forms
@@ -561,102 +713,99 @@ pub mod id {
     /// arrive; what differs is that a fold wrote these into a device buffer
     /// and reading them back to fill a `float` field would stall the
     /// recurrence once per coefficient.
-    pub const PCG_ALPHA_RESIDENT: KernelId = KernelId(236);
-    pub const PCG_BETA_RESIDENT: KernelId = KernelId(238);
-    pub const OPERATOR_APPLY: KernelId = KernelId(241);
-    pub const OPERATOR_APPLY_DYNAMIC: KernelId = KernelId(242);
-    pub const OPERATOR_APPLY_FOLDED: KernelId = KernelId(243);
-    pub const OPERATOR_APPLY_DYNAMIC_FOLDED: KernelId = KernelId(244);
-    pub const OPERATOR_APPLY_SYMMETRIC_FOLDED: KernelId = KernelId(245);
-    pub const MAT3_MUL: KernelId = KernelId(249);
-    pub const FIXED_CSR_PRODUCT_ROW: KernelId = KernelId(250);
+    pub const PCG_ALPHA_RESIDENT: KernelId = KernelId(389);
+    pub const PCG_BETA_RESIDENT: KernelId = KernelId(391);
+    pub const OPERATOR_APPLY: KernelId = KernelId(394);
+    pub const OPERATOR_APPLY_DYNAMIC: KernelId = KernelId(395);
+    pub const OPERATOR_APPLY_FOLDED: KernelId = KernelId(396);
+    pub const OPERATOR_APPLY_DYNAMIC_FOLDED: KernelId = KernelId(397);
+    pub const OPERATOR_APPLY_SYMMETRIC_FOLDED: KernelId = KernelId(398);
+    pub const MAT3_MUL: KernelId = KernelId(402);
+    pub const FIXED_CSR_PRODUCT_ROW: KernelId = KernelId(403);
     /// Tie constraints (`solver/tie.kernel.cpp`), dispatched by `super::tie`:
     /// the expand and fold around the operator, the zero pass, the seed's
     /// consistency term, the held rows' finish and the reduced
     /// preconditioner's diagonal and Cosserat edge blocks.
-    pub const TIE_EXPAND_ROW: KernelId = KernelId(251);
-    pub const TIE_FOLD_ROW: KernelId = KernelId(252);
-    pub const TIE_ZERO_ROW: KernelId = KernelId(253);
-    pub const TIE_CONSISTENCY_ROW: KernelId = KernelId(254);
-    pub const TIE_FINISH_ROW: KernelId = KernelId(255);
-    pub const TIE_PRECOND_ROW: KernelId = KernelId(256);
-    pub const TIE_EDGE_BLOCK_ROW: KernelId = KernelId(257);
+    pub const TIE_EXPAND_ROW: KernelId = KernelId(404);
+    pub const TIE_FOLD_ROW: KernelId = KernelId(405);
+    pub const TIE_ZERO_ROW: KernelId = KernelId(406);
+    pub const TIE_CONSISTENCY_ROW: KernelId = KernelId(407);
+    pub const TIE_FINISH_ROW: KernelId = KernelId(408);
+    pub const TIE_PRECOND_ROW: KernelId = KernelId(409);
+    pub const TIE_EDGE_BLOCK_ROW: KernelId = KernelId(410);
     /// One locked group's centroid drift and largest member displacement, read back to verify the lock held.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const TRANSLATION_LOCK_DRIFT_ROW: KernelId = KernelId(258);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const TRANSLATION_LOCK_DRIFT_ROW: KernelId = KernelId(411);
     /// Zero one group's frame before the two accumulation passes fill it.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_FRAME_CLEAR_ROW: KernelId = KernelId(259);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_FRAME_CLEAR_ROW: KernelId = KernelId(412);
     /// One group's centroid, the accumulated sum divided by its total mass.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_FRAME_CENTER_OF_MASS_ROW: KernelId = KernelId(260);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_FRAME_CENTER_OF_MASS_ROW: KernelId = KernelId(413);
     /// One member's mass-weighted position into its group's centroid sum.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_CENTER_OF_MASS_ACCUMULATE_ROW: KernelId = KernelId(261);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_CENTER_OF_MASS_ACCUMULATE_ROW: KernelId = KernelId(414);
     /// One member's contribution to its group's inertia about that centroid.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_INERTIA_ACCUMULATE_ROW: KernelId = KernelId(262);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_INERTIA_ACCUMULATE_ROW: KernelId = KernelId(415);
     /// One member's contribution to C v, the constraint-space image of the vector being projected.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_ROW_SUMS_ACCUMULATE_ROW: KernelId = KernelId(263);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_ROW_SUMS_ACCUMULATE_ROW: KernelId = KernelId(416);
     /// One residual correction of the free part toward the group's right-hand side.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_REFINE_TOWARD_RHS_ROW: KernelId = KernelId(264);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_REFINE_TOWARD_RHS_ROW: KernelId = KernelId(417);
     /// Remove the constraint-space component from one member's three rows.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_PROJECT_OUT_ROWS_ROW: KernelId = KernelId(265);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_PROJECT_OUT_ROWS_ROW: KernelId = KernelId(418);
     /// The affine feasible correction q: exact pin increments on removed rows, the minimum-norm free part elsewhere.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_SEED_FREE_SOLUTION_ROW: KernelId = KernelId(266);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_SEED_FREE_SOLUTION_ROW: KernelId = KernelId(419);
     /// One member's contribution to the group's best-fit angular increment, for the read-only tangent check.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_TORQUE_ACCUMULATE_ROW: KernelId = KernelId(267);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_TORQUE_ACCUMULATE_ROW: KernelId = KernelId(420);
     /// One group's constraint rows and their Gram matrix, from the frame.
     ///
-    /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
-    /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_CONSTRAINT_ASSEMBLE_ROW: KernelId = KernelId(268);
-    pub const ROD_STRAIN_FORCE_HESSIAN_GATED: KernelId = KernelId(269);
-    pub const ROD_STRAIN_STIFFNESS_GATED: KernelId = KernelId(270);
-    pub const SHELL_STRAIN_EMBED: KernelId = KernelId(271);
-    pub const SHELL_STRAIN_TOI_FROM_RECORDS: KernelId = KernelId(274);
-    pub const SHELL_MAX_STRAIN: KernelId = KernelId(272);
-    pub const ROD_STRAIN_VALUE: KernelId = KernelId(273);
-    pub const ROD_STRAIN_TOI_GATED: KernelId = KernelId(275);
-    pub const FACE_DEFORMATION_GRADIENT: KernelId = KernelId(279);
-    pub const SHELL_STRETCH_TERMS: KernelId = KernelId(280);
-    pub const COLLISION_WINDOW_VERTEX: KernelId = KernelId(276);
-    pub const COLLISION_WINDOW_FACE: KernelId = KernelId(277);
-    pub const COLLISION_WINDOW_EDGE: KernelId = KernelId(278);
-    pub const STITCH_ATOMIC_EMBED_FORCE: KernelId = KernelId(283);
-    pub const SVD3X2: KernelId = KernelId(284);
-    pub const SHELL_STRAIN_RESTORE_SIGMA: KernelId = KernelId(285);
-    pub const SVD3X3_RV: KernelId = KernelId(286);
-    pub const TET_CONVERT_FORCE: KernelId = KernelId(287);
-    pub const TET_DEFORMATION_GRADIENT: KernelId = KernelId(288);
-    pub const TET_DAMPING: KernelId = KernelId(289);
-    pub const VERTEX_FIX_INDEX_FROM_RECORDS: KernelId = KernelId(290);
-    pub const VERTEX_DOF_REMOVAL_MASK: KernelId = KernelId(291);
+    /// DISPATCHED by `super::lock`, which transcribes the reference's
+    /// `FullProjector` dispatch for dispatch.
+    pub const LOCK_CONSTRAINT_ASSEMBLE_ROW: KernelId = KernelId(421);
+    pub const ROD_STRAIN_FORCE_HESSIAN_GATED: KernelId = KernelId(422);
+    pub const ROD_STRAIN_STIFFNESS_GATED: KernelId = KernelId(423);
+    pub const SHELL_STRAIN_EMBED: KernelId = KernelId(424);
+    pub const SHELL_STRAIN_TOI_FROM_RECORDS: KernelId = KernelId(427);
+    pub const SHELL_MAX_STRAIN: KernelId = KernelId(425);
+    pub const ROD_STRAIN_VALUE: KernelId = KernelId(426);
+    pub const ROD_STRAIN_TOI_GATED: KernelId = KernelId(428);
+    pub const FACE_DEFORMATION_GRADIENT: KernelId = KernelId(432);
+    pub const SHELL_STRETCH_TERMS: KernelId = KernelId(433);
+    pub const COLLISION_WINDOW_VERTEX: KernelId = KernelId(429);
+    pub const COLLISION_WINDOW_FACE: KernelId = KernelId(430);
+    pub const COLLISION_WINDOW_EDGE: KernelId = KernelId(431);
+    pub const STITCH_ATOMIC_EMBED_FORCE: KernelId = KernelId(435);
+    pub const SVD3X2: KernelId = KernelId(436);
+    pub const SVD3X3_RV: KernelId = KernelId(437);
+    pub const TET_DEFORMATION_GRADIENT: KernelId = KernelId(438);
+    pub const VERTEX_FIX_INDEX_FROM_RECORDS: KernelId = KernelId(439);
+    pub const VERTEX_DOF_REMOVAL_MASK: KernelId = KernelId(440);
 
     /// THE ELEMENT-WISE MULTI-LEVEL SCAN, the exclusive scan every pass that
     /// needs one dispatches. Three ids because
@@ -666,37 +815,36 @@ pub mod id {
     /// each block writing its exclusive prefix from that block's own base.
     /// `scan_zero` is the recursion's base and its extent is the array's own
     /// length.
-    pub const SCAN_BLOCK_TOTAL: KernelId = KernelId(191);
-    pub const SCAN_BLOCK_APPLY: KernelId = KernelId(192);
-    pub const SCAN_ZERO: KernelId = KernelId(193);
-
+    pub const SCAN_BLOCK_TOTAL: KernelId = KernelId(344);
+    pub const SCAN_BLOCK_APPLY: KernelId = KernelId(345);
+    pub const SCAN_ZERO: KernelId = KernelId(346);
     /// THE TREE'S PARENT LINKS, ROOT AND LEVELS, as four device passes rather
     /// than a host fold over a downloaded node array.
-    pub const LBVH_SET_PARENT: KernelId = KernelId(133);
-    pub const LBVH_FIND_ROOT: KernelId = KernelId(134);
-    pub const LBVH_COUNT_LEVELS: KernelId = KernelId(135);
-    pub const LBVH_SCATTER_LEVELS: KernelId = KernelId(136);
+    pub const LBVH_SET_PARENT: KernelId = KernelId(287);
+    pub const LBVH_FIND_ROOT: KernelId = KernelId(288);
+    pub const LBVH_COUNT_LEVELS: KernelId = KernelId(289);
+    pub const LBVH_SCATTER_LEVELS: KernelId = KernelId(290);
 
     /// THE SCENE'S CENTROID BOUNDS, reduced a level at a time rather than by
     /// one cooperative kernel; `reduce_bounds.kernel.cpp` states why the
     /// cooperative layer comes out.
-    pub const BOUNDS_LEAF: KernelId = KernelId(184);
-    pub const BOUNDS_MERGE: KernelId = KernelId(185);
+    pub const BOUNDS_LEAF: KernelId = KernelId(337);
+    pub const BOUNDS_MERGE: KernelId = KernelId(338);
 
     /// THE MINIMUM AND MAXIMUM OF A FLOAT ARRAY. One entry each: the leaf pass
     /// reads a float array and writes one float per block, which is the same
     /// shape the merge level needs, so the recursion re-dispatches it rather
     /// than needing a second kernel.
-    pub const REDUCE_MIN_LEAF: KernelId = KernelId(186);
-    pub const REDUCE_MAX_LEAF: KernelId = KernelId(187);
+    pub const REDUCE_MIN_LEAF: KernelId = KernelId(339);
+    pub const REDUCE_MAX_LEAF: KernelId = KernelId(340);
 
     /// THE SMALLEST WORD AND THE UNWRAPPED TOTAL OF AN UNSIGNED ARRAY. The
     /// minimum re-dispatches its own leaf as the merge, as the float pair does;
     /// the total's leaf reads single words and writes (low, high) pairs, so its
     /// merge over pairs is a second entry.
-    pub const REDUCE_MIN_U32_LEAF: KernelId = KernelId(188);
-    pub const REDUCE_SUM_U32_LEAF: KernelId = KernelId(189);
-    pub const REDUCE_SUM_WIDE_MERGE: KernelId = KernelId(190);
+    pub const REDUCE_MIN_U32_LEAF: KernelId = KernelId(341);
+    pub const REDUCE_SUM_U32_LEAF: KernelId = KernelId(342);
+    pub const REDUCE_SUM_WIDE_MERGE: KernelId = KernelId(343);
 
     /// THE FIRST FLAGGED OVERLAP REPORT of one block, which
     /// `REDUCE_MIN_U32_LEAF` then reduces to the one slot the host reads.
@@ -704,67 +852,65 @@ pub mod id {
 
     /// THE PLASTIC COMMIT, which publishes a crept row into the rest shape the
     /// elastic kernels read. Three host scatters before this.
-    pub const PLASTICITY_COMMIT_FACE: KernelId = KernelId(172);
-    pub const PLASTICITY_COMMIT_TET: KernelId = KernelId(173);
+    pub const PLASTICITY_COMMIT_FACE: KernelId = KernelId(325);
+    pub const PLASTICITY_COMMIT_TET: KernelId = KernelId(326);
 
     pub const COLLISION_POINT_FACE_M2C_TRAVERSE: KernelId = KernelId(22);
     pub const COLLISION_POINT_FACE_C2M_TRAVERSE: KernelId = KernelId(23);
     pub const COLLISION_EDGE_EDGE_TRAVERSE: KernelId = KernelId(24);
-    pub const HINGE_LIVE_EMBED_FORCE: KernelId = KernelId(281);
-    pub const ROD_LIVE_EMBED_FORCE: KernelId = KernelId(282);
-    pub const TET_SPECTRAL_CONVERT_HESSIAN: KernelId = KernelId(124);
+    pub const ROD_LIVE_EMBED_FORCE: KernelId = KernelId(434);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_ROW_SUM: KernelId = KernelId(246);
+    pub const OPERATOR_ROW_SUM: KernelId = KernelId(399);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_APPLY_DIFFERENCE: KernelId = KernelId(247);
+    pub const OPERATOR_APPLY_DIFFERENCE: KernelId = KernelId(400);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_APPLY_DIFFERENCE_FOLDED: KernelId = KernelId(248);
+    pub const OPERATOR_APPLY_DIFFERENCE_FOLDED: KernelId = KernelId(401);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_SMOOTHER_ROW: KernelId = KernelId(153);
+    pub const MULTIGRID_FINE_SMOOTHER_ROW: KernelId = KernelId(306);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_SMOOTHER_ROW: KernelId = KernelId(154);
+    pub const MULTIGRID_SMOOTHER_ROW: KernelId = KernelId(307);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PRODUCT_FINE_ROW: KernelId = KernelId(155);
+    pub const MULTIGRID_PRODUCT_FINE_ROW: KernelId = KernelId(308);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PRODUCT_ROW: KernelId = KernelId(156);
+    pub const MULTIGRID_PRODUCT_ROW: KernelId = KernelId(309);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_GALERKIN_SLOT: KernelId = KernelId(157);
+    pub const MULTIGRID_GALERKIN_SLOT: KernelId = KernelId(310);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FIRST_SWEEP_ROW: KernelId = KernelId(158);
+    pub const MULTIGRID_FIRST_SWEEP_ROW: KernelId = KernelId(311);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_RESIDUAL_ROW: KernelId = KernelId(159);
+    pub const MULTIGRID_RESIDUAL_ROW: KernelId = KernelId(312);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_SWEEP_ROW: KernelId = KernelId(160);
+    pub const MULTIGRID_SWEEP_ROW: KernelId = KernelId(313);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_SWEEP_ROW: KernelId = KernelId(161);
+    pub const MULTIGRID_FINE_SWEEP_ROW: KernelId = KernelId(314);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_RESTRICT_ROW: KernelId = KernelId(162);
+    pub const MULTIGRID_RESTRICT_ROW: KernelId = KernelId(315);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_RESTRICT_ROW: KernelId = KernelId(163);
+    pub const MULTIGRID_FINE_RESTRICT_ROW: KernelId = KernelId(316);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PROLONG_ROW: KernelId = KernelId(164);
+    pub const MULTIGRID_PROLONG_ROW: KernelId = KernelId(317);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_PROLONG_ROW: KernelId = KernelId(165);
+    pub const MULTIGRID_FINE_PROLONG_ROW: KernelId = KernelId(318);
     /// The number of rows in [`TABLE`], which is every entry point the
     /// neutral tree declares. A library built from this tree carries the
     /// same number in the same order, because both come from one walk.
-    pub const COUNT: usize = 292;
+    pub const COUNT: usize = 441;
 }
 
 // ===========================================================================
@@ -821,7 +967,7 @@ include!(concat!(
     "/kernelgen/main/override_seed.entry.rs"
 ));
 
-// The linear-system dump's row-to-COO pass, behind `PPF_DUMP_LINSYS`.
+// The linear-system dump's row-to-COO pass, behind `PPF_DUMP_MG_ON_BREAKDOWN`.
 include!(concat!(
     env!("OUT_DIR"),
     "/kernelgen/main/dump_linsys.entry.rs"
@@ -833,19 +979,19 @@ include!(concat!(
     "/kernelgen/schwarz/schwarz.entry.rs"
 ));
 
-// The arity-1 force scatter, rendered from the declaration beside
-// `vertex_atomic_embed_force`. Its `Scatter::Atomic` row below is what
-// keeps the range one ascending pass; a generated entry point covers whatever
-// range it is handed and cannot say otherwise.
+// The two per-vertex reads of the vertex record a step takes, the fix index
+// and the pin DOF-removal mask, rendered from the declarations beside
+// `vertex_fix_index_from_records` and `vertex_dof_removal_mask`.
 include!(concat!(
     env!("OUT_DIR"),
     "/kernelgen/utility/vertex_scatter.entry.rs"
 ));
 
-// The arity-2, arity-3, arity-4 and arity-6 force scatters, rendered from the
-// declarations beside their bodies. Each is the arity-1 form above with a wider
-// index vector and a wider gradient: two element gathers, a base destination and
-// the guard count.
+// The collision-window masks and the rod (arity-2), hinge (arity-4) and
+// stitch (arity-6) force scatters, rendered from the declarations beside their
+// bodies. Each scatter's `Scatter::Atomic` row below is what keeps its range one
+// ascending pass; a generated entry point covers whatever range it is handed
+// and cannot say otherwise.
 include!(concat!(
     env!("OUT_DIR"),
     "/kernelgen/utility/collision_window.entry.rs"
@@ -853,10 +999,6 @@ include!(concat!(
 include!(concat!(
     env!("OUT_DIR"),
     "/kernelgen/utility/rod_scatter.entry.rs"
-));
-include!(concat!(
-    env!("OUT_DIR"),
-    "/kernelgen/utility/hinge_scatter.entry.rs"
 ));
 include!(concat!(
     env!("OUT_DIR"),
@@ -882,13 +1024,9 @@ include!(concat!(
 //
 // The two SVDs write their three factors through references rather than
 // returning them, so their outputs are element GATHERS and the records carry
-// no scatter. The tet spectral Hessian and converter return one element each.
+// no scatter.
 include!(concat!(env!("OUT_DIR"), "/kernelgen/utility/svd3x2.entry.rs"));
 include!(concat!(env!("OUT_DIR"), "/kernelgen/utility/svd3x3.entry.rs"));
-include!(concat!(
-    env!("OUT_DIR"),
-    "/kernelgen/eigenanalysis/tet_eigenanalysis.entry.rs"
-));
 include!(concat!(env!("OUT_DIR"), "/kernelgen/utility/tet_convert.entry.rs"));
 // The shell face's deformation gradient and, from the declaration beside
 // `shell_stretch_terms` in the same file, the stretch indicator's two
@@ -910,7 +1048,7 @@ include!(concat!(env!("OUT_DIR"), "/kernelgen/energy/rod_force.entry.rs"));
 // THE TET ELASTIC LAYER, WHOLE. One dispatch per tet carries the deformation
 // gradient, its factorization, the material table, the spectral force, the
 // fused 12x12 spectral Hessian, the Rayleigh damping block and both scatters,
-// which is what `embed_tet_force_hessian` does inside one CUDA thread. The
+// which is what the reference's `embed_tet_force_hessian` did inside one CUDA thread. The
 // element's four vertex slots arrive twice: once as the index list the entry
 // reads the two position buffers through and bounds-checks, and once as a
 // gathered quadruple, because the force rows and the CSR blocks the BODY
@@ -922,20 +1060,16 @@ include!(concat!(env!("OUT_DIR"), "/kernelgen/energy/tet_force.entry.rs"));
 // One dispatch per face carries the deformation gradient, the SVD, the
 // material table, the spectral force, the PSD-projected 6x6 Hessian, the
 // material-frame conversion, the Rayleigh damping block, the per-face
-// pressure term and both scatters, which is what `embed_face_force_hessian`
-// does inside one CUDA thread. The element's three vertex slots arrive twice:
+// pressure term and both scatters, which is what the reference's
+// `embed_face_force_hessian` did inside one CUDA thread. The element's three vertex slots arrive twice:
 // once as the index list the entry reads the two position buffers through and
 // bounds-checks, and once as a gathered triple, because the force rows and the
 // CSR blocks the BODY writes are addressed by those same three numbers and an
 // index list is not forwarded. Both fields carry one handle.
 include!(concat!(env!("OUT_DIR"), "/kernelgen/energy/face_force.entry.rs"));
 
-// The dynamic matrix's three index-building passes.
-//
-// The ROW OFFSETS are one pass over one element with the thread index forwarded
-// as the pass's own guard, because that body carries a running total across the
-// whole row range: it is a serial exclusive scan, and the count of rows travels
-// in `row_count_size` while the counts themselves travel in the buffer.
+// The dynamic matrix's per-row passes. The ROW OFFSETS are not among them:
+// they are an exclusive scan over the per-row counts, run by `super::scan`.
 //
 // The TRANSPOSE INDEX the symmetric matvec reads to reach the lower triangle is
 // TWO passes of ONE ROW PER THREAD: a COUNT that adds into the column's
@@ -983,28 +1117,6 @@ include!(concat!(
 // comparison is only worth anything if two backends report one number.
 include!(concat!(env!("OUT_DIR"), "/kernelgen/main/stretch.entry.rs"));
 
-// Rayleigh stiffness damping for the tet: an indirect gather over the
-// element's own vertex slots on TWO position buffers at once, the Newton
-// iterate and the start of the step. One index list serves both, and the bound
-// each slot is checked against is carried in the record.
-//
-// ITS GRADIENT AND HESSIAN ARE NON-CONST GATHERS. The body adds its force into
-// the one and scales the other in place, so both carry the elastic assembly's
-// value in as well as the damped value out, which is what a gather with no
-// `const` and no scatter expresses.
-include!(concat!(env!("OUT_DIR"), "/kernelgen/utility/tet_damping.entry.rs"));
-
-// The material diff table, one record per element arity, rendered from the
-// declarations beside `tet_material_diff_table` and its face sibling. The
-// table's two halves are strides of one and the VERDICT is the scatter, because
-// a scatter carries the body's return value and only one of the three outputs
-// can be it. Its buffer is `unsigned` rather than a byte: a generated record
-// addresses 4-byte pointees, which is what keeps a record free of the padding a
-// later field could hide in.
-include!(concat!(
-    env!("OUT_DIR"),
-    "/kernelgen/energy/model/material_diff_table.entry.rs"
-));
 
 // The two bending stiffnesses and the plastic creep rate, rendered from the
 // declarations beside their bodies. Each is per-element floats in and one
@@ -1077,17 +1189,6 @@ include!(concat!(env!("OUT_DIR"), "/kernelgen/solver/tie.entry.rs"));
 // positions and the `VertexProp` are element gathers.
 include!(concat!(env!("OUT_DIR"), "/kernelgen/main/velocity.entry.rs"));
 
-// The `fix-xz` horizontal drag's position half, rendered from the declaration
-// beside `fix_xz_drag`. `eval_x` is read and written at the same element,
-// which is the in-place update the range shim spelled by hand. The DOF mask is
-// a third element gather rather than a launcher predicate: a generated entry
-// always writes what the body returns, and the body returns a skipped vertex's
-// own position.
-include!(concat!(
-    env!("OUT_DIR"),
-    "/kernelgen/main/fix_xz_drag.entry.rs"
-));
-
 // The implicit target every vertex is solved toward, rendered from the
 // declaration beside `compute_target`. The pin array reaches the body as a
 // BASE pointer, because the pin it wants is at `fix_index - 1`; gravity is
@@ -1122,7 +1223,7 @@ include!(concat!(
 // record's layout is the one thing every backend must agree on.
 //
 // The node-depth walk renders into this same artifact, from the declaration
-// beside `lbvh_node_depth`. Its `parent` array stays a BASE pointer,
+// beside `lbvh_layout`. Its `parent` array stays a BASE pointer,
 // because the body climbs the links from a node it computes itself rather than
 // reading a fixed run, and the thread index is forwarded to it instead of
 // being spent on a gather.
@@ -1418,6 +1519,74 @@ include!(concat!(
 include!(concat!(
     env!("OUT_DIR"),
     "/kernelgen/multigrid/multigrid.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_advect.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_ask.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_band.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_beside.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_emit.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_grid.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_hair.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_pocket.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_pressure.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_refine.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_report.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_rub.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_solid.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_surface.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_tree.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_vorticity.entry.rs"
+));
+include!(concat!(
+    env!("OUT_DIR"),
+    "/kernelgen/fluid/fluid_wall.entry.rs"
 ));
 
 // ===========================================================================
@@ -1740,44 +1909,63 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         COLLISION_EDGE_EDGE_TRAVERSE_HOST_REF_OFFSETS,
     ),
     speculative(decl_generated_diag(
-        id::CONTACT_POINT_FACE_TRAVERSE,
-        CONTACT_POINT_FACE_TRAVERSE_NAME,
-        // ATOMIC for the same reason the pair form is: the embed accumulates
-        // the per-vertex force and the fixed matrix's blocks, and two queries
-        // touching one vertex overlap by construction.
-        Scatter::Atomic,
-        // A query walks the tree and embeds every hit, so its cost is the
-        // traversal plus however many pairs it finds.
+        id::CONTACT_POINT_FACE_LIST,
+        CONTACT_POINT_FACE_LIST_NAME,
+        Scatter::Claim,
         2000.0,
-        size_of::<ContactPointFaceTraverseArgs>(),
-        CONTACT_POINT_FACE_TRAVERSE_HOST_REF_OFFSETS,
+        size_of::<ContactPointFaceListArgs>(),
+        CONTACT_POINT_FACE_LIST_HOST_REF_OFFSETS,
     )),
-    speculative(decl_generated_diag(
-        id::CONTACT_POINT_EDGE_TRAVERSE,
-        CONTACT_POINT_EDGE_TRAVERSE_NAME,
+    // THE PAIRS ROWS ARE NOT SPECULATIVE: nearly every listed pair deposits, so
+    // the parallel first run would only be thrown away.
+    decl_generated_diag(
+        id::CONTACT_POINT_FACE_PAIRS,
+        CONTACT_POINT_FACE_PAIRS_NAME,
         Scatter::Atomic,
+        500.0,
+        size_of::<ContactPointFacePairsArgs>(),
+        CONTACT_POINT_FACE_PAIRS_HOST_REF_OFFSETS,
+    ),
+    speculative(decl_generated_diag(
+        id::CONTACT_POINT_EDGE_LIST,
+        CONTACT_POINT_EDGE_LIST_NAME,
+        Scatter::Claim,
         2000.0,
-        size_of::<ContactPointEdgeTraverseArgs>(),
-        CONTACT_POINT_EDGE_TRAVERSE_HOST_REF_OFFSETS,
+        size_of::<ContactPointEdgeListArgs>(),
+        CONTACT_POINT_EDGE_LIST_HOST_REF_OFFSETS,
     )),
-    speculative(decl_generated_diag(
-        id::CONTACT_POINT_POINT_TRAVERSE,
-        CONTACT_POINT_POINT_TRAVERSE_NAME,
+    decl_generated_diag(
+        id::CONTACT_POINT_EDGE_PAIRS,
+        CONTACT_POINT_EDGE_PAIRS_NAME,
         Scatter::Atomic,
-        2200.0,
-        size_of::<ContactPointPointTraverseArgs>(),
-        CONTACT_POINT_POINT_TRAVERSE_HOST_REF_OFFSETS,
-    )),
+        500.0,
+        size_of::<ContactPointEdgePairsArgs>(),
+        CONTACT_POINT_EDGE_PAIRS_HOST_REF_OFFSETS,
+    ),
     speculative(decl_generated_diag(
-        id::CONTACT_EDGE_EDGE_TRAVERSE,
-        CONTACT_EDGE_EDGE_TRAVERSE_NAME,
-        Scatter::Atomic,
+        id::CONTACT_POINT_POINT_LIST,
+        CONTACT_POINT_POINT_LIST_NAME,
+        Scatter::Claim,
         2000.0,
-        size_of::<ContactEdgeEdgeTraverseArgs>(),
-        CONTACT_EDGE_EDGE_TRAVERSE_HOST_REF_OFFSETS,
+        size_of::<ContactPointPointListArgs>(),
+        CONTACT_POINT_POINT_LIST_HOST_REF_OFFSETS,
     )),
-    // THE CACHE'S FIRST PASS writes only its own query's slots, so it is
-    // DISJOINT and runs on every core.
+    decl_generated_diag(
+        id::CONTACT_POINT_POINT_PAIRS,
+        CONTACT_POINT_POINT_PAIRS_NAME,
+        Scatter::Atomic,
+        500.0,
+        size_of::<ContactPointPointPairsArgs>(),
+        CONTACT_POINT_POINT_PAIRS_HOST_REF_OFFSETS,
+    ),
+    speculative(decl_generated_diag(
+        id::CONTACT_EDGE_EDGE_LIST,
+        CONTACT_EDGE_EDGE_LIST_NAME,
+        Scatter::Claim,
+        2000.0,
+        size_of::<ContactEdgeEdgeListArgs>(),
+        CONTACT_EDGE_EDGE_LIST_HOST_REF_OFFSETS,
+    )),
     decl_generated_diag(
         id::CONTACT_EDGE_EDGE_COLLECT,
         CONTACT_EDGE_EDGE_COLLECT_NAME,
@@ -1786,19 +1974,22 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         size_of::<ContactEdgeEdgeCollectArgs>(),
         CONTACT_EDGE_EDGE_COLLECT_HOST_REF_OFFSETS,
     ),
-    // THE CACHE'S SECOND PASS deposits through the traversal's own slots, so
-    // it is ATOMIC and speculative for the reason the traversal is: a query
-    // with nothing to deposit finishes on every core, and the rest deposit in
-    // ascending order. Its one plain load of another pass's output, the
-    // cache, is written by the first pass and read-only here.
-    speculative(decl_generated_diag(
-        id::CONTACT_EDGE_EDGE_REPLAY,
-        CONTACT_EDGE_EDGE_REPLAY_NAME,
+    decl_generated_diag(
+        id::CONTACT_EDGE_EDGE_GATHER,
+        CONTACT_EDGE_EDGE_GATHER_NAME,
+        Scatter::Claim,
+        20.0,
+        size_of::<ContactEdgeEdgeGatherArgs>(),
+        CONTACT_EDGE_EDGE_GATHER_HOST_REF_OFFSETS,
+    ),
+    decl_generated_diag(
+        id::CONTACT_EDGE_EDGE_PAIRS,
+        CONTACT_EDGE_EDGE_PAIRS_NAME,
         Scatter::Atomic,
         500.0,
-        size_of::<ContactEdgeEdgeReplayArgs>(),
-        CONTACT_EDGE_EDGE_REPLAY_HOST_REF_OFFSETS,
-    )),
+        size_of::<ContactEdgeEdgePairsArgs>(),
+        CONTACT_EDGE_EDGE_PAIRS_HOST_REF_OFFSETS,
+    ),
     decl_generated(
         id::FRICTION_FROZEN_EMBED,
         FRICTION_FROZEN_EMBED_NAME,
@@ -2061,71 +2252,18 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         DYN_ROW_EMIT_PASS_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::FIXED_PUSH_ELEMENT_BLOCKS_AT,
-        FIXED_PUSH_ELEMENT_BLOCKS_AT_NAME,
-        // ATOMIC: two elements sharing a vertex push the same block, which is
-        // the ordinary case for an assembled Hessian, so the host arm must not
-        // cut the range into concurrent chunks over a float accumulation.
-        Scatter::Atomic,
-        // An arity-4 stencil offers sixteen blocks, each a lookup and nine
-        // atomic adds.
-        900.0,
-        size_of::<FixedPushElementBlocksAtArgs>(),
-        FIXED_PUSH_ELEMENT_BLOCKS_AT_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT,
-        FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT_NAME,
-        // ATOMIC: two elements sharing a vertex push the same block, which is
-        // the ordinary case for an assembled Hessian, so the host arm must not
-        // cut the range into concurrent chunks over a float accumulation.
-        Scatter::Atomic,
-        // An arity-4 stencil offers sixteen blocks, each a lookup and nine
-        // atomic adds.
-        900.0,
-        size_of::<FixedPushElementBlocksGatedAtArgs>(),
-        FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
         id::FIXED_PUSH_ELEMENT_BLOCKS_LIVE,
         FIXED_PUSH_ELEMENT_BLOCKS_LIVE_NAME,
-        // ATOMIC for the reason the compacted form is: two elements sharing a
-        // vertex push the same block, so the host arm must not cut the range
-        // into concurrent chunks over a float accumulation.
+        // ATOMIC: two elements sharing a vertex push the same block, which is
+        // the ordinary case for an assembled Hessian, so the host arm must not
+        // cut the range into concurrent chunks over a float accumulation.
         Scatter::Atomic,
         // An arity-4 stencil offers sixteen blocks, each a lookup and nine
-        // atomic adds. The gate makes the AVERAGE cheaper and the worst case is
-        // the compacted form's, which is what a per-item cost states.
+        // atomic adds. The gate makes the AVERAGE cheaper, and a per-item cost
+        // states the worst case.
         900.0,
         size_of::<FixedPushElementBlocksLiveArgs>(),
         FIXED_PUSH_ELEMENT_BLOCKS_LIVE_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::FIXED_PUSH_ELEMENT_BLOCKS_GATED,
-        FIXED_PUSH_ELEMENT_BLOCKS_GATED_NAME,
-        // ATOMIC for the reason the compacted form is: two elements sharing a
-        // vertex push the same block, so the host arm must not cut the range
-        // into concurrent chunks over a float accumulation.
-        Scatter::Atomic,
-        // An arity-4 stencil offers sixteen blocks, each a lookup and nine
-        // atomic adds. The gate makes the AVERAGE cheaper and the worst case is
-        // the compacted form's, which is what a per-item cost states.
-        900.0,
-        size_of::<FixedPushElementBlocksGatedArgs>(),
-        FIXED_PUSH_ELEMENT_BLOCKS_GATED_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::FIXED_PUSH_ELEMENT_BLOCKS,
-        FIXED_PUSH_ELEMENT_BLOCKS_NAME,
-        // ATOMIC: two elements sharing a vertex push the same block, which is
-        // the ordinary case for an assembled Hessian, so the host arm must not
-        // cut the range into concurrent chunks over a float accumulation.
-        Scatter::Atomic,
-        // An arity-4 stencil offers sixteen blocks, each a lookup and nine
-        // atomic adds.
-        900.0,
-        size_of::<FixedPushElementBlocksArgs>(),
-        FIXED_PUSH_ELEMENT_BLOCKS_HOST_REF_OFFSETS,
     ),
     decl_generated(
         id::FIXED_CSR_ATOMIC_PUSH,
@@ -2150,14 +2288,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         8.0,
         size_of::<PrecondDiagonalDynamicArgs>(),
         PRECOND_DIAGONAL_DYNAMIC_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::TET_SPECTRAL_FORCE,
-        TET_SPECTRAL_FORCE_NAME,
-        Scatter::Disjoint,
-        12.0,
-        size_of::<TetSpectralForceArgs>(),
-        TET_SPECTRAL_FORCE_HOST_REF_OFFSETS,
     ),
     decl_generated_diag(
         id::EXTERNAL_FIELD,
@@ -2353,22 +2483,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         COSSERAT_DRIVE_ROW_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::TET_MATERIAL_DIFF_TABLE,
-        TET_MATERIAL_DIFF_TABLE_NAME,
-        Scatter::Disjoint,
-        20.0,
-        size_of::<TetMaterialDiffTableArgs>(),
-        TET_MATERIAL_DIFF_TABLE_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::FACE_MATERIAL_DIFF_TABLE,
-        FACE_MATERIAL_DIFF_TABLE_NAME,
-        Scatter::Disjoint,
-        14.0,
-        size_of::<FaceMaterialDiffTableArgs>(),
-        FACE_MATERIAL_DIFF_TABLE_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
         id::PDRD_PROJECT_BODY_DOFS_ROW,
         PDRD_PROJECT_BODY_DOFS_ROW_NAME,
         // A body rewrites its own six reduced rows.
@@ -2416,15 +2530,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         40.0,
         size_of::<PdrdRestrictRowArgs>(),
         PDRD_RESTRICT_ROW_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::PDRD_SEED_RESTRICT_ROW,
-        PDRD_SEED_RESTRICT_ROW_NAME,
-        // A body or a vertex writes its own slot.
-        Scatter::Disjoint,
-        40.0,
-        size_of::<PdrdSeedRestrictRowArgs>(),
-        PDRD_SEED_RESTRICT_ROW_HOST_REF_OFFSETS,
     ),
     decl_generated(
         id::PDRD_COPY_PROJECTED_CLOTH_ROW,
@@ -2630,6 +2735,14 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         SHELL_BEND_ANGLE_HOST_REF_OFFSETS,
     ),
     decl_generated(
+        id::SHELL_BEND_SLIDE,
+        SHELL_BEND_SLIDE_NAME,
+        Scatter::Disjoint,
+        10.0,
+        size_of::<ShellBendSlideArgs>(),
+        SHELL_BEND_SLIDE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
         id::SHELL_BEND_REMAP,
         SHELL_BEND_REMAP_NAME,
         Scatter::Disjoint,
@@ -2687,14 +2800,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         size_of::<RodStretchEmbedArgs>(),
         ROD_STRETCH_EMBED_HOST_REF_OFFSETS,
     ),
-    decl_generated(
-        id::TET_SPECTRAL_CONVERT_HESSIAN,
-        TET_SPECTRAL_CONVERT_HESSIAN_NAME,
-        Scatter::Disjoint,
-        160.0,
-        size_of::<TetSpectralConvertHessianArgs>(),
-        TET_SPECTRAL_CONVERT_HESSIAN_HOST_REF_OFFSETS,
-    ),
     decl_generated_diag(
         id::TET_ELASTIC_EMBED,
         TET_ELASTIC_EMBED_NAME,
@@ -2724,6 +2829,1270 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         TET_MATERIAL_FROM_RECORDS_HOST_REF_OFFSETS,
     ),
     decl_generated(
+        id::FLUID_CARRIER_CELL,
+        FLUID_CARRIER_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidCarrierCellArgs>(),
+        FLUID_CARRIER_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_ADVECT_CELL,
+        FLUID_ADVECT_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidAdvectCellArgs>(),
+        FLUID_ADVECT_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HOLD_CELL,
+        FLUID_HOLD_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHoldCellArgs>(),
+        FLUID_HOLD_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_STILL_CELL,
+        FLUID_STILL_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidStillCellArgs>(),
+        FLUID_STILL_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_WIDE_ASK_COUNT,
+        FLUID_WIDE_ASK_COUNT_NAME,
+        Scatter::Disjoint,
+        2000.0,
+        size_of::<FluidWideAskCountArgs>(),
+        FLUID_WIDE_ASK_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_WIDE_ASK_FILL,
+        FLUID_WIDE_ASK_FILL_NAME,
+        Scatter::Disjoint,
+        2000.0,
+        size_of::<FluidWideAskFillArgs>(),
+        FLUID_WIDE_ASK_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_CELL,
+        FLUID_BAND_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandCellArgs>(),
+        FLUID_BAND_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_SCALE,
+        FLUID_BAND_SCALE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandScaleArgs>(),
+        FLUID_BAND_SCALE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_FIRST,
+        FLUID_BAND_FIRST_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandFirstArgs>(),
+        FLUID_BAND_FIRST_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_STEP,
+        FLUID_BAND_STEP_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandStepArgs>(),
+        FLUID_BAND_STEP_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_PUT,
+        FLUID_BAND_PUT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandPutArgs>(),
+        FLUID_BAND_PUT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BAND_ADD,
+        FLUID_BAND_ADD_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBandAddArgs>(),
+        FLUID_BAND_ADD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LEFT_CELL,
+        FLUID_LEFT_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLeftCellArgs>(),
+        FLUID_LEFT_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BESIDE_FACE,
+        FLUID_BESIDE_FACE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBesideFaceArgs>(),
+        FLUID_BESIDE_FACE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BESIDE_TRIANGLE,
+        FLUID_BESIDE_TRIANGLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBesideTriangleArgs>(),
+        FLUID_BESIDE_TRIANGLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BESIDE_WHOLE,
+        FLUID_BESIDE_WHOLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBesideWholeArgs>(),
+        FLUID_BESIDE_WHOLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BESIDE_KEEP,
+        FLUID_BESIDE_KEEP_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBesideKeepArgs>(),
+        FLUID_BESIDE_KEEP_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BESIDE_VERTEX,
+        FLUID_BESIDE_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBesideVertexArgs>(),
+        FLUID_BESIDE_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_EMIT_PLACE,
+        FLUID_EMIT_PLACE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidEmitPlaceArgs>(),
+        FLUID_EMIT_PLACE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_EMIT_NODE,
+        FLUID_EMIT_NODE_NAME,
+        Scatter::Disjoint,
+        20000.0,
+        size_of::<FluidEmitNodeArgs>(),
+        FLUID_EMIT_NODE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_AVERAGE_CELL,
+        FLUID_AVERAGE_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidAverageCellArgs>(),
+        FLUID_AVERAGE_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_PLACE,
+        FLUID_HAIR_PLACE_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHairPlaceArgs>(),
+        FLUID_HAIR_PLACE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_LEAVE,
+        FLUID_HAIR_LEAVE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairLeaveArgs>(),
+        FLUID_HAIR_LEAVE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_LEAF,
+        FLUID_HAIR_LEAF_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairLeafArgs>(),
+        FLUID_HAIR_LEAF_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_HOME,
+        FLUID_HAIR_HOME_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairHomeArgs>(),
+        FLUID_HAIR_HOME_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_FILL,
+        FLUID_HAIR_FILL_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHairFillArgs>(),
+        FLUID_HAIR_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_VALUE,
+        FLUID_HAIR_VALUE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairValueArgs>(),
+        FLUID_HAIR_VALUE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_PULL,
+        FLUID_HAIR_PULL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairPullArgs>(),
+        FLUID_HAIR_PULL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_HOLD,
+        FLUID_HAIR_HOLD_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairHoldArgs>(),
+        FLUID_HAIR_HOLD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_LOAD,
+        FLUID_HAIR_LOAD_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHairLoadArgs>(),
+        FLUID_HAIR_LOAD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_MARK,
+        FLUID_HAIR_MARK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairMarkArgs>(),
+        FLUID_HAIR_MARK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_INFLOW,
+        FLUID_HAIR_INFLOW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairInflowArgs>(),
+        FLUID_HAIR_INFLOW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_SIDE,
+        FLUID_HAIR_SIDE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairSideArgs>(),
+        FLUID_HAIR_SIDE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_SLOW,
+        FLUID_HAIR_SLOW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairSlowArgs>(),
+        FLUID_HAIR_SLOW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_CORRECT,
+        FLUID_HAIR_CORRECT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairCorrectArgs>(),
+        FLUID_HAIR_CORRECT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_MEET,
+        FLUID_HAIR_MEET_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairMeetArgs>(),
+        FLUID_HAIR_MEET_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_ACCELERATE,
+        FLUID_HAIR_ACCELERATE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairAccelerateArgs>(),
+        FLUID_HAIR_ACCELERATE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_COVER,
+        FLUID_HAIR_COVER_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHairCoverArgs>(),
+        FLUID_HAIR_COVER_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HAIR_SCORE,
+        FLUID_HAIR_SCORE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHairScoreArgs>(),
+        FLUID_HAIR_SCORE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_FIRST,
+        FLUID_REGION_FIRST_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRegionFirstArgs>(),
+        FLUID_REGION_FIRST_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_JUMP,
+        FLUID_REGION_JUMP_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRegionJumpArgs>(),
+        FLUID_REGION_JUMP_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_HOOK,
+        FLUID_REGION_HOOK_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidRegionHookArgs>(),
+        FLUID_REGION_HOOK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_EDGE,
+        FLUID_REGION_EDGE_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidRegionEdgeArgs>(),
+        FLUID_REGION_EDGE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_FLAG,
+        FLUID_REGION_FLAG_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRegionFlagArgs>(),
+        FLUID_REGION_FLAG_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_REGION_NUMBER,
+        FLUID_REGION_NUMBER_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRegionNumberArgs>(),
+        FLUID_REGION_NUMBER_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HIT_SIDE,
+        FLUID_HIT_SIDE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHitSideArgs>(),
+        FLUID_HIT_SIDE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SIDE_VOTE,
+        FLUID_SIDE_VOTE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSideVoteArgs>(),
+        FLUID_SIDE_VOTE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SIDE_SPREAD,
+        FLUID_SIDE_SPREAD_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidSideSpreadArgs>(),
+        FLUID_SIDE_SPREAD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SIDE_AGREE,
+        FLUID_SIDE_AGREE_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidSideAgreeArgs>(),
+        FLUID_SIDE_AGREE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TALLY_NODE,
+        FLUID_TALLY_NODE_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidTallyNodeArgs>(),
+        FLUID_TALLY_NODE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TALLY_OPEN,
+        FLUID_TALLY_OPEN_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidTallyOpenArgs>(),
+        FLUID_TALLY_OPEN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HELD_FIND,
+        FLUID_HELD_FIND_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHeldFindArgs>(),
+        FLUID_HELD_FIND_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HELD_TAKE,
+        FLUID_HELD_TAKE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHeldTakeArgs>(),
+        FLUID_HELD_TAKE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HELD_CELL,
+        FLUID_HELD_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidHeldCellArgs>(),
+        FLUID_HELD_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HELD_RUN,
+        FLUID_HELD_RUN_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidHeldRunArgs>(),
+        FLUID_HELD_RUN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_MEAN_PART,
+        FLUID_POCKET_MEAN_PART_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidPocketMeanPartArgs>(),
+        FLUID_POCKET_MEAN_PART_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_SETTLE,
+        FLUID_POCKET_SETTLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketSettleArgs>(),
+        FLUID_POCKET_SETTLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_SHIFT,
+        FLUID_POCKET_SHIFT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketShiftArgs>(),
+        FLUID_POCKET_SHIFT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_FORCE,
+        FLUID_POCKET_FORCE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketForceArgs>(),
+        FLUID_POCKET_FORCE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_CHANGE,
+        FLUID_POCKET_CHANGE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketChangeArgs>(),
+        FLUID_POCKET_CHANGE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_FLOW,
+        FLUID_POCKET_FLOW_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidPocketFlowArgs>(),
+        FLUID_POCKET_FLOW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_FACE_FLOW,
+        FLUID_POCKET_FACE_FLOW_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidPocketFaceFlowArgs>(),
+        FLUID_POCKET_FACE_FLOW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_BALANCE,
+        FLUID_POCKET_BALANCE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketBalanceArgs>(),
+        FLUID_POCKET_BALANCE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_SLIDE_SUM,
+        FLUID_POCKET_SLIDE_SUM_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidPocketSlideSumArgs>(),
+        FLUID_POCKET_SLIDE_SUM_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_POCKET_SLIDE_EVEN,
+        FLUID_POCKET_SLIDE_EVEN_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidPocketSlideEvenArgs>(),
+        FLUID_POCKET_SLIDE_EVEN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_EASE,
+        FLUID_FACE_EASE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceEaseArgs>(),
+        FLUID_FACE_EASE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_DIAGONAL_CELL,
+        FLUID_DIAGONAL_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidDiagonalCellArgs>(),
+        FLUID_DIAGONAL_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_APPLY_CELL,
+        FLUID_APPLY_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidApplyCellArgs>(),
+        FLUID_APPLY_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_INFLOW_CELL,
+        FLUID_INFLOW_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidInflowCellArgs>(),
+        FLUID_INFLOW_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SLIDE_CELL,
+        FLUID_SLIDE_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSlideCellArgs>(),
+        FLUID_SLIDE_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SLIDE_ADD,
+        FLUID_SLIDE_ADD_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSlideAddArgs>(),
+        FLUID_SLIDE_ADD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SLIDE_CHANGE,
+        FLUID_SLIDE_CHANGE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSlideChangeArgs>(),
+        FLUID_SLIDE_CHANGE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_CORRECT_CELL,
+        FLUID_CORRECT_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidCorrectCellArgs>(),
+        FLUID_CORRECT_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWEEP_CELL,
+        FLUID_SWEEP_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSweepCellArgs>(),
+        FLUID_SWEEP_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWEEP_FIRST,
+        FLUID_SWEEP_FIRST_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSweepFirstArgs>(),
+        FLUID_SWEEP_FIRST_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RESIDUAL_CELL,
+        FLUID_RESIDUAL_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidResidualCellArgs>(),
+        FLUID_RESIDUAL_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LABEL_CELL,
+        FLUID_LABEL_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLabelCellArgs>(),
+        FLUID_LABEL_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LABEL_FIRST,
+        FLUID_LABEL_FIRST_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLabelFirstArgs>(),
+        FLUID_LABEL_FIRST_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LABEL_PASS,
+        FLUID_LABEL_PASS_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLabelPassArgs>(),
+        FLUID_LABEL_PASS_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LABEL_COUNT,
+        FLUID_LABEL_COUNT_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidLabelCountArgs>(),
+        FLUID_LABEL_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LABEL_FLAG,
+        FLUID_LABEL_FLAG_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLabelFlagArgs>(),
+        FLUID_LABEL_FLAG_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_GROUP_COUNT,
+        FLUID_GROUP_COUNT_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidGroupCountArgs>(),
+        FLUID_GROUP_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MEMBER_CLAIM,
+        FLUID_MEMBER_CLAIM_NAME,
+        Scatter::Claim,
+        20.0,
+        size_of::<FluidMemberClaimArgs>(),
+        FLUID_MEMBER_CLAIM_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MEMBER_SORT,
+        FLUID_MEMBER_SORT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidMemberSortArgs>(),
+        FLUID_MEMBER_SORT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FIRST_COUNT,
+        FLUID_FIRST_COUNT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFirstCountArgs>(),
+        FLUID_FIRST_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FIRST_FILL,
+        FLUID_FIRST_FILL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFirstFillArgs>(),
+        FLUID_FIRST_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_NEXT_COUNT,
+        FLUID_NEXT_COUNT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidNextCountArgs>(),
+        FLUID_NEXT_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_NEXT_FILL,
+        FLUID_NEXT_FILL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidNextFillArgs>(),
+        FLUID_NEXT_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWEEP_ROW,
+        FLUID_SWEEP_ROW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSweepRowArgs>(),
+        FLUID_SWEEP_ROW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RESIDUAL_ROW,
+        FLUID_RESIDUAL_ROW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidResidualRowArgs>(),
+        FLUID_RESIDUAL_ROW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RESTRICT_ROW,
+        FLUID_RESTRICT_ROW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRestrictRowArgs>(),
+        FLUID_RESTRICT_ROW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RESTRICT_TURN,
+        FLUID_RESTRICT_TURN_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRestrictTurnArgs>(),
+        FLUID_RESTRICT_TURN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SMALL_SWEEPS,
+        FLUID_SMALL_SWEEPS_NAME,
+        Scatter::Disjoint,
+        20000.0,
+        size_of::<FluidSmallSweepsArgs>(),
+        FLUID_SMALL_SWEEPS_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_PROLONG_ROW,
+        FLUID_PROLONG_ROW_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidProlongRowArgs>(),
+        FLUID_PROLONG_ROW_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_DOT_LINE,
+        FLUID_DOT_LINE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidDotLineArgs>(),
+        FLUID_DOT_LINE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SUM_BLOCK,
+        FLUID_SUM_BLOCK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSumBlockArgs>(),
+        FLUID_SUM_BLOCK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_STEP_LENGTH,
+        FLUID_STEP_LENGTH_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidStepLengthArgs>(),
+        FLUID_STEP_LENGTH_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_STEP_TURN,
+        FLUID_STEP_TURN_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidStepTurnArgs>(),
+        FLUID_STEP_TURN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_ADVANCE_CELL,
+        FLUID_ADVANCE_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidAdvanceCellArgs>(),
+        FLUID_ADVANCE_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_DIRECTION_CELL,
+        FLUID_DIRECTION_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidDirectionCellArgs>(),
+        FLUID_DIRECTION_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TRIANGLE_ASK_COUNT,
+        FLUID_TRIANGLE_ASK_COUNT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidTriangleAskCountArgs>(),
+        FLUID_TRIANGLE_ASK_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TRIANGLE_ASK_FILL,
+        FLUID_TRIANGLE_ASK_FILL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidTriangleAskFillArgs>(),
+        FLUID_TRIANGLE_ASK_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LINE_TYPICAL,
+        FLUID_LINE_TYPICAL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLineTypicalArgs>(),
+        FLUID_LINE_TYPICAL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LEAF_TYPICAL,
+        FLUID_LEAF_TYPICAL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLeafTypicalArgs>(),
+        FLUID_LEAF_TYPICAL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MOST_BLOCK,
+        FLUID_MOST_BLOCK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidMostBlockArgs>(),
+        FLUID_MOST_BLOCK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LINE_LOSS,
+        FLUID_LINE_LOSS_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLineLossArgs>(),
+        FLUID_LINE_LOSS_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LEAF_LOSS,
+        FLUID_LEAF_LOSS_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLeafLossArgs>(),
+        FLUID_LEAF_LOSS_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LEAF_ASK,
+        FLUID_LEAF_ASK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLeafAskArgs>(),
+        FLUID_LEAF_ASK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_EVEN_ASK,
+        FLUID_EVEN_ASK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidEvenAskArgs>(),
+        FLUID_EVEN_ASK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPEED_NODE,
+        FLUID_SPEED_NODE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSpeedNodeArgs>(),
+        FLUID_SPEED_NODE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RUB_CELL,
+        FLUID_RUB_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRubCellArgs>(),
+        FLUID_RUB_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RUB_FACE,
+        FLUID_RUB_FACE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRubFaceArgs>(),
+        FLUID_RUB_FACE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RUB_TRIANGLE,
+        FLUID_RUB_TRIANGLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRubTriangleArgs>(),
+        FLUID_RUB_TRIANGLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RUB_VERTEX,
+        FLUID_RUB_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRubVertexArgs>(),
+        FLUID_RUB_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SOLID_VOTE,
+        FLUID_SOLID_VOTE_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidSolidVoteArgs>(),
+        FLUID_SOLID_VOTE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SOLID_CELL,
+        FLUID_SOLID_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSolidCellArgs>(),
+        FLUID_SOLID_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SOLID_CLEAR,
+        FLUID_SOLID_CLEAR_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSolidClearArgs>(),
+        FLUID_SOLID_CLEAR_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RIGID_RUN,
+        FLUID_RIGID_RUN_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRigidRunArgs>(),
+        FLUID_RIGID_RUN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RIGID_BODY,
+        FLUID_RIGID_BODY_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRigidBodyArgs>(),
+        FLUID_RIGID_BODY_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RIGID_VERTEX,
+        FLUID_RIGID_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRigidVertexArgs>(),
+        FLUID_RIGID_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SURFACE_VERTEX,
+        FLUID_SURFACE_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSurfaceVertexArgs>(),
+        FLUID_SURFACE_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_PAIR_COUNT,
+        FLUID_PAIR_COUNT_NAME,
+        Scatter::Disjoint,
+        2000.0,
+        size_of::<FluidPairCountArgs>(),
+        FLUID_PAIR_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_PAIR_FILL,
+        FLUID_PAIR_FILL_NAME,
+        Scatter::Disjoint,
+        2000.0,
+        size_of::<FluidPairFillArgs>(),
+        FLUID_PAIR_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HIT_COUNT,
+        FLUID_HIT_COUNT_NAME,
+        Scatter::Disjoint,
+        400.0,
+        size_of::<FluidHitCountArgs>(),
+        FLUID_HIT_COUNT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HIT_FILL,
+        FLUID_HIT_FILL_NAME,
+        Scatter::Atomic,
+        500.0,
+        size_of::<FluidHitFillArgs>(),
+        FLUID_HIT_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_HIT_CLAIM,
+        FLUID_HIT_CLAIM_NAME,
+        Scatter::Claim,
+        20.0,
+        size_of::<FluidHitClaimArgs>(),
+        FLUID_HIT_CLAIM_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_RUN_SORT,
+        FLUID_RUN_SORT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidRunSortArgs>(),
+        FLUID_RUN_SORT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_FILL,
+        FLUID_FACE_FILL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceFillArgs>(),
+        FLUID_FACE_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MARK_CELL,
+        FLUID_MARK_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidMarkCellArgs>(),
+        FLUID_MARK_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_CUT_FILL,
+        FLUID_CUT_FILL_NAME,
+        Scatter::Atomic,
+        20.0,
+        size_of::<FluidCutFillArgs>(),
+        FLUID_CUT_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_NODE_NEAR,
+        FLUID_NODE_NEAR_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidNodeNearArgs>(),
+        FLUID_NODE_NEAR_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SIDE_CLOSE,
+        FLUID_SIDE_CLOSE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSideCloseArgs>(),
+        FLUID_SIDE_CLOSE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_WHOLE,
+        FLUID_FACE_WHOLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceWholeArgs>(),
+        FLUID_FACE_WHOLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_GATHER,
+        FLUID_FACE_GATHER_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceGatherArgs>(),
+        FLUID_FACE_GATHER_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_JUMP,
+        FLUID_FACE_JUMP_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceJumpArgs>(),
+        FLUID_FACE_JUMP_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_FACE_SPLIT,
+        FLUID_FACE_SPLIT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidFaceSplitArgs>(),
+        FLUID_FACE_SPLIT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TRIANGLE_PUSH,
+        FLUID_TRIANGLE_PUSH_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidTrianglePushArgs>(),
+        FLUID_TRIANGLE_PUSH_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_TRIANGLE_WHOLE,
+        FLUID_TRIANGLE_WHOLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidTriangleWholeArgs>(),
+        FLUID_TRIANGLE_WHOLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_VERTEX_PUSH,
+        FLUID_VERTEX_PUSH_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidVertexPushArgs>(),
+        FLUID_VERTEX_PUSH_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MEAN_TRIANGLE,
+        FLUID_MEAN_TRIANGLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidMeanTriangleArgs>(),
+        FLUID_MEAN_TRIANGLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_MEAN_VERTEX,
+        FLUID_MEAN_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidMeanVertexArgs>(),
+        FLUID_MEAN_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPREAD_TRIANGLE,
+        FLUID_SPREAD_TRIANGLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSpreadTriangleArgs>(),
+        FLUID_SPREAD_TRIANGLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPREAD_VERTEX,
+        FLUID_SPREAD_VERTEX_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSpreadVertexArgs>(),
+        FLUID_SPREAD_VERTEX_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_VERTEX_CHANGE,
+        FLUID_VERTEX_CHANGE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidVertexChangeArgs>(),
+        FLUID_VERTEX_CHANGE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_VERTEX_ACCELERATE,
+        FLUID_VERTEX_ACCELERATE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidVertexAccelerateArgs>(),
+        FLUID_VERTEX_ACCELERATE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_VERTEX_DRIFT,
+        FLUID_VERTEX_DRIFT_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidVertexDriftArgs>(),
+        FLUID_VERTEX_DRIFT_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_VERTEX_SETTLE,
+        FLUID_VERTEX_SETTLE_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidVertexSettleArgs>(),
+        FLUID_VERTEX_SETTLE_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_GUIDE_FIRST,
+        FLUID_GUIDE_FIRST_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidGuideFirstArgs>(),
+        FLUID_GUIDE_FIRST_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_GUIDE_PASS,
+        FLUID_GUIDE_PASS_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidGuidePassArgs>(),
+        FLUID_GUIDE_PASS_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPLIT_ASK,
+        FLUID_SPLIT_ASK_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSplitAskArgs>(),
+        FLUID_SPLIT_ASK_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPLIT_FLAG,
+        FLUID_SPLIT_FLAG_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSplitFlagArgs>(),
+        FLUID_SPLIT_FLAG_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SPLIT_KEEP,
+        FLUID_SPLIT_KEEP_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSplitKeepArgs>(),
+        FLUID_SPLIT_KEEP_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BLOCK_FILL,
+        FLUID_BLOCK_FILL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBlockFillArgs>(),
+        FLUID_BLOCK_FILL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_BLOCK_SIDES,
+        FLUID_BLOCK_SIDES_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidBlockSidesArgs>(),
+        FLUID_BLOCK_SIDES_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWIRL_CELL,
+        FLUID_SWIRL_CELL_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSwirlCellArgs>(),
+        FLUID_SWIRL_CELL_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWIRL_HOLD,
+        FLUID_SWIRL_HOLD_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSwirlHoldArgs>(),
+        FLUID_SWIRL_HOLD_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_SWIRL_PUSH,
+        FLUID_SWIRL_PUSH_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidSwirlPushArgs>(),
+        FLUID_SWIRL_PUSH_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
+        id::FLUID_LEVEL_GAIN,
+        FLUID_LEVEL_GAIN_NAME,
+        Scatter::Disjoint,
+        20.0,
+        size_of::<FluidLevelGainArgs>(),
+        FLUID_LEVEL_GAIN_HOST_REF_OFFSETS,
+    ),
+    decl_generated(
         id::LBVH_MORTON_FROM_BOUNDS,
         LBVH_MORTON_FROM_BOUNDS_NAME,
         Scatter::Disjoint,
@@ -2740,12 +4109,12 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         LBVH_NODES_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::LBVH_NODE_DEPTH,
-        LBVH_NODE_DEPTH_NAME,
+        id::LBVH_LAYOUT,
+        LBVH_LAYOUT_NAME,
         Scatter::Disjoint,
         40.0,
-        size_of::<LbvhNodeDepthArgs>(),
-        LBVH_NODE_DEPTH_HOST_REF_OFFSETS,
+        size_of::<LbvhLayoutArgs>(),
+        LBVH_LAYOUT_HOST_REF_OFFSETS,
     ),
     decl_generated(
         id::FACE_CENTROID,
@@ -2856,14 +4225,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         1.0,
         size_of::<DxSeedArgs>(),
         DX_SEED_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::FIX_XZ_DRAG,
-        FIX_XZ_DRAG_NAME,
-        Scatter::Disjoint,
-        1.0,
-        size_of::<FixXzDragArgs>(),
-        FIX_XZ_DRAG_HOST_REF_OFFSETS,
     ),
     decl_generated_diag(
         id::MOMENTUM_EMBED,
@@ -3347,7 +4708,7 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         // placeholder that could not be wrong about a kernel nobody launched.
         // It became wrong the moment the PCG direction update started using
         // it: `Atomic` is not merely conservative on this backend, it forces
-        // ONE SERIAL ASCENDING PASS (`host.rs:786`), so the update over
+        // ONE SERIAL ASCENDING PASS (`ppf-cts-compute/cpu/host.rs`), so the update over
         // `3 * vertices` floats ran single-threaded while every other vector
         // update beside it ran across chunks. Measured on `drape`, 245,760
         // floats an iteration.
@@ -4257,19 +5618,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         SHELL_STRETCH_TERMS_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::HINGE_LIVE_EMBED_FORCE,
-        HINGE_LIVE_EMBED_FORCE_NAME,
-        // ATOMIC for the reason both other forms are: two hinges sharing a
-        // vertex land on one destination, and the host seam's float add is a
-        // plain read, add and write back, so the row is what keeps the range one
-        // ascending pass. That is also what makes the gated form reach the
-        // embeds in the compacted run's own order.
-        Scatter::Atomic,
-        60.0,
-        size_of::<HingeLiveEmbedForceArgs>(),
-        HINGE_LIVE_EMBED_FORCE_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
         id::ROD_LIVE_EMBED_FORCE,
         ROD_LIVE_EMBED_FORCE_NAME,
         // ATOMIC, as the active form beside it: two rods sharing a node fold
@@ -4298,14 +5646,6 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         SVD3X2_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::SHELL_STRAIN_RESTORE_SIGMA,
-        SHELL_STRAIN_RESTORE_SIGMA_NAME,
-        Scatter::Disjoint,
-        1.0,
-        size_of::<ShellStrainRestoreSigmaArgs>(),
-        SHELL_STRAIN_RESTORE_SIGMA_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
         id::SVD3X3_RV,
         SVD3X3_RV_NAME,
         Scatter::Disjoint,
@@ -4314,28 +5654,12 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         SVD3X3_RV_HOST_REF_OFFSETS,
     ),
     decl_generated(
-        id::TET_CONVERT_FORCE,
-        TET_CONVERT_FORCE_NAME,
-        Scatter::Disjoint,
-        8.0,
-        size_of::<TetConvertForceArgs>(),
-        TET_CONVERT_FORCE_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
         id::TET_DEFORMATION_GRADIENT,
         TET_DEFORMATION_GRADIENT_NAME,
         Scatter::Disjoint,
         12.0,
         size_of::<TetDeformationGradientArgs>(),
         TET_DEFORMATION_GRADIENT_HOST_REF_OFFSETS,
-    ),
-    decl_generated(
-        id::TET_DAMPING,
-        TET_DAMPING_NAME,
-        Scatter::Disjoint,
-        60.0,
-        size_of::<TetDampingArgs>(),
-        TET_DAMPING_HOST_REF_OFFSETS,
     ),
     decl_generated(
         id::VERTEX_FIX_INDEX_FROM_RECORDS,
@@ -4436,7 +5760,7 @@ mod tests {
     /// `VEC_COMBINE_INDIRECT` carried `Scatter::Atomic` and 1.0 ns while
     /// nothing dispatched it, which was a placeholder that could not be wrong
     /// about a kernel nobody launched. `Atomic` means ONE SERIAL ASCENDING
-    /// PASS on this backend (`host.rs:786`), so the first caller ran a
+    /// PASS on this backend (`ppf-cts-compute/cpu/host.rs`), so the first caller ran a
     /// `3 * vertices` vector update single-threaded beside chunked
     /// neighbors doing the same shape of work. Nothing failed and no gate
     /// moved: it is a wall-clock defect with a correct answer.

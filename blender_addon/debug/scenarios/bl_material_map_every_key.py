@@ -10,7 +10,8 @@
 # and nothing differs. One scenario covers all of them, because the encoder's
 # rule is one map per PARAMETER per group, not one map per group, so a single
 # SHELL group legally carries every SHELL key at once and a single SOLID group
-# every SOLID key.
+# every SOLID key. Bend friction alone needs a SHELL group of its own: it goes
+# with Keeps Folds, which sets the bend plasticity that the first group maps.
 #
 # The windows are pairwise DISJOINT across every (key, object type). That turns
 # the range check into a key-to-target pairing check: a row mix-up, a swapped
@@ -77,7 +78,16 @@ SHELL_WINDOWS = [
     ("bend-recovery", 17.0, 19.0),
     ("bend-warp", 200.0, 600.0),
     ("bend-weft", 2000.0, 6000.0),
+    ("warp-scale", 3.2, 3.5),
+    ("weft-scale", 3.6, 3.9),
+    ("shear-ratio", 4.0, 4.5),
+    ("shear-limit", 20.0, 30.0),
 ]
+FOLDS_WINDOWS = [
+    ("bend-friction", 31.0, 39.0),
+    ("bend-plasticity-share", 0.2, 0.7),
+]
+FOLDS_BASE_PROP = {"bend-friction": "bend_friction", "bend-plasticity-share": "fold_share"}
 # A solid's elastic energy and creep live on its TETS. Its contact does not:
 # friction is read from the surface triangles, and TetParam carries no friction
 # field at all, so the two are asserted on different channels.
@@ -91,7 +101,9 @@ SOLID_SURFACE_WINDOWS = [
 ]
 SOLID_WINDOWS = SOLID_TET_WINDOWS + SOLID_SURFACE_WINDOWS
 # The solver takes strain-limit as a fraction; every other key is sent as-is.
-SOLVER_SCALE = {"strain-limit": 0.01}
+# A shear ratio is sent as a factor on the shear of Poisson's ratio .4.
+SOLVER_SCALE = {"strain-limit": 0.01, "shear-ratio": 0.25}
+SOLVER_NAME = {"shear-ratio": "shear-scale"}
 
 # The addon property each key blends away from, so the fixture sets the base on
 # the group rather than trusting a default.
@@ -101,7 +113,8 @@ SHELL_BASE_PROP = {
     "bending-damping": "bending_damping",
     "strain-limit": "strain_limit_percent", "plasticity": "plasticity",
     "bend-plasticity": "bend_plasticity", "bend-recovery": "bend_recovery", "bend-warp": "bend_warp",
-    "bend-weft": "bend_weft",
+    "bend-weft": "bend_weft", "warp-scale": "warp_scale",
+    "weft-scale": "weft_scale", "shear-ratio": "shear_ratio", "shear-limit": "shear_limit_degrees",
 }
 SOLID_BASE_PROP = {
     "young-mod": "solid_young_modulus", "friction": "friction",
@@ -122,6 +135,11 @@ try:
     shell = bpy.context.active_object
     shell.name = "MapShell"
 
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=6, y_subdivisions=6,
+                                    size=1.0, location=(-2.0, 0.0, 0.0))
+    folds = bpy.context.active_object
+    folds.name = "MapFolds"
+
     bpy.ops.mesh.primitive_cube_add(size=0.6, location=(2.0, 0.0, 0.0))
     solid = bpy.context.active_object
     solid.name = "MapSolid"
@@ -139,15 +157,17 @@ try:
         return vg
 
     paint(shell, "y")
+    paint(folds, "y")
     paint(solid, "z")
     # Pin ONE edge row of the shell. A fully pinned face is skipped by the face
     # and hinge dispatches, so pinning everything would hide the very tables
     # this asserts on.
     ymax = max(v.co.y for v in shell.data.vertices)
-    shell.vertex_groups.new(name="Edge").add(
-        [v.index for v in shell.data.vertices if abs(v.co.y - ymax) < 1e-5],
-        1.0, "REPLACE",
-    )
+    for obj in (shell, folds):
+        obj.vertex_groups.new(name="Edge").add(
+            [v.index for v in obj.data.vertices if abs(v.co.y - ymax) < 1e-5],
+            1.0, "REPLACE",
+        )
     zmax = max(v.co.z for v in solid.data.vertices)
     solid.vertex_groups.new(name="Edge").add(
         [v.index for v in solid.data.vertices if abs(v.co.z - zmax) < 1e-5],
@@ -155,7 +175,8 @@ try:
     )
 
     root = dh.configure_state(project_name="map_every_key", frame_count=2)
-    for name, obj, kind in (("Shell", shell, "SHELL"), ("Solid", solid, "SOLID")):
+    for name, obj, kind in (("Shell", shell, "SHELL"), ("Solid", solid, "SOLID"),
+                            ("Folds", folds, "SHELL")):
         grp = dh.api.solver.create_group(name, kind)
         grp.add(obj.name)
         grp.create_pin(obj.name, "Edge")
@@ -171,6 +192,8 @@ try:
         group.enable_strain_limit = True
         group.enable_plasticity = True
         group.enable_bend_plasticity = True
+        group.enable_shear_ratio = group is shell_group
+        group.shell_poisson_ratio = 0.4
         group.shrink_x = 1.0
         group.shrink_y = 1.0
         group.young_mod_density_normalized = True
@@ -181,6 +204,15 @@ try:
             entry.source_type = "VERTEX_GROUP"
             entry.source_name = "Grad"
             entry.target_value = target
+    folds_group = root.object_group_2
+    folds_group.keep_folds = True
+    for key, base, target in FOLDS_WINDOWS:
+        setattr(folds_group, FOLDS_BASE_PROP[key], base)
+        entry = folds_group.material_maps.add()
+        entry.parameter = key
+        entry.source_type = "VERTEX_GROUP"
+        entry.source_name = "Grad"
+        entry.target_value = target
     dh.log(f"authored {len(SHELL_WINDOWS)} shell and {len(SOLID_WINDOWS)} solid maps")
 
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
@@ -202,11 +234,13 @@ try:
 
     shell.data.calc_loop_triangles()
     n_shell_tri = len(shell.data.loop_triangles)
+    folds.data.calc_loop_triangles()
+    n_cloth_tri = n_shell_tri + len(folds.data.loop_triangles)
     n_tri = os.path.getsize(os.path.join(binp, "tri.bin")) // 24
     n_tet = os.path.getsize(os.path.join(binp, "tet.bin")) // 32
 
     def check(prefix, key, base, target, lo_i, hi_i, n_expected):
-        path = os.path.join(binp, "param", f"{prefix}-{key}.bin")
+        path = os.path.join(binp, "param", f"{prefix}-{SOLVER_NAME.get(key, key)}.bin")
         if not os.path.isfile(path):
             dh.record(f"A_{prefix}_{key}", False, {"missing": path})
             return
@@ -231,12 +265,14 @@ try:
 
     for key, base, target in SHELL_WINDOWS:
         check("tri", key, base, target, 0, n_shell_tri, n_tri)
+    for key, base, target in FOLDS_WINDOWS:
+        check("tri", key, base, target, n_shell_tri, n_cloth_tri, n_tri)
     for key, base, target in SOLID_TET_WINDOWS:
         check("tet", key, base, target, 0, n_tet, n_tet)
     for key, base, target in SOLID_SURFACE_WINDOWS:
         # The solid's own triangles are the suffix of the tri channel: rods
         # first, then pure shells, then SOLID surface triangles.
-        check("tri", key, base, target, n_shell_tri, n_tri, n_tri)
+        check("tri", key, base, target, n_cloth_tri, n_tri, n_tri)
 
     # CORRESPONDENCE. Every check above is a function of the multiset of
     # shipped values alone, so a permuted, mirrored or fully inverted weight
@@ -286,8 +322,11 @@ try:
 
     correlations = {}
     for key, _b, _t in SHELL_WINDOWS:
-        vals = read_f32(os.path.join(binp, "param", f"tri-{key}.bin"))
+        vals = read_f32(os.path.join(binp, "param", f"tri-{SOLVER_NAME.get(key, key)}.bin"))
         correlations[f"tri-{key}"] = best_axis(vals, tris, 3, 0, n_shell_tri)
+    for key, _b, _t in FOLDS_WINDOWS:
+        vals = read_f32(os.path.join(binp, "param", f"tri-{key}.bin"))
+        correlations[f"tri-{key}"] = best_axis(vals, tris, 3, n_shell_tri, n_cloth_tri)
     for key, _b, _t in SOLID_TET_WINDOWS:
         vals = read_f32(os.path.join(binp, "param", f"tet-{key}.bin"))
         correlations[f"tet-{key}"] = best_axis(vals, tets, 4, 0, n_tet)

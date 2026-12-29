@@ -66,15 +66,60 @@ def load_material_presets() -> dict:
     return _cache
 
 
-def get_preset_items(object_type: str) -> list:
+def _holds(group, key, want) -> bool:
+    """Whether *group* has the value *want* of a preset, as a float32 keeps it."""
+    have = getattr(group, key)
+    if isinstance(want, list):
+        return all(abs(h - w) <= 1e-6 * max(1.0, abs(w)) for h, w in zip(have, want))
+    if isinstance(want, (int, float)) and not isinstance(want, bool):
+        return abs(have - want) <= 1e-6 * max(1.0, abs(want))
+    return have == want
+
+
+def _values(preset: dict, group) -> dict:
+    """What applying *preset* writes on *group*, padlocks aside."""
+    rna = group.bl_rna.properties
+    return {k: v for k, v in preset.items() if k not in _SKIP_KEYS and k in rna}
+
+
+def preset_of(group) -> str:
+    """The preset whose every value *group* has now, or "".
+
+    Read from the values rather than remembered, so it is right after an edit,
+    a paste, a loaded profile, a padlocked parameter and an undo.
+    """
+    for name, preset in load_material_presets().items():
+        if preset.get("object_type") == group.object_type and all(
+            _holds(group, k, v) for k, v in _values(preset, group).items()
+        ):
+            return name
+    return ""
+
+
+def is_untouched(group) -> bool:
+    """Whether every parameter a preset of the group's Type writes is still
+    what a new group starts with."""
+    from ..models.groups import OBJECT_GROUP_DEFAULTS
+
+    return all(
+        _holds(group, key, OBJECT_GROUP_DEFAULTS[key])
+        for preset in load_material_presets().values()
+        if preset.get("object_type") == group.object_type
+        for key in _values(preset, group)
+        if key in OBJECT_GROUP_DEFAULTS
+    )
+
+
+def get_preset_items(object_type: str, custom: bool = False) -> list:
     """EnumProperty items for presets matching *object_type*.
 
     Returns ``[("NONE", "Select Preset...", ""), (name, name, description), ...]``
-    in file order. The caller (the EnumProperty ``items=`` callback) MUST stash
+    in file order. With *custom* the first one reads "Custom": the values are
+    those of no preset. The caller (the EnumProperty ``items=`` callback) MUST stash
     the returned list in a module-level reference, or Blender frees the strings
     and the dropdown renders garbage (see ``ui/object_group.py``).
     """
-    items = [("NONE", iface_("Select Preset..."), "")]
+    items = [("NONE", iface_("Custom") if custom else iface_("Select Preset..."), "")]
     for name, preset in load_material_presets().items():
         if preset.get("object_type") == object_type:
             items.append((name, name, preset.get("description", "")))

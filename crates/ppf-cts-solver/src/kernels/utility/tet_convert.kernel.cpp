@@ -57,13 +57,13 @@ tet_shape_gradients(const Mat3x3f &inverse_rest) {
     return gradient;
 }
 
-// The entry points, declared once each and rendered for four targets. The two
-// converters are two element gathers into one element scatter, as the face pair
-// is. The deformation gradient below reads its four positions THROUGH the
-// element's own index list, which is the indirect gather; the face twin in
+// The converters are called from inside the fused tet embed
+// (`energy/tet_force.kernel.cpp`) and have no entry point of their own. The
+// deformation gradient below is an entry: it reads its four positions THROUGH
+// the element's own index list, which is the indirect gather; the face twin in
 // `utility/face_deformation.kernel.cpp` carries the same shape and states why
 // the bound is the entry's work rather than the body's.
-// **THE MASS IS APPLIED HERE, NOT IN A SECOND PASS.** `energy.cu` writes
+// **THE MASS IS APPLIED HERE, NOT IN A SECOND PASS.** The reference writes
 // `mass * convert_force(...)` inside the one lambda that assembles a tet, with
 // the result in registers. Scaling in a separate `element_add_scaled` dispatch
 // meant materializing the UNSCALED pack to global memory and reading all of it
@@ -71,7 +71,6 @@ tet_shape_gradients(const Mat3x3f &inverse_rest) {
 // multiply is the same multiply by the same mass on the same value: the
 // destination it accumulated into opened at zero, so `+= mass * v` and
 // `= mass * v` are one expression.
-[[seam::entry(force)]]
 [[seam::device_fn]] inline Mat3x4f
 tet_convert_force(const Mat3x3f &gradient_f,
                       const Mat3x3f &inverse_rest, const float &mass) {

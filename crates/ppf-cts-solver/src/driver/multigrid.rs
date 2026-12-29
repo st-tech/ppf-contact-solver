@@ -59,7 +59,7 @@ use super::multigrid_grid::{self, Hierarchy, Mesh, Pattern, WIDTH};
 use super::operator::Operator;
 use super::scene::{Fatal, FatalResult};
 use crate::data::DataSet;
-use super::schwarz::OperatorRows;
+use super::schwarz::{operator_rows_record, OperatorRows};
 
 /// The step of a sweep on a row that has a level below it.
 ///
@@ -430,26 +430,14 @@ pub unsafe fn refresh<D: Device>(
     let step = state.step.handle();
     let inverse = state.inverse.handle();
     let levels = &state.levels;
-    let result = device.run("multigrid.refresh", |encoder| {
-        let fine = MultigridFineSmootherRowArgs {
-            dynamic_index: rows.dynamic_index,
-            dynamic_value: rows.dynamic_value,
-            dynamic_offset: rows.dynamic_offset,
-            reference_index: rows.reference_index,
-            reference_value: rows.reference_value,
-            reference_offset: rows.reference_offset,
-            global_value: rows.global_value,
-            fixed_index: rows.fixed_index,
-            fixed_offset: rows.fixed_offset,
-            fixed_value: rows.fixed_value,
-            transpose_pair: rows.transpose_pair,
-            transpose_offset: rows.transpose_offset,
+    let result = device.run_and_wait("multigrid.refresh", |encoder| {
+        let fine = operator_rows_record!(MultigridFineSmootherRowArgs, rows;
             diagonal: block_diagonal,
             step,
             inverse,
             count: vertices,
             seam_arena_count: 0,
-        };
+        );
         encoder.elements(&fine, vertices)?;
         for (depth, level) in levels.iter().enumerate() {
             if level.nodes == 0 {
@@ -457,29 +445,17 @@ pub unsafe fn refresh<D: Device>(
             }
             // `A P`, one finer row a thread
             if depth == 0 {
-                let product = MultigridProductFineRowArgs {
+                let product = operator_rows_record!(MultigridProductFineRowArgs, rows;
                     node_of: level.node_of.handle(),
                     weight_of: level.weight_of.handle(),
                     removed,
-                    dynamic_index: rows.dynamic_index,
-                    dynamic_value: rows.dynamic_value,
-                    dynamic_offset: rows.dynamic_offset,
-                    reference_index: rows.reference_index,
-                    reference_value: rows.reference_value,
-                    reference_offset: rows.reference_offset,
-                    global_value: rows.global_value,
-                    fixed_index: rows.fixed_index,
-                    fixed_offset: rows.fixed_offset,
-                    fixed_value: rows.fixed_value,
-                    transpose_pair: rows.transpose_pair,
-                    transpose_offset: rows.transpose_offset,
                     row_sum,
                     reach_offset: level.reach_offset.handle(),
                     reach_column: level.reach_column.handle(),
                     reach_value: level.reach_value.handle(),
                     count: vertices,
                     seam_arena_count: 0,
-                };
+                );
                 encoder.elements(&product, vertices)?;
             } else {
                 let above = &levels[depth - 1];
@@ -529,7 +505,7 @@ pub unsafe fn refresh<D: Device>(
     });
     match result {
         Ok(_) => Ok(()),
-        Err(Fault::Device { diag, .. }) => Err(Fatal::invariant(format!(
+        Err(Fault::Device { region: "multigrid.refresh", diag }) => Err(Fatal::invariant(format!(
             "solver driver: the multigrid preconditioner could not be built from this Newton \
              operator: {} check(s) failed. Either a smoother block is not positive definite, \
              which means the assembled operator is NaN, infinite or indefinite and is an \
@@ -703,11 +679,11 @@ pub fn dump_on_breakdown<D: Device>(
     residual: Handle,
     preconditioned: Handle,
 ) -> FatalResult<()> {
-    if std::env::var_os("PPF_DUMP_MG_ON_BREAKDOWN").is_none() {
+    if !crate::env_options::dump_mg_on_breakdown() {
         return Ok(());
     }
     use std::io::Write;
-    let dir = std::env::var("PPF_DUMP_DIR").unwrap_or_else(|_| ".".to_string());
+    let dir = crate::env_options::dump_dir();
     let mut manifest: Vec<String> = Vec::new();
     let mut put = |name: &str, kind: &str, bytes: Vec<u8>, len: usize| {
         let path = format!("{dir}/mg_{name}.bin");
@@ -1086,6 +1062,7 @@ mod tests {
                 rows: n as u32,
             },
             diagonal: diagonal.handle(),
+            removed,
             difference: None,
             tie: None,
         };

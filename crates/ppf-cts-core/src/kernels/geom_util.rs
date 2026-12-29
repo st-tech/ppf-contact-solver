@@ -4,7 +4,7 @@
 // License: Apache v2.0
 //
 // Shared geometric helpers used across BVH, intersection, and proximity
-// kernels. Single source so signatures, inlining, and numerics stay
+// kernels, and by the solver crate's statistics and restitution. Single source so signatures, inlining, and numerics stay
 // identical at every call site.
 
 /// Fetch vertex `idx` from a flat `[x, y, z, x, y, z, ...]` buffer.
@@ -16,17 +16,17 @@ pub(super) fn vert3(verts: &[f64], idx: i32) -> [f64; 3] {
 }
 
 #[inline]
-pub(super) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[inline]
-pub(super) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 #[inline]
-pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],

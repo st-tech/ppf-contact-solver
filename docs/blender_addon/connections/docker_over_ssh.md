@@ -22,7 +22,7 @@ Purple dashed arrows carry TCP to `ppf-cts-server` through an SSH tunnel.
 ## Before You Start
 
 - Your SSH account can run `docker`, for example via the `docker` group. The
-  add-on runs `docker ps`, `inspect`, `start`, `port`, and `exec`.
+  add-on runs `docker container inspect`, `start`, `port`, and `exec`.
 - A solver container exists on the remote host; the add-on never creates one.
   Create it as in [Docker (Local)](docker.md#setup): `--name
   ppf-contact-solver`, `--gpus all`, and `-p 9090:9090`.
@@ -101,23 +101,17 @@ needs internet access. The panel shows *Installing...*, then any error.
 
 ## Troubleshooting
 
-- **`Error: ...`** after **Connect**: remote `docker ps` or `docker inspect`
-  failed. Docker may be missing or stopped, or your account may lack
-  permission.
-- **`Container 'X' does not exist.`**: wrong name, or removed. Run
-  `docker ps -a` on the remote.
-- **`Error starting container 'X': ...`**: the daemon's reason follows the
-  colon.
-- **`Docker port N is not exposed on container 'X' ...`**: recreate it with
-  `-p N:N` (see {ref}`publishing <docker-port-publishing>`).
-- **`Server port N is already in use on the remote host ...`**: a stale
-  `ppf-cts-server` is likely: press **Force Terminate Process**. Or
-  **Disconnect**, set another published **Docker Port**, and **Connect**.
-- **`Server reached SERVER_READY but the client cannot reach it ...`**: the SSH
-  tunnel cannot reach the server. Check that the container
-  {ref}`publishes the port <docker-port-publishing>`.
-- **`Server startup timed out.`**: the server was not ready within 16 seconds.
-  Check `server.log` in **Container Path**; the panel prints its last 20 lines.
+Find the message you see:
+
+| Message | Cause and fix |
+| ------- | ------------- |
+| **`Error: ...`** after **Connect** | Remote `docker container inspect` failed. Docker may be missing or stopped, or your account may lack permission. |
+| **`Container 'X' does not exist.`** | Wrong name, or removed. Run `docker ps -a` on the remote. |
+| **`Error starting container 'X': ...`** | The daemon's reason follows the colon. |
+| **`Docker port N is not exposed on container 'X' ...`** | Recreate it with `-p N:N` (see {ref}`publishing <docker-port-publishing>`). |
+| **`Server port N is already in use on the remote host ...`** | A stale `ppf-cts-server` is likely: press **Force Terminate Process**. Or **Disconnect**, set another published **Docker Port**, and **Connect**. |
+| **`Server reached SERVER_READY but the client cannot reach it ...`** | The SSH tunnel cannot reach the server. Check that the container {ref}`publishes the port <docker-port-publishing>` under the same number. |
+| **`Server startup timed out.`** | The server was not ready within 16 seconds. Check `server.log` in **Container Path**; the panel prints its last 20 lines. |
 
 For SSH errors, see [Troubleshooting](../troubleshooting.md) and
 [SSH (Direct)](ssh.md).

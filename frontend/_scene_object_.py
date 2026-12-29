@@ -110,6 +110,7 @@ class Object:
         # exactly and the calibrated presets keep their meaning.
         self._param_spatial: dict[str, tuple[list, list[float], float]] = {}
         self._param_spatial_elem: dict[tuple[str, str], list] = {}
+        self._param_scale: dict[str, np.ndarray] = {}
         self.clear()
 
     # [feature] frontend:Object.name
@@ -335,6 +336,51 @@ class Object:
         self._param_spatial[key] = (frames, t, float(target))
         return self
 
+    # [feature] frontend:Object.set_param_scale
+    def set_param_scale(self, key: str, factors) -> "Object":
+        """Multiply one material parameter by a factor that varies over a shell.
+
+        The factor comes last: it multiplies what the parameter, its
+        animation and its spatial map give. Use it for a strip that is
+        thicker than the rest, as where the cloth lies double along a seam.
+        Each triangle takes the mean of its own vertices' factors.
+
+        Args:
+            key (str): The material parameter key. Must exist on this object.
+            factors: One factor per vertex of this object, above zero.
+
+        Returns:
+            Object: This object, for chaining.
+
+        Raises:
+            KeyError: If ``key`` is not a parameter of this object.
+            ValueError: If the object is no shell, or the factors are not one
+                finite number above zero for each vertex.
+
+        Example:
+            Make the first 20 vertices of a sheet three times as hard to bend::
+
+                factors = np.ones(len(V))
+                factors[:20] = 3.0
+                scene.add("sheet").set_param_scale("bend", factors)
+        """
+        if self.obj_type != "tri":
+            raise ValueError(
+                f"a factor on '{key}' needs a shell, and this is a '{self.obj_type}' object"
+            )
+        if key not in self._param.key_list():
+            raise KeyError(f"Parameter '{key}' not found on a '{self.obj_type}' object")
+        scale = np.asarray(factors, dtype=np.float64).ravel()
+        n_vert = len(self.get("V"))
+        if len(scale) != n_vert:
+            raise ValueError(
+                f"the factors on '{key}' are {len(scale)}, but the object has {n_vert} vertices"
+            )
+        if not (np.isfinite(scale) & (scale > 0.0)).all():
+            raise ValueError(f"a factor on '{key}' is not a finite number above zero")
+        self._param_scale[key] = scale
+        return self
+
     # [feature] frontend:Object.param_spatial
     @property
     def param_spatial(self) -> dict:
@@ -347,6 +393,10 @@ class Object:
         """Parameters whose map changes over time."""
         return [k for k, (frames, _t, _target) in self._param_spatial.items()
                 if len(frames) > 1]
+
+    def _varies(self, key: str) -> bool:
+        """Whether `key` has a map or a factor, so its elements differ."""
+        return key in self._param_spatial or key in self._param_scale
 
     def _reduced_weights(self, key: str, element_key: str) -> list:
         """`key`'s weight samples reduced to one coefficient per element."""
@@ -370,7 +420,8 @@ class Object:
     def element_param_values(
         self, key: str, base: float, time: float, element_key: str = "F"
     ) -> Optional[np.ndarray]:
-        """This object's per-element values for `key`, or None with no map.
+        """This object's per-element values for `key`, or None where every
+        element has the same: with no map and no factor.
 
         `base` is the value the map blends away from, which is the object's
         static parameter for an unanimated key and that frame's value for an
@@ -383,12 +434,16 @@ class Object:
         the interpolation runs on the reduced arrays.
         """
         entry = self._param_spatial.get(key)
+        scale = self._param_scale.get(key)
+        if scale is not None:
+            scale = scale[np.asarray(self.get(element_key))].mean(axis=1)
         if entry is None:
-            return None
+            return None if scale is None else base * scale
         _frames, times, target = entry
         reduced = self._reduced_weights(key, element_key)
         w_elem = _interp_samples(reduced, times, time)
-        return base + (target - base) * w_elem
+        values = base + (target - base) * w_elem
+        return values if scale is None else values * scale
 
     # [feature] frontend:Object.set_param_anim
     def set_param_anim(self, key: str, values: list[float]) -> "Object":
@@ -669,11 +724,28 @@ class Object:
         # by the decoder from the per-object ``bend_rest_vert`` scene field
         # (already transformed to world space, matching ``vertex(True)``).
         self._bend_rest_vert: Optional[np.ndarray] = None
+        # Edges that rest folded and their angles in degrees, set through
+        # ``set_fold_lines``.
+        self._fold_edge: Optional[np.ndarray] = None
+        self._fold_angle: Optional[np.ndarray] = None
+        # Edges whose rest angle is offset, the key times and the offsets in
+        # degrees, one row per key, set through ``set_rest_angle_map``.
+        self._angle_edge: Optional[np.ndarray] = None
+        self._angle_time: Optional[np.ndarray] = None
+        self._angle_value: Optional[np.ndarray] = None
+        # Edges that carry a thread, set through ``set_stitch_lines``: the
+        # edges, the line each belongs to, and its stretch, bend and shorten.
+        self._line_edge: Optional[np.ndarray] = None
+        self._line_id: Optional[np.ndarray] = None
+        self._line_value: Optional[np.ndarray] = None
         # Optional time-varying bending reference: keyframe times (seconds)
         # and per-keyframe world-space vertices, set by
         # ``set_bend_rest_vert_anim``.
         self._bend_rest_vert_times: Optional[np.ndarray] = None
         self._bend_rest_vert_anim: Optional[np.ndarray] = None
+        # Optional rest shape a shell is measured against instead of its
+        # starting pose, set by ``set_rest_vert``.
+        self._rest_vert: Optional[np.ndarray] = None
         # Optional time-varying rest shape: keyframe times (seconds) and
         # per-keyframe world-space vertices, set by ``set_rest_vert_anim``.
         self._rest_vert_times: Optional[np.ndarray] = None
@@ -2176,6 +2248,11 @@ class Object:
                 ``stitch-stiffness`` a softer spring: the force at an
                 extension ``d`` is ``stiffness * d / l0``.
 
+        Setting the ``stitch-weld`` parameter welds a shell's stitches
+        instead: the vertices each one joins become one simulated vertex, so
+        the seam stretches and bends as if the mesh had none. They must start
+        together, which :meth:`Scene.build` checks.
+
         Returns:
             Object: The stitched object.
 
@@ -2192,6 +2269,10 @@ class Object:
             Hold each stitch at the distance its two points start at::
 
                 scene.add("dress").stitch("glue", rest_length="initial")
+
+            Weld a seam whose two borders already meet::
+
+                scene.add("dress").stitch("glue").param.set("stitch-weld", 1.0)
         """
         # Static check first (matches Python source: avoids asset fetch
         # when the object is already pinned every-vertex).
@@ -2245,6 +2326,135 @@ class Object:
         self._bend_rest_vert = np.ascontiguousarray(vert, dtype=np.float64)
         return self
 
+    # [feature] frontend:Object.set_fold_lines
+    def set_fold_lines(self, edge, angle) -> "Object":
+        """Rest chosen edges of a shell folded: a pressed pleat, a crease.
+
+        Each listed edge rests at its angle; every other edge keeps the rest
+        angle it has. A listed edge wins over a bending reference
+        (:meth:`set_bend_rest_vert`), an animated one included.
+
+        Args:
+            edge: ``(K, 2)`` vertex pairs of this object, in either order. Two
+                triangles must share each edge.
+            angle: ``(K,)`` degrees from -180 to 180, or one number for all.
+                Positive folds toward the side the face normals point to.
+
+        Example:
+            Press a crease into a sheet::
+
+                sheet.set_fold_lines([[4, 5], [5, 6]], 170.0)
+        """
+        edge = np.asarray(edge)
+        if edge.ndim != 2 or edge.shape[1] != 2 or not np.issubdtype(edge.dtype, np.integer):
+            raise ValueError(f"fold lines are (K, 2) vertex numbers, got {edge.dtype} {edge.shape}")
+        angle = np.asarray(angle, dtype=np.float64)
+        if angle.ndim == 0:
+            angle = np.full(len(edge), float(angle))
+        if angle.shape != (len(edge),):
+            raise ValueError(f"{len(edge)} fold lines have {angle.shape} angles")
+        self._fold_edge = np.ascontiguousarray(edge, dtype=np.int64)
+        self._fold_angle = np.ascontiguousarray(angle)
+        return self
+
+    # [feature] frontend:Object.set_rest_angle_map
+    def set_rest_angle_map(self, edge, angle, time=None) -> "Object":
+        """Offset the rest angle of chosen edges of a shell, still or over time.
+
+        The offset adds to the rest angle an edge has otherwise: its pose, its
+        reference shape, that reference animated, or a fold line. Small random
+        offsets start a cloth with weak wrinkles.
+
+        Args:
+            edge: ``(K, 2)`` vertex pairs of this object, in either order. Each
+                must be an edge exactly two triangles share.
+            angle: Offsets in degrees, from -180 to 180. Without ``time``, one
+                number or ``(K,)``. With it, ``(T, K)``, a row per key.
+                Positive folds toward the side the face normals point to.
+            time: ``(T,)`` key times in seconds, strictly increasing from 0 or
+                later. The offset is linear between keys and held outside them.
+
+        Bend plasticity goes with a still offset, which it starts from, and is
+        refused beside one with more than one key.
+
+        Example:
+            Let weak wrinkles come in over the first second::
+
+                wrinkle = np.random.default_rng(0).normal(0.0, 5.0, len(edge))
+                sheet.set_rest_angle_map(edge, [0.0 * wrinkle, wrinkle], [0.0, 1.0])
+        """
+        edge = np.asarray(edge)
+        if edge.ndim != 2 or edge.shape[1] != 2 or not np.issubdtype(edge.dtype, np.integer):
+            raise ValueError(f"a rest angle map lists (K, 2) vertex numbers, got {edge.dtype} {edge.shape}")
+        angle = np.asarray(angle, dtype=np.float64)
+        if time is None:
+            if angle.shape not in ((), (len(edge),)):
+                raise ValueError(f"{len(edge)} edges of a rest angle map have {angle.shape} angles")
+            time, angle = np.zeros(1), np.broadcast_to(angle, (1, len(edge)))
+        time = np.array(time, dtype=np.float64)
+        if time.ndim != 1 or not len(time) or not np.isfinite(time).all() or time[0] < 0.0 or (np.diff(time) <= 0.0).any():
+            raise ValueError("the key times of a rest angle map must be 0 or later and strictly increase")
+        if angle.shape != (len(time), len(edge)):
+            raise ValueError(
+                f"a rest angle map of {len(edge)} edges and {len(time)} keys needs "
+                f"({len(time)}, {len(edge)}) angles, got {angle.shape}"
+            )
+        self._angle_edge = np.ascontiguousarray(edge, dtype=np.int64)
+        self._angle_time = time
+        self._angle_value = np.array(angle)
+        return self
+
+    # [feature] frontend:Object.set_stitch_lines
+    def set_stitch_lines(self, edge, line, stretch=0.0, bend=0.0, shorten=0.0) -> "Object":
+        """Let chosen edges of a shell carry a thread: embroidery, topstitching.
+
+        A line stiffens the cloth along its edges and, if shortened, puckers
+        it. It has no weight, no thickness and no contact of its own. The
+        stiffnesses are those of a strip of this cloth 1 cm wide, so they hold
+        for any density and any mesh.
+
+        Args:
+            edge: ``(K, 2)`` vertex pairs of this object, in either order, each
+                an edge of its triangles.
+            line: ``(K,)`` numbers saying which line an edge belongs to, or one
+                number for all. A line bends where exactly two of its own edges
+                meet, so lines may cross.
+            stretch: How stiff a line is along itself: the Young's modulus of
+                the strip, in the unit of ``young-mod``. The default shell model
+                pulls along an axis with ``young-mod / (2 (1 + poiss-rat))``, so
+                a cloth of that model is softer than a line of the same value.
+            bend: How much a line resists leaving the curve it was drawn in, in
+                the unit of a rod's ``bend``.
+            shorten: How much shorter than drawn a line rests, from 0 to below
+                1. 0.1 is a thread pulled 10% tight. It acts through ``stretch``.
+
+            Each value is one number, or ``(K,)``, one per edge.
+
+        A line is elastic, also where the cloth is plastic. It takes the cloth's
+        damping, which may not be keyframed beside it.
+
+        Example:
+            Pucker a sheet along one row of its vertices::
+
+                sheet.set_stitch_lines([[4, 5], [5, 6]], 0, stretch=5000.0, shorten=0.2)
+        """
+        edge = np.asarray(edge)
+        if edge.ndim != 2 or edge.shape[1] != 2 or not np.issubdtype(edge.dtype, np.integer):
+            raise ValueError(f"stitch lines are (K, 2) vertex numbers, got {edge.dtype} {edge.shape}")
+        line = np.asarray(line)
+        if not np.issubdtype(line.dtype, np.integer) or line.shape not in ((), (len(edge),)):
+            raise ValueError(f"{len(edge)} stitch line edges have {line.dtype} {line.shape} line numbers")
+        values = []
+        for name, value in (("stretch", stretch), ("bend", bend), ("shorten", shorten)):
+            value = np.asarray(value, dtype=np.float64)
+            if value.shape not in ((), (len(edge),)):
+                raise ValueError(f"{len(edge)} stitch line edges have {value.shape} {name} values")
+            values.append(np.broadcast_to(value, (len(edge),)))
+        self._line_edge = np.ascontiguousarray(edge, dtype=np.int64)
+        self._line_id = np.array(np.broadcast_to(line, (len(edge),)), dtype=np.int64)
+        self._line_value = np.stack(values, axis=1)
+        return self
+
     # [feature] frontend:Object.set_bend_rest_vert_anim
     def set_bend_rest_vert_anim(self, times, verts) -> "Object":
         """Animate the reference vertices of the bending rest angle.
@@ -2294,6 +2504,46 @@ class Object:
         self._bend_rest_vert_anim = verts
         return self
 
+    # [feature] frontend:Object.set_rest_vert
+    def set_rest_vert(self, vert) -> "Object":
+        """Give a shell a rest shape apart from the pose it starts in.
+
+        Stretch is measured against ``vert`` from the first step, so a garment
+        can be cut flat, as a tailor cuts cloth, and start wrapped around a
+        body: every edge pulls toward its length in the flat piece. The rest
+        shape holds for the whole run. Where it lies does not matter, only its
+        shape; the mass is that of its area.
+
+        The bending rest angle is separate: it is flat unless the object's
+        bending settings say otherwise (:meth:`set_bend_rest_vert`).
+
+        Refused when the scene is built: a rest shape that collapses a
+        triangle, a strain limit the starting pose already passes, and an
+        animated rest shape or a pin tracking its rest shape on the same
+        object. Welded pieces each keep their own. Solids and rods do not take
+        one.
+
+        Args:
+            vert: ``(N, 3)`` vertices in the order of :meth:`vertex`.
+
+        Example:
+            Start a flat sheet rolled into a tube::
+
+                flat = sheet.vertex(True).copy()
+                sheet.set_rest_vert(flat)
+        """
+        vert = np.ascontiguousarray(vert, dtype=np.float64)
+        if self.obj_type != "tri":
+            raise ValueError(
+                f"a rest shape applies to a shell; this object is a {self.obj_type}"
+            )
+        if vert.ndim != 2 or vert.shape[1] != 3:
+            raise ValueError(f"vert must have shape (N, 3), got {vert.shape}")
+        if not np.all(np.isfinite(vert)):
+            raise ValueError("rest-shape vertices must be finite")
+        self._rest_vert = vert
+        return self
+
     # [feature] frontend:Object.set_rest_vert_anim
     def set_rest_vert_anim(self, times, verts) -> "Object":
         """Animate this object's rest shape.
@@ -2303,9 +2553,11 @@ class Object:
         body settles toward each keyframe's shape while contact and gravity
         still act on it. A shell takes its stretch rest lengths from the
         keyframes (a garment can get shorter or longer), and a solid its whole
-        volume, interior included. The solver interpolates the rest shape
-        linearly between keyframes, holding the first keyframe before it and
-        the last one after it. Topology stays fixed.
+        volume, interior included. The first keyframe holds before it
+        and the last one after it. Between two keyframes the solver mixes the
+        INVERSES of each element's rest edges linearly, so a size on the way is
+        a little nearer the smaller one; add keyframes where that matters.
+        Topology stays fixed.
 
         The bending rest angle of a shell is not part of this rest shape: it
         stays what the object's bending settings make it

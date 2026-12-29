@@ -14,6 +14,8 @@
 #   B. ``deleted_object_is_missing`` -- after one object is deleted the pair
 #      reports missing true, the name the panel draws, and a problem that says
 #      the object no longer exists, not that the stitch has no points.
+#   C. ``refused_look_up_writes_nothing`` -- a pair tool refusing two objects
+#      that have no pair gives neither of them an identity.
 
 from __future__ import annotations
 
@@ -77,6 +79,22 @@ try:
               {"pairs": pairs})
 
     call("clear_merge_pairs")
+    fresh = []
+    for name, z in (("Fresh", 1.0), ("Other", 2.0)):
+        bpy.ops.mesh.primitive_grid_add(x_subdivisions=4, y_subdivisions=4, location=(0, 0, z))
+        bpy.context.object.name = name
+        fresh.append(bpy.context.object)
+    asked = {
+        tool: call(tool, {"object_a": "Fresh", "object_b": "Other", **extra})
+        for tool, extra in (("list_seams", {}), ("set_merge_pair_properties", {"weld": True}),
+                            ("resnap_merge_pair", {}), ("remove_merge_pair", {}))
+    }
+    asked["itself"] = call("add_merge_pair", {"object_a": "Fresh", "object_b": "Fresh"})
+    stamped = {o.name: sorted(o.keys()) for o in fresh if "_solver_uuid" in o.keys()}
+    mcp_check(result, "C_refused_look_up_writes_nothing",
+              all(a.get("status") == "error" for a in asked.values()) and not stamped,
+              {"replies": asked, "stamped": stamped})
+
     call("clear_solver")
     mcp_mod.stop_mcp_server()
 

@@ -80,10 +80,6 @@
 //! on a recorded exception that stops occurring, and on a binding kept with no
 //! reason at its declaration.
 
-// The trait is the whole target surface, and a caller reaches only the part its
-// converted phases need. An unused method here is a method a target still owes
-// rather than dead code, and each one is named in the module comment above.
-#![allow(dead_code)]
 
 use std::fmt;
 
@@ -135,11 +131,6 @@ pub enum Scatter {
 }
 
 /// One kernel's declaration.
-///
-/// `Bound` (bandwidth, compute, latency) is deliberately ABSENT. It belongs here
-/// the moment a target acts on it, and [`crate::sched::threads_for`] is the
-/// function that would; no target caps its pool per phase today, and a field no
-/// implementation reads is worse than a missing one.
 #[derive(Clone, Copy, Debug)]
 pub struct KernelDecl {
     pub id: KernelId,
@@ -257,18 +248,6 @@ impl HostRef {
         }
     }
 
-    /// As [`HostRef::at`], for a buffer the kernel writes.
-    ///
-    /// # Safety
-    /// As [`HostRef::at`], and no other reference to the same elements may be
-    /// live across the dispatch.
-    pub unsafe fn at_mut<T>(ptr: *mut T, count: usize) -> Self {
-        HostRef {
-            addr: ptr as u64,
-            bytes: (std::mem::size_of::<T>() * count) as u64,
-        }
-    }
-
     pub fn addr(self) -> u64 {
         self.addr
     }
@@ -345,6 +324,10 @@ const _: () = assert!(std::mem::size_of::<Handle>() == 16);
 /// target. A request below it is refused rather than raised, because raising it
 /// would answer a question the caller got wrong instead of asking it.
 pub const MIN_ALIGN: usize = 4;
+
+/// The most bytes one allocation may hold: a [`Handle`]'s offset is 32 bits of
+/// bytes. A target may allow less, and refuses by name what it cannot hold.
+pub const MAX_ALLOCATION_BYTES: usize = 4 << 30;
 
 impl Handle {
     /// Names nothing. Distinct from a zero-LENGTH handle, which names a real
@@ -614,7 +597,10 @@ impl<T: Pod> Buffer<T> {
         // on them was a fifth of their bytes held for nothing. A buffer that
         // does grow pays at most one more growth over the whole run, and never
         // fewer.
-        let want = count + count / 4;
+        //
+        // AND NEVER PAST WHAT ONE ALLOCATION MAY HOLD: a count that fits is
+        // not refused for the headroom on top of it.
+        let want = (count + count / 4).min((MAX_ALLOCATION_BYTES / width.max(1)).max(count));
         if self.handle.is_none() {
             let first = if headroom_first { want } else { count };
             self.handle = device.alloc(first, width, align, label)?;
@@ -714,95 +700,6 @@ impl<T: Pod> Buffer<T> {
         self.read(device, index, &mut value)?;
         Ok(value[0])
     }
-}
-
-/// Whether an elided upload should be checked against the device instead of
-/// trusted, from `PPF_VERIFY_UPLOAD_ELISION`.
-///
-/// **THIS EXISTS BECAUSE THE ELISION RESTS ON A CLAIM ABOUT THE WHOLE TREE,
-/// not on anything the type system enforces.** [`StagedBuffer::upload_span`]
-/// skips a transfer whose bytes are already on the device, which is only true
-/// while nothing but the host writes that allocation. That holds by
-/// construction today, [`StagedBuffer::handle`] taking `&self` and the
-/// kernel-written direction being [`ReadbackBuffer`], but a violation would be
-/// SILENT: a dispatch would read what a kernel left rather than what the host
-/// staged. Turning this on downloads every elided span and compares it, which
-/// converts the claim into a measurement at the cost of making the elision
-/// slower than the copy it removes. Run a scene under it after changing who
-/// writes a staged buffer.
-fn verify_upload_elision() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PPF_VERIFY_UPLOAD_ELISION").is_ok_and(|v| v != "0"))
-}
-
-/// A staged prefix's contents at the moment an upload declared it finished,
-/// kept only under `PPF_VERIFY_UPLOAD_ELISION`.
-///
-/// **IT IS HOW THAT KNOB REACHES THE MAPPED REPRESENTATION.** `verify_elided`
-/// answers the question by downloading the span an upload skipped and comparing
-/// it, which where the host side IS the allocation is a comparison of memory
-/// with itself and can never fail. So the same claim, that nothing but the host
-/// writes a staged allocation, is checked FORWARD instead: the prefix is
-/// fingerprinted when the upload returns and answered for at the next host
-/// access. A difference means something wrote the allocation in between, and on
-/// that representation the only candidate is a kernel.
-struct UploadWitness {
-    /// The prefix the upload named, which is the span the claim covers.
-    count: usize,
-    /// That prefix's bytes when the upload returned.
-    hash: u64,
-}
-
-/// FNV-1a over a prefix's bytes, for [`UploadWitness`].
-///
-/// A HASH RATHER THAN A COPY, because this is answered at every `at` and every
-/// `host` rather than once per transfer, and what it must not miss is THAT the
-/// bytes changed rather than which of them did. `verify_elided` keeps the byte
-/// position because it already holds both arrays; here holding a second array
-/// would be the copy the representation exists to remove.
-fn prefix_hash<T: Pod>(cells: &[T], count: usize) -> u64 {
-    // THE BOUND IS CHECKED WHERE THE `unsafe` IS. A witness outlives nothing
-    // that can shorten the host side, `size` and `free` both dropping it, so
-    // this holds by construction; it is asserted because what it guards is a
-    // raw read rather than an index.
-    assert!(
-        count <= cells.len(),
-        "a witness of {count} elements runs past a staged buffer of {}",
-        cells.len()
-    );
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    if count == 0 {
-        return hash;
-    }
-    // Safety: `T: Pod`, so the elements are plain bytes with no padding, which
-    // is the same reasoning `Buffer::write` makes, and `count` is a prefix of
-    // this slice.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(
-            cells.as_ptr().cast::<u8>(),
-            count * std::mem::size_of::<T>(),
-        )
-    };
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Whether a host view should be proved to alias the allocation, from
-/// `PPF_VERIFY_HOST_VIEW`.
-///
-/// **THE ELISION VERIFIER CANNOT ASK THIS QUESTION.** `verify_elided` compares
-/// the host side against a download; on the mapped representation that is a
-/// comparison of memory with itself and can never fail, so a knob that looked
-/// like coverage would be coverage of nothing. What is worth checking there is
-/// the claim underneath: that the address the backend handed back addresses the
-/// same bytes `read` returns. Turning this on checks that at every call that
-/// has a device, in both directions, and restores what it touched.
-fn verify_host_view() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PPF_VERIFY_HOST_VIEW").is_ok_and(|v| v != "0"))
 }
 
 /// A window of an allocation the host can address directly, where the target
@@ -1042,10 +939,10 @@ fn take_cells<T: Pod + Default>(
     Ok(cells)
 }
 
-/// Re-resolve a held view and require the address to be unchanged.
+/// Re-resolve a held view and require the address to be unchanged, at a call
+/// that has a device. A debug build only; a release build returns at once.
 ///
-/// THE CHEAP HALF OF [`verify_host_view_aliases`], split out because it is the
-/// half a debug build can afford at every call: it allocates nothing and moves
+/// A debug build can afford it at every call: it allocates nothing and moves
 /// no bytes. A view is dropped and re-taken only where the block can move, so an
 /// address that has changed under one means something relocated the block
 /// without the buffer being told.
@@ -1054,6 +951,9 @@ fn verify_host_view_address<T: Pod + Default>(
     buffer: &Buffer<T>,
     cells: &HostCells<T>,
 ) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     let len = cells.len();
     let HostCells::Mapped(view) = cells else {
         return;
@@ -1065,111 +965,15 @@ fn verify_host_view_address<T: Pod + Default>(
     // Safety: the handle names the live allocation and the window is its own
     // logical length.
     let again = unsafe { device.host_view(buffer.handle(), 0, bytes) }
-        .expect("PPF_VERIFY_HOST_VIEW: the view could not be re-taken")
-        .expect("PPF_VERIFY_HOST_VIEW: the target stopped serving a view");
+        .expect("host view: the view could not be re-taken")
+        .expect("host view: the target stopped serving a view");
     assert_eq!(
         again.as_ptr(),
         view.ptr.as_ptr().cast::<u8>(),
-        "PPF_VERIFY_HOST_VIEW: the allocation's host address moved while a \
+        "host view: the allocation's host address moved while a \
          view of it was held, so something relocated the block without this \
          buffer re-taking the view"
     );
-}
-
-/// Prove that a host view really aliases the allocation.
-///
-/// PANICS on a mismatch rather than returning a `Fault`, on the same grounds
-/// `verify_elided` does: a difference means every access through the view was
-/// already reading or writing the wrong memory, and there is no recovery to
-/// offer.
-fn verify_host_view_aliases<T: Pod + Default>(
-    device: &mut impl Device,
-    buffer: &Buffer<T>,
-    cells: &mut HostCells<T>,
-) {
-    let len = cells.len();
-    if len == 0 || !cells.is_mapped() {
-        return;
-    }
-    // THE CURRENT ADDRESS, FIRST.
-    verify_host_view_address(device, buffer, cells);
-
-    // PASSIVELY, SECOND: the current contents must come back equal through the
-    // ordinary transfer.
-    let bytes = len * std::mem::size_of::<T>();
-    let mut mirror = vec![T::default(); len];
-    buffer
-        .read(device, 0, &mut mirror)
-        .expect("PPF_VERIFY_HOST_VIEW: the allocation could not be read back");
-    {
-        // Safety: `T: Pod`, so both are plain bytes of a known width.
-        let seen =
-            unsafe { std::slice::from_raw_parts(cells.as_slice().as_ptr().cast::<u8>(), bytes) };
-        let back = unsafe { std::slice::from_raw_parts(mirror.as_ptr().cast::<u8>(), bytes) };
-        if let Some(at) = seen.iter().zip(back).position(|(a, b)| a != b) {
-            panic!(
-                "PPF_VERIFY_HOST_VIEW: the host view and the allocation differ at \
-                 byte {at}, so the address the backend returned does not name the \
-                 bytes `read` returns"
-            );
-        }
-    }
-
-    // ACTIVELY, LAST, because equal contents prove nothing about an array that
-    // is all one value, which a freshly sized buffer is. One element's bytes are
-    // inverted through the view, read back through the seam, and restored.
-    let width = std::mem::size_of::<T>();
-    // Safety: as above.
-    let saved: Vec<u8> =
-        unsafe { std::slice::from_raw_parts(cells.as_slice().as_ptr().cast::<u8>(), width) }
-            .to_vec();
-    let probe: Vec<u8> = saved.iter().map(|byte| !*byte).collect();
-    {
-        // Safety: as above, and the borrow is exclusive.
-        let cell = unsafe {
-            std::slice::from_raw_parts_mut(cells.as_mut_slice().as_mut_ptr().cast::<u8>(), width)
-        };
-        cell.copy_from_slice(&probe);
-    }
-    let mut one = [T::default()];
-    let read = buffer.read(device, 0, &mut one);
-    {
-        // RESTORED BEFORE THE STATUS IS READ, so a failed read leaves the
-        // allocation holding what it held.
-        // Safety: as above.
-        let cell = unsafe {
-            std::slice::from_raw_parts_mut(cells.as_mut_slice().as_mut_ptr().cast::<u8>(), width)
-        };
-        cell.copy_from_slice(&saved);
-    }
-    read.expect("PPF_VERIFY_HOST_VIEW: the probe could not be read back");
-    // Safety: as above.
-    let came_back = unsafe { std::slice::from_raw_parts(one.as_ptr().cast::<u8>(), width) };
-    assert_eq!(
-        came_back,
-        &probe[..],
-        "PPF_VERIFY_HOST_VIEW: a write through the host view did not reach the \
-         allocation, so the backend handed back a copy rather than a view"
-    );
-}
-
-/// Run whichever host-view check this build asks for, at a call that has a
-/// device.
-///
-/// ONE CALL RATHER THAN TWO, so the knob and the debug build cannot both fire
-/// and pay for the address check twice. A debug build gets the address
-/// re-resolution, which allocates nothing; `PPF_VERIFY_HOST_VIEW` gets that plus
-/// the byte comparison and the active probe.
-fn maybe_verify_host_view<T: Pod + Default>(
-    device: &mut impl Device,
-    buffer: &Buffer<T>,
-    cells: &mut HostCells<T>,
-) {
-    if verify_host_view() {
-        verify_host_view_aliases(device, buffer, cells);
-    } else if cfg!(debug_assertions) {
-        verify_host_view_address(device, buffer, cells);
-    }
 }
 
 /// A device allocation with a host copy the caller fills, and the upload between
@@ -1217,10 +1021,6 @@ pub struct StagedBuffer<T> {
     /// slice it hands out covers the whole array and it cannot see which
     /// elements move.
     clean: usize,
-    /// What the last upload left, under `PPF_VERIFY_UPLOAD_ELISION` and never
-    /// otherwise. See [`UploadWitness`]: it is how that knob reaches the mapped
-    /// representation, which `verify_elided` cannot.
-    witness: Option<UploadWitness>,
 }
 
 impl<T: Pod> StagedBuffer<T> {
@@ -1236,7 +1036,6 @@ impl<T: Pod> StagedBuffer<T> {
             cells: HostCells::empty(),
             device: Buffer::none(),
             clean: 0,
-            witness: None,
         }
     }
 }
@@ -1270,12 +1069,7 @@ impl<T: Pod + Default> StagedBuffer<T> {
     }
 
     /// The host copy, read only. Reading does not dirty it.
-    ///
-    /// UNDER `PPF_VERIFY_UPLOAD_ELISION` THIS IS ONE OF THE TWO PLACES THE
-    /// WITNESS IS ANSWERED, because a read is where a kernel's write to a
-    /// staged allocation would be observed on the mapped representation.
     pub fn host(&self) -> &[T] {
-        self.check_upload_witness();
         self.cells.as_slice()
     }
 
@@ -1290,38 +1084,8 @@ impl<T: Pod + Default> StagedBuffer<T> {
     /// the refusal identical is what makes a scene that passes on one target
     /// pass on the others.
     pub fn at(&mut self) -> &mut [T] {
-        // ANSWERED BEFORE THE CALLER CAN WRITE, AND DROPPED AFTER. The witness
-        // covers the span between an upload and the next host access, and this
-        // call is the end of that span: whatever the caller writes next is the
-        // host writing, which is the one writer the claim allows.
-        self.check_upload_witness();
-        self.witness = None;
         self.clean = 0;
         self.cells.as_mut_slice()
-    }
-
-    /// Answer the witness the last upload left, where one was left at all.
-    ///
-    /// NOTHING BUT AN `Option` TEST WITHOUT THE KNOB, and nothing at all on the
-    /// copy representation, which is checked by `verify_elided` instead. The
-    /// hash is over the uploaded prefix, so a caller reading a long array in a
-    /// loop pays it once per call; that is the same trade
-    /// `PPF_VERIFY_UPLOAD_ELISION` already makes, which downloads the elided
-    /// span rather than skipping it.
-    fn check_upload_witness(&self) {
-        let Some(witness) = &self.witness else {
-            return;
-        };
-        assert_eq!(
-            prefix_hash(self.cells.as_slice(), witness.count),
-            witness.hash,
-            "PPF_VERIFY_UPLOAD_ELISION: an upload of {} elements carried nothing, \
-             because the host side IS the allocation, and those elements have \
-             changed since. Something other than the host has written this \
-             allocation, so the elision in `StagedBuffer::upload_span` is unsound \
-             for it",
-            witness.count
-        );
     }
 
     /// The handle a record's buffer field takes.
@@ -1397,7 +1161,6 @@ impl<T: Pod + Default> StagedBuffer<T> {
         // the two fields agree at every point, including the ones this call
         // does not reach.
         self.clean = 0;
-        self.witness = None;
         let sizing = self.device.size_reporting(device, count, label)?;
         // A staged buffer's tail is the caller's to write, so both representations
         // must show the default there before an upload.
@@ -1450,24 +1213,9 @@ impl<T: Pod + Default> StagedBuffer<T> {
         // one target and run on another. The refusal is worth more than the
         // handle.
         if self.cells.is_mapped() {
-            maybe_verify_host_view(device, &self.device, &mut self.cells);
+            verify_host_view_address(device, &self.device, &self.cells);
             if self.clean < count {
                 self.clean = count;
-            }
-            // AND `PPF_VERIFY_UPLOAD_ELISION` REACHES THIS REPRESENTATION HERE.
-            // `verify_elided` below cannot: it compares the host side against a
-            // download, which is memory against itself once the two are one
-            // array. The claim is the same one either way, that nothing but the
-            // host writes a staged allocation, so it is checked forward instead.
-            // The previous witness is answered before this one replaces it, so a
-            // kernel write between two uploads is caught as well as one between
-            // an upload and a read.
-            if verify_upload_elision() {
-                self.check_upload_witness();
-                self.witness = Some(UploadWitness {
-                    count,
-                    hash: prefix_hash(self.cells.as_slice(), count),
-                });
             }
             return Ok(self.device.span(0, count));
         }
@@ -1487,16 +1235,13 @@ impl<T: Pod + Default> StagedBuffer<T> {
         // `handle` is `&self`, so a dispatch cannot take a mutable view of one.
         // The direction where a kernel writes is `ReadbackBuffer`, which is a
         // different type. If that ever stops holding, this returns stale
-        // contents silently, which is why `PPF_VERIFY_UPLOAD_ELISION` exists.
+        // contents silently.
         //
         // AND IT MUST NOT TOUCH `clean` ON THE WAY OUT. Assigning `count` here
         // would SHRINK a longer clean prefix on a caller that asked for less,
         // and the next `handle` would then refuse a mirror that is in fact
         // whole.
         if self.clean >= count {
-            if verify_upload_elision() {
-                self.verify_elided(device, count);
-            }
             return Ok(self.device.span(0, count));
         }
         {
@@ -1513,50 +1258,6 @@ impl<T: Pod + Default> StagedBuffer<T> {
         Ok(self.device.span(0, count))
     }
 
-    /// Download the span an upload just skipped and compare it byte for byte.
-    ///
-    /// PANICS on a mismatch rather than returning a `Fault`, because a
-    /// difference here means the elision's premise is false and every earlier
-    /// skip in the run was already wrong. There is no recovery to offer and no
-    /// caller that could act on one.
-    ///
-    /// IT ASKS NOTHING ON THE MAPPED REPRESENTATION AND IS NOT REACHED THERE.
-    /// There is no elision to check when there is no copy, and comparing the
-    /// host side against a download of the same bytes could not fail. What is
-    /// worth checking on that representation is the claim underneath it, which
-    /// is `PPF_VERIFY_HOST_VIEW`.
-    fn verify_elided(&self, device: &mut impl Device, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let mut mirror = vec![T::default(); count];
-        self.device
-            .read(device, 0, &mut mirror)
-            .expect("PPF_VERIFY_UPLOAD_ELISION: the device copy could not be read back");
-        // Safety: `T: Pod`, so both slices are plain bytes of a known width,
-        // which is the same reasoning `Buffer::read` makes just above.
-        let staged = unsafe {
-            std::slice::from_raw_parts(
-                self.cells.as_slice().as_ptr().cast::<u8>(),
-                count * std::mem::size_of::<T>(),
-            )
-        };
-        let actual = unsafe {
-            std::slice::from_raw_parts(
-                mirror.as_ptr().cast::<u8>(),
-                count * std::mem::size_of::<T>(),
-            )
-        };
-        if let Some(at) = staged.iter().zip(actual).position(|(a, b)| a != b) {
-            panic!(
-                "PPF_VERIFY_UPLOAD_ELISION: an upload of {count} elements was skipped as \
-                 redundant, but the device copy differs from the host copy at byte {at}. \
-                 Something other than the host has written this allocation, so the elision \
-                 in `StagedBuffer::upload_span` is unsound for it"
-            );
-        }
-    }
-
     /// Release the allocation and drop any view of it.
     ///
     /// `pub(crate)` because nothing outside this crate frees a staged buffer:
@@ -1564,10 +1265,10 @@ impl<T: Pod + Default> StagedBuffer<T> {
     /// assertions can release what they allocate WITHOUT leaving a view of a
     /// freed block behind, which reaching through the private `device` field
     /// would do.
+    #[cfg(test)]
     pub(crate) fn free(&mut self, device: &mut impl Device) -> Result<(), Fault> {
         self.cells = HostCells::empty();
         self.clean = 0;
-        self.witness = None;
         self.device.free(device)
     }
 
@@ -1576,6 +1277,7 @@ impl<T: Pod + Default> StagedBuffer<T> {
     /// For the conformance assertions, which have to state a different BYTE
     /// expectation per representation while stating the same ACCOUNTING
     /// expectation on both.
+    #[cfg(test)]
     pub(crate) fn is_mapped(&self) -> bool {
         self.cells.is_mapped()
     }
@@ -1678,6 +1380,17 @@ impl<T: Pod> fmt::Debug for ReadbackBuffer<T> {
 impl<T: Pod + Default> ReadbackBuffer<T> {
     pub fn len(&self) -> usize {
         self.cells.len()
+    }
+
+    /// Copy `dst.len()` elements from element `first` straight off the device,
+    /// for the few a host verdict needs. The mirror stays as it is.
+    pub fn read(
+        &self,
+        device: &mut impl Device,
+        first: usize,
+        dst: &mut [T],
+    ) -> Result<(), Fault> {
+        self.device.read(device, first, dst)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1813,7 +1526,7 @@ impl<T: Pod + Default> ReadbackBuffer<T> {
         // unchanged: both halves hold `src` and `fresh` is set by construction.
         if self.cells.is_mapped() {
             self.cells.as_mut_slice().copy_from_slice(src);
-            maybe_verify_host_view(device, &self.device, &mut self.cells);
+            verify_host_view_address(device, &self.device, &self.cells);
         } else {
             let Self { cells, device: buffer, .. } = self;
             cells.as_mut_slice().copy_from_slice(src);
@@ -1848,7 +1561,7 @@ impl<T: Pod + Default> ReadbackBuffer<T> {
         self.fresh = false;
         self.device.copy_from(device, &src.device)?;
         if self.cells.is_mapped() {
-            maybe_verify_host_view(device, &self.device, &mut self.cells);
+            verify_host_view_address(device, &self.device, &self.cells);
         }
         Ok(())
     }
@@ -1872,7 +1585,7 @@ impl<T: Pod + Default> ReadbackBuffer<T> {
         // legitimate, which is what `host` refuses without, and that rule is the
         // same on every target.
         if self.cells.is_mapped() {
-            maybe_verify_host_view(device, &self.device, &mut self.cells);
+            verify_host_view_address(device, &self.device, &self.cells);
             self.fresh = true;
             return Ok(());
         }
@@ -1892,17 +1605,11 @@ impl<T: Pod + Default> ReadbackBuffer<T> {
     /// The twin of [`StagedBuffer::free`], and it exists for the same reason:
     /// releasing through the private `device` field would leave a view of a
     /// freed block behind.
+    #[cfg(test)]
     pub(crate) fn free(&mut self, device: &mut impl Device) -> Result<(), Fault> {
         self.cells = HostCells::empty();
         self.fresh = false;
         self.device.free(device)
-    }
-
-    /// Whether the mirror is the allocation itself.
-    ///
-    /// The twin of [`StagedBuffer::is_mapped`], for the conformance assertions.
-    pub(crate) fn is_mapped(&self) -> bool {
-        self.cells.is_mapped()
     }
 }
 
@@ -1953,8 +1660,8 @@ pub enum Extent {
 /// The implementor is `#[repr(C)]`, is plain old data, contains only [`HostRef`]
 /// / [`Handle`] fields and 4-byte scalars, contains no `f64` (MSL has none) and
 /// no `float3` or `float3x3` (16 B and 48 B in MSL against `Vec3f` at 12 and
-/// `Mat3x3f` at 36), and its `HOST_REFS` names the byte offset of every
-/// `HostRef` field it has.
+/// `Mat3x3f` at 36), and its [`KernelDecl`]'s `host_refs` names the byte offset
+/// of every `HostRef` field it has.
 pub unsafe trait KernelArgs: Copy + Sized + 'static {
     const KERNEL: KernelId;
 
@@ -2009,8 +1716,8 @@ pub unsafe trait KernelArgs: Copy + Sized + 'static {
 /// One failing check, as the driver reads it.
 ///
 /// The backend owns the TRANSPORT, which includes resolving whatever the channel
-/// records into a file name: a `const char *` here, a file id injected by the
-/// shader assembler on Metal, a device-side `__FILE__` on CUDA. What crosses the
+/// records into a file name: a `const char *` here, a file id on Metal, a
+/// device-side `__FILE__` on CUDA. What crosses the
 /// seam is the resolved record, so a driver never learns which of those the
 /// backend used.
 #[derive(Clone, Debug, PartialEq)]
@@ -2151,8 +1858,9 @@ pub struct DeviceInfo {
 /// Counters a GATE asserts, not diagnostics a human reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Host round trips: one per [`Device::run`] and one per [`Device::replay`],
-    /// whatever the repeat count. A per-phase assertion on this is what stops a
+    /// Host round trips: at most one per [`Device::run`] and one per
+    /// [`Device::replay`], whatever the repeat count, and one per wait on a device
+    /// that leaves them to the next read. A per-phase assertion on this is what stops a
     /// shared driver from silently reacquiring the syncs the seam exists to
     /// remove.
     pub syncs: u64,
@@ -2188,9 +1896,11 @@ pub trait Encoder {
     /// # Safety
     /// `args` must address `args_bytes` readable bytes laid out as the record
     /// `kernel` declares, and every buffer those bytes name must stay alive and
-    /// unmoved until the dispatch has executed. In immediate mode that is until
-    /// this call returns; in recording mode the bytes are copied here and the
-    /// BUFFERS must outlive every replay.
+    /// unmoved until the dispatch has executed. The
+    /// bytes are copied here. In immediate mode a buffer may be written, grown or
+    /// freed as soon as [`Device::run`] returns, because all of those take effect
+    /// after the work already issued; in recording mode it must outlive every
+    /// replay.
     unsafe fn dispatch_raw(
         &mut self,
         kernel: KernelId,
@@ -2203,8 +1913,8 @@ pub trait Encoder {
     ///
     /// **A PER-STEP CLEAR IS NOT A SIZING CLEAR.** [`Device::fill_zero`] opens
     /// an immediate encoder and SUBMITS, which is right for `initialize()` and
-    /// wrong inside a step: a backend synchronizes at the end of every submit,
-    /// so a four-byte counter reset before a dispatch costs a full device stall.
+    /// wrong inside a step: on a backend that waits inside a submit, a four-byte
+    /// counter reset before a dispatch costs a full device stall.
     /// Measured on `drape` at three frames, an immediate fill per clear issued
     /// 472 memsets against the reference's 81, and every one of them was its
     /// own submit. Appending
@@ -2537,14 +2247,51 @@ pub trait Device {
 
     // ---- execution --------------------------------------------------------
 
-    /// Encode and execute once, wait, and collect the diagnostic channel.
+    /// Encode and execute once.
     ///
-    /// A clean boundary returns its `Diag`; a boundary carrying a failure
-    /// returns `Fault::Device`, so a driver cannot proceed past a device assert
-    /// by ignoring a value.
+    /// THE WORK MAY STILL BE RUNNING WHEN THIS RETURNS. Everything issued to the
+    /// device runs in the order it was issued, writes, copies and fills
+    /// included, and [`Device::read`] waits for all of it, so no value a driver
+    /// can observe depends on when. What moves is the REPORT: a check that fails
+    /// comes back as `Fault::Device` from this call or from the next
+    /// [`Device::read`] or [`Device::wait`], and it names the region it fired in
+    /// wherever it surfaces. A device that waits here reports here.
+    ///
+    /// A driver that must not issue more work past a failed check, or that turns
+    /// the check into a message of its own, calls [`Device::run_and_wait`].
     fn run<F>(&mut self, region: &'static str, body: F) -> Result<Diag, Fault>
     where
         F: FnOnce(&mut dyn Encoder) -> Result<(), Fault>;
+
+    /// Wait for everything issued, and report the first check any of it failed.
+    ///
+    /// Provided for a device whose [`Device::run`] waits already.
+    fn wait(&mut self) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    /// The failed check a [`Device::read`] or [`Device::wait`] reported for work
+    /// other than its own, once.
+    ///
+    /// The caller of that read may have wrapped the fault in a message about the
+    /// read. This hands the fault itself to whoever renders the run's verdict.
+    /// Provided for a device whose [`Device::run`] waits already, which has none.
+    fn take_late_failure(&mut self) -> Option<Fault> {
+        None
+    }
+
+    /// [`Device::run`], then [`Device::wait`].
+    ///
+    /// A failure of EARLIER work can surface here too, and carries that work's
+    /// region, so a caller that maps `Fault::Device` to its own message matches
+    /// on the region as well.
+    fn run_and_wait<F>(&mut self, region: &'static str, body: F) -> Result<(), Fault>
+    where
+        F: FnOnce(&mut dyn Encoder) -> Result<(), Fault>,
+    {
+        self.run(region, body)?;
+        self.wait()
+    }
 
     /// Encode into a replayable region without executing. The closure runs
     /// exactly once, at record time.
@@ -2553,8 +2300,8 @@ pub trait Device {
         F: FnOnce(&mut dyn Encoder) -> Result<(), Fault>;
 
     /// Execute a recorded region exactly `repeats` times, back to back, with no
-    /// host round trip anywhere inside, then wait and collect the diagnostic
-    /// channel ONCE for the whole batch.
+    /// host round trip anywhere inside. The diagnostics are collected ONCE for
+    /// the whole batch, when [`Device::run`]'s are.
     ///
     /// THE CONTRACT THAT FOLLOWS, and it must be read before recording anything:
     /// a failure raised on repeat `k` is reported after repeat `repeats - 1` has
@@ -2640,6 +2387,20 @@ pub trait Device {
         count: u32,
     ) -> Result<Diag, Fault> {
         self.run(region, |e| e.elements(args, count))
+    }
+
+    /// [`Device::launch`], then [`Device::wait`], on [`Device::run_and_wait`]'s
+    /// terms.
+    ///
+    /// # Safety
+    /// As [`EncoderExt::elements`].
+    unsafe fn launch_and_wait<A: KernelArgs>(
+        &mut self,
+        region: &'static str,
+        args: &A,
+        count: u32,
+    ) -> Result<(), Fault> {
+        self.run_and_wait(region, |e| e.elements(args, count))
     }
 
     /// One dispatch, or a STAGED form of the same work that the caller offers
@@ -3032,6 +2793,7 @@ pub(crate) fn assert_a_readback_answers_only_after_a_download(device: &mut impl 
 /// contents, and claiming otherwise is how a caller silently reads them. The
 /// two cases are told apart by whether `at` was called, which is what `clean`
 /// records.
+#[cfg(test)]
 pub(crate) fn assert_a_redundant_upload_transfers_nothing(device: &mut impl Device) {
     let mut staged = StagedBuffer::<u32>::default();
     staged
@@ -3137,6 +2899,7 @@ pub(crate) fn assert_a_redundant_upload_transfers_nothing(device: &mut impl Devi
 /// against until an upload has run. A version of this assertion that stated one
 /// expectation per arm would be recording a backend fork as intended behavior,
 /// which is the acceptance rule inverted.
+#[cfg(test)]
 pub(crate) fn assert_a_host_view_aliases_the_allocation(device: &mut impl Device) {
     let mut staged: StagedBuffer<u32> = StagedBuffer::default();
     staged
@@ -3306,74 +3069,6 @@ mod tests {
             std::mem::size_of::<HostRef>(),
             std::mem::size_of::<Handle>()
         );
-    }
-
-    /// A staged buffer with a host side and no allocation, for the two witness
-    /// tests below.
-    ///
-    /// BUILT FROM THE FIELDS rather than through `size`, because what is under
-    /// test is the witness and not the sizing, and a device would only decide
-    /// which representation the buffer got. The witness is armed and answered
-    /// identically on both, the mapped one being the only one that ARMS it in
-    /// production.
-    fn witnessed(cells: Vec<u32>, count: usize) -> StagedBuffer<u32> {
-        let hash = prefix_hash(&cells, count);
-        StagedBuffer {
-            cells: HostCells::Owned(cells),
-            device: Buffer::none(),
-            clean: count,
-            witness: Some(UploadWitness { count, hash }),
-        }
-    }
-
-    #[test]
-    fn an_upload_witness_passes_while_only_the_host_writes() {
-        // THE CASE THAT MUST NOT FIRE, and it is the whole run: an upload
-        // fingerprints its prefix, the caller reads it back, and nothing has
-        // written the allocation in between.
-        let staged = witnessed(vec![3, 1, 4, 1], 4);
-        assert_eq!(staged.host(), &[3, 1, 4, 1]);
-
-        // AND A PREFIX WITNESS SAYS NOTHING ABOUT THE TAIL, which the upload
-        // that armed it did not name either.
-        let mut staged = witnessed(vec![3, 1, 4, 1], 2);
-        staged.cells.as_mut_slice()[3] = 9;
-        assert_eq!(staged.host(), &[3, 1, 4, 9]);
-    }
-
-    #[test]
-    fn an_upload_witness_catches_a_write_the_host_did_not_make() {
-        // A KERNEL WRITING A STAGED ALLOCATION, which on the mapped
-        // representation is a write straight into the array `host` answers out
-        // of. `verify_elided` cannot see it there, the download it compares
-        // against being the same memory, so this is the check that does.
-        let mut staged = witnessed(vec![3, 1, 4, 1], 4);
-        staged.cells.as_mut_slice()[2] = 0;
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            staged.host().to_vec()
-        }));
-        assert!(
-            refused.is_err(),
-            "a read after something other than the host wrote the uploaded \
-             prefix must be refused, or PPF_VERIFY_UPLOAD_ELISION covers the \
-             copy representation only"
-        );
-
-        // AND AT `at` TOO, because a caller that writes one element and uploads
-        // would otherwise carry the foreign write across with it.
-        let mut staged = witnessed(vec![3, 1, 4, 1], 4);
-        staged.cells.as_mut_slice()[0] = 0;
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            staged.at()[0] = 1;
-        }));
-        assert!(refused.is_err(), "and `at` answers for it as well as `host`");
-
-        // A BUFFER WITH NO WITNESS ANSWERS FOR NOTHING, which is every buffer
-        // in a run without the knob and every buffer on the copy path.
-        let mut staged = witnessed(vec![3, 1, 4, 1], 4);
-        staged.witness = None;
-        staged.cells.as_mut_slice()[2] = 0;
-        assert_eq!(staged.host(), &[3, 1, 0, 1]);
     }
 }
 

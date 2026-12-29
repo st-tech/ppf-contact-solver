@@ -14,6 +14,7 @@ use ppf_cts_formats::statistics::{
 
 use crate::data::DataSet;
 use crate::mesh::MeshInfo;
+use ppf_cts_core::kernels::geom_util::{cross3, dot3, sub3};
 
 /// Whether this build actually RECORDS the per-object contact count.
 ///
@@ -86,15 +87,35 @@ pub struct TimelineStatistics {
 }
 
 impl TimelineStatistics {
-    pub fn load(input_dir: &str, output_dir: &str, mesh: &MeshInfo, fps: f64) -> Option<Self> {
+    /// The user's name for the object `index`.
+    pub fn object_name(&self, index: u32) -> Option<&str> {
+        (self.input.objects.iter())
+            .find(|object| object.object_index == index)
+            .map(|object| object.object_name.as_str())
+    }
+
+    /// `join` where the scene's vertices were joined: the input names them as
+    /// they were before.
+    pub fn load(
+        input_dir: &str,
+        output_dir: &str,
+        mesh: &MeshInfo,
+        fps: f64,
+        join: Option<&crate::join::Join>,
+    ) -> Option<Self> {
         let path = Path::new(input_dir).join(ppf_cts_formats::files::STATISTICS_INPUT);
         let bytes = match ppf_cts_disk::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(error) => panic!("failed to read {}: {error}", path.display()),
         };
-        let input = ppf_cts_formats::statistics::decode_statistics_input(&bytes)
+        let mut input = ppf_cts_formats::statistics::decode_statistics_input(&bytes)
             .unwrap_or_else(|error| panic!("failed to decode {}: {error}", path.display()));
+        if let Some(join) = join {
+            for object in input.objects.iter_mut().filter(|object| !object.static_object) {
+                object.vertex_indices.iter_mut().for_each(|v| *v = join.new_of[*v as usize]);
+            }
+        }
         validate_input(&input, mesh);
         let manifest = StatisticsManifest {
             objects: input
@@ -197,12 +218,16 @@ impl TimelineStatistics {
                         object.object_index, vertex
                     )
                 });
-                assert_eq!(
-                    *slot,
-                    u32::MAX,
-                    "statistics vertex {vertex} belongs to multiple objects"
+                // A vertex on a welded seam belongs to both of its objects:
+                // each measures itself over all its vertices, and the first
+                // one is credited with the contacts at the shared ones.
+                assert!(
+                    *slot == u32::MAX || !object.static_object,
+                    "statistics vertex {vertex} belongs to multiple static objects"
                 );
-                *slot = object.object_index;
+                if *slot == u32::MAX {
+                    *slot = object.object_index;
+                }
             }
         }
         dataset.statistics_object_index = crate::cvec::CVec::from(dynamic.as_slice());
@@ -320,7 +345,7 @@ impl TimelineStatistics {
             }
 
             if let Some(previous) = self.tracking.previous_location[object_position] {
-                let velocity = scale(sub(location, previous), self.fps);
+                let velocity = scale(sub3(location, previous), self.fps);
                 record.velocity = cast3(velocity);
                 record.speed = norm(velocity) as f32;
                 record.valid_channels |= vector_bits(
@@ -329,7 +354,7 @@ impl TimelineStatistics {
                     StatisticChannel::VelocityZ,
                 ) | StatisticChannel::Speed.bit();
                 if let Some(previous_velocity) = self.tracking.previous_velocity[object_position] {
-                    let acceleration = scale(sub(velocity, previous_velocity), self.fps);
+                    let acceleration = scale(sub3(velocity, previous_velocity), self.fps);
                     record.acceleration = cast3(acceleration);
                     record.acceleration_magnitude = norm(acceleration) as f32;
                     record.valid_channels |= vector_bits(
@@ -538,7 +563,7 @@ fn surface_area(
         let a = positions[face[0]];
         let b = positions[face[1]];
         let c = positions[face[2]];
-        area += 0.5 * norm(cross(sub(b, a), sub(c, a)));
+        area += 0.5 * norm(cross3(sub3(b, a), sub3(c, a)));
     }
     Some(area)
 }
@@ -555,7 +580,7 @@ fn rod_length(
     let mut length = 0.0;
     for edge_index in start as usize..(start + count) as usize {
         let edge = mesh.edge.column(edge_index);
-        length += norm(sub(positions[edge[1]], positions[edge[0]]));
+        length += norm(sub3(positions[edge[1]], positions[edge[0]]));
     }
     Some(length)
 }
@@ -582,11 +607,11 @@ fn volume(
         for tet_index in tet_start as usize..(tet_start + tet_count) as usize {
             let tet = mesh.tet.column(tet_index);
             let anchor = positions[tet[0]];
-            total += dot(
-                sub(positions[tet[1]], anchor),
-                cross(
-                    sub(positions[tet[2]], anchor),
-                    sub(positions[tet[3]], anchor),
+            total += dot3(
+                sub3(positions[tet[1]], anchor),
+                cross3(
+                    sub3(positions[tet[2]], anchor),
+                    sub3(positions[tet[3]], anchor),
                 ),
             ) / 6.0;
         }
@@ -600,11 +625,11 @@ fn volume(
     let mut total = 0.0;
     for face_index in face_start as usize..(face_start + face_count) as usize {
         let face = mesh.face.column(face_index);
-        total += dot(
-            sub(positions[face[0]], anchor),
-            cross(
-                sub(positions[face[1]], anchor),
-                sub(positions[face[2]], anchor),
+        total += dot3(
+            sub3(positions[face[0]], anchor),
+            cross3(
+                sub3(positions[face[1]], anchor),
+                sub3(positions[face[2]], anchor),
             ),
         ) / 6.0;
     }
@@ -629,7 +654,7 @@ fn static_surface_area(
         let a = positions[face[0] as usize];
         let b = positions[face[1] as usize];
         let c = positions[face[2] as usize];
-        area += 0.5 * norm(cross(sub(b, a), sub(c, a)));
+        area += 0.5 * norm(cross3(sub3(b, a), sub3(c, a)));
     }
     Some(area)
 }
@@ -650,11 +675,11 @@ fn static_volume(
     );
     let mut total = 0.0;
     for face in &faces[start as usize..(start + count) as usize] {
-        total += dot(
-            sub(positions[face[0] as usize], anchor),
-            cross(
-                sub(positions[face[1] as usize], anchor),
-                sub(positions[face[2] as usize], anchor),
+        total += dot3(
+            sub3(positions[face[0] as usize], anchor),
+            cross3(
+                sub3(positions[face[1] as usize], anchor),
+                sub3(positions[face[2] as usize], anchor),
             ),
         ) / 6.0;
     }
@@ -695,10 +720,10 @@ fn angular_velocity(
             continue;
         }
         let current = positions[global_index];
-        let radius = sub(current, location);
-        let point_velocity = scale(sub(current, previous_positions[local_index]), fps);
-        let relative_velocity = sub(point_velocity, linear_velocity);
-        let radius_sq = dot(radius, radius);
+        let radius = sub3(current, location);
+        let point_velocity = scale(sub3(current, previous_positions[local_index]), fps);
+        let relative_velocity = sub3(point_velocity, linear_velocity);
+        let radius_sq = dot3(radius, radius);
         for row in 0..3 {
             for col in 0..3 {
                 matrix[row][col] += weight
@@ -709,7 +734,7 @@ fn angular_velocity(
                     };
             }
         }
-        rhs = add(rhs, scale(cross(radius, relative_velocity), weight));
+        rhs = add(rhs, scale(cross3(radius, relative_velocity), weight));
     }
     solve_3x3(matrix, rhs)
 }
@@ -763,28 +788,12 @@ fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
 fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 fn norm(a: [f64; 3]) -> f64 {
-    dot(a, a).sqrt()
+    dot3(a, a).sqrt()
 }
 
 fn cast3(value: [f64; 3]) -> [f32; 3] {

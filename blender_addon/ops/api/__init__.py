@@ -27,12 +27,11 @@ Usage in Blender scripts::
     # Rod scenes: build a Bezier curve, then pin its control points
     # directly on the group.
     curve = solver.create_curve("Strands", bevel_depth=3e-3)
-    for points, closed in strands:
-        curve.add_spline(points, closed=closed)
+    curve.add_spline([(0.0, 0.0, 0.0), (0.5, 0.0, 0.0), (1.0, 0.0, 0.0)])
     obj = curve.finalize()
     rod = solver.create_group("Rod", type="ROD")
     rod.add(obj.name)
-    rod.create_pin(obj.name, "left", indices=left_indices)
+    rod.create_pin(obj.name, "left", indices=[0, 2])
 
     # Connection settings, the compute device among them, are scene
     # parameters; connect() falls through to bpy.ops and starts the

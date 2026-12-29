@@ -70,7 +70,8 @@ template <typename D>
     const Vec3f &current1,
     const Vec3f &current2,
     const Mat2x2f &inverse_rest, unsigned model, float mu,
-    float lambda, float mass, float deform_damping, float dt,
+    float lambda, float warp_scale, float weft_scale, float shear_scale,
+    float mass, float deform_damping, float dt,
     float eigenanalysis_eps, unsigned element,
     Mat3x3f &gradient, Mat9x9f &hessian,
     D diag) {
@@ -80,8 +81,9 @@ template <typename D>
         if (model == ELASTIC_MODEL_BARAFF_WITKIN) {
             Mat3x2f gradient_f;
             Mat6x6f hessian_f;
-            BaraffWitkin::material(deformation, mu, lambda, gradient_f,
-                                   hessian_f);
+            BaraffWitkin::material(deformation, mu * warp_scale,
+                                   mu * weft_scale, lambda * shear_scale,
+                                   gradient_f, hessian_f);
             gradient += mass * face_convert_force(gradient_f, inverse_rest);
             hessian +=
                 mass * face_convert_hessian(hessian_f, inverse_rest);
@@ -230,7 +232,8 @@ template <typename D>
     const Vec3f &current2,
     const Vec3u &face_vertex,
     const Mat2x2f &inverse_rest, unsigned model, float mu,
-    float lambda, float mass, float deform_damping, float pressure, float dt,
+    float lambda, float warp_scale, float weft_scale, float shear_scale,
+    float mass, float deform_damping, float pressure, float dt,
     float eigenanalysis_eps,
     compute::atomic_float_t *force,
     const unsigned *index,
@@ -242,13 +245,14 @@ template <typename D>
         Mat9x9f hessian = Mat9x9f::Zero();
         if (!face_elastic_force_hessian(x0, x1, x2, current0, current1,
                                         current2, inverse_rest, model, mu,
-                                        lambda, mass, deform_damping, dt,
+                                        lambda, warp_scale, weft_scale,
+                                        shear_scale, mass, deform_damping, dt,
                                         eigenanalysis_eps, element, gradient,
                                         hessian, diag)) {
             return;
         }
         // THE FORCE FIRST, THEN THE HESSIAN, which is the order the two embeds
-        // run in inside `embed_face_force_hessian`. They are different
+        // run in inside the reference's `embed_face_force_hessian`. They are different
         // accumulators, so the order between them changes neither, and it is
         // kept because there is no reason to differ.
         face_atomic_embed_force(face_vertex, gradient, force);
@@ -345,7 +349,9 @@ template <typename D>
     const FaceParam param = face_param[prop.param_index];
     face_elastic_embed(x0, x1, x2, current0, current1, current2, face_vertex,
                        inverse_rest, static_cast<unsigned>(param.model),
-                       param.mu, param.lambda, prop.mass, param.deform_damping,
+                       param.mu, param.lambda, param.warp_scale,
+                       param.weft_scale, param.shear_scale, prop.mass,
+                       param.deform_damping,
                        param.pressure, dt, eigenanalysis_eps, force, index,
                        offset, value, row_count, diag, element);
 }

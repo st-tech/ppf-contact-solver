@@ -28,12 +28,7 @@
 //! validations below, which are the loud half, are worth having the moment the
 //! table can arrive at all.
 
-// The masks have no consumer until the contact filters land, which is dead code
-// by the compiler's reckoning and deliberate by the plan's: the table and its
-// validations land with their own tests rather than waiting for a reader.
-#![allow(dead_code)]
-
-use ppf_cts_compute::{ReadbackBuffer, AllocLabel, Device, Handle, StagedBuffer};
+use ppf_cts_compute::{ReadbackBuffer, AllocLabel, Device, Handle, Pod, StagedBuffer};
 use ppf_cts_core::datamodel::object::MAX_COLLISION_WINDOWS;
 
 use super::scene::{Fatal, FatalResult, SceneView};
@@ -47,7 +42,6 @@ pub struct CollisionWindows {
     windows: Vec<f32>,
     /// How many of each group's eight slots are in use.
     window_count: Vec<u32>,
-    group_count: u32,
     /// `u32` rather than `bool`, because a generated entry point's buffer
     /// pointee is one of float, int or unsigned: a byte mask has no lane. The
     /// cost is three per-primitive arrays at four bytes instead of one, which
@@ -86,7 +80,6 @@ impl CollisionWindows {
             vertex_group: Vec::new(),
             windows: Vec::new(),
             window_count: Vec::new(),
-            group_count: 0,
             vertex_group_device: StagedBuffer::none(),
             windows_device: StagedBuffer::none(),
             window_count_device: StagedBuffer::none(),
@@ -233,15 +226,14 @@ impl CollisionWindows {
         self.vertex_group = stored_group;
         self.windows = stored_windows;
         self.window_count = stored_count;
-        self.group_count = group_count;
         // THE TABLE GOES TO THE DEVICE ONCE, here, because that is where it
         // stops changing: `refresh` evaluates it against a time and writes no
         // part of it back.
-        stage_u32(device, &mut self.vertex_group_device, &self.vertex_group,
+        stage(device, &mut self.vertex_group_device, &self.vertex_group,
                   "window.vertex_group")?;
-        stage_f32(device, &mut self.windows_device, &self.windows,
+        stage(device, &mut self.windows_device, &self.windows,
                   "window.windows")?;
-        stage_u32(device, &mut self.window_count_device, &self.window_count,
+        stage(device, &mut self.window_count_device, &self.window_count,
                   "window.window_count")?;
         self.initialized = true;
         Ok(())
@@ -281,11 +273,11 @@ impl CollisionWindows {
         // so the two can never disagree about how many elements there are.
         if self.face_index_device.len() != 3 * faces.len() {
             let flat: Vec<u32> = faces.iter().flat_map(|f| [f[0], f[1], f[2]]).collect();
-            stage_u32(device, &mut self.face_index_device, &flat, "window.face_index")?;
+            stage(device, &mut self.face_index_device, &flat, "window.face_index")?;
         }
         if self.edge_index_device.len() != 2 * edges.len() {
             let flat: Vec<u32> = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
-            stage_u32(device, &mut self.edge_index_device, &flat, "window.edge_index")?;
+            stage(device, &mut self.edge_index_device, &flat, "window.edge_index")?;
         }
 
         // THREE DISPATCHES: one over the vertices off the window table, then
@@ -372,24 +364,10 @@ fn copy_or_report<T: Copy>(source: &[T], what: &str) -> FatalResult<Vec<T>> {
 /// grows only past capacity, which is that accounting with no free left to
 /// forget: the element count seen moving here is the face or edge count, which
 /// grows into the same span rather than into a new one.
-fn stage_u32(
+fn stage<T: Pod + Default>(
     device: &mut impl Device,
-    buffer: &mut StagedBuffer<u32>,
-    host: &[u32],
-    label: &'static str,
-) -> FatalResult<()> {
-    buffer.size(device, host.len(), AllocLabel(label))?;
-    if !host.is_empty() {
-        buffer.at().copy_from_slice(host);
-    }
-    buffer.upload(device)?;
-    Ok(())
-}
-
-fn stage_f32(
-    device: &mut impl Device,
-    buffer: &mut StagedBuffer<f32>,
-    host: &[f32],
+    buffer: &mut StagedBuffer<T>,
+    host: &[T],
     label: &'static str,
 ) -> FatalResult<()> {
     buffer.size(device, host.len(), AllocLabel(label))?;

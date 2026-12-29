@@ -120,6 +120,11 @@ try:
                   and [tuple(v) for v in received] == wanted,
                   {"received": received, "answers": [a.get("message") for a in answers]})
 
+        unnamed = tool("connect_ssh", dict(base, username="", remote_path="/r"))
+        dh.record("A_an_empty_username_leaves_no_at_sign",
+                  unnamed.get("message") == "SSH connection initiated to h:2222",
+                  {"answer": unnamed})
+
         # ----- B -------------------------------------------------------------
         ssh.docker_path = "/kept/path"
         bad = tool("connect_ssh", dict(base, host="", remote_path="/r", container="x"))

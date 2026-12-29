@@ -17,8 +17,8 @@
 // `START_LINK_COLLISION_VERTEX` and `isect::intersection_tolerated` arrive from
 // whatever declares them for the
 // backend that is compiling, which is data.hpp under nvcc and on the host (it
-// includes contact/intersect_policy.hpp itself) and the spliced segments under
-// MSL.
+// includes contact/intersect_policy.hpp itself) and the files
+// metal/entry_harness.py includes under MSL.
 //
 // WHICH PAIRS A PASS MAY ACT ON, stated once for every element pairing and
 // every backend. Three passes read it, and each pair of them has to agree:

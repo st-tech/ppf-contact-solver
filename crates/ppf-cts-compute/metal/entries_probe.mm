@@ -6,17 +6,10 @@
 // Proves that a PREBUILT library of every generated entry point yields a
 // compute pipeline for every one of them.
 //
-// WHY THIS IS WORTH A PROGRAM. The shipped Metal backend assembles its shader
-// at RUN time: `newLibraryWithSource` is handed one string with no filesystem
-// behind it, so the segments have to be spliced in a hand-kept order, quoted
-// includes have to be neutralized as they go, and a segment placed before the
-// body it calls fails with `use of undeclared identifier`. That order is real
-// work and it is checked by nothing until a scene starts.
-//
-// A backend that dispatches by kernel id does not need any of it. `xcrun metal`
-// is clang and HAS a filesystem, so each generated entry compiles offline as its
-// own translation unit with live includes, and `xcrun metallib` links the AIR
-// objects into one library. This program is what establishes that the library is
+// WHY THIS IS WORTH A PROGRAM. Each generated entry compiles offline as its own
+// translation unit with live includes, and `xcrun metallib` links the AIR
+// objects into one library, which the backend dispatches by kernel id. This
+// program is what establishes that the library is
 // then USABLE: that Metal loads it and hands back a pipeline for every entry.
 //
 // LOADING IS NOT THE QUESTION, AND THAT IS THE POINT OF CREATING EVERY

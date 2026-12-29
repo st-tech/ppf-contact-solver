@@ -18,10 +18,14 @@
 #    shell_density: shell bend is DENSITY-NORMALIZED in the solver (like
 #    young-mod), so changing shell_density does NOT change the draped/bent shape;
 #    bend alone sets it. Density is therefore a free knob the user can tweak (it
-#    only affects inertia/contact, not the shape), so it ships at a uniform 1.0
-#    kg/m^2: a well-conditioned default that lets a light fabric be mixed with
+#    only affects inertia, contact, and how much air slows the cloth, not the
+#    shape), so it ships at a uniform 1.0 kg/m^2: a well-conditioned default that lets a light fabric be mixed with
 #    dense bodies without the mass-ratio blowup a real silk GSM (~0.06) would
 #    cause.
+#    enable_shear_ratio, shear_limit_degrees, keep_folds and bend_friction are
+#    written by EVERY fabric, off where the drape was calibrated without them, so
+#    that a fabric applied after another does not keep its soft shear, its folds
+#    or its friction. A fabric writes no value that its own switches hide.
 #  - SOLID (soft deformable): young_mod_density_normalized = true, like SHELL.
 #    solid_young_modulus is the DENSITY-NORMALIZED modulus E/density (= the wire
 #    value the solver consumes), so it preserves the same deformation as the real
@@ -49,6 +53,10 @@ bend = 1.42
 friction = 0.25
 enable_strain_limit = true
 strain_limit_percent = 6.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
 
 [Flag]
 description = "Lightweight synthetic banner cloth: light, limp, low friction"
@@ -62,6 +70,10 @@ bend = 0.83
 friction = 0.30
 enable_strain_limit = true
 strain_limit_percent = 4.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
 
 [Cotton]
 description = "Plain woven cotton: medium stiffness and drape"
@@ -75,6 +87,10 @@ bend = 4.3
 friction = 0.35
 enable_strain_limit = true
 strain_limit_percent = 5.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
 
 [Wool]
 description = "Woven wool suiting: soft membrane, lofty (higher bend)"
@@ -88,6 +104,10 @@ bend = 3.67
 friction = 0.40
 enable_strain_limit = true
 strain_limit_percent = 8.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
 
 [Denim]
 description = "Heavy cotton twill: stiff, barely stretches"
@@ -101,6 +121,31 @@ bend = 10.0
 friction = 0.50
 enable_strain_limit = true
 strain_limit_percent = 3.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
+
+# Not calibrated against a drape coefficient: chosen by eye on one circle skirt,
+# worn by a figure that walks two steps, with triangle edges of 9.5 mm and a
+# time step of 2 ms. No crossing was found in the raw frames of that run.
+["Soft Crepe"]
+description = "Soft crepe for full skirts in motion: shears easily, long round folds. Set by eye on a walking circle skirt with a 0.002 s step. Every mesh needs a flat pattern in its UV map"
+object_type = "SHELL"
+shell_model = "BARAFF_WITKIN"
+shell_density = 1.0
+shell_young_modulus = 1500.0
+young_mod_density_normalized = true
+shell_poisson_ratio = 0.35
+bend = 2.0
+friction = 0.35
+enable_strain_limit = true
+strain_limit_percent = 5.0
+enable_shear_ratio = true
+shear_ratio = 0.02
+shear_limit_degrees = 40.0
+keep_folds = false
+bend_friction = 0.0
 
 [Leather]
 description = "Garment leather: heavy, high bending rigidity, low stretch"
@@ -114,6 +159,51 @@ bend = 1.8
 friction = 0.50
 enable_strain_limit = true
 strain_limit_percent = 2.0
+enable_shear_ratio = false
+shear_limit_degrees = 0.0
+keep_folds = false
+bend_friction = 0.0
+
+# The two fabrics below are for tailored clothes: Wool and Cotton with the soft
+# shear of a woven cloth, and a bend that keeps their drape coefficient with it
+# (solved: 62 % and 69 %). They lie inside the published ranges and stand for no
+# single measured cloth. keep_folds is off: with it the same discs drape 48 % and
+# 58 %. bend_friction is 0 for the same reason: 20 alone makes them 68 % and 78 %.
+["Wool Suiting"]
+description = "Woven wool suiting for tailored clothes: shears softly. Every mesh needs a flat pattern in its UV map"
+object_type = "SHELL"
+shell_model = "BARAFF_WITKIN"
+shell_density = 1.0
+shell_young_modulus = 5000.0
+young_mod_density_normalized = true
+shell_poisson_ratio = 0.4
+bend = 4.6
+friction = 0.40
+enable_strain_limit = true
+strain_limit_percent = 5.0
+enable_shear_ratio = true
+shear_ratio = 0.05
+shear_limit_degrees = 35.0
+keep_folds = false
+bend_friction = 0.0
+
+["Cotton Poplin"]
+description = "Crisp woven shirting for tailored clothes: shears softly. Every mesh needs a flat pattern in its UV map"
+object_type = "SHELL"
+shell_model = "BARAFF_WITKIN"
+shell_density = 1.0
+shell_young_modulus = 5000.0
+young_mod_density_normalized = true
+shell_poisson_ratio = 0.4
+bend = 6.2
+friction = 0.35
+enable_strain_limit = true
+strain_limit_percent = 5.0
+enable_shear_ratio = true
+shear_ratio = 0.05
+shear_limit_degrees = 35.0
+keep_folds = false
+bend_friction = 0.0
 
 # ---- SOLID (soft deformable: density-normalized E/density, density fixed 100.0) --
 [Rubber]

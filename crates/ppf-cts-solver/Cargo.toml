@@ -41,8 +41,7 @@ ppf-cts-core = { path = "../ppf-cts-core" }
 ppf-cts-formats = { path = "../ppf-cts-formats" }
 # The compute seam. Unconditional rather than gated on a backend feature: the
 # driver above it is written once for every backend, so the crate that defines
-# what a backend IS cannot be optional. It also carries the `links` manifest key
-# this crate's build script reads back as DEP_PPFCTSCOMPUTE_LIBDIR.
+# what a backend IS cannot be optional.
 ppf-cts-compute = { path = "../ppf-cts-compute" }
 
 # Driver-only dependencies kept on direct version pins. clap matches
@@ -54,6 +53,7 @@ flate2 = "1.0.25"
 more-asserts = "0.2.2"
 clap = { version = "4.5", features = ["derive"] }
 bytemuck = "1.13.1"
+half = "2.7"
 git_info = "^0.1.2"
 toml = "0.8.19"
 chrono = "0.4"
@@ -102,42 +102,6 @@ rocm = ["ppf-cts-compute/rocm", "ppf-cts-core/rocm"]
 # can only validate the choice, never make it. That is the one mechanical
 # difference between selecting a C++ directory and selecting a Rust module.
 cpu = ["ppf-cts-core/cpu", "ppf-cts-compute/host-only"]
-# The CUDA target reached through the C ABI (`kernels/seam/backend_abi.h`)
-# rather than through the C++ orchestrator's `advance()` exports. It builds a
-# SECOND library, `libppfbe_cuda.so`, beside the one a CUDA build already
-# produces, and turns on the compute crate's `extern "C"` block so
-# `ppf_cts_compute::abi::AbiDevice` can drive it.
-#
-# BESIDE, NOT INSTEAD, and that is the whole reason it is a separate artifact:
-# the C++ orchestrator keeps running every scene it runs today while the
-# neutral driver's route to the same hardware is built and verified. Nothing in
-# a default build changes, and no Rust file outside build.rs is conditional on
-# this name.
-cuda-abi = ["ppf-cts-compute/backend-abi"]
-# The METAL target reached through the same C ABI, on the same terms: it builds
-# a SECOND library, `libppfbe_metal.dylib`, beside the one a Metal build already
-# produces, and turns on the compute crate's `extern "C"` block so
-# `ppf_cts_compute::abi::AbiDevice` can drive it.
-#
-# BESIDE, NOT INSTEAD. Nothing in a default build changes, the C++ orchestrator
-# keeps running every scene, and no Rust file outside build.rs is conditional on
-# this name.
-metal-abi = ["ppf-cts-compute/backend-abi"]
-# The neutral driver DRIVING the CUDA target through that same ABI: the Newton
-# loop, the assembly order and every dispatch decision come from
-# `src/driver/`, and `libppfbe_cuda.so` is what executes them.
-#
-# SEPARATE FROM `cuda-abi` ON PURPOSE, because the two answer different
-# questions and one of them is a gate other work depends on. `cuda-abi` asks
-# whether every generated entry COMPILES under nvcc, and it must keep producing
-# a binary that runs scenes through the C++ orchestrator, which is what makes it
-# usable as a build gate. This one asks whether the driver can drive that
-# library, and today the honest answer is not yet: a build with it starts and
-# fails at `AbiDevice::open`, naming the two kernel tables' lengths. That
-# failure is the point of the feature, not a reason to withhold it: the arm is
-# compiled, so it cannot silently rot, and the next blocker is stated by a
-# running binary rather than by a comment.
-cuda-driver = ["cuda-abi"]
 
 [lints]
 workspace = true

@@ -86,10 +86,9 @@ try:
                 bad.append([label, key, closed, reason])
             if closed:
                 seen[f"{label}:{key}"] = reason
-    ref = seen.get("from_reference:bend-plasticity", "")
     record("A_closed_gate_always_has_a_reason",
-           not bad and "from_reference:bend-plasticity" in seen
-           and "Reference Geometry" in ref and "None" not in ref
+           not bad and "from_reference:bend-plasticity" not in seen
+           and "is off" in seen.get("reference_and_off:bend-plasticity", "")
            and "shrunk:strain-limit" in seen and "shrunk" in seen["shrunk:strain-limit"]
            and not any(k.startswith("open:") and "strain" in k for k in seen)
            and "open:bend-plasticity" not in seen,

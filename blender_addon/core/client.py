@@ -22,9 +22,10 @@ import numpy
 
 from ..models.console import console
 from ..models.groups import get_addon_data, iterate_active_object_groups
-from . import cache_files, stitch_cache
+from . import cache_files, finished_hold, start_marks, stitch_cache
 from .frame_mark import at_mark, frame_mark, restore_mark
 from .facade import communicator, engine
+from .linked_data import linked_object_action_refusal
 from .pc2 import (
     append_pc2_frame,
     cache_placement_is_stale,
@@ -35,9 +36,12 @@ from .pc2 import (
     get_pc2_path,
     has_static_deform_animation,
     get_static_deform_cache,
+    curve_cache_untouched,
     load_curve_cache,
     load_hair_cache,
     mark_real_frame,
+    cache_keys_would_be_skipped,
+    lead_in_keys_refusal,
     needs_cache_visibility_keys,
     object_pc2_key,
     object_pc2_key_readonly,
@@ -169,26 +173,15 @@ def _group_type_of(obj, types=None):
     return types.get(uid)
 
 
-def _apply_post_snap_closure(context, world_by_uuid):
-    """Snap every stitched source vertex exactly onto its target, in world
-    space, across the per-object reconstructed position arrays.
-
-    ``world_by_uuid`` maps object uuid -> ndarray (N, 3) of that object's
-    deformed positions for the frame, indexed by the object's local vertex
-    (mesh) or sample (rod) index, which is the same index space the stitch
-    data uses. Arrays are mutated in place. Handles both the cross-object
-    snap/merge stitches (every supported type pair, solids reconstructed via
-    surface embedding upstream) and the intra-object loose-edge stitches.
-    The caller gates this on the global ``post_snap_exactly`` toggle.
-    """
-    # Snapshot so chained stitches read original (pre-move) targets.
-    snap = {uid: arr.copy() for uid, arr in world_by_uuid.items()}
-
-    # Cross-object stitches (snap/merge pairs, all supported type pairs).
-    state = get_addon_data(context.scene).state
-    for pair in state.merge_pairs:
+def _stitches_to_close(context, world_by_uuid):
+    """``(sewn, stitch)`` of every merge pair of the scene whose two objects
+    are in *world_by_uuid* and whose stitch is not solved as a weld."""
+    from ..mesh_ops.merge_ops import pair_is_sewn, pair_welds
+    found = []
+    for pair in get_addon_data(context.scene).state.merge_pairs:
         text = pair.cross_stitch_json
-        if not text:
+        # A welded seam arrives closed: both sides are the same solved vertex.
+        if not text or pair_welds(context.scene, pair):
             continue
         stitch = stitch_cache.stitch_of(
             stitch_cache.slot_of(context.scene, pair), text,
@@ -203,27 +196,141 @@ def _apply_post_snap_closure(context, world_by_uuid):
                 f"client: the stored stitch of merge pair {pair.object_a} <-> "
                 f"{pair.object_b} is not an object; click Re-snap"
             )
-        src_uid = stitch.source_uuid
-        tgt_uid = stitch.target_uuid
-        if src_uid not in world_by_uuid or tgt_uid not in snap:
+        if (stitch.source_uuid not in world_by_uuid
+                or stitch.target_uuid not in world_by_uuid):
             continue
-        src_arr = world_by_uuid[src_uid]
-        tgt = snap[tgt_uid]
-        n_src, n_tgt = len(src_arr), len(tgt)
         if not stitch.has_ind or not stitch.has_w:
             raise ValueError(
                 f"client: the stored stitch of merge pair {pair.object_a} <-> "
                 f"{pair.object_b} has no index or weight rows; click Re-snap"
             )
+        found.append((pair_is_sewn(pair), stitch))
+    return found
+
+
+def _stitch_rows(stitch, world_by_uuid):
+    """``Stitch.rows`` of *stitch*, the rows its objects have vertices for."""
+    n_src = len(world_by_uuid[stitch.source_uuid])
+    n_tgt = len(world_by_uuid[stitch.target_uuid])
+    sources, corners, weights = stitch.rows()
+    inside = (sources < n_src) & (corners < n_tgt).all(axis=1)
+    over = (stitch.layers if stitch.layers is not None
+            else numpy.ones(len(sources), dtype=numpy.int64))
+    return sources[inside], corners[inside], weights[inside], over[inside]
+
+
+def _close_sewn_seams(context, world_by_uuid, stitches):
+    """Bring the two edges of every sewn seam together (``seam_close``).
+
+    Only a tie between two EDGES of the cloth is a slit to close. A piece sewn
+    onto the middle of another, a patch pocket or a button's threads, lies on
+    top of it a contact distance away, and closing that would push one cloth
+    into the other: such a tie is shown as solved.
+
+    The other cloth of the scene stays where it is, and no layer is taken
+    through it or through another (``seam_clear``).
+    """
+    from . import seam_close
+    from .numpy_mesh_utils import loop_triangle_indices
+    from .encoder.params import object_contact_lengths
+    from .numpy_mesh_utils import edge_vertex_indices, loop_edge_indices
+    from .uuid_registry import get_object_by_uuid, object_index
+
+    sewn = [stitch for is_sewn, stitch in stitches if is_sewn]
+    if not sewn:
+        return
+    uids = list(dict.fromkeys(
+        uid for stitch in sewn
+        for uid in (stitch.source_uuid, stitch.target_uuid)))
+    n_sewn = len(uids)
+    reach_of, start_of, edges, borders, faces = {}, {}, [], [], []
+    count = 0
+    with object_index():
+        for group in iterate_active_object_groups(context.scene):
+            for assigned in group.assigned_objects:
+                if assigned.uuid in uids and assigned.uuid not in reach_of:
+                    reach_of[assigned.uuid] = sum(
+                        object_contact_lengths(group, assigned))
+                elif (group.object_type == "SHELL"
+                        and assigned.uuid in world_by_uuid
+                        and assigned.uuid not in uids):
+                    uids.append(assigned.uuid)
+        for uid in uids:
+            mesh = get_object_by_uuid(uid).data
+            # Read as attribute layers: this runs on every fetched frame.
+            cloth, border = seam_close.cloth_edges(
+                loop_edge_indices(mesh), edge_vertex_indices(mesh), len(world_by_uuid[uid]))
+            start_of[uid] = count
+            edges.append(cloth + count)
+            borders.append(border)
+            faces.append(loop_triangle_indices(mesh).astype(numpy.int32) + count)
+            count += len(border)
+    border = numpy.concatenate(borders)
+
+    rows = []
+    for stitch in sewn:
+        sources, corners, weights, over = _stitch_rows(stitch, world_by_uuid)
+        sources = sources + start_of[stitch.source_uuid]
+        corners = corners + start_of[stitch.target_uuid]
+        edge = border[sources] & seam_close.on_border(corners, weights, border)
+        reach = reach_of[stitch.source_uuid] + reach_of[stitch.target_uuid]
+        # The outermost of n folded layers is held up to n contact distances away.
+        rows.append((sources[edge], corners[edge], weights[edge],
+                     reach * over[edge]))
+    sources, corners, weights, reach = map(numpy.concatenate, zip(*rows))
+
+    # The rows beside a seam share its motion, but not a vertex that another
+    # pair is snapped by: that pair is shown exactly as without the seam.
+    held = numpy.zeros(count, dtype=bool)
+    if n_sewn < len(uids):
+        held[start_of[uids[n_sewn]]:] = True
+    for is_sewn, stitch in stitches:
+        if is_sewn:
+            continue
+        snapped, onto, _weights, _over = _stitch_rows(stitch, world_by_uuid)
+        if stitch.source_uuid in start_of:
+            held[snapped + start_of[stitch.source_uuid]] = True
+        if stitch.target_uuid in start_of:
+            held[onto.ravel() + start_of[stitch.target_uuid]] = True
+
+    closed = seam_close.close_seams(
+        numpy.concatenate([world_by_uuid[uid] for uid in uids]),
+        sources, corners, weights, reach, numpy.concatenate(edges), held,
+        numpy.concatenate(faces))
+    for uid in uids[:n_sewn]:
+        start = start_of[uid]
+        world_by_uuid[uid][:] = closed[start:start + len(world_by_uuid[uid])]
+
+
+def _apply_post_snap_closure(context, world_by_uuid):
+    """Show the stitches of one frame closed, in world space, across the
+    per-object reconstructed position arrays.
+
+    ``world_by_uuid`` maps object uuid -> ndarray (N, 3) of that object's
+    deformed positions for the frame, indexed by the object's local vertex
+    (mesh) or sample (rod) index, which is the same index space the stitch
+    data uses. Arrays are mutated in place.
+
+    Sewn seams first: both edges meet halfway (``_close_sewn_seams``). Then
+    every stitched source vertex of the snap/merge pairs moves exactly onto its
+    target (every supported type pair, solids reconstructed via surface
+    embedding upstream), and the intra-object loose-edge stitches close.
+    The caller gates this on the global ``post_snap_exactly`` toggle.
+    """
+    stitches = _stitches_to_close(context, world_by_uuid)
+    _close_sewn_seams(context, world_by_uuid, stitches)
+    # Snapshot so chained stitches read original (pre-move) targets.
+    snap = {uid: arr.copy() for uid, arr in world_by_uuid.items()}
+    for is_sewn, stitch in stitches:
+        if is_sewn:
+            continue
         # The snap-time JSON keeps the source as a single Blender vertex (the
         # SOLID-source tet re-projection is solver-only), so this Blender-space
         # closure snaps that source vertex onto the target barycentric point.
         # Where two rows name one vertex the last one holds.
-        sources, corners, weights = stitch.rows()
-        inside = (sources < n_src) & (corners < n_tgt).all(axis=1)
-        sources, corners, weights = (
-            sources[inside], corners[inside], weights[inside])
-        src_arr[sources] = (
+        sources, corners, weights, _over = _stitch_rows(stitch, world_by_uuid)
+        tgt = snap[stitch.target_uuid]
+        world_by_uuid[stitch.source_uuid][sources] = (
             weights[:, 0:1] * tgt[corners[:, 0]]
             + weights[:, 1:2] * tgt[corners[:, 1]]
             + weights[:, 2:3] * tgt[corners[:, 2]]
@@ -347,7 +454,8 @@ def _gap_fill_poses(obj, n_verts, group_types=None):
       modifier is excluded from the eval so we don't read prior solver
       output back in. The caller re-evaluates the deformed pose at each gap
       frame's own frame; this snapshot is only its last-resort fallback.
-    - ``sd_cache_world``: ``(n_frames, n_verts, 3)`` for a Case-3 STATIC
+    - ``sd_cache_world``: ``(n_frames, n_verts, 3)``, as stored (single
+      precision), for a Case-3 STATIC
       collider that carries a captured-deformation cache, else ``None``. When
       present, gap frame ``i`` should use ``sd_cache_world[i]`` (the
       depsgraph-baked pose) in preference to ``rest_co``.
@@ -400,7 +508,11 @@ def _gap_fill_poses(obj, n_verts, group_types=None):
     if has_static_deform_animation(obj):
         sd_cache = get_static_deform_cache(obj)
         if sd_cache is not None and sd_cache.shape[1] == n_verts:
-            sd_cache_world = sd_cache.astype(numpy.float64)
+            # As stored (single precision): a frame is widened when it is
+            # used. Widening the whole capture held it twice over, 2.4 GB
+            # for 500,000 vertices x 200 frames, to read the few leading
+            # rows a fetch's gap frames take.
+            sd_cache_world = sd_cache
     return rest_co, sd_cache_world
 
 
@@ -530,7 +642,8 @@ def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None,
             # with the object the way the solver's own frames do.
             if carry is not None:
                 inv = inv @ carry
-            local = sd_cache_world[gap_i] @ inv[:3, :3].T + inv[:3, 3]
+            local = (sd_cache_world[gap_i].astype(numpy.float64)
+                     @ inv[:3, :3].T + inv[:3, 3])
             rows.append(local)
     finally:
         if per_frame and not at_mark(scene, saved_frame):
@@ -588,6 +701,9 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
     # start fresh — appending/overwriting against a stale header produces
     # a corrupt PC2 that MESH_CACHE silently ignores.
     file_present = os.path.exists(pc2_path)
+    # Asked before anything is written: a Curve's cache then needs only the
+    # frames this call writes read in, not the whole file again.
+    cache_untouched = obj.type == "CURVE" and curve_cache_untouched(key)
     if file_present:
         try:
             cached_n_verts = read_pc2_n_verts(pc2_path)
@@ -653,6 +769,7 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
                 place_after_deformers=place_after_deformers,
             )
     else:
+        written = (min(frame_idx, current_frame_count), frame_idx + 1)
         if frame_idx >= current_frame_count:
             if frame_idx > current_frame_count:
                 fill_gap_frames(
@@ -663,7 +780,7 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
         else:
             overwrite_pc2_frame(pc2_path, frame_idx, map_vert, n_verts)
         if obj.type == "CURVE":
-            load_curve_cache(key)
+            load_curve_cache(key, written if cache_untouched else None)
             ensure_curve_handler()
         elif obj.type == "CURVES":
             load_hair_cache(key)
@@ -685,10 +802,10 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
 _BATCH_FRAMES_PER_TICK = 1
 
 
-def _stamp_record_run(record, run: str) -> None:
-    """Stamp the scene's record of fetched frames with *run*, the run the
-    add-on knows its frames to be of, on the entry just recorded and, when the
-    record named another, on every entry.
+def _stamp_record_run(record, run: str, upload: str) -> None:
+    """Stamp the scene's record of fetched frames with *run* and *upload*, the
+    run and the upload the add-on knows its frames to be of, on the entry just
+    recorded and, when the record named another, on every entry.
 
     The engine drops the record whenever an answer names a run other than
     the one known, unless it is this add-on's own start (whose resume keeps
@@ -701,11 +818,12 @@ def _stamp_record_run(record, run: str) -> None:
     """
     if not record:
         return
-    if record[0].run != run:
+    if (record[0].run, record[0].upload) != (run, upload):
         for item in record:
-            item.run = run
+            item.run, item.upload = run, upload
     else:
-        record[len(record) - 1].run = run
+        last = record[len(record) - 1]
+        last.run, last.upload = run, upload
 
 
 def _display_pins_by_uuid(display_pin_map, display_pin_frame, n):
@@ -1073,6 +1191,15 @@ def heal_mesh_caches_if_stale():
     scene = bpy.context.scene
     if scene is None:
         return
+    from .uuid_registry import object_index
+    # One walk of the file answers every assigned object's lookup: a lookup
+    # by name walks the object list, so a pass over N objects grew with N
+    # squared. The pass adds, removes and renames no object.
+    with object_index():
+        _heal_mesh_caches(scene)
+
+
+def _heal_mesh_caches(scene):
     from .uuid_registry import resolve_assigned
     from ..models.groups import iterate_active_object_groups
     from .encoder import resolve_start_frame_or_default
@@ -1148,6 +1275,16 @@ def heal_mesh_caches_if_stale():
             )
             if not needs_setup:
                 continue
+            if cache_keys_would_be_skipped(obj, heal_frame_start):
+                # Bound, it would hide the object's own lead-in, and be bound
+                # again on every tick.
+                log_key = (pc2, "linked action")
+                if log_key not in _heal_logged:
+                    _heal_logged.add(log_key)
+                    console.write(
+                        "[heal_mesh_caches] "
+                        + linked_object_action_refusal([obj]))
+                continue
             try:
                 if read_pc2_n_verts(pc2) != len(obj.data.vertices):
                     continue
@@ -1210,6 +1347,32 @@ _apply_scene = None
 def bind_apply_scene(scene) -> None:
     global _apply_scene
     _apply_scene = (communicator.animation_epoch, scene.session_uid, scene.name)
+
+
+# The scene whose upload or run the server's violation and exemption records
+# describe, as (project name, scene session uid). The records are positions in
+# that scene, so another scene shown in the window draws none of them.
+_report_scene = None
+
+
+def bind_report_scene(scene) -> None:
+    global _report_scene
+    _report_scene = (communicator.project_name, scene.session_uid)
+
+
+def forget_report_scene() -> None:
+    """For a file load, which gives every scene another session uid."""
+    global _report_scene
+    _report_scene = None
+
+
+def reports_describe(scene) -> bool:
+    """Whether the records are of *scene*. Records of a project no request of
+    this session bound (a run or an upload from outside) take the scene they
+    are first shown in, as frames do."""
+    if _report_scene is None or _report_scene[0] != communicator.project_name:
+        bind_report_scene(scene)
+    return _report_scene[1] == scene.session_uid
 
 
 # Whether the last apply left the queued frames waiting for their scene (it is
@@ -1307,6 +1470,23 @@ def apply_animation(budget_s=None):
             cache_files.release_all()
 
 
+def abandon_apply():
+    """Close an apply left half way, for the add-on's unregister.
+
+    Nothing will resume it. Left to the garbage collector, the playhead restore
+    it ends with would run at whatever moment that collects it.
+    """
+    global _suspended, _frame_in_hand
+    finished_hold.release()
+    if _suspended is None:
+        return
+    steps, _ = _suspended
+    _suspended = None
+    _frame_in_hand = None
+    communicator.set_applying(False)
+    steps.close()
+
+
 def restart_apply_after_undo():
     """Put a half-written frame back at the head of the queue.
 
@@ -1327,6 +1507,45 @@ def restart_apply_after_undo():
         # A cleared or replaced animation has no use for it.
         if begun == communicator.animation_epoch:
             communicator.return_animation_frame(frame)
+
+
+# The refusal or failure of a run's live frames waiting for the pump to report
+# it, and the (run, message) last handed over, so a run is told once, not once a
+# frame.
+_live_refusal = ""
+_live_refused: tuple = ()
+
+
+def take_live_refusal() -> str:
+    """Why a run's frames were not applied, where not reported yet, or ""."""
+    global _live_refusal
+    refusal, _live_refusal = _live_refusal, ""
+    return refusal
+
+
+def _refuse_apply(refusal: str) -> None:
+    """Say why frames are not applied: a Fetch All ends in *refusal*, and for a
+    run's live frames the frame pump reports it.
+
+    A Fetch All is told apart from live frames by the activity: another one (an
+    Update Status, a shell command) may be under way as live frames arrive, and
+    it takes no ``FetchFailed``.
+    """
+    global _live_refusal, _live_refused
+    finished_hold.release()
+    from .events import FetchFailed
+    from .state import Activity
+
+    console.write(refusal)
+    if engine.state.activity in (Activity.FETCHING, Activity.APPLYING):
+        engine.dispatch(FetchFailed(
+            reason=refusal, fetch_id=engine.state.fetch_id))
+    else:
+        communicator.set_error(refusal)
+        run = (engine.state.known_run_id, refusal)
+        if run != _live_refused:
+            _live_refused = run
+            _live_refusal = refusal
 
 
 def _apply_animation_steps():
@@ -1368,6 +1587,15 @@ def _apply_animation_steps():
     # exception landed. Success leaves frame_current at the latest
     # written frame (existing intentional behavior for live preview).
     original_frame = frame_mark(context.scene)
+    # The scene that mark belongs to: an abandoned apply is closed later, when
+    # another scene, or another file, may be the active one.
+    original_scene = context.scene.session_uid
+
+    def restore_playhead():
+        import bpy  # pyright: ignore
+        scene = next((s for s in bpy.data.scenes if s.session_uid == original_scene), None)
+        if scene is not None:
+            restore_mark(scene, original_frame)
 
     try:
         target_objects = None
@@ -1403,8 +1631,19 @@ def _apply_animation_steps():
             n, vert, statistics_blobs, display_pin_frame = frame
             if n < 0:
                 continue
+            if target_objects is None:
+                # Asked before anything of the frame is written, whether a
+                # Fetch All or a running solve brought it.
+                refusal = lead_in_keys_refusal(
+                    context.scene, start_frame, uuids=map_by_uuid)
+                if refusal:
+                    _refuse_apply(refusal)
+                    return
+                if total > 0:
+                    finished_hold.hold(context.scene)
             global _frame_in_hand
             _frame_in_hand = frame
+            finished_hold.brought()
 
             if statistics_manifest:
                 from .statistics_cache import install_manifest, write_frame_blob_steps
@@ -1428,9 +1667,18 @@ def _apply_animation_steps():
                         f"(vertices={n}, statistics={statistics_frame})"
                     )
 
+            fluid = com.take_fluid_frame(n)
+            if fluid is not None:
+                from . import fluid_cache
+
+                fluid_cache.commit(fluid)
+                yield
+
             if target_objects is None:
                 if getattr(context, "screen", None) and context.screen.is_animation_playing:
                     bpy.ops.screen.animation_cancel(restore_frame=False)
+                # The start-pose marks are of the scene before these frames.
+                start_marks.clear()
                 target_objects = []
                 # Every assigned object is found by UUID from one walk of the
                 # file: Blender's lookup by name walks the object list, so one
@@ -1538,7 +1786,9 @@ def _apply_animation_steps():
             )
             max_blender_frame = latest_blender_frame(max_blender_frame, bf)
             state.add_fetched_frame(n)
-            _stamp_record_run(state.fetched_frame, engine.state.known_run_id)
+            _stamp_record_run(
+                state.fetched_frame, engine.state.known_run_id,
+                engine.state.known_upload_id)
             _frame_in_hand = None
             applied_this_tick += 1
             # Yield the main thread between batches during a Fetch All
@@ -1566,6 +1816,8 @@ def _apply_animation_steps():
                 context.scene.frame_end = max(
                     context.scene.frame_end, max_blender_frame
                 )
+            if last_total > 0 and last_applied >= last_total:
+                finished_hold.release()      # to show this last frame
             context.scene.frame_set(max_blender_frame)
             # Rods play back via a frame_change_post handler, not MESH_CACHE.
             # A per-frame frame_set earlier in this tick (STATIC per-frame
@@ -1604,21 +1856,19 @@ def _apply_animation_steps():
         # an undo restarted the apply): the playhead goes back to where the
         # fetch found it, not wherever its last per-frame frame_set left it.
         # A restore that fails raises out of close(), to be seen.
-        restore_mark(context.scene, original_frame)
+        restore_playhead()
         raise
     except Exception as e:
         # Restore the playhead so the user isn't stranded on whatever
         # frame the per-frame scene.frame_set last set before the error.
         restore_failure = ""
         try:
-            restore_mark(context.scene, original_frame)
+            restore_playhead()
         except Exception as restore_error:
             restore_failure = (
                 f"; the playhead could not be restored to frame "
                 f"{original_frame[0]}: {restore_error}"
             )
-        console.write(f"Error applying animation frame: {e}{restore_failure}")
-        from .events import FetchFailed
-        engine.dispatch(FetchFailed(
-            reason=f"apply: {e}{restore_failure}",
-            fetch_id=engine.state.fetch_id))
+        # A live frame's failure too: left to a FetchFailed, which only a
+        # Fetch All takes, it reached the console alone.
+        _refuse_apply(f"apply: {e}{restore_failure}")

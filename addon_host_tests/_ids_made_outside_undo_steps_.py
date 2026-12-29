@@ -23,6 +23,26 @@ ADDON = Path(__file__).resolve().parents[1] / "blender_addon"
 
 # (module, function) -> what keeps an undo from leaving a reference to it.
 SAFE = {
+    ("models/nozzle.py", "add_nozzle"):
+        "the operator has UNDO and the tool pushes a step, so the object and "
+        "the emitter that names it are undone together",
+    ("ui/dynamics/flow_picture.py", "_write_output"):
+        "the scene that writes a movie is removed before the call ends",
+    ("mesh_ops/refine_ops.py", "_plain_mesh"):
+        "a mesh removed again before the step that made it ends",
+    ("mesh_ops/refine_ops.py", "_group_index"):
+        "an object removed again before the call that made it ends",
+    ("core/encoder/capture_refusal.py", "_alone"):
+        "a scene to read one captured body in, removed before the call that "
+        "makes it returns, so no step is loaded while it is there",
+    ("nodes/review.py", "_write"):
+        "a text a confirmation lists steps in: only its name is kept, and the "
+        "next confirmation finds it again by its mark",
+    ("mcp/handlers/nodes.py", "create_node_graph"):
+        "the tool pushes a step for the node tree it makes",
+    ("nodes/scene_graph.py", "_describe_steps"):
+        "Graph from Scene, whose operator and tool push a step; an undo between "
+        "two of its slices ends the run before it names the tree again",
     ("core/hair_curves.py", "_cache_node_group"):
         "released before every undo and redo by "
         "core.pc2.release_hair_playback_before_step, bound again after",
@@ -45,8 +65,31 @@ SAFE = {
         "an edit tool, which pushes a step",
     ("ui/dynamics/force_field_ops.py", "SCENE_OT_ForceFieldNewScript.execute"):
         "an operator that pushes a step",
+    ("nodes/apply.py", "Planner._force_script.write"):
+        "Apply, whose button, tool and Auto Apply push a step",
     ("ui/examples.py", "populate_example"):
         "Populate, whose operator and tool push a step",
+    ("mesh_ops/finished_ops.py", "_Nodes.__init__"):
+        "Finished View, whose operator and tool push a step",
+    ("mesh_ops/finished_ops.py", "_make"):
+        "Finished View, whose operator and tool push a step",
+    ("mesh_ops/stitch_ops.py", "_mesh"):
+        "Topstitch, Bar Tack and Buttonhole, whose operator and tool push a step",
+    ("mesh_ops/stitch_ops.py", "_fastened"):
+        "Topstitch, Bar Tack and Buttonhole, whose operator and tool push a step",
+    ("mesh_ops/stitch_ops.py", "_dark"):
+        "part of Buttonhole, whose operator and tool push a step",
+    ("mesh_ops/dent_ops.py", "paint"):
+        "part of Finished View and Topstitch, whose operator and tool push a step",
+    ("mesh_ops/fuzz_ops.py", "grow"):
+        "Finished View, whose operator and tool push a step, or its Fuzz slider: no "
+        "object names the fibers, they name the view, and an undo drops them whole",
+    ("mesh_ops/fasten_ops.py", "fasten"):
+        "Fasten, whose operator and tool push a step",
+    ("mesh_ops/carry_ops.py", "carry"):
+        "part of Fasten, whose tool pushes a step",
+    ("mesh_ops/fasten_ops.py", "_renew"):
+        "part of Fasten, whose operator and tool push a step",
     ("models/console.py", "Console.get_or_create"):
         "a Text only the interface shows, whose pointers an undo clears",
 }

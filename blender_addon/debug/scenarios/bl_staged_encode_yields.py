@@ -237,7 +237,7 @@ def script():
     com.run = lambda context=None, on_taken_up=None: (ran.append(1), True)[-1]
     com.resume = lambda context=None, from_frame=None: (
         resumed.append(from_frame), True)[-1]
-    utils.count_duplicate_faces = slowed("geometry", utils.count_duplicate_faces)
+    utils.duplicate_face_steps = slowed("geometry", utils.duplicate_face_steps)
     for name in ("_encode_scene_params", "_encode_group_params",
                  "_encode_pin_config", "encode_param_anim",
                  "_encode_invisible_colliders"):

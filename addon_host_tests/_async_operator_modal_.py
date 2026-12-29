@@ -295,6 +295,22 @@ def test_stages_run_one_per_tick_and_then_fall_through_to_the_wait(ao):
     assert op.modal(_context(), _TICK) == {"FINISHED"}
 
 
+def test_another_timers_event_runs_no_stage_however_long_after_the_last(ao):
+    order = []
+    op = _staged(ao, [("one", lambda c: order.append(1)), ("two", lambda c: order.append(2))])
+    op._timer = types.SimpleNamespace(time_duration=0.1, time_step=0.01)
+    assert op.modal(_context(), _TICK) == {"PASS_THROUGH"}
+    assert order == [1]
+    # Another timer's event, handled well after the slice ended (a loaded
+    # machine): this operator's timer has not fired since.
+    ao.time.sleep(0.05)
+    assert op.modal(_context(), _TICK) == {"PASS_THROUGH"}
+    assert order == [1]
+    op._timer.time_duration = 0.11
+    assert op.modal(_context(), _TICK) == {"PASS_THROUGH"}
+    assert order == [1, 2]
+
+
 def test_the_timeout_clock_starts_when_the_last_stage_ends(ao, monkeypatch):
     clock = [100.0]
     monkeypatch.setattr(ao.time, "time", lambda: clock[0])

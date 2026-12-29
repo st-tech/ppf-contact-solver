@@ -132,6 +132,7 @@ try:
             runner._anim_map = {"rig-uuid": numpy.zeros(1, dtype=numpy.int64)}
             runner._anim_upload_id = "u1"
             runner._anim_statistics_manifest = b""
+            runner._ensure_fluid_scene = lambda *_: b""
 
     def queued():
         with runner._anim_lock:

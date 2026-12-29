@@ -53,7 +53,7 @@
 #   J. transfer_refusals_are_listed_first: what Transfer refuses for the
 #      scene or the source rather than the field's settings (Apply Density on
 #      a file with no density grid, a solve longer than the bake, a Wind with
-#      Air Density 0) the listing says first, in the words Transfer uses. A
+#      Air Drag 0) the listing says first, in the words Transfer uses. A
 #      problem first reached at a later frame is the documented exception:
 #      the listing reads the current frame, so it is silent at frame 1 while
 #      Transfer refuses at frame 2, and says why once the timeline is there.
@@ -449,7 +449,7 @@ try:
     fragments = {"no_density_grid": "holds no density grid",
                  "baked_range": "is baked over frames %d..%d and the solve reads frames "
                                 "%d..%d" % (start, last, start, start + 19),
-                 "no_air": "Air Density is 0"}
+                 "no_air": "Air Drag is 0"}
     agree = {k: bool(listed_why) and fragments[k] in listed_why
              and bool(sent) and listed_why in sent
              for k, (listed_why, sent) in cases.items()}

@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import re
 import textwrap
 from pathlib import Path
 
 import pytest
 
-TOOL = Path(__file__).resolve().parents[1] / "blender_addon" / "debug" / "feature_markers.py"
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "blender_addon" / "debug" / "feature_markers.py"
 
 
 def _load():
@@ -45,7 +47,7 @@ def test_every_panel_has_a_screenshot_target_and_every_target_a_panel():
     shots = []
     for path in sorted((module.DOCS / "tools" / "shots").glob("*.toml")):
         shots += tomllib.loads(path.read_text(encoding="utf-8")).get("shot", [])
-    shot_panels = {s["panel"] for s in shots} - {"WINDOW"}
+    shot_panels = {p for s in shots for p in (s["panel"], *s.get("shows", ()))} - {"WINDOW"}
     features, _ = module.inventory()
     panels = {f.id.split(":", 1)[1] for f in features if f.id.startswith("panel:")}
     assert panels - shot_panels == set(), "panels with no screenshot target"
@@ -261,3 +263,28 @@ def test_an_overlay_section_needs_a_marker_and_a_doc_marker_but_not_the_cache_on
     _edit(tree.tree_root, "docs/blender_addon/demo.md", "Nothing runs until",
           "Gravity and wind arrows. <!-- [feature] overlay:direction_previews -->\n\nNothing runs until")
     assert tree.check() == []
+
+
+def test_a_node_type_and_a_recipe_need_markers(tree):
+    nodes = tree.tree_root / "blender_addon" / "nodes"
+    nodes.mkdir()
+    (nodes / "catalog.py").write_text('TYPES = [\n    NodeType("math", "Math"),\n]\n')
+    (nodes / "recipes.py").write_text('RECIPES = (\n    Recipe("hem", "Hem"),\n)\n')
+    problems = "\n".join(tree.check())
+    for fid in ("node:math", "recipe:hem"):
+        assert f"no code marker: {fid}" in problems
+        assert f"no doc marker: {fid}" in problems
+
+
+def test_the_node_reference_names_every_formula_function_and_variable():
+    spec = importlib.util.spec_from_file_location(
+        "formula_under_test", ROOT / "blender_addon" / "nodes" / "formula.py")
+    formula = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(formula)
+    page = (ROOT / "docs" / "blender_addon" / "workflow" / "node_reference.md").read_text()
+    section = page.split("## Formulas", 1)[1].split("\n## ", 1)[0]
+    quoted = set(re.findall(r"`(\w+)", section))
+    names = (set(formula.FUNCTIONS) | formula.FRAME_NAMES | formula.VERTEX_NAMES
+             | formula.OBJECT_NAMES | {"pi", "tau", "e"})
+    assert not names - quoted, f"node_reference.md does not name {sorted(names - quoted)}"
+

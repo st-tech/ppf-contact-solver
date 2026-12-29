@@ -17,6 +17,7 @@ NEEDS_BLENDER = True
 NEEDS_EVENT_LOOP = True
 PLATFORMS = ("linux", "win32")
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 SHARD = (3, 4)
 

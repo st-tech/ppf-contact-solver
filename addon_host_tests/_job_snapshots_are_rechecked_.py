@@ -73,7 +73,9 @@ ENTRIES = {
         "added_sk_names": (FIXED, "what the abort removes"),
         "sk_prefix": (FIXED, "the job's own naming"),
         "pre_fcurves": (FIXED, "what the abort restores"),
+        "pre_animation": (FIXED, "what the abort restores"),
         "handle_snapshot": (FIXED, "what the abort restores"),
+        "layout": (RECHECK, "_process_curve_slice"),
         "cache": (FIXED, "the curve cache the bake reads, loaded with it"),
     },
 }

@@ -6,9 +6,10 @@ See :mod:`blender_addon.ops.api` for the package overview.
 
 import bpy  # pyright: ignore
 
-from ...models.collection_utils import safe_update_index
+from ...models.collection_utils import index_after_removal
 from .._api_markers import blender_api
 from ...i18n.text import iface_
+from ...core.availability import require_editable_scene
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +179,7 @@ class _Pin:
 
             group.create_pin("Cloth", "shoulder").pull(strength=2.5)
         """
+        require_editable_scene()
         from ...mcp.decorators import api_value
 
         strength = api_value("pull_strength", strength)
@@ -418,6 +420,67 @@ class _Pin:
         )
         return self
 
+    # [feature] api:_Pin.follow_surface
+    @blender_api
+    def follow_surface(self, collider: str) -> "_Pin":
+        """Move and turn this pin with the surface of a collider.
+
+        Each pinned vertex keeps its place on the nearest skin of the collider at the
+        starting frame.  The motion is read from the collider at every Transfer.
+        A collider that deforms needs its own Capture Deformation.
+
+        Args:
+            collider: Name of a mesh in an active ``STATIC`` group.
+
+        Returns:
+            ``self`` for chaining.
+
+        Raises:
+            ValueError: Writing nothing, if *collider* is not such a mesh, the pin
+                has operations, keyframes or a capture, or its group is rigid.
+
+        Example::
+
+            band = group.create_pin("Skirt", "waistband")
+            band.follow_surface("Figure")
+        """
+        if not collider:
+            raise ValueError(iface_("Name the collider to follow, or call stop_following()"))
+        return self._set_followed(collider)
+
+    # [feature] api:_Pin.stop_following
+    @blender_api
+    def stop_following(self) -> "_Pin":
+        """Stop following a surface.  The pin is then as it was before.
+
+        Returns:
+            ``self`` for chaining.
+
+        Raises:
+            ValueError: If the pin or group is gone.
+
+        Example::
+
+            band.stop_following()
+        """
+        return self._set_followed("")
+
+    def _set_followed(self, name: str) -> "_Pin":
+        """Write the followed surface by the MCP tool's own body."""
+        from ...mcp.handlers import object_ops
+        from ...models.groups import encode_vertex_group_identifier
+        from .solver import _handler_result
+
+        self._require_pin_item()
+        _handler_result(
+            object_ops.set_pin_settings,
+            group_uuid=object.__getattribute__(self, "_group_uuid"),
+            vertex_group_identifier=encode_vertex_group_identifier(
+                self.object_name, self.vertex_group_name),
+            follow_surface=name,
+        )
+        return self
+
     # [feature] api:_Pin.unpin
     @blender_api
     def unpin(self, frame: int) -> "_Pin":
@@ -438,6 +501,7 @@ class _Pin:
             pin.move_by(delta=(0, 0, 1.0), frame_start=1, frame_end=60)
             pin.unpin(frame=120)  # released 120 frames after the solve starts
         """
+        require_editable_scene()
         from ...mcp.decorators import api_integer
 
         frame = api_integer("frame", frame)
@@ -459,6 +523,7 @@ class _Pin:
             pin = group.create_pin("Cloth", "hem")
             pin.delete()
         """
+        require_editable_scene()
         group_uuid = object.__getattribute__(self, "_group_uuid")
         object_uuid = object.__getattribute__(self, "_object_uuid")
         vertex_group_name = object.__getattribute__(self, "_vertex_group_name")
@@ -482,8 +547,8 @@ class _Pin:
             if item_vg != vertex_group_name:
                 continue
             group.pin_vertex_groups.remove(i)
-            group.pin_vertex_groups_index = safe_update_index(
-                group.pin_vertex_groups_index, len(group.pin_vertex_groups)
+            group.pin_vertex_groups_index = index_after_removal(
+                group.pin_vertex_groups_index, [i], len(group.pin_vertex_groups)
             )
             invalidate_overlays()
             return

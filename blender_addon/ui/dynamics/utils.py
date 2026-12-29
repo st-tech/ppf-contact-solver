@@ -4,6 +4,8 @@
 # License: GPL-3.0-or-later
 import bpy  # pyright: ignore
 
+from ...core.linked_data import linked_key_removal_refusal
+from ...i18n.text import iface_
 from ...models.groups import get_addon_data
 from ..state import ObjectGroup
 
@@ -139,42 +141,50 @@ def cleanup_unmigrated_references(group: ObjectGroup, object_name: str):
     An empty UUID matches every reference that was never migrated, so these
     are found by the name they are still kept under.
     """
-    from ...models.collection_utils import safe_update_index
+    from ...models.collection_utils import index_after_removal
     from ...models.groups import decode_vertex_group_identifier, get_addon_data
 
     if not object_name:
         return
     pins = group.pin_vertex_groups
+    gone = []
     for index in reversed(range(len(pins))):
         if pins[index].object_uuid or not pins[index].name:
             continue
         if decode_vertex_group_identifier(pins[index].name)[0] == object_name:
             pins.remove(index)
-    group.pin_vertex_groups_index = safe_update_index(
-        group.pin_vertex_groups_index, len(pins)
-    )
+            gone.append(index)
+    if gone:
+        group.pin_vertex_groups_index = index_after_removal(
+            group.pin_vertex_groups_index, gone, len(pins)
+        )
     state = get_addon_data(group.id_data).state
+    gone = []
     for index in reversed(range(len(state.merge_pairs))):
         pair = state.merge_pairs[index]
         if (pair.object_a == object_name and not pair.object_a_uuid) or (
             pair.object_b == object_name and not pair.object_b_uuid
         ):
             state.merge_pairs.remove(index)
-    state.merge_pairs_index = safe_update_index(
-        state.merge_pairs_index, len(state.merge_pairs)
-    )
+            gone.append(index)
+    if gone:
+        state.merge_pairs_index = index_after_removal(
+            state.merge_pairs_index, gone, len(state.merge_pairs)
+        )
 
 
 def cleanup_merge_pairs_for_objects(scene, object_uuids: set):
-    """Remove every merge pair naming one of *object_uuids* from *scene*.
+    """Remove every merge pair and tack naming one of *object_uuids* from *scene*.
 
     A pair stitches two group members, so it ends with either membership.
     Removed here, when the membership ends, rather than found stale at the
     next Transfer, which refuses a pair naming an object outside every group.
     """
-    from ...models.collection_utils import safe_update_index
+    from ...mesh_ops.tack_ops import remove_for
+    from ...models.collection_utils import index_after_removal
     from ...models.groups import get_addon_data
 
+    remove_for(scene, object_uuids)
     state = get_addon_data(scene).state
     gone = [
         index for index, pair in enumerate(state.merge_pairs)
@@ -182,8 +192,8 @@ def cleanup_merge_pairs_for_objects(scene, object_uuids: set):
     ]
     for index in reversed(gone):
         state.merge_pairs.remove(index)
-    state.merge_pairs_index = safe_update_index(
-        state.merge_pairs_index, len(state.merge_pairs)
+    state.merge_pairs_index = index_after_removal(
+        state.merge_pairs_index, gone, len(state.merge_pairs)
     )
 
 
@@ -193,7 +203,7 @@ def cleanup_intersection_allowances_for_objects(group: ObjectGroup, object_uuids
         INTERSECTION_ALLOWANCES,
         allowance_objects,
     )
-    from ...models.collection_utils import safe_update_index
+    from ...models.collection_utils import index_after_removal
 
     for spec in INTERSECTION_ALLOWANCES:
         collection = allowance_objects(group, spec)
@@ -207,7 +217,7 @@ def cleanup_intersection_allowances_for_objects(group: ObjectGroup, object_uuids
             setattr(
                 group,
                 spec.index_prop,
-                safe_update_index(getattr(group, spec.index_prop), len(collection)),
+                index_after_removal(getattr(group, spec.index_prop), gone, len(collection)),
             )
 
 
@@ -221,5 +231,45 @@ def cleanup_pin_vertex_groups_for_objects(group: ObjectGroup, object_uuids: set)
     for index in reversed(gone):
         group.pin_vertex_groups.remove(index)
 
-    if group.pin_vertex_groups_index >= len(group.pin_vertex_groups):
-        group.pin_vertex_groups_index = max(0, len(group.pin_vertex_groups) - 1)
+    if gone:
+        from ...models.collection_utils import index_after_removal
+
+        group.pin_vertex_groups_index = index_after_removal(
+            group.pin_vertex_groups_index, gone, len(group.pin_vertex_groups)
+        )
+
+
+def dialog_target_changed(op, now: str) -> bool:
+    """Whether what *op*'s dialog was opened for (``op.opened_for``) is no
+    longer what it would act on, *now*, reporting it. A call that opened no
+    dialog names nothing and passes.
+
+    Repeat Last (and a redo) runs ``execute`` with the properties of the run
+    it repeats, ``opened_for`` among them: the artist asks for that action on
+    what is selected now, and no dialog is open to be stale."""
+    if op.options.is_repeat_last or op.options.is_repeat:
+        return False
+    if not op.opened_for or op.opened_for == now:
+        return False
+    # [feature] msg:dialog_target_changed.the_selection_this_dialog_was_opened
+    op.report({"ERROR"}, iface_(
+        "The selection this dialog was opened for has changed, so nothing was done."
+    ))
+    return True
+
+
+def scene_key_removal(scene, groups, state=False) -> tuple:
+    """The :func:`linked_key_removal_refusal` entry for the keys that resetting
+    *groups* (and with *state* the scene settings) takes off *scene*."""
+    from ...models.groups import group_data_path, state_data_path
+
+    prefixes = tuple(group_data_path(group) + "." for group in groups)
+    if state:
+        prefixes += (state_data_path() + ".",)
+    return (scene.name, scene, lambda fc: fc.data_path.startswith(prefixes))
+
+
+def group_key_refusal(scene, groups) -> str:
+    """Why the slots of *groups* cannot be reset, or "": their material keys
+    are in an action linked from another .blend."""
+    return linked_key_removal_refusal([scene_key_removal(scene, groups)])

@@ -15,11 +15,7 @@
 //      `Py<PyAny>`. This
 //      preserves the original dtype byte-for-byte: an `np.float64`
 //      vertex buffer reads back as `np.float64`, an `np.int32` face
-//      buffer reads back as `np.int32`. The core `AssetRegistry` in
-//      `ppf_cts_core::datamodel::asset` enforces a canonical
-//      `Array2<f32>/Array2<u32>` layout, which would silently re-type
-//      user input; we deliberately don't route through it for storage
-//      and use it only for its tested validation helpers when needed.
+//      buffer reads back as `np.int32`.
 
 use std::collections::HashMap;
 

@@ -343,6 +343,8 @@ elif SECTION == "spatial":
     # of the ITERATE, so uneven gusts bend the sheet within the step and tilt
     # its normals, an error proportional to the displacement over the vertex
     # spacing, measured 0.23, 0.022 and 0.002 at dt = 1e-2, 1e-3 and 1e-4.
+    # THE DENSITY IS HIGH so that so short a step still moves the sheet by far
+    # more than an fp32 position resolves.
     # (The gusts' drift with the flow needs t > 0, which a one-step test
     # cannot reach; the frontend tests hold the reference to it.)
     begin("wind_gusts")
@@ -356,7 +358,7 @@ elif SECTION == "spatial":
                               noise_scale=(0.3, 0.3, 0.3), seed=6)
         dt = 1e-4
         fixed, session = solve(app, scene, 1, {"dt": dt, "fps": 1.0 / dt,
-                                               "air-density": 1.0, "air-friction": 0.0})
+                                               "air-density": 100.0, "air-friction": 0.0})
         p0 = frames_of(session, 0)
         displacement[label] = (session, p0, frames_of(session, 1) - p0,
                                scene.force_field.fields[0])
@@ -544,7 +546,7 @@ elif SECTION == "laws":
     # moving step starts from rest at t > 0, where the pattern has been
     # carried downstream by strength * t. The ratio test of `spatial`
     # applies; a pattern that did not drift would match the reference at
-    # t = 0 instead.
+    # t = 0 instead. The density is 100 for the reason `spatial` states.
     begin("wind_drift")
     dt = 1e-4
     runs = {}
@@ -562,7 +564,7 @@ elif SECTION == "laws":
         for k, v in {"dt": dt, "fps": 1.0 / dt, "air-density": 0.0,
                      "air-friction": 0.0}.items():
             session.param.set(k, v)
-        session.param.dyn("air-density").time(0.05).hold().time(0.05 + dt).change(1.0)
+        session.param.dyn("air-density").time(0.05).hold().time(0.05 + dt).change(100.0)
         session = session.build()
         try:
             session.start(blocking=True)

@@ -85,8 +85,9 @@ use super::scene::{Fatal, FatalResult};
 /// A position triple, the layout of one `Vec3f`.
 ///
 /// Rust never interprets these three components, and with the scan on the
-/// device it never reads them either. The alias survives because two other
-/// modules spell their element type with it.
+/// device it never reads them either. Only tests spell an element type with
+/// it: this module's, and the host sweeps in `super::ccd`.
+#[cfg(test)]
 pub type PositionTriple = [f32; 3];
 
 // The three CONSTANTS the scan needs from the shared header, and nothing else.
@@ -106,19 +107,19 @@ extern "C" {
     /// `the_allowance_rule_is_the_shared_one`, each asserting it equals the
     /// Rust `NO_OBJECT_INDEX`, which is what keeps an unknown object from
     /// reading as a real one on one side of the seam.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn no_object_index_abi() -> u32;
     fn max_intersection_records_abi() -> u32;
     /// No PRODUCTION caller: a record is decoded through [`RECORD_WORDS`]. What
     /// reads it here is `the_record_mirror_matches_cpp`, which compares it
     /// against `size_of::<IntersectionRecord>()` and against `RECORD_WORDS * 4`,
     /// which is what makes that stride a decode rather than a guess.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn intersection_record_sizeof_abi() -> u32;
     /// No PRODUCTION caller: the scan reaches this same body on the device
     /// through `intersect_pair_reported`. What reads it here is [`tolerated`]
     /// just below, whose own reader is `the_allowance_rule_is_the_shared_one`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn intersection_tolerated_abi(
         a_object_index: u32,
         a_group_index: u32,
@@ -203,7 +204,7 @@ pub fn max_records() -> usize {
 /// gate on the allowance rule, which is guarantee-class: it drives the shared
 /// body over the positive and the negative case of every
 /// allowance, and the negative cases are the ones that catch over-suppression.
-#[allow(dead_code)]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn tolerated(
     a_object_index: u32,
@@ -427,6 +428,7 @@ impl ScanState {
         device: &mut D,
         scene: &Scene,
         face_tree: &mut Tree,
+        order: Handle,
         edge_query: Handle,
     ) -> FatalResult<()> {
         if face_tree.is_empty() || scene.edges == 0 || scene.faces == 0 {
@@ -444,10 +446,9 @@ impl ScanState {
             has_start_link: scene.start_link.present,
             face_prop: scene.face_prop,
             edge_prop: scene.edge_prop,
-            node: face_tree.node.handle(),
+            order,
             node_count: face_tree.node_count,
             aabb: face_tree.aabb.handle(),
-            root: face_tree.root,
             query: edge_query,
             flag: self.edge_flag.handle(),
             records: self.records.handle(),
@@ -457,7 +458,7 @@ impl ScanState {
             seam_arena_count: 0,
         };
         device
-            .launch("intersection.face_edge", &args, count)
+            .launch_and_wait("intersection.face_edge", &args, count)
             .map_err(|fault| scan_failed("face-edge", fault))?;
         Ok(())
     }
@@ -476,6 +477,7 @@ impl ScanState {
         device: &mut D,
         scene: &Scene,
         edge_tree: &mut Tree,
+        order: Handle,
         edge_query: Handle,
     ) -> FatalResult<()> {
         if edge_tree.is_empty() || scene.edges == 0 {
@@ -492,10 +494,9 @@ impl ScanState {
             has_start_link: scene.start_link.present,
             edge_prop: scene.edge_prop,
             edge_param: scene.edge_param,
-            node: edge_tree.node.handle(),
+            order,
             node_count: edge_tree.node_count,
             aabb: edge_tree.aabb.handle(),
-            root: edge_tree.root,
             query: edge_query,
             flag: self.edge_flag.handle(),
             records: self.records.handle(),
@@ -505,7 +506,7 @@ impl ScanState {
             seam_arena_count: 0,
         };
         device
-            .launch("intersection.edge_edge", &args, count)
+            .launch_and_wait("intersection.edge_edge", &args, count)
             .map_err(|fault| scan_failed("edge-edge", fault))?;
         Ok(())
     }
@@ -525,6 +526,7 @@ impl ScanState {
         device: &mut D,
         scene: &Scene,
         vertex_tree: &mut Tree,
+        order: Handle,
         vertex_query: Handle,
     ) -> FatalResult<()> {
         if vertex_tree.is_empty() || scene.surface_vertices == 0 {
@@ -539,10 +541,9 @@ impl ScanState {
             start_link_offset: scene.start_link.offset,
             has_start_link: scene.start_link.present,
             vertex_param: scene.vertex_param,
-            node: vertex_tree.node.handle(),
+            order,
             node_count: vertex_tree.node_count,
             aabb: vertex_tree.aabb.handle(),
-            root: vertex_tree.root,
             query: vertex_query,
             flag: self.vert_flag.handle(),
             records: self.records.handle(),
@@ -552,7 +553,7 @@ impl ScanState {
             seam_arena_count: 0,
         };
         device
-            .launch("intersection.point_point", &args, count)
+            .launch_and_wait("intersection.point_point", &args, count)
             .map_err(|fault| scan_failed("point-point", fault))?;
         Ok(())
     }
@@ -576,6 +577,7 @@ impl ScanState {
         scene: &Scene,
         collider: &Collider,
         collider_face_tree: &mut Tree,
+        order: Handle,
         edge_query: Handle,
     ) -> FatalResult<()> {
         if collider_face_tree.is_empty() || scene.edges == 0 || collider.faces == 0 {
@@ -593,10 +595,9 @@ impl ScanState {
             collider_vertex: collider.vert,
             collider_face: collider.face,
             collider_face_count: collider.faces as u32,
-            node: collider_face_tree.node.handle(),
+            order,
             node_count: collider_face_tree.node_count,
             aabb: collider_face_tree.aabb.handle(),
-            root: collider_face_tree.root,
             query: edge_query,
             flag: self.edge_flag.handle(),
             records: self.records.handle(),
@@ -606,7 +607,7 @@ impl ScanState {
             seam_arena_count: 0,
         };
         device
-            .launch("intersection.collision_mesh", &args, count)
+            .launch_and_wait("intersection.collision_mesh", &args, count)
             .map_err(|fault| scan_failed("collision-mesh", fault))?;
         Ok(())
     }
@@ -654,10 +655,8 @@ impl ScanState {
             face_prop: scene.face_prop,
             collider_vertex: collider.vert,
             collider_edge: collider.edge,
-            node: face_tree.node.handle(),
             node_count: face_tree.node_count,
             aabb: face_tree.aabb.handle(),
-            root: face_tree.root,
             records: self.records.handle(),
             counter: self.counter.handle(),
             capacity: max_records() as u32,
@@ -665,7 +664,7 @@ impl ScanState {
             seam_arena_count: 0,
         };
         device
-            .launch("intersection.collision_edge", &args, count)
+            .launch_and_wait("intersection.collision_edge", &args, count)
             .map_err(|fault| scan_failed("collision-edge", fault))?;
         Ok(())
     }
@@ -681,7 +680,7 @@ impl ScanState {
     /// `overlapping_grains_are_reported_once_each` (grain 1 is the query that
     /// found the overlap) and
     /// `a_dynamic_edge_through_the_collision_mesh_is_reported`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn flags<D: Device>(
         &mut self,
         device: &mut D,
@@ -809,6 +808,7 @@ mod tests {
         device: HostDevice,
         scan: ScanState,
         query_boxes: Buffer<Aabb>,
+        query_order: Buffer<u32>,
         vert: Buffer<f32>,
         face: Buffer<u32>,
         edge: Buffer<u32>,
@@ -866,6 +866,7 @@ mod tests {
                 device: super::super::launch::host_device(),
                 scan: ScanState::default(),
                 query_boxes: Buffer::none(),
+                query_order: Buffer::none(),
                 vert: Buffer::none(),
                 face: Buffer::none(),
                 edge: Buffer::none(),
@@ -1001,25 +1002,27 @@ mod tests {
                 )
             }
             .expect("the tree builds");
-            // THE LEAF SEED, read back and written: both arrays are
-            // device-resident and production fills the boxes from a `refresh_*`
-            // kernel rather than assembling them here.
-            let host = lbvh::tree_host(&mut self.device, &mut tree);
-            let mut aabb = host.aabb.clone();
-            for node in 0..tree.node_count as usize {
-                if host.node[2 * node + 1] == 0 {
-                    aabb[node] = boxes[(host.node[2 * node] - 1) as usize];
-                }
-            }
-            tree.aabb
-                .write(&mut self.device, 0, &aabb)
-                .expect("the fixture seeds the leaf boxes");
+            lbvh::write_leaf_boxes(&mut self.device, &mut tree, boxes);
             unsafe { lbvh::propagate(&mut self.device, &mut tree) }.expect("the boxes merge");
             tree
         }
 
         /// One box list on the device, for a scan that takes a handle.
-        fn query(&mut self, boxes: &[Aabb]) -> Handle {
+        ///
+        /// Its order beside it, in a tree's leaf encoding: these queries run in
+        /// their own order, where production hands over their tree's.
+        fn query(&mut self, boxes: &[Aabb]) -> (Handle, Handle) {
+            let order: Vec<u32> = (0..boxes.len().max(1) as u32)
+                .flat_map(|i| [i + 1, 0])
+                .collect();
+            self.query_order
+                .size(
+                    &mut self.device,
+                    order.len(),
+                    ppf_cts_compute::AllocLabel("test.query_order"),
+                )
+                .and_then(|()| self.query_order.write(&mut self.device, 0, &order))
+                .expect("the fixture stages its query order");
             self.query_boxes
                 .size(
                     &mut self.device,
@@ -1028,7 +1031,10 @@ mod tests {
                 )
                 .and_then(|()| self.query_boxes.write(&mut self.device, 0, boxes))
                 .expect("the fixture stages its query boxes");
-            self.query_boxes.span(0, boxes.len().max(1))
+            (
+                self.query_order.span(0, order.len()),
+                self.query_boxes.span(0, boxes.len().max(1)),
+            )
         }
 
         fn begin(&mut self) {
@@ -1136,11 +1142,11 @@ mod tests {
         );
         let scene = fx.scene();
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         fx.finish()
     }
 
@@ -1203,11 +1209,11 @@ mod tests {
         fx.stage_links(rows);
         let scene = fx.scene();
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         fx.finish()
     }
 
@@ -1260,11 +1266,11 @@ mod tests {
         );
         let scene = fx.scene();
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         let report = fx.finish();
         assert!(report.is_clean(), "separated geometry was reported");
     }
@@ -1296,11 +1302,11 @@ mod tests {
         let face_boxes = face_boxes_of(&vertex, &face);
         let edge_boxes = edge_boxes_of(&vertex, &edge);
         let mut face_tree = fx.tree(&face_boxes);
-        let query = fx.query(&edge_boxes);
+        let (order, query) = fx.query(&edge_boxes);
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         let report = fx.finish();
         assert!(
             report.is_clean(),
@@ -1308,7 +1314,7 @@ mod tests {
         );
         // And the broad phase really did offer those pairs, so the silence
         // above is the shared-vertex rule rather than an empty candidate set.
-        let query = fx.query(&edge_boxes);
+        let (_, query) = fx.query(&edge_boxes);
         let mut scratch = lbvh::WalkScratch::default();
         let candidates = lbvh::query_pairs(
             &mut fx.device,
@@ -1573,11 +1579,11 @@ mod tests {
         let edge_query = edge_boxes_of(&vertex, &edge);
         let edge_leaves: Vec<Aabb> = edge_query.iter().map(|b| inflated(*b, margin)).collect();
         let mut edge_tree = fx.tree(&edge_leaves);
-        let query = fx.query(&edge_query);
+        let (order, query) = fx.query(&edge_query);
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_edge_edge(&mut fx.device, &scene, &mut edge_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_edge_edge(&mut fx.device, &scene, &mut edge_tree, order, query) }.unwrap();
         let report = fx.finish();
         assert_eq!(
             report.found, 1,
@@ -1586,14 +1592,14 @@ mod tests {
         );
         assert_eq!(report.records[0].itype, RECORD_EDGE_EDGE);
 
-        // Move them apart by more than the offsets and it must go quiet. The
-        // boxes are inflated by the same margin, so the pair is still a
-        // CANDIDATE and the silence comes from the shared distance test rather
-        // than from the broad phase.
+        // Move them apart by more than the two offsets together, 0.02, and it
+        // must go quiet. The leaves are inflated past the separation, so the
+        // pair is still a CANDIDATE and the silence comes from the shared
+        // distance test rather than from the broad phase.
         let mut fx = Fixture::new();
         let mut apart = vertex.clone();
-        apart[2][2] += 0.01;
-        apart[3][2] += 0.01;
+        apart[2][2] += 0.025;
+        apart[3][2] += 0.025;
         fx.stage_scene(
             &apart,
             &face,
@@ -1606,12 +1612,12 @@ mod tests {
         );
         let scene = fx.scene();
         let query_boxes = edge_boxes_of(&apart, &edge);
-        let leaves: Vec<Aabb> = query_boxes.iter().map(|b| inflated(*b, margin)).collect();
+        let leaves: Vec<Aabb> = query_boxes.iter().map(|b| inflated(*b, 0.03)).collect();
         let mut tree = fx.tree(&leaves);
-        let query = fx.query(&query_boxes);
+        let (_, query) = fx.query(&query_boxes);
         let mut scratch = lbvh::WalkScratch::default();
         assert!(
-            !lbvh::query_pairs(
+            lbvh::query_pairs(
                 &mut fx.device,
                 &mut tree,
                 query,
@@ -1619,17 +1625,62 @@ mod tests {
                 &mut scratch
             )
             .unwrap()
-            .is_empty(),
+            .chunks_exact(2)
+            .any(|pair| pair[0] != pair[1]),
             "the separated pair must still be a candidate, or the silence below \
              proves nothing about the distance test"
         );
-        let query = fx.query(&query_boxes);
+        let (order, query) = fx.query(&query_boxes);
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_edge_edge(&mut fx.device, &scene, &mut tree, query) }.unwrap();
+        unsafe { fx.scan.scan_edge_edge(&mut fx.device, &scene, &mut tree, order, query) }.unwrap();
         let report = fx.finish();
         assert!(report.is_clean());
+    }
+
+    #[test]
+    fn rods_closer_than_both_offsets_are_reported_past_one_leafs_margin() {
+        // Two parallel rods 0.015 apart, each with an offset of 0.01 and a gap
+        // of 0.002: closer than the two offsets together, 0.02, and farther
+        // than one leaf box reaches, 0.5 * 0.002 + 0.01. The box walk has to
+        // carry the query edge's own offset to visit the pair at all.
+        let mut fx = Fixture::new();
+        let vertex = vec![
+            point(-1.0, 0.0, 0.0),
+            point(1.0, 0.0, 0.0),
+            point(-1.0, 0.0, 0.015),
+            point(1.0, 0.0, 0.015),
+        ];
+        let edge = vec![[0u32, 1], [2, 3]];
+        fx.stage_scene(
+            &vertex,
+            &[],
+            &edge,
+            &[],
+            &[free_edge(0); 2],
+            &[free_vertex(0); 4],
+            &[EdgeParam {
+                ghat: 0.002,
+                offset: 0.01,
+                ..Default::default()
+            }],
+            &[VertexParam::default()],
+        );
+        let scene = fx.scene();
+        let boxes = edge_boxes_of(&vertex, &edge);
+        let leaves: Vec<Aabb> = boxes.iter().map(|b| inflated(*b, 0.011)).collect();
+        let mut tree = fx.tree(&leaves);
+        let (order, query) = fx.query(&boxes);
+        fx.begin();
+        // Safety: every handle in `scene` names an allocation this
+        // fixture staged on this device and holds for the call.
+        unsafe { fx.scan.scan_edge_edge(&mut fx.device, &scene, &mut tree, order, query) }.unwrap();
+        let report = fx.finish();
+        assert_eq!(
+            report.found, 1,
+            "two rods inside their combined offsets were not visited"
+        );
     }
 
     #[test]
@@ -1669,11 +1720,11 @@ mod tests {
             })
             .collect();
         let mut tree = fx.tree(&boxes);
-        let query = fx.query(&boxes);
+        let (order, query) = fx.query(&boxes);
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_point_point(&mut fx.device, &scene, &mut tree, query) }.unwrap();
+        unsafe { fx.scan.scan_point_point(&mut fx.device, &scene, &mut tree, order, query) }.unwrap();
         let report = fx.finish();
         assert_eq!(
             report.found, 1,
@@ -1714,11 +1765,11 @@ mod tests {
             let scene = fx.scene();
             let collider = fx.collider();
             let mut tree = fx.tree(&[box_of(&collision_vertex)]);
-            let query = fx.query(&[box_of(&vertex)]);
+            let (order, query) = fx.query(&[box_of(&vertex)]);
             fx.begin();
             // Safety: every handle in `scene` names an allocation this
             // fixture staged on this device and holds for the call.
-            unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, query) }.unwrap();
+            unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, order, query) }.unwrap();
             fx.finish()
         };
 
@@ -1839,10 +1890,10 @@ mod tests {
         let scene = fx.scene();
         let collider = fx.collider();
         let mut tree = fx.tree(&[box_of(&collision_vertex)]);
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: as above.
-        unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, query) }
+        unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, order, query) }
             .unwrap();
         let by_dynamic_edge = fx.finish();
 
@@ -1950,11 +2001,11 @@ mod tests {
             let scene = fx.scene();
             let collider = fx.collider();
             let mut tree = fx.tree(&[box_of(&collision_vertex)]);
-            let query = fx.query(&[box_of(&vertex)]);
+            let (order, query) = fx.query(&[box_of(&vertex)]);
             fx.begin();
             // Safety: every handle in `scene` names an allocation this
             // fixture staged on this device and holds for the call.
-            unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, query) }.unwrap();
+            unsafe { fx.scan.scan_collision_mesh(&mut fx.device, &scene, &collider, &mut tree, order, query) }.unwrap();
             fx.finish()
         };
         assert!(run(&[vec![2 | tag], vec![]]).is_clean());
@@ -2000,11 +2051,11 @@ mod tests {
         );
         let scene = fx.scene();
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         let report = fx.finish();
         assert_eq!(
             report.found, 1,
@@ -2038,11 +2089,11 @@ mod tests {
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
         let edge_boxes = edge_boxes_of(&vertex, &edge);
 
-        let query = fx.query(&edge_boxes);
+        let (order, query) = fx.query(&edge_boxes);
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         let report = fx.finish();
         let reference: Vec<_> = report
             .records
@@ -2055,12 +2106,12 @@ mod tests {
                 .num_threads(threads)
                 .build()
                 .expect("thread pool");
-            let query = fx.query(&edge_boxes);
+            let (order, query) = fx.query(&edge_boxes);
             fx.begin();
             pool.install(|| {
                 // Safety: every handle in `scene` names an allocation this
                 // fixture staged on this device and holds for the call.
-                unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }
+                unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }
             })
             .unwrap();
             let report = fx.finish();
@@ -2113,11 +2164,11 @@ mod tests {
         );
         let scene = fx.scene();
         let mut face_tree = fx.tree(&face_boxes_of(&vertex, &face));
-        let query = fx.query(&edge_boxes_of(&vertex, &edge));
+        let (order, query) = fx.query(&edge_boxes_of(&vertex, &edge));
         fx.begin();
         // Safety: every handle in `scene` names an allocation this
         // fixture staged on this device and holds for the call.
-        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, query) }.unwrap();
+        unsafe { fx.scan.scan_face_edge(&mut fx.device, &scene, &mut face_tree, order, query) }.unwrap();
         let report = fx.finish();
         assert_eq!(
             report.found as usize, crossings,

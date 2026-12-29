@@ -22,7 +22,10 @@ from ...models.intersection_allowances import (
     allowance_enabled,
     allowed_object_uuids,
 )
-from ...models.material_maps import rest_shape_plasticity_conflict, to_solver_value
+from ...models.material_maps import (
+    KEEP_FOLDS_RATE, ease_in_conflict, eases_in, gate_open, keeps_folds, rest_shape_plasticity_conflict,
+    to_solver_value, woven_model_refusal,
+)
 from . import (
     _normalize_and_scale,
     _swap_axes,
@@ -38,16 +41,21 @@ from . import (
     solver_wind,
 )
 from .curve_refusal import refuse_unsampled_curves
+from .. import seam_fold, sew_first
 from ..limits import frame_range_refusal, step_size_refusal
 from ..utils import vertex_group_reads
 from .dyn import _encode_dyn_params, _encode_invisible_colliders
 from .scene_anim import encode_scene_param_anim
 from .param_anim import encode_param_anim
 from .steps import drain
-from .material_maps import encode_material_maps
+from .material_maps import encode_material_map_steps
+from .seam_factors import encode_material_factor_steps
 from .mesh import compute_object_bounding_box_diagonal, evaluate_at_start_frame
 from .pin import _encode_pin_config
+from ..pin_follow import track_steps
 from ...i18n.text import iface_
+from ..fluid_sim import check_welds
+from ..fluid_sim import encode_steps as fluid_sim_steps
 
 
 _FTETWILD_FLOAT_FIELDS = ("edge_length_fac", "epsilon", "stop_energy")
@@ -60,7 +68,7 @@ def _solver_value_or_zero(group, key: str, ui_value) -> float:
 
     Zero is what a closed gate means for a static parameter: the solver builds
     the group with the term switched off. A map target has no such reading, so
-    `encode_material_maps` refuses one instead of substituting a value.
+    `encode_material_map_steps` refuses one instead of substituting a value.
     """
     value = to_solver_value(group, key, ui_value)
     return 0.0 if value is None else value
@@ -130,6 +138,19 @@ def _encode_soft_constraint(group) -> dict:
     }
 
 
+def _air(state) -> dict:
+    """How the air drags. The solver takes the density in kg/m3 and the drag
+    with the square of the speed once it has a coefficient; without one its
+    density is the drag for each m/s."""
+    if state.real_air:
+        return {"air-density": np.float32(state.real_air_density),
+                "air-drag-coefficient": np.float32(state.real_air_drag),
+                "air-drag-low-speed": np.float32(state.real_air_low_speed),
+                "air-friction": np.float32(state.real_air_friction)}
+    return {"air-density": np.float32(state.air_density),
+            "air-friction": np.float32(state.air_friction)}
+
+
 def _encode_scene_params(context, state, fps):
     """Build the scene-level parameter dict."""
     scene = context.scene
@@ -146,13 +167,6 @@ def _encode_scene_params(context, state, fps):
     checkpoints = ",".join(
         str(f) for f in state.convert_save_checkpoint_frames_to_remote()
     )
-    has_shell_type = any(
-        group.object_type == "SHELL"
-        for group in iterate_object_groups(scene)
-        if group.active
-    )
-    use_inactive_momentum = has_shell_type and int(state.inactive_momentum_frames) > 0
-
     # The solver stops a multigrid run that holds a rigid body, and it does so
     # after the transfer and the build. The scene is refused here instead,
     # with the sentence the panel shows under the picker.
@@ -178,8 +192,7 @@ def _encode_scene_params(context, state, fps):
     scene_params = {
         "dt": np.float32(state.step_size),
         "min-newton-steps": int(state.min_newton_steps),
-        "air-density": np.float32(state.air_density),
-        "air-friction": np.float32(state.air_friction),
+        **_air(state),
         "friction-mode": str(state.friction_mode).lower(),
         "precond": PRECOND_SOLVER_NAMES[str(state.precond)],
         "schwarz-levels": 1 if state.schwarz_levels == "LEVEL_1" else 2,
@@ -208,8 +221,7 @@ def _encode_scene_params(context, state, fps):
         "save-state-on-finish": bool(state.save_state_on_finish),
     }
 
-    if use_inactive_momentum:
-        scene_params["inactive-momentum"] = float(state.inactive_momentum_frames) / fps
+    scene_params.update(sew_first.solver_params(scene, fps))
 
     # Stitch stiffness is per object: each SOLID and SHELL group emits its own
     # "stitch-stiffness" in _encode_group_params (applied to that object's
@@ -422,6 +434,16 @@ def contact_lengths_follow_object_size(group) -> bool:
             and bool(group.use_group_bounding_box_diagonal))
 
 
+def shell_energy_values(group) -> tuple[float, float, float]:
+    """``(young-mod, bend, density)`` of a SHELL group in solver units, which
+    weigh stretching against bending."""
+    return (
+        _solver_value_or_zero(group, "young-mod", group.shell_young_modulus),
+        float(group.bend),
+        float(group.shell_density),
+    )
+
+
 def object_contact_lengths(group, assigned, scale: float = 1.0) -> tuple[float, float]:
     """``(contact gap, contact offset)`` of one object of ``group``, times ``scale``.
 
@@ -544,15 +566,21 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "poiss-rat",
                 "friction",
                 "stitch-stiffness",
+                "stitch-weld",
                 "deformation-damping",
                 "bending-damping",
                 "contact-gap",
                 "contact-offset",
                 "contact-gap-limit",
                 "strain-limit",
+                "ease-rest-shape",
                 "bend",
                 "bend-warp",
                 "bend-weft",
+                "warp-scale",
+                "weft-scale",
+                "shear-limit",
+                "shear-scale",
                 "shrink-x",
                 "shrink-y",
                 "pressure",
@@ -562,6 +590,10 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "bend-plasticity-threshold",
                 "bend-recovery",
                 "bend-creep-max-speed",
+                "bend-plasticity-curvature",
+                "bend-plasticity-share",
+                "bend-friction",
+                "bend-friction-range",
                 "bend-rest-from-geometry",
                 "model",
                 "velocity",
@@ -707,6 +739,18 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             _solver_value_or_zero(group, "strain-limit", group.strain_limit_percent)
         )
 
+        # What a fold keeps: past an angle at each edge, or past a curvature,
+        # which means the same whatever the size of the mesh.
+        bend_curvature = 0.0
+        if keeps_folds(group):
+            bend_plasticity, bend_threshold = KEEP_FOLDS_RATE, 0.0
+            # A length in the scene like the contact gap, so scaled like it.
+            bend_curvature = 1.0 / (group.fold_radius * resolve_world_scaling(state))
+        else:
+            bend_plasticity = _solver_value_or_zero(group, "bend-plasticity", group.bend_plasticity)
+            bend_threshold = _solver_value_or_zero(
+                group, "bend-plasticity-threshold", group.bend_plasticity_threshold)
+
         if group.object_type == "SOLID":
             density = np.float32(group.solid_density)
             young_modulus = np.float32(group.solid_young_modulus)
@@ -817,6 +861,29 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 ).format(group=group.name, pin=pin.name, other_group=owner.name)
             )
 
+        refusal = woven_model_refusal(group)
+        if refusal is not None:
+            raise ValueError(refusal)
+
+        # Ease In rewrites every rest shape of the scene while cloth eases, so
+        # nothing else may; said once, over the group that has it on.
+        clash = ease_in_conflict(groups) if eases_in(group) else None
+        if clash is not None:
+            _, kind, other, detail = clash
+            raise ValueError({
+                "PLASTICITY": iface_(
+                    "Group '{group}' has Ease In on, and group '{other_group}' has "
+                    "Plasticity. Both rewrite the rest shape, so turn one of them off."),
+                "TRACKING": iface_(
+                    "Group '{group}' has Ease In on, and pin '{detail}' of group "
+                    "'{other_group}' tracks its captured rest shape (Track Rest-Pose "
+                    "Deformation). Both rewrite the rest shape, so turn one of them off."),
+                "SHAPE_KEYS": iface_(
+                    "Group '{group}' has Ease In on, and the rest shape of '{detail}' in "
+                    "group '{other_group}' follows its shape-key mix. Both rewrite the rest "
+                    "shape. Turn off Ease In, or set that Rest Shape to Starting Pose."),
+            }[kind].format(group=group.name, other_group=other.name, detail=detail))
+
         params = {
             "model": str(model_map.get(model, "unknown")),
             "density": density,
@@ -834,6 +901,7 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             "sand-particle-mass": np.float32(group.sand_particle_mass * 1e-3),
             "sand-friction": np.float32(group.sand_friction),
             "stitch-stiffness": np.float32(group.stitch_stiffness),
+            "stitch-weld": np.float32(1.0 if group.stitch_weld else 0.0),
             "deformation-damping": np.float32(group.deformation_damping),
             "bending-damping": np.float32(group.bending_damping),
             "contact-gap": contact_gap_value,
@@ -850,6 +918,11 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             # alone reaches the solver exactly as it did before.
             "bend-warp": np.float32(group.bend_warp),
             "bend-weft": np.float32(group.bend_weft),
+            # Factors on a woven membrane; 1.0 each is the plain material.
+            "warp-scale": np.float32(group.warp_scale),
+            "weft-scale": np.float32(group.weft_scale),
+            "shear-scale": np.float32(
+                to_solver_value(group, "shear-ratio", group.shear_ratio) if gate_open(group, "shear-ratio") else 1.0),
             # Intersection allowances (issue #138). Float-encoded booleans,
             # like bend-rest-from-geometry. The pairs they name get no contact
             # force, no CCD filter and no report at the scene-build check or
@@ -902,14 +975,21 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             "shrink-x": np.float32(group.shrink_x),
             "shrink-y": np.float32(group.shrink_y),
             "strain-limit": strain_limit,
+            "shear-limit": np.float32(_solver_value_or_zero(group, "shear-limit", group.shear_limit_degrees)),
+            # A start past the limit eases onto the flat pattern.
+            "ease-rest-shape": np.float32(1.0 if eases_in(group) else 0.0),
             "pressure": np.float32(_solver_value_or_zero(group, "pressure", group.inflate_pressure)),
             "plasticity": np.float32(_solver_value_or_zero(group, "plasticity", group.plasticity)),
             "plasticity-threshold": np.float32(_solver_value_or_zero(group, "plasticity-threshold", group.plasticity_threshold)),
-            "bend-plasticity": np.float32(_solver_value_or_zero(group, "bend-plasticity", group.bend_plasticity)),
-            "bend-plasticity-threshold": np.float32(_solver_value_or_zero(group, "bend-plasticity-threshold", group.bend_plasticity_threshold)),
+            "bend-plasticity": np.float32(bend_plasticity),
+            "bend-plasticity-threshold": np.float32(bend_threshold),
             "bend-recovery": np.float32(_solver_value_or_zero(group, "bend-recovery", group.bend_recovery)),
             "bend-creep-max-speed": np.float32(
                 _solver_value_or_zero(group, "bend-creep-max-speed", group.bend_creep_max_speed)),
+            "bend-plasticity-curvature": np.float32(bend_curvature),
+            "bend-plasticity-share": np.float32(to_solver_value(group, "bend-plasticity-share", group.fold_share) if keeps_folds(group) else 1.0),
+            "bend-friction": np.float32(_solver_value_or_zero(group, "bend-friction", group.bend_friction)),
+            "bend-friction-range": np.float32(group.bend_friction_range),
             "bend-rest-from-geometry": np.float32(1.0 if group.bend_rest_angle_source == "FROM_GEOMETRY" else 0.0),
             "length-factor": np.float32(group.length_factor),
             # Per-object dicts key on UUID so the decoder looks up the
@@ -1124,16 +1204,25 @@ def _encode_group_params(context, groups, state, fps, start_frame):
 
 
 def _encode_cross_stitch(context):
-    """Every merge pair's stitch, or a refusal naming the pair that cannot ship.
+    """The stitch of every merge pair and tack, or a refusal naming the one that
+    cannot ship.
 
     A pair ``merge_pair_problem`` finds fault with is refused, never skipped:
     a skipped pair is a seam the artist authored that silently fails to form.
     """
-    from ...mesh_ops.merge_ops import merge_pair_problem, pair_label
+    from ...mesh_ops.merge_ops import (
+        merge_pair_problem, pair_bends, pair_label, pair_welds,
+    )
+    from ...mesh_ops.seam_ops import read_seams
+    from ...mesh_ops.tack_ops import encoded
+    from ...mesh_ops import trim_ops
+    from .. import seam_joins
 
     scene = context.scene
     state = get_addon_data(scene).state
-    result = []
+    # The seams that weld once closed go first: the solver's report names a seam
+    # by its place (core/seam_joins.py).
+    joined, result = [], []
     for pair in state.merge_pairs:
         problem = merge_pair_problem(scene, pair)
         if problem is not None:
@@ -1155,7 +1244,73 @@ def _encode_cross_stitch(context):
         if target_points:
             data["target_points"] = [_to_solver(point) for point in target_points]
         data["stitch_stiffness"] = float(pair.stitch_stiffness)
-        result.append(data)
+        data["weld"] = pair_welds(scene, pair)
+        data["bend"] = pair_bends(scene, pair)
+        joins, welded = data.pop("joined_rows", []), data.pop("welded_rows", None)
+        for index, rows in joins:
+            seam = read_seams(pair)[index]
+            if seam_joins.waits(scene, seam):
+                raise ValueError(iface_("Seam '{seam}': {why}").format(
+                    seam=seam["name"], why=iface_("Turn on Sew First, so that the seams can close")))
+            joined.append({**_rows_of(data, rows), "join": True, **_angles(data, rows, [seam])})
+        if welded and not data["weld"]:
+            result.append(_welded_entry(pair, _rows_of(data, welded)))
+        apart = set(welded or ()).union(*(rows for _index, rows in joins))
+        if apart and not data["weld"]:
+            data = _rows_of(data, sorted(set(range(len(data["ind"]))) - apart))
+            if not data["ind"]:
+                continue
+        result += _by_fold(pair, data) if data["bend"] else [data]
+    return joined + result + encoded(scene) + trim_ops.encoded(scene)
+
+
+def _welded_entry(pair, data) -> dict:
+    """The stitch *data* of the welded seams of a pair. Where one of them folds
+    it carries an angle per row, in one entry: the edges between the rows of
+    two entries would not fold."""
+    from ...mesh_ops.seam_ops import read_seams
+
+    seams = [seam for seam in read_seams(pair) if seam.get("welded")]
+    return {**data, "weld": True, "bend": False, **_angles(data, range(len(data["ind"])), seams)}
+
+
+def _angles(data, rows, seams) -> dict:
+    """The angle of each of the rows *rows* of the stitch *data*, which *seams*
+    hold; nothing where none of them folds."""
+    if not any(seam["fold_angle"] for seam in seams):
+        return {}
+    part = _rows_of(data, rows)
+    return {"bend_angle": [float(x) for x in seam_fold.row_folds(part["ind"], part["w"], seams)]}
+
+
+def _rows_of(data, rows) -> dict:
+    """The stitch *data* with the rows *rows* alone."""
+    part = dict(data)
+    for key in ("ind", "w", "source_points", "target_points", "layers"):
+        if data.get(key):
+            part[key] = [data[key][k] for k in rows]
+    return part
+
+
+def _by_fold(pair, data) -> list:
+    """The stitch *data* of a pair that bends across its seams, one entry per
+    fold: an entry carries one angle, and a flat one none."""
+    from ...mesh_ops.seam_ops import read_seams
+
+    seams = read_seams(pair)
+    if not any(seam["fold_angle"] for seam in seams):
+        return [data]
+    folds = seam_fold.row_folds(data["ind"], data["w"], seams)
+    result = []
+    for fold in np.unique(folds):
+        rows = np.flatnonzero(folds == fold)
+        part = dict(data)
+        for key in ("ind", "w", "source_points", "target_points"):
+            if data.get(key):
+                part[key] = [data[key][k] for k in rows]
+        if fold:
+            part["bend_angle"] = float(fold)
+        result.append(part)
     return result
 
 
@@ -1220,9 +1375,12 @@ def _param_dict_steps(context):
         scene_params = _encode_scene_params(context, state, fps)
         group_params = _encode_group_params(context, groups, state, fps, start_frame)
         yield
-        pin_config = _encode_pin_config(context, groups, state, fps, start_frame)
+        follow_tracks = yield from track_steps(context, groups, state, start_frame)
+        pin_config = _encode_pin_config(
+            context, groups, state, fps, start_frame, follow_tracks)
         yield
         cross_stitch = _encode_cross_stitch(context)
+        check_welds(groups, cross_stitch)
         # Scene settings the artist keyframed, sampled from their own
         # F-curves. This is the authoring path; `_encode_dyn_params` reads the
         # addon's legacy keyframe list and stays only until every saved scene
@@ -1239,7 +1397,7 @@ def _param_dict_steps(context):
         # params. The maps are encoded first: a map keyed over time needs its
         # own times represented on the shared keyframe axis, which
         # `encode_param_anim` picks.
-        spatial, map_schedules = encode_material_maps(
+        spatial, map_schedules = yield from encode_material_map_steps(
             context, groups, fps, start_frame
         )
         yield
@@ -1249,6 +1407,9 @@ def _param_dict_steps(context):
         yield
         ic = _encode_invisible_colliders(state, fps, start_frame)
         force_field = yield from _encode_force_field(
+            context, groups, state, start_frame, int(state.frame_count), fps
+        )
+        fluid_sim = yield from fluid_sim_steps(
             context, groups, state, start_frame, int(state.frame_count), fps
         )
 
@@ -1269,6 +1430,8 @@ def _param_dict_steps(context):
         result["dyn_param"] = dyn_param
     if force_field is not None:
         result["force_field"] = force_field
+    if fluid_sim is not None:
+        result["fluid_sim"] = fluid_sim
 
     if anim_times:
         result["param_anim_times"] = anim_times
@@ -1292,6 +1455,10 @@ def _param_dict_steps(context):
             series = spatial.get(group.uuid)
             if series:
                 params_dict["material-maps"] = series
+    factors = yield from encode_material_factor_steps(scene, groups)
+    for group, (params_dict, _objects, _uuids) in zip(groups, group_params):
+        if group.uuid in factors:
+            params_dict["material-factors"] = factors[group.uuid]
 
     if ic:
         result["invisible_colliders"] = ic

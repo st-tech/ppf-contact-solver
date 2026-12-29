@@ -1014,9 +1014,9 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "criterion",
- "nalgebra",
  "ndarray",
  "ppf-cts-disk",
+ "ppf-cts-formats",
  "proptest",
  "rayon",
  "serde",
@@ -1095,6 +1095,7 @@ dependencies = [
  "clap",
  "flate2",
  "git_info",
+ "half",
  "libc",
  "log",
  "log4rs",

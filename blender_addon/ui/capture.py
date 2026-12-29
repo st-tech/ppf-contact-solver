@@ -300,6 +300,8 @@ def introspect_panel(panel_idname: str) -> list:
     if panel_cls is None:
         raise ValueError(f"no panel registered with bl_idname={panel_idname!r}")
     orig = panel_cls.__dict__.get("draw")
+    if orig is None:
+        raise ValueError(f"panel {panel_idname!r} has no draw of its own to introspect")
     captured: dict = {}
 
     def wrapper(self, context):
@@ -634,7 +636,9 @@ def swap_property_value(obj, attr: str, new_value):
     if is_array:
         _, idx, scalar = new_value
         arr = getattr(obj, attr)
-        old = float(arr[idx])
+        # As stored: an int or bool element is put back as one, which a float
+        # is not accepted as.
+        old = arr[idx]
         arr[idx] = scalar
     else:
         old = getattr(obj, attr)

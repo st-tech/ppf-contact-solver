@@ -10,9 +10,10 @@ Use it to sew panels, close seams, or attach a rod to a cloth edge. One click:
    [What a Snap Records](#what-a-snap-records)).
 3. Registers the two objects as a **merge pair**.
 
-At **Transfer**, the stitches become a soft spring force, not a weld. Rest length
-comes from both **Contact Gap** values, and the meshes stay separate. A pair made
-without a snap has no stitch points (see
+At **Transfer**, the stitches become a soft spring force. Rest length comes from
+both **Contact Gap** values, and the meshes stay separate. Two **Shell** objects
+can be [welded](#weld-two-shells) into one mesh instead. A pair made without a
+snap has no stitch points (see
 [Merge Pairs Without Snapping](#merge-pairs-without-snapping)).
 
 :::{important}
@@ -116,6 +117,7 @@ patches are not welded: every seam vertex on PatchA is stitched to its
 counterpart on PatchB by a recorded soft stitch, and the two stay separate
 meshes. The gap is too small to see at this scale.
 ```
+<!-- [feature] msg:OBJECT_OT_TailorBringTogether.moved_to_a_gap_of_from -->
 
 ### The Merge Pairs Box
 
@@ -133,7 +135,9 @@ The **Merge Pairs** box with one pair selected.
   non-Static object) and records stitches. Position objects first. Use it after
   mesh edits or [reported problems](#pairs-that-cannot-stitch).
 - **Remove** deletes the selected pair and moves nothing.
-- **Stitch Stiffness** shows for supported type pairs. <!-- [feature] prop:ObjectGroup.stitch_stiffness --> <!-- [feature] prop:MergePairItem.stitch_stiffness -->
+- **Stitch Stiffness** shows for supported type pairs. It is grayed on a
+  welded pair that was not sewn. <!-- [feature] prop:ObjectGroup.stitch_stiffness --> <!-- [feature] prop:MergePairItem.stitch_stiffness -->
+- **Weld** shows for two **Shell** objects. See [Weld Two Shells](#weld-two-shells). <!-- [feature] prop:MergePairItem.weld -->
 - A pair that cannot stitch shows the same reason **Transfer** gives.
 
 **Re-snap** and **Remove** are disabled until a row is selected.
@@ -141,6 +145,7 @@ The **Merge Pairs** box with one pair selected.
 | UI control | Key | Default | Description |
 | --- | --- | --- | --- |
 | **Stitch Stiffness** field | `stitch_stiffness` | 1.0 | Scales the pair's stitch force. Minimum 0 (no force), soft maximum 10000. Raise to hold seams firmer. Apply with **Update Params on Remote**. |
+| **Weld** | `weld` | off | Two cloth objects only. Makes the seam act like the cloth around it. See [Weld Two Shells](#weld-two-shells). |
 | Eye icon in the pair's row (**Show Stitch**) | `show_stitch` | on | Toggles the pair's stitch lines. No effect on the solve. |
 
 This is separate from the group's **Stitch Stiffness** in
@@ -168,16 +173,47 @@ A pair is removed automatically when an object is deleted or leaves its group.
 That includes **Remove Object**, **Delete Group**, **Delete All Groups**, **Bake
 Animation**, and **Bake Single Frame**.
 
+### Weld Two Shells
+
+**Weld** solves the seam as if it did not exist. The two vertices of each stitch
+become one, so the cloth stretches and bends across the seam like a single mesh.
+The Blender objects stay separate.
+
+1. Give both sides of the seam the same number of vertices, at matching places.
+2. Snap the two objects, or select their pair in **Merge Pairs**.
+3. Turn on **Weld**.
+4. Click **Re-snap**. It closes the gap, vertex onto vertex, and reports
+   *Closed the seam of A and B (N vertices to weld)*.
+5. Click **Transfer**.
+
+To fold, ease or press a seam made with **Tailor Mode**, see [Weld a Sewn Seam](../tailor_seams.md#weld-a-sewn-seam).
+
 ### Post Snap Exactly
 
 A global checkbox, **on by default**. It changes only the view of fetched frames,
 not the solve.
 
-- **On:** fetching moves stitched vertices onto their targets. It also closes
-  loose-edge seams within a **Shell** or **Solid**: ends closer than **Contact
+- **On:** fetching moves the stitched vertices of a snapped pair onto their
+  targets, and closes sewn seams (below). It also closes loose-edge seams within a **Shell** or **Solid**: ends closer than **Contact
   Offset** plus twice **Contact Gap** meet at their midpoint. **Rod** groups are
   not affected by this.
 - **Off:** shows simulated positions, including the soft stitch's separation.
+
+In a seam sewn in [Tailor](../tailor.md), a dart included:
+
+- Both edges move and meet halfway. Where several seams meet, all the pieces
+  meet in one point. The cloth beside the seam follows, so no row is stretched
+  by the whole gap.
+- A facing lies folded back behind the edge it is sewn to. There only the edges
+  move, so the two layers do not pass through each other.
+- A seam that is still open stays open. Closing reaches as far as the **Contact
+  Gap** and **Contact Offset** of both pieces together. It fades out from there
+  to twice that distance.
+- A piece sewn onto the middle of another, such as a patch pocket, stays on top
+  of it, as simulated.
+- Closing takes no cloth through another layer. Where layers lie close, as at
+  the front of a collar, they move apart to make room, by at most the reach
+  above. Where there is no room, the seam stays open a little.
 
 From Python or MCP it is `post_snap_exactly` (see
 [Blender Python API and MCP](#blender-python-api-and-mcp)).
@@ -205,7 +241,7 @@ and ungrouped objects cannot be stitched.
 
 <!-- [feature] prop:ObjectGroup.contact_offset -->
 The applied gap is 1.1 × (both objects' **Contact Gap** + **Contact Offset**) +
-0.00001, in Blender units, for every pair type. So the closest pair starts just outside contact range,
+0.00001, in Blender units, for every pair type. It is 0 for a welded pair. So the closest pair starts just outside contact range,
 even if both values are 0.
 
 If the closest points already coincide (under 1e-9 Blender units), nothing moves
@@ -265,6 +301,9 @@ the reason. The pair and stored stitch are kept.
 | **An object is excluded from its group** | Excluded from simulation, so not sent. | Include it, or remove the pair. |
 | **The two types cannot be stitched** | A group's **Type** changed to an [unsupported pair](#which-pairs-can-be-stitched). | Change it back, or remove the pair. |
 
+<!-- [feature] tool:fasten --> <!-- [feature] tool:topstitch --> <!-- [feature] tool:bar_tack --> <!-- [feature] tool:buttonhole --> <!-- [feature] tool:turn_edge --> <!-- [feature] tool:list_turned_edges --> <!-- [feature] tool:tack --> <!-- [feature] tool:remove_tack --> <!-- [feature] tool:list_tacks --> <!-- [feature] tool:hold_edge --> <!-- [feature] tool:start_from_frame --> <!-- [feature] tool:back_to_first_start --> <!-- [feature] tool:release_edge --> <!-- [feature] tool:list_held_edges --> <!-- [feature] tool:unfasten --> <!-- [feature] tool:list_fastened --> <!-- [feature] tool:get_edge_run --> <!-- [feature] tool:sew_seam --> <!-- [feature] tool:list_seams --> <!-- [feature] tool:update_seam --> <!-- [feature] tool:remove_seam --> <!-- [feature] tool:rebuild_seams --> <!-- [feature] tool:suggest_seams --> <!-- [feature] tool:bring_pieces_together --> <!-- [feature] tool:add_finished_view --> <!-- [feature] tool:remove_finished_view -->
+<!-- [feature] api:_Solver.fasten --> <!-- [feature] api:_Solver.topstitch --> <!-- [feature] api:_Solver.bar_tack --> <!-- [feature] api:_Solver.buttonhole --> <!-- [feature] api:_Solver.turn_edge --> <!-- [feature] api:_Solver.get_turned_edges --> <!-- [feature] api:_Solver.tack --> <!-- [feature] api:_Solver.remove_tack --> <!-- [feature] api:_Solver.get_tacks --> <!-- [feature] api:_Solver.hold_edge --> <!-- [feature] api:_Solver.start_from_frame --> <!-- [feature] api:_Solver.list_started_pieces --> <!-- [feature] api:_Solver.back_to_first_start --> <!-- [feature] api:_Solver.release_edge --> <!-- [feature] api:_Solver.get_held_edges --> <!-- [feature] api:_Solver.unfasten --> <!-- [feature] api:_Solver.get_fastened --> <!-- [feature] api:_Solver.get_edge_run --> <!-- [feature] api:_Solver.sew_seam --> <!-- [feature] api:_Solver.get_seams --> <!-- [feature] api:_Solver.update_seam --> <!-- [feature] api:_Solver.remove_seam --> <!-- [feature] api:_Solver.rebuild_seams --> <!-- [feature] api:_Solver.suggest_seams --> <!-- [feature] api:_Solver.bring_pieces_together --> <!-- [feature] api:_Solver.add_finished_view --> <!-- [feature] api:_Solver.remove_finished_view -->
+
 ## Blender Python API and MCP
 
 Objects must already be in groups forming a supported pair. The import suits the
@@ -306,7 +345,7 @@ MCP:
 - `add_merge_pair`, `remove_merge_pair`, `clear_merge_pairs` edit pairs without
   moving anything. <!-- [feature] tool:clear_merge_pairs -->
 - `resnap_merge_pair`, `list_merge_pairs`, and `set_merge_pair_properties`
-  (**Stitch Stiffness**, **Show Stitch**) cover the rest.
+  (**Stitch Stiffness**, **Weld**, **Show Stitch**) cover the rest.
 - During a deformation capture or bake, **Snap A to B** and **Re-snap** are
   grayed, and both tools are refused.
 

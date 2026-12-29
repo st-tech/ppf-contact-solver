@@ -25,25 +25,21 @@
 // file: the target is already decided by the time it is read.
 
 // ---------------------------------------------------------------------------
-// Inline annotations.
+// Inline annotation.
 //
-// A host compiler has one execution space, so all three names are plain
-// `inline`. The distinction between them exists for nvcc, where widening a
-// device-only body to both spaces changes what is compiled for the GPU; see
-// seam_cuda.cuh.
+// A host compiler has one execution space, so the name is plain `inline`. It
+// is the host-and-device spelling nvcc needs for a header called from both
+// spaces; see seam_cuda.cuh.
 // ---------------------------------------------------------------------------
 
-#define SM_INLINE_DEVICE inline
 #define SM_INLINE_DEVICE_HOST inline
 
 // ---------------------------------------------------------------------------
-// Address spaces. MSL requires one on every pointer and reference; CUDA and the
-// host have a single address space and expand all three to nothing.
+// Address space. MSL requires one on every pointer and reference; CUDA and the
+// host have a single address space and expand it to nothing.
 // ---------------------------------------------------------------------------
 
 #define SM_THREAD
-#define SM_DEVICE
-#define SM_THREADGROUP
 
 // ---------------------------------------------------------------------------
 // Math.
@@ -59,11 +55,6 @@
 #define SM_MIN fminf
 #define SM_SQRT sqrtf
 #define SM_DIV(a, b) ((a) / (b))
-#define SM_FMA fmaf
-#define SM_ACOS acosf
-#define SM_ATAN2(y, x) atan2f((y), (x))
-#define SM_ISNAN isnan
-#define SM_ISINF isinf
 #define SM_NEXTAFTER(a, b) nextafterf((a), (b))
 #define SM_NUMERIC_MAX(T) std::numeric_limits<T>::max()
 #define SM_INFINITY (std::numeric_limits<float>::infinity())
@@ -73,50 +64,16 @@
 // the arithmetic the kernel runs, so it takes the same reduction and the same
 // bounded and periodic split rather than the library's accurate paths. The
 // `fmath` host arms are `std::cos`, `std::sin`, `std::log` and `std::exp`.
-#define SM_COS fmath::cos_bounded
-#define SM_COS_BOUNDED fmath::cos_bounded
-#define SM_SIN_BOUNDED fmath::sin_bounded
 #define SM_SIN_PERIODIC(x) fmath::sin_periodic(x)
 #define SM_LOG fmath::log
-#define SM_EXP fmath::exp
-
-// ---------------------------------------------------------------------------
-// Bit intrinsics.
-//
-// SM_CLZ goes through a helper defined below the includes, because
-// backend/contract.md answers 32 for an input of 0 and neither host builtin
-// does: `__builtin_clz(0)` is undefined and `_BitScanReverse` leaves its index
-// unset. CUDA's `__clz` and MSL's `clz` both give 32.
-// ---------------------------------------------------------------------------
-
-#define SM_CLZ(value) seam_host_detail::clz_or_32(value)
-
-// ---------------------------------------------------------------------------
-// Atomics.
-//
-// A host translation unit runs one thread through a shared body, so the
-// read-modify-write is a compound assignment and the load and the store are
-// plain dereferences. The type names here are the plain scalars the buffers
-// hold. The `compute::` table further down types the address as a SLOT instead,
-// and that is the table a neutral kernel body reaches, since a body carries no
-// preprocessor and cannot name a macro at all.
-// ---------------------------------------------------------------------------
-
-#define SM_ATOMIC_UINT unsigned
-#define SM_ATOMIC_FLOAT float
-
-#define SM_ATOMIC_LOAD_UINT(pointer) (*(pointer))
-#define SM_ATOMIC_STORE_UINT(pointer, value) (*(pointer) = (value))
-#define SM_ATOMIC_ADD_UINT(pointer, value) (*(pointer) += (value))
-#define SM_ATOMIC_ADD_FLOAT(pointer, value) (*(pointer) += (value))
 
 // ===========================================================================
 // The `ppf` namespace: the same table as ordinary C++ names.
 //
 // A neutral kernel source (`*.kernel.cpp`, rendered by seam/kernelgen.py) has
 // no preprocessor at all, so it cannot name a macro. It calls these instead,
-// and each backend prologue defines them with that backend's spelling. The
-// replacement text is the same as the macro directly above it, name for name.
+// and each backend prologue defines them with that backend's spelling. Where a
+// macro of the same name remains above, the replacement text is the same.
 //
 // These are the C float forms, not the `std::` overload set, and that is what
 // makes the host arithmetic the same arithmetic the device runs: an unsuffixed
@@ -125,10 +82,9 @@
 // template parameter, so a widened argument is narrowed at the call rather than
 // silently computed in double.
 //
-// SEVEN NAMES ARE DELIBERATELY MISSING here, as they are from the macro table
-// below: bits::popcount, compute::simd_ballot, compute::ballot_t,
-// compute::threadgroup_barrier, compute::shuffle_down, compute::shuffle_up and
-// compute::simd_width. Each names a warp or threadgroup operation, the lane
+// SIX NAMES ARE DELIBERATELY MISSING here: bits::popcount,
+// compute::simd_ballot, compute::ballot_t, compute::threadgroup_barrier,
+// compute::shuffle_down and compute::simd_width. Each names a warp or threadgroup operation, the lane
 // count such an operation is written against, or the TYPE such an operation
 // returns, and none of them has a single-thread meaning. Inventing bodies for
 // them would decide what a lane shuffle means with one lane, here rather than
@@ -159,30 +115,6 @@ using DeviceQueue = void *;
 // here. There is no Unix counterpart to include, so this stays guarded.
 #include <intrin.h>
 #endif
-
-// SM_CLZ's body. It is not a seam name: the macro table is what a shared header
-// reaches, a neutral body reaches `bits::clz` instead, and so this sits outside
-// the namespaces seam names are read from.
-//
-// NOT `__lzcnt`. That MSVC intrinsic exists only for x86 and x64, so it does not
-// compile for ARM64, and on an x86 CPU without LZCNT the instruction decodes as
-// BSR and returns the index of the highest set bit rather than the count.
-namespace seam_host_detail {
-
-inline int clz_or_32(unsigned value) {
-    if (value == 0u) {
-        return 32;
-    }
-#ifdef _MSC_VER
-    unsigned long index;
-    _BitScanReverse(&index, value);
-    return 31 - static_cast<int>(index);
-#else
-    return __builtin_clz(value);
-#endif
-}
-
-}  // namespace seam_host_detail
 
 namespace fmath {
 
@@ -236,9 +168,6 @@ inline float nextafter(float a, float b) {
 
 inline float infinity() {
     return std::numeric_limits<float>::infinity();
-}
-inline float float_max() {
-    return std::numeric_limits<float>::max();
 }
 
 }  // namespace fmath
@@ -308,10 +237,7 @@ namespace compute {
 // store are a plain read and a plain write of the member.
 //
 // Every operation returns the PRE-IMAGE, which is the shared contract, spelled
-// out in the Metal prologue and native to CUDA's atomicAdd. The macro form
-// above is a compound assignment, whose value is the POST-image; no call site
-// in this tree reads it, so the two agree everywhere they are used, and the
-// function is the form that states the contract.
+// out in the Metal prologue and native to CUDA's atomicAdd.
 
 class AtomicFloatSlot;
 class AtomicUintSlot;
@@ -505,8 +431,8 @@ inline void atomic_max(atomic_uint_t *pointer, float value) {
 // THE BLOCK FOLD, WHICH IS NOT A BARRIER AND IS THE REASON IT HAS A HOST
 // MEANING AT ALL.
 //
-// The six names above this file refuses are refused because each promises
-// something serial lanes cannot deliver. `SM_THREADGROUP_BARRIER` promises that
+// The six names this file refuses are refused because each promises
+// something serial lanes cannot deliver. `compute::threadgroup_barrier` promises that
 // no lane proceeds until every lane arrives, and a rendering that runs lane 0 to
 // completion before lane 1 starts breaks that promise however it is spelled.
 //
@@ -752,7 +678,7 @@ inline lane4 lane4_block_magnitude(const lane4 &c0, const lane4 &c1,
 //
 // A body that asserts an invariant has to report it somewhere, and the three
 // backends disagree about what "somewhere" is: nvcc folds through device
-// atomics into a claimed slot, MSL writes a header and a ring in device memory,
+// atomics into a claimed slot, MSL writes a header and an assert record in device memory,
 // and a host thread writes a plain struct. `DIAG_ASSERT4` is therefore a MACRO
 // on every target rather than a function, because it records `__FILE__` and
 // `__LINE__` of the failing check and no function can read those for its
@@ -766,14 +692,14 @@ inline lane4 lane4_block_magnitude(const lane4 &c0, const lane4 &c1,
 //
 // THIS LIVES IN THE SEAM RATHER THAN BESIDE A SHIM, and that is the whole point
 // of the file: a neutral kernel body reaches the seam and reaches nothing under
-// `entrypoints/`. It used to live in `entrypoints/shim_diag.h`, where only a
+// `entrypoints/`. It used to live beside the shims, where only a
 // hand-written launcher could see it, which is why a body with an invariant to
 // report could not be converted at all.
 //
 // THE RECORD IS AN ABI. Rust mirrors it as `ppf_cts_compute::DiagRecord` and
 // reads the payload, the file and the line out of it, so the field order and
-// the widths below are not free. `the_diag_record_matches_cpp` compares this
-// size against the compiler's own answer.
+// the widths below are not free. `the_aabb_mirror_matches_cpp` in
+// `driver/lbvh.rs` compares this size against the compiler's own answer.
 //
 // The macro RECORDS AND CONTINUES, matching the other two channels. Stopping
 // early would change which elements a pass visits, and the results of a pass
@@ -883,19 +809,14 @@ inline void seam_speculate_range(ChunkDiag *diag, unsigned begin, unsigned end,
     } while (0)
 
 // ---------------------------------------------------------------------------
-// SIX NAMES ARE DELIBERATELY MISSING, and adding them would be a change rather
-// than a completion: SM_POPCOUNT, SM_SIMD_BALLOT, SM_THREADGROUP_BARRIER,
-// SM_SHUFFLE_DOWN, SM_SHUFFLE_UP and SM_SIMD_WIDTH.
-//
-// Each of them names a warp or threadgroup operation, or the lane count such an
-// operation is written against, that has no single-thread meaning, and no host
-// spelling for any of them exists anywhere in this tree.
-// Their only users are primitives/radix.kernel.cpp, primitives/reduce.kernel.cpp and
-// primitives/scan.kernel.cpp, whose only includers are kernels/radix_sort.cu,
-// kernels/reduce.cu and kernels/exclusive_scan.cu, all compiled by nvcc. So the
-// host target is not universal across the shared surface, and a host
-// translation unit that reaches one of those headers fails to compile on the
-// undefined name, which is the loud answer.
+// THE SIX NAMES THE `ppf` TABLE OMITS (listed at its head), and adding them
+// would be a change rather than a completion. No host spelling for any of them
+// exists anywhere in this tree.
+// Their only users are the cooperative bodies of primitives/radix.kernel.cpp
+// and primitives/scan_levels.kernel.cpp, whose serial twins are what the host
+// renders. So the host target is not universal across the shared surface, and a
+// host translation unit that reaches one of those bodies fails to compile on
+// the undefined name, which is the loud answer.
 //
 // Inventing bodies for them would be a design decision about what a lane
 // shuffle means with one lane, taken here rather than where the kernel is, and

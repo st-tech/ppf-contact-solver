@@ -98,6 +98,7 @@ use ppf_cts_compute::{AllocLabel, Buffer, Device, ReadbackBuffer};
 use super::log;
 use super::FatalResult;
 use crate::data::DataSet;
+use ppf_cts_core::kernels::geom_util::cross3;
 
 /// One body with a coefficient of restitution.
 struct Body {
@@ -153,6 +154,8 @@ struct Group {
 #[derive(Default)]
 pub struct Restitution {
     bodies: Vec<Body>,
+    /// The vertices of the rigid bodies with no coefficient.
+    still: Vec<u32>,
     groups: HashMap<u64, Group>,
     next_group: u64,
     /// Every vertex outside the bodies with a coefficient, and every edge with
@@ -176,7 +179,114 @@ pub struct Restitution {
     after_meshes: Buffer<f32>,
 }
 
+/// What a step reads of the restitution from the step before it, as a
+/// checkpoint carries it (`driver/carried.rs`).
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RestitutionState {
+    /// The history point of every vertex, three floats each: the position
+    /// whose difference from the pose is the carried velocity times `prev_dt`.
+    /// The checkpoint's own previous pose is where the bodies were, which
+    /// under a coefficient is another point.
+    pub carrier: Vec<f32>,
+    pub bodies: Vec<BodyState>,
+    /// The open impact groups, by ascending id.
+    pub groups: Vec<GroupState>,
+    pub next_group: u64,
+}
+
+/// The fields of [`Body`] that outlive a step.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BodyState {
+    pub index: u64,
+    pub in_impact: bool,
+    pub linear: [f64; 3],
+    pub angular: [f64; 3],
+    pub budget: Option<f64>,
+    pub group: Option<u64>,
+}
+
+/// A [`Group`] and its id.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GroupState {
+    pub id: u64,
+    pub members: Vec<u64>,
+    pub entry: f64,
+    pub driven: bool,
+}
+
 impl Restitution {
+    /// The state between two steps, with the carrier read back beside it.
+    pub fn snapshot(&self, carrier: Vec<f32>) -> RestitutionState {
+        let mut groups: Vec<GroupState> = self
+            .groups
+            .iter()
+            .map(|(id, group)| GroupState {
+                id: *id,
+                members: group.members.iter().map(|i| *i as u64).collect(),
+                entry: group.entry,
+                driven: group.driven,
+            })
+            .collect();
+        groups.sort_by_key(|group| group.id);
+        RestitutionState {
+            carrier,
+            bodies: self
+                .bodies
+                .iter()
+                .map(|body| BodyState {
+                    index: body.index as u64,
+                    in_impact: body.in_impact,
+                    linear: body.linear,
+                    angular: body.angular,
+                    budget: body.budget,
+                    group: body.group,
+                })
+                .collect(),
+            groups,
+            next_group: self.next_group,
+        }
+    }
+
+    /// Take up a checkpoint's bodies and groups. The coefficients are the
+    /// scene's, which may have been edited since: a body that has none now is
+    /// left out, as [`Restitution::with_coefficients`] leaves it out during a
+    /// run, and one the checkpoint does not hold starts clear.
+    pub fn restore(&mut self, state: &RestitutionState) {
+        for body in &mut self.bodies {
+            if let Some(saved) = state.bodies.iter().find(|s| s.index == body.index as u64) {
+                body.in_impact = saved.in_impact;
+                body.linear = saved.linear;
+                body.angular = saved.angular;
+                body.budget = saved.budget;
+                body.group = saved.group;
+            }
+        }
+        self.groups = state
+            .groups
+            .iter()
+            .map(|saved| {
+                let members = saved.members.iter().map(|i| *i as usize).collect();
+                (saved.id, Group { members, entry: saved.entry, driven: saved.driven })
+            })
+            .collect();
+        self.next_group = state.next_group;
+        self.drop_absent_members();
+    }
+
+    /// AN OPEN GROUP THAT LOST A MEMBER is no longer a closed system: the
+    /// member that left keeps exchanging energy with the rest uncounted.
+    fn drop_absent_members(&mut self) {
+        let bodies = &self.bodies;
+        for group in self.groups.values_mut() {
+            let before = group.members.len();
+            group.members.retain(|i| bodies.iter().any(|b| b.index == *i));
+            if group.members.len() != before {
+                group.driven = true;
+            }
+        }
+        self.groups.retain(|_, group| !group.members.is_empty());
+    }
+
     /// The scene's bodies with `restitution > 0`, or `None` when it has none.
     ///
     /// # Safety
@@ -211,8 +321,12 @@ impl Restitution {
         let previous = previous.unwrap_or_default();
         let mut kept = previous.bodies;
         let mut out = Vec::new();
+        let mut still = Vec::new();
         for (index, (body, &value)) in bodies.iter().zip(values).enumerate() {
             if value <= 0.0 {
+                still.extend_from_slice(
+                    &list[body.vertex_start as usize..][..body.vertex_count as usize],
+                );
                 continue;
             }
             if let Some(at) = kept.iter().position(|b| b.index == index) {
@@ -245,18 +359,6 @@ impl Restitution {
         if out.is_empty() {
             return None;
         }
-        // AN OPEN GROUP THAT LOST A MEMBER is no longer a closed system: the
-        // member that left keeps exchanging energy with the rest uncounted.
-        let mut groups = previous.groups;
-        for group in groups.values_mut() {
-            let before = group.members.len();
-            group.members.retain(|i| out.iter().any(|b| b.index == *i));
-            if group.members.len() != before {
-                group.driven = true;
-            }
-        }
-        groups.retain(|_, group| !group.members.is_empty());
-
         // WHAT ELSE A BODY COULD TOUCH, and what can do work on it.
         let mut member = vec![false; props.len()];
         for body in &out {
@@ -310,9 +412,10 @@ impl Restitution {
         for body in &mut out {
             body.driven = body.vertices.iter().any(|&v| driven[v as usize]);
         }
-        Some(Self {
+        let mut built = Self {
             bodies: out,
-            groups,
+            still,
+            groups: previous.groups,
             next_group: previous.next_group,
             others,
             other_edges,
@@ -322,7 +425,23 @@ impl Restitution {
             after_walls: previous.after_walls,
             after_meshes: previous.after_meshes,
             ..Default::default()
-        })
+        };
+        built.drop_absent_members();
+        Some(built)
+    }
+
+    /// The largest of `per_vertex` over the bodies with a coefficient.
+    pub fn largest(&self, per_vertex: &[f32]) -> f32 {
+        self.bodies
+            .iter()
+            .flat_map(|body| &body.vertices)
+            .map(|&v| per_vertex[v as usize])
+            .fold(0.0, f32::max)
+    }
+
+    /// The largest of `per_vertex` over the rigid bodies with no coefficient.
+    pub fn largest_still(&self, per_vertex: &[f32]) -> f32 {
+        self.still.iter().map(|&v| per_vertex[v as usize]).fold(0.0, f32::max)
     }
 
     /// Keep `force` as it stands after the analytic walls' pass.
@@ -687,7 +806,7 @@ fn release(body: &mut Body, leaving_velocity: &[f64; 3], x1: &[f32], history: &m
                 f64::from(x1[i + 1]) - center[1],
                 f64::from(x1[i + 2]) - center[2],
             ];
-            let spin = cross(body.angular, r);
+            let spin = cross3(body.angular, r);
             [body.linear[0] + spin[0], body.linear[1] + spin[1], body.linear[2] + spin[2]]
         })
         .collect();
@@ -836,10 +955,6 @@ fn centroid(vertices: &[u32], x: &[f32]) -> [f64; 3] {
     c.map(|s| s / vertices.len() as f64)
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
 /// A body's linear and angular velocity, from its pose `x` and history point
 /// `p` (`(x - p) / h` per vertex): the mean velocity, and the angular velocity
 /// that best explains the rest, `I^-1 sum r x v` with the body's own (uniform)
@@ -869,7 +984,7 @@ fn rigid_velocity(vertices: &[u32], x: &[f32], p: &[f32], h: f64) -> ([f64; 3], 
             (f64::from(x[i + 1]) - f64::from(p[i + 1])) / h - linear[1],
             (f64::from(x[i + 2]) - f64::from(p[i + 2])) / h - linear[2],
         ];
-        let l = cross(r, u);
+        let l = cross3(r, u);
         let rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
         for a in 0..3 {
             momentum[a] += l[a];
@@ -901,4 +1016,68 @@ fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
             / det;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(index: usize) -> Body {
+        Body {
+            index,
+            vertices: vec![index as u32],
+            masses: vec![1.0],
+            restitution: 0.5,
+            touched: false,
+            in_impact: false,
+            by_wall: false,
+            by_collider: false,
+            by_object: false,
+            linear: [0.0; 3],
+            angular: [0.0; 3],
+            driven: false,
+            budget: None,
+            group: None,
+        }
+    }
+
+    fn mid_impact() -> Restitution {
+        let mut run = Restitution { bodies: vec![body(0), body(2)], next_group: 5, ..Default::default() };
+        for (slot, b) in run.bodies.iter_mut().enumerate() {
+            b.in_impact = true;
+            b.linear = [0.1, 3.0 + slot as f64, 0.0];
+            b.angular = [0.0, 0.0, 0.7];
+            b.budget = Some(9.25);
+            b.group = Some(4);
+        }
+        run.groups.insert(4, Group { members: vec![0, 2], entry: 18.5, driven: false });
+        run
+    }
+
+    /// A checkpoint in the middle of an impact hands over all of it.
+    #[test]
+    fn an_open_impact_survives_a_checkpoint() {
+        let saved = mid_impact().snapshot(vec![1.0, 2.0, 3.0]);
+        let bytes = bincode::serialize(&saved).unwrap();
+        let read: RestitutionState = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(read, saved);
+        let mut resumed =
+            Restitution { bodies: vec![body(0), body(2)], ..Default::default() };
+        resumed.restore(&read);
+        assert_eq!(resumed.snapshot(vec![1.0, 2.0, 3.0]), saved);
+    }
+
+    /// A coefficient edited before the resume: a body that lost its own leaves
+    /// its group, which is then held to nothing, and a new one starts clear.
+    #[test]
+    fn a_resume_follows_the_scenes_coefficients() {
+        let saved = mid_impact().snapshot(Vec::new());
+        let mut resumed =
+            Restitution { bodies: vec![body(1), body(2)], ..Default::default() };
+        resumed.restore(&saved);
+        assert!(!resumed.bodies[0].in_impact && resumed.bodies[0].budget.is_none());
+        assert!(resumed.bodies[1].in_impact && resumed.bodies[1].group == Some(4));
+        assert_eq!(resumed.groups[&4].members, vec![2]);
+        assert!(resumed.groups[&4].driven);
+    }
 }

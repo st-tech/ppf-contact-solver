@@ -10,7 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::types::{FixedSession, Platform, Session};
+use super::types::Platform;
+use ppf_cts_formats::files::LAUNCHER_ENV;
 
 /// The directories a Windows solver's backend DLL can sit in under
 /// `proj_root`, in the order the launcher searches them: a checkout's build
@@ -52,16 +53,15 @@ fn bat_quoted_assign(name: &str, path: &std::path::Path) -> String {
 
 /// Produce the body of the solver-launcher script.
 ///
-/// Caller persists the returned string to `<session.path>/<filename>`
+/// Caller persists the returned string to `<session_path>/<filename>`
 /// (use `Platform::script_filename`) and `chmod 0o755` on Unix.
 pub fn shell_command_script(
-    session: &Session,
-    fixed_session: &FixedSession,
+    session_path: &Path,
+    output_path: &Path,
+    proj_root: &Path,
     platform: Platform,
     solver_dir: &Path,
 ) -> String {
-    let session_path = &fixed_session.info.path;
-    let output_path = &fixed_session.output.path;
     match platform {
         Platform::Windows => {
             // THE SOLVER IS THE CALLER'S TO NAME, AND USED TO BE GUESSED HERE.
@@ -98,7 +98,7 @@ pub fn shell_command_script(
             // 0xC0000135) with no output, and every frontend-launched Windows
             // solve died at startup. A path that only matters once something
             // else is fixed is exactly the kind that rots unnoticed.
-            let [lib_dev, lib_bundle] = windows_library_dirs(&session.proj_root);
+            let [lib_dev, lib_bundle] = windows_library_dirs(proj_root);
             // EVERY PATH IS A QUOTED LITERAL, assignments included. A bare
             // `set FOO=C:\Sim & FX\...` ends at the `&` and runs the rest as
             // a command, and a `)` inside the `if` block below closes the
@@ -108,6 +108,9 @@ pub fn shell_command_script(
             // batch file would otherwise expand.
             format!(
                 r#"@echo off
+REM This file is UTF-8, and cmd reads each line in the console code page, so
+REM the code page is set before the first line that carries a path.
+chcp 65001 >nul
 set {solver}
 set {lib_dev}
 set {lib_bundle}
@@ -131,33 +134,23 @@ if not exist "%SOLVER_PATH%" (
         }
         Platform::Unix => {
             let program = solver_dir.join("ppf-contact-solver");
-            // A SELF-CONTAINED TREE KEEPS EVERY CACHE INSIDE ITSELF, and two
-            // caches are written by the SOLVER process rather than the
-            // frontend, each under $HOME by default: the Metal pipeline
-            // archive, whose directory the backend takes from
-            // PPF_METAL_ARCHIVE_DIR, and the NVIDIA driver's compute cache,
+            // A SELF-CONTAINED TREE KEEPS EVERY CACHE INSIDE ITSELF, and one
+            // is written by the SOLVER process rather than the frontend,
+            // under $HOME by default: the NVIDIA driver's compute cache,
             // which the driver creates at ~/.nv/ComputeCache when CUDA
             // initializes unless CUDA_CACHE_PATH names another directory.
-            // Without these a distribution would write under the user's home
+            // Without this a distribution would write under the user's home
             // however it was started. Every solve runs through this script,
             // from the launcher and from a server the add-on spawns alike, so
             // this is where the tree's own cache directory is handed down. The
-            // directories come from the one resolver every other cache uses, and
+            // directory comes from the one resolver every other cache uses, and
             // a value the user exported is kept.
-            let cache_exports = if crate::datamodel::app::is_selfcontained(&session.proj_root) {
-                let cache = crate::datamodel::app::default_cache_dir(&session.proj_root, None);
-                [
-                    ("PPF_METAL_ARCHIVE_DIR", "metal-pipeline-archive"),
-                    ("CUDA_CACHE_PATH", "nv-compute-cache"),
-                ]
-                .iter()
-                .map(|(name, dir)| {
-                    format!(
-                        "[ -n \"${{{name}:-}}\" ] || {name}={}\nexport {name}\n",
-                        sh_quoted(&cache.join(dir))
-                    )
-                })
-                .collect::<String>()
+            let cache_exports = if crate::datamodel::app::is_selfcontained(proj_root) {
+                let cache = crate::datamodel::app::default_cache_dir(proj_root, None);
+                format!(
+                    "[ -n \"${{CUDA_CACHE_PATH:-}}\" ] || CUDA_CACHE_PATH={}\nexport CUDA_CACHE_PATH\n",
+                    sh_quoted(&cache.join("nv-compute-cache"))
+                )
             } else {
                 String::new()
             };
@@ -209,20 +202,7 @@ pub fn write_shell_command_script(
              nothing is built.",
         ));
     }
-    // Re-use the existing templater. It expects two struct stand-ins
-    // so the on-disk paths flow through the same formatting branch
-    // the Python source did.
-    let session_shim = Session::new(
-        "py-shim",
-        "py-shim",
-        std::path::PathBuf::from("/unused/app"),
-        proj_root.to_path_buf(),
-        std::path::PathBuf::from("/unused/data"),
-    );
-    let mut fixed_shim = FixedSession::from_session(&session_shim);
-    fixed_shim.info.path = session_path.to_path_buf();
-    fixed_shim.output.path = output_path.to_path_buf();
-    let body = shell_command_script(&session_shim, &fixed_shim, platform, solver_dir);
+    let body = shell_command_script(session_path, output_path, proj_root, platform, solver_dir);
 
     let dest = session_path.join(platform.script_filename());
     if let Some(parent) = dest.parent() {
@@ -242,36 +222,58 @@ pub fn write_shell_command_script(
     Ok(dest)
 }
 
-/// Build the per-platform solver invocation string (the body passed
-/// to `subprocess.Popen(shell=True)`):
-///     win: `"{cmd_path}" --load {load}`
-///     unix: `bash "{cmd_path}" --load {load}`
+/// The command that runs the launcher script, and the environment it needs
+/// on top of the caller's own:
+///     win: `cmd.exe ... /s /c ""%PPF_CTS_LAUNCHER%" --load {load}"`, to be run
+///          without a shell
+///     unix: `bash '{cmd_path}' --load {load}`, to be run by the shell
 ///
-/// `cmd_path` is one shell word on each platform: single-quoted for the
-/// POSIX shell, so a `$`, backtick or `"` in a folder name is not expanded,
-/// and double-quoted for cmd.exe, which Python's `shell=True` runs as
-/// `cmd /c "<this>"`, keeping the inner quotes around a path holding `&` or
-/// `(`.
-pub fn solver_subprocess_command(cmd_path: &Path, load: i64, platform: Platform) -> String {
+/// On Windows the path goes through the environment: cmd expands a `%NAME%` in
+/// its command line even inside quotes, so a folder named like `%TEMP%` there
+/// names another one. A variable is expanded once, and `/s` keeps the quotes
+/// around it. The server launches the script the same way. On Unix the path
+/// is one single-quoted word, so a `$`, backtick or `"` in a folder name is not
+/// expanded.
+pub fn solver_subprocess_command(
+    cmd_path: &Path,
+    load: i64,
+    platform: Platform,
+) -> (String, Vec<(&'static str, String)>) {
     match platform {
-        Platform::Windows => format!(r#""{}" --load {}"#, cmd_path.display(), load),
-        Platform::Unix => format!("bash {} --load {}", sh_quoted(cmd_path), load),
+        Platform::Windows => (
+            format!(
+                r#"cmd.exe /e:ON /v:OFF /d /s /c ""%{LAUNCHER_ENV}%" --load {load}""#
+            ),
+            vec![(LAUNCHER_ENV, cmd_path.display().to_string())],
+        ),
+        Platform::Unix => (
+            format!("bash {} --load {}", sh_quoted(cmd_path), load),
+            Vec::new(),
+        ),
     }
 }
 
-/// Build the ffmpeg command line invoked via
-/// `subprocess.run(..., shell=True)`. Caller still drives the
-/// subprocess (we don't shell out from Rust). `ffmpeg_path` and `vid_name`
-/// are each one shell word for the shell this platform runs, quoted as
-/// `solver_subprocess_command` quotes its path.
-pub fn ffmpeg_video_command(ffmpeg_path: &Path, ext: &str, vid_name: &str) -> String {
-    let (ffmpeg, video) = if cfg!(windows) {
-        (format!("\"{}\"", ffmpeg_path.display()), format!("\"{vid_name}\""))
-    } else {
-        (sh_quoted(ffmpeg_path), sh_quoted(Path::new(vid_name)))
-    };
-    format!(
-        "{ffmpeg} -hide_banner -loglevel error -y -r 60 -i frame_%d.{ext}.png \
-         -pix_fmt yuv420p -c:v libx264 {video}"
-    )
+/// The argument list of the ffmpeg run that makes the video, to be run without
+/// a shell: each path is one argument and nothing in it is expanded.
+pub fn ffmpeg_video_command(ffmpeg_path: &Path, ext: &str, vid_name: &str) -> Vec<String> {
+    let ffmpeg = ffmpeg_path.display().to_string();
+    let frames = format!("frame_%d.{ext}.png");
+    [
+        ffmpeg.as_str(),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-r",
+        "60",
+        "-i",
+        &frames,
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "libx264",
+        vid_name,
+    ]
+    .map(String::from)
+    .to_vec()
 }

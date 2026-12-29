@@ -62,6 +62,7 @@ NEEDS_BLENDER = True
 # headless-ok: the fuzzer runs synchronously when there is no event loop.
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 _NAMED = r"""
 def NAMED():

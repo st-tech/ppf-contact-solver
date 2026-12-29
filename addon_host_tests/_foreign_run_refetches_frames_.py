@@ -77,6 +77,9 @@ class Follower:
         self.runner._backend = self.backend
         self.runner._project_name = "p"
         self.runner._ensure_anim_map = lambda root: None
+        # The runs have no Fluid Simulator, and there is no Blender to ask.
+        self.runner._note_fluid_target = lambda: None
+        self.runner._ensure_fluid_scene = lambda root, fetched, epoch: b""
         self.runner.set_fetched_frames(list(fetched))
         self.record = set(fetched)
         self.kinds = []

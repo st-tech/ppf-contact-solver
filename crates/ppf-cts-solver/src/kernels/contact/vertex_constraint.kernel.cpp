@@ -55,12 +55,11 @@
     return 5.9604644775390625e-8f;
 }
 
-// `|x - c| - R` for a point, the gap the vertex barrier divides by
-// (`vertex_constraint` forms it the same way), negated inside a container.
+// `|x - c| - R` for a point, the gap the vertex barrier divides by outside a
+// solid sphere (`vertex_constraint` forms it the same way).
 [[seam::device_fn]] inline float
-sphere_gap(const Vec3f &x, const Vec3f &center, float radius, bool inside) {
-    const float gap = (x - center).norm() - radius;
-    return inside ? -gap : gap;
+sphere_gap(const Vec3f &x, const Vec3f &center, float radius) {
+    return (x - center).norm() - radius;
 }
 
 // THE FIRST FRACTION `t` OF THE SEGMENT `p0 + t d` AT WHICH THE SPHERE GAP
@@ -72,21 +71,19 @@ sphere_gap(const Vec3f &x, const Vec3f &center, float radius, bool inside) {
 // set the shared fraction. A test of the two endpoints alone therefore admits
 // positions inside the sphere, by about 3 um for a 2 mm slide on a 15 cm
 // sphere, which is more than a small contact gap. This is the quadratic
-// `|r0 + t d|^2 = (R +- level)^2`, whose constant term is formed from the gap
+// `|r0 + t d|^2 = (R + level)^2`, whose constant term is formed from the gap
 // rather than from `|r0|^2 - R^2`, so that it does not cancel.
 [[seam::device_fn]] inline float
-sphere_level_crossing(const Vec3f &r0, const Vec3f &d, float radius, bool inside,
+sphere_level_crossing(const Vec3f &r0, const Vec3f &d, float radius,
                       float gap0, float level) {
     const float a = d.squaredNorm();
     if (a <= 0.0f) {
         return 2.0f;
     }
     const float b = 2.0f * r0.dot(d);
-    // |r0|^2 - (R + level)^2 outside, |r0|^2 - (R - level)^2 inside, written
-    // through the gaps: (g0 - level)(2R + g0 + level) and
-    // (level - g0)(2R - g0 - level) respectively.
-    const float c = inside ? (level - gap0) * (2.0f * radius - gap0 - level)
-                           : (gap0 - level) * (2.0f * radius + gap0 + level);
+    // |r0|^2 - (R + level)^2, written through the gaps:
+    // (g0 - level)(2R + g0 + level).
+    const float c = (gap0 - level) * (2.0f * radius + gap0 + level);
     const float disc = b * b - 4.0f * a * c;
     if (disc < 0.0f) {
         return 2.0f;
@@ -274,7 +271,7 @@ sphere_feature_gap(const Vec3f *P, unsigned n, const Vec3f &center,
         y = p0 + offset;
     }
     delta = y - center;
-    return sphere_gap(y, center, radius, false) -
+    return sphere_gap(y, center, radius) -
            sphere_feature_point_error(P, n, w, region);
 }
 
@@ -325,11 +322,9 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
 // exact Dirichlet BC whose row the driver eliminates, so a barrier here would be
 // work the elimination overwrites. The exception is an anchor INSIDE a PDRD
 // rigid body, which owns no per-vertex DOF and so cannot be given a Dirichlet
-// row; that anchor is the only penalty pin left in the codebase, and
-// `disable_pin_dof_removal` is the A/B lever that puts every fix pin back on
-// this path.
+// row; that anchor is the only penalty pin left in the codebase.
 //
-// THE DEPOSIT IS DIRECT, which is `energy.cu`'s own
+// THE DEPOSIT IS DIRECT, which is the reference's own
 // `Map<Vec3f>(force.data + 3 * i) += f; diag_hess[i] += H;`. One thread owns
 // one vertex and writes only that vertex's three force components and its nine
 // diagonal ones, so the accumulation needs no atomic and the row's `Scatter` is
@@ -359,7 +354,7 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
     const unsigned *fixed_index,
     const unsigned *fixed_offset,
     const float *fixed_value, unsigned row_count,
-    unsigned disable_pin_dof_removal, float constraint_tol,
+    float constraint_tol,
     unsigned friction_mode, float friction_eps,
     // THE FRICTION'S MEMORY (`friction_memory.kernel.cpp`): the last committed
     // step's pairs, sorted by key, and this iteration's record of every pair.
@@ -391,7 +386,7 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
     const VertexParam vparam = vertex_param[prop.param_index];
     const float mass = prop.mass;
     // A SAND GRAIN, and the radius its friction torque acts at. Both are read
-    // the way `contact.cu` reads them: a non-zero inverse inertia is what makes
+    // the way the reference reads them: a non-zero inverse inertia is what makes
     // a vertex a grain, and the radius is the vertex's own contact offset.
     const bool is_grain = grain_inv_inertia[i] > 0.0f;
     const float grain_radius = vparam.offset;
@@ -430,9 +425,8 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
         // so a barrier here would be dead work the elimination overwrites.
         // The exception is an anchor INSIDE a PDRD rigid body, which owns no
         // per-vertex DOF and so cannot be given a Dirichlet row; that anchor
-        // is the only penalty pin left in the codebase. The A/B lever
-        // `disable-pin-dof-removal` puts every fix pin back on this path.
-        if (prop.pdrd_body_index > 0u || disable_pin_dof_removal != 0u) {
+        // is the only penalty pin left in the codebase.
+        if (prop.pdrd_body_index > 0u) {
             const FixPair pin = fix_pair[prop.fix_index - 1u];
             const Vec3f y = pin.position;
             const Vec3f w = x - y;
@@ -529,7 +523,26 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
                 }
                 const float r2 = radius * radius;
                 const bool intersected = reverse ? d2 > r2 : d2 < r2;
-                if (intersected) {
+                // A VERTEX OF A BODY WITH A RESTITUTION takes the barrier's
+                // secant push over the step, with its body's mass and while it
+                // leaves the band, as at a floor (below).
+                const bool secant = prop.restitution > 0.0f;
+                float start_gap = ghat;
+                if (secant) {
+                    const Vec3f start_center =
+                        (bowl && (current_i[1] > collider.center[1]))
+                            ? Vec3f(collider.center[0], current_i[1],
+                                    collider.center[2])
+                            : collider.center;
+                    const float start_dist = (current_i - start_center).norm();
+                    start_gap = reverse ? collider.radius - start_dist
+                                        : start_dist - collider.radius;
+                }
+                const float stiffness_mass =
+                    secant && prop.body_vertex_count > 0u
+                        ? mass * static_cast<float>(prop.body_vertex_count)
+                        : mass;
+                if (intersected || start_gap < ghat) {
                     const float dist = fmath::sqrt(d2);
                     const float depth = reverse ? (dist - collider.radius)
                                                 : (collider.radius - dist);
@@ -562,32 +575,47 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
                         analytic_contact_evaluate(
                             local_hess, dx, carried, slide, normal,
                             (o - projected_x).dot(normal), gap, ghat,
-                            friction, friction_eps, mass, residual_i, dt,
+                            friction, friction_eps, stiffness_mass, residual_i, dt,
                             false, true);
-                    if (contact.normal_force > 0.0f) {
+                    // The barrier's own part: only a grain applies its friction
+                    // here, every other vertex's is applied by the frozen pass
+                    // from the step's first-iteration record
+                    // (`friction_memory.kernel.cpp`, "THE RECORD IS ALSO THE
+                    // STEP'S FRICTION"). The secant replaces the barrier's
+                    // part and carries no friction to take back out.
+                    Vec3f push_force = contact.force;
+                    Mat3x3f push_hessian = contact.hessian;
+                    float normal_force = contact.normal_force;
+                    if (!is_grain && !secant) {
+                        push_force = push_force - contact.friction_gradient;
+                        push_hessian = push_hessian - contact.friction_hessian;
+                    }
+                    if (secant) {
+                        const float elastic =
+                            fmath::max(normal.dot(local_hess * normal), 0.0f);
+                        float curvature;
+                        const float mean =
+                            floor_secant_push(start_gap, gap, ghat, stiffness_mass,
+                                              elastic, curvature);
+                        push_force = -mean * normal;
+                        normal_force = fmath::max(mean, 0.0f);
+                        push_hessian = curvature * normal * normal.transpose();
+                    }
+                    if (normal_force > 0.0f) {
                         const unsigned memory_index[1] = {i};
                         const float memory_weight[1] = {1.0f};
                         friction_memory_record(
                             memory_key,
                             friction_memory_tangential(carried, normal), normal,
-                            contact.normal_force, friction, 1.0f,
+                            normal_force, friction, 1.0f,
                             memory_index, memory_weight, 1u, !is_grain,
                             record_word0, record_word1, record_vertex,
                             record_float, record_count, record_capacity);
                     }
-                    // A GRAIN'S FRICTION IS APPLIED HERE, every other vertex's
-                    // by the frozen pass from the step's first-iteration
-                    // record (`friction_memory.kernel.cpp`, "THE RECORD IS
-                    // ALSO THE STEP'S FRICTION").
-                    if (is_grain) {
-                        f += contact.force;
-                        H += contact.hessian;
-                    } else {
-                        f += contact.force - contact.friction_gradient;
-                        H += contact.hessian - contact.friction_hessian;
-                    }
+                    f += push_force;
+                    H += push_hessian;
                     // A SAND GRAIN'S SPIN IS CONDENSED OUT OF THIS CONTACT.
-                    // `contact.cu` accumulates the same three blocks at the same
+                    // The reference accumulates the same three blocks at the same
                     // point, from the FRICTION Hessian and gradient alone: the
                     // normal barrier passes through a grain's center and exerts
                     // no torque about it, so only friction turns it.
@@ -653,7 +681,7 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
                         local_hess, dx, carried, slide, up, (-projected_x).dot(up), gap,
                         ghat, friction, friction_eps, stiffness_mass, residual_i, dt,
                         // FALSE, NOT THE FLOOR'S OWN `kinematic` FLAG. In
-                        // `contact.cu` the floor's stiffness is
+                        // the reference the floor's stiffness is
                         // `up.dot(local_hess * up) + mass / gap^2`
                         // UNCONDITIONALLY, and `floor.kinematic` does exactly one
                         // thing there: it clamps the gap above, which is the
@@ -664,8 +692,17 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
                         // band, where `gap < ghat` makes `mass / gap^2` the
                         // larger of the two.
                         false, true);
+                // The barrier's own part: only a grain applies its friction
+                // here, every other vertex's is the frozen pass's from the
+                // record, as the sphere's above. The secant replaces the
+                // barrier's part and carries no friction to take back out.
                 Vec3f push_force = contact.force;
                 Mat3x3f push_hessian = contact.hessian;
+                float normal_force = contact.normal_force;
+                if (!is_grain && !secant) {
+                    push_force = push_force - contact.friction_gradient;
+                    push_hessian = push_hessian - contact.friction_hessian;
+                }
                 if (secant) {
                     const float elastic =
                         fmath::max(up.dot(local_hess * up), 0.0f);
@@ -676,26 +713,22 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
                     // energy upward, so it enters with a minus sign, as
                     // `push_gradient` does.
                     push_force = -mean * up;
+                    // The friction's load is the push that is applied.
+                    normal_force = fmath::max(mean, 0.0f);
                     push_hessian = curvature * up * up.transpose();
                 }
-                if (contact.normal_force > 0.0f) {
+                if (normal_force > 0.0f) {
                     const unsigned memory_index[1] = {i};
                     const float memory_weight[1] = {1.0f};
                     friction_memory_record(
                         memory_key, friction_memory_tangential(carried, up), up,
-                        contact.normal_force, friction, 1.0f,
+                        normal_force, friction, 1.0f,
                         memory_index, memory_weight, 1u, !is_grain,
                         record_word0, record_word1, record_vertex, record_float,
                         record_count, record_capacity);
                 }
-                // As the sphere's: only a grain applies its friction here.
-                if (is_grain) {
-                    f += push_force;
-                    H += push_hessian;
-                } else {
-                    f += push_force - contact.friction_gradient;
-                    H += push_hessian - contact.friction_hessian;
-                }
+                f += push_force;
+                H += push_hessian;
                 if (is_grain) {
                     analytic_grain_schur(
                         contact.friction_hessian, contact.friction_gradient,
@@ -762,7 +795,7 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
     const FixPair *fix_pair,
     const Sphere *sphere, unsigned sphere_count,
     const Floor *floor, unsigned floor_count,
-    unsigned disable_pin_dof_removal, float ccd_eps, float line_search_max_t,
+    float ccd_eps, float line_search_max_t,
     float *out_toi,
     unsigned *out_infeasible, unsigned i,
     DiagHandle diag) {
@@ -774,8 +807,8 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
     // x0)`, not the plain Newton segment. Every fraction `t` solved below is a
     // fraction of THAT horizon, which is what makes the `line_search_max_t * t`
     // conversions here and the caller's final divide by the same factor
-    // consistent. `contact.cu`'s `vertex_constraint_line_search` builds it the
-    // same way and so does the Metal copy.
+    // consistent. The reference's `vertex_constraint_line_search` builds it the
+    // same way.
     //
     // READING `x1[i]` VERBATIM UNDER-SWEEPS BY THE WHOLE FACTOR, which at the
     // shipped default of 1.25 is 25 percent of the path: a sphere or floor
@@ -829,12 +862,10 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
             }
         }
         // Confine a barrier-held pin to its ghat ball. Only a PDRD anchor is
-        // still held by the barrier (or every fix pin, under the A/B lever);
-        // an exact Dirichlet pin sits at its target by construction, so this
+        // still held by the barrier; an exact Dirichlet pin sits at its target by construction, so this
         // clamp would have nothing to enforce and could only throttle the
         // shared time of impact.
-        if ((prop.pdrd_body_index > 0u || disable_pin_dof_removal != 0u) &&
-            pin.kinematic == false) {
+        if (prop.pdrd_body_index > 0u && pin.kinematic == false) {
             const Vec3f position = pin.position;
             const float r0 = (p0 - position).norm();
             const float r1 = (p1 - position).norm();
@@ -928,13 +959,13 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
             // a bowl's center follows the query, so neither has a fixed
             // quadratic.
             if (!reverse && !bowl && clearance0 > 0.0f) {
-                const float gap0 = sphere_gap(p0, center, r, false);
+                const float gap0 = sphere_gap(p0, center, r);
                 if (gap0 > 0.0f) {
                     const float level =
                         accd::park_gap_analytic(gap0, collider.ghat, ccd_eps);
                     const float t = sphere_level_crossing(
                         (p0 - center), (p1 - p0), r,
-                        false, gap0, level);
+                        gap0, level);
                     if (t <= 1.0f || t != t) {
                         out_toi[i] =
                             analytic_toi_min(out_toi[i], line_search_max_t * t);
@@ -1462,7 +1493,7 @@ sphere_feature_moves(const VertexProp *vertex_prop, const unsigned *index,
             if (!sphere_feature_applies(collider)) {
                 continue;
             }
-            const float gap = sphere_gap(p, collider.center, collider.radius, false);
+            const float gap = sphere_gap(p, collider.center, collider.radius);
             if (gap < 0.0f && !(collider.thickness > 0.0f && -gap > collider.thickness)) {
                 compute::atomic_add(out_count, 1u);
             }

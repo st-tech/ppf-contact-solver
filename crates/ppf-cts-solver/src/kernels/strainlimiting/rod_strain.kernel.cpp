@@ -116,8 +116,7 @@
 // and the verdict as the scatter that carries the body's return value.
 //
 // THE VERDICT IS `unsigned`, NOT A BYTE. A scatter takes one of the three scalar
-// types a record field may hold, and `shell_bend_force_hessian_verdict`
-// spells its own the same way; the driver's buffer is a `Vec<u32>` to match.
+// types a record field may hold; the driver's buffer is a `Vec<u32>` to match.
 [[seam::entry(count)]] void rod_strain_force_hessian_gated(
     [[seam::through]] const Vec3f *x,
     [[seam::indices(2)]] const unsigned *edge,

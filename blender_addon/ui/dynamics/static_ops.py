@@ -7,6 +7,7 @@
 
 import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
+from ...core.availability import refuse_when_unavailable
 
 from ...models.enum_props import EnumProperty
 from ...i18n.text import iface_
@@ -26,6 +27,7 @@ def _get_selected_assigned(group):
     return None
 
 
+# [node] static_operation
 # [feature] op:object.add_static_op
 class OBJECT_OT_AddStaticOp(Operator):
     """Add a move/spin/scale op to the selected static object"""
@@ -79,11 +81,14 @@ class OBJECT_OT_AddStaticOp(Operator):
         seed_window_at_start(op, get_addon_data(context.scene).state)
         assigned.static_ops.move(len(assigned.static_ops) - 1, 0)
         assigned.static_ops_index = 0
+        invalidate_overlays()
         redraw_all_areas(context)
         return {"FINISHED"}
 
 
+# [node] static_operation
 # [feature] op:object.remove_static_op
+@refuse_when_unavailable
 class OBJECT_OT_RemoveStaticOp(Operator):
     """Remove the selected static op"""
 
@@ -93,6 +98,12 @@ class OBJECT_OT_RemoveStaticOp(Operator):
 
     # [feature] prop:OBJECT_OT_RemoveStaticOp.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import static_op_rows, some_row_acts
+
+        return some_row_acts(context.scene, static_op_rows)
 
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
@@ -111,7 +122,9 @@ class OBJECT_OT_RemoveStaticOp(Operator):
         return {"FINISHED"}
 
 
+# [node] group.settings
 # [feature] op:object.move_static_op
+@refuse_when_unavailable
 class OBJECT_OT_MoveStaticOp(Operator):
     """Reorder the selected static op"""
 
@@ -123,6 +136,12 @@ class OBJECT_OT_MoveStaticOp(Operator):
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_MoveStaticOp.direction
     direction: bpy.props.IntProperty()  # pyright: ignore  # -1 up, +1 down
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import static_op_rows, some_row_acts
+
+        return some_row_acts(context.scene, static_op_rows, move=True)
 
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
@@ -139,6 +158,7 @@ class OBJECT_OT_MoveStaticOp(Operator):
             return {"CANCELLED"}
         assigned.static_ops.move(idx, new_idx)
         assigned.static_ops_index = new_idx
+        invalidate_overlays()
         redraw_all_areas(context)
         return {"FINISHED"}
 

@@ -17,7 +17,6 @@ license.workspace = true
 [dependencies]
 ppf-cts-disk = { path = "../ppf-cts-disk" }
 serde.workspace = true
-serde_json.workspace = true
 ciborium.workspace = true
 thiserror.workspace = true
 
@@ -37,6 +36,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile = "3"
 
 [lints]

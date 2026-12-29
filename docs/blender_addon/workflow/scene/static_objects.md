@@ -104,7 +104,7 @@ unresolved"*.
 The **Transform** box with two ops, **Spin** selected.
 ```
 
-It holds:
+It holds a warning row, the ops list and the editor for the selected op:
 
 1. **A warning row**, *"Object has Blender keyframes"*, when the object has its
    own transform keyframes. It says the ops will be ignored. <!-- [feature] hint:_draw_static_ops.object_has_blender_keyframes_these_ops -->
@@ -117,22 +117,19 @@ It holds:
    - [MCP](../../integrations/mcp.md)
      `set_viewport_preview(group_uuid, object_name, static_op_index, show)` sets
      an eye.
-3. **The editor for the selected op**:
-   - **Start** / **End**: Blender frames, both inclusive. A new op spans frames
-     1 to 60, or 60 frames from the **Starting Frame** if later. **Transfer**
-     refuses **End** not after **Start**, or **Start** before the **Starting
-     Frame**. It names the object, op and frames.
-   - **Transition**: **Linear** (default) or **Smooth** (smoothstep). It affects
-     **Move By** only, though shown for all three. (A pin's **Scale** does honor
-     it; see [Pins and Operations](../constraints/pins.md).)
-   - **Delta (m)** (**Move By**): the `(x, y, z)` translation.
-   - **Axis** / **Angular Velocity (°/s)** (**Spin**): defaults `(0, 0, 1)` and
-     360. It turns about the object origin; negative reverses. **Transfer**
-     refuses a `(0, 0, 0)` axis with nonzero velocity.
-   - **Factor** (**Scale**): uniform scale about the origin, default 1.0,
-     minimum 0.01.
+3. **The editor for the selected op**, described below.
 
-   **Spin** and **Scale** show *"Center: object origin"*.
+### Op Fields
+
+| Field | Op | Meaning |
+| ----- | -- | ------- |
+| **Start** / **End** | All | Blender frames, both inclusive. A new op spans frames 1 to 60, or 60 frames from the **Starting Frame** if later. **Transfer** refuses **End** not after **Start**, or **Start** before the **Starting Frame**. It names the object, op and frames. |
+| **Transition** | All three show it | **Linear** (default) or **Smooth** (smoothstep). It affects **Move By** only. (A pin's **Scale** does honor it; see [Pins and Operations](../constraints/pins.md).) |
+| **Delta (m)** | **Move By** | The `(x, y, z)` translation. |
+| **Axis** / **Angular Velocity (°/s)** | **Spin** | Defaults `(0, 0, 1)` and 360. It turns about the object origin; negative reverses. **Transfer** refuses a `(0, 0, 0)` axis with nonzero velocity. |
+| **Factor** | **Scale** | Uniform scale about the origin, default 1.0, minimum 0.01. |
+
+**Spin** and **Scale** show *"Center: object origin"*.
 
 Order and timing:
 
@@ -327,7 +324,9 @@ floor.add("Ground")
 floor.param.friction = 0.8
 ```
 
-**Property keys** for [Contact parameters](#contact-parameters):
+### Property Keys
+
+Keys for [Contact parameters](#contact-parameters):
 
 | UI label                             | Key                               | Where it works                                           |
 | ------------------------------------ | --------------------------------- | -------------------------------------------------------- |
@@ -348,7 +347,9 @@ floor.param.friction = 0.8
 
 The MCP tool for all of them is `set_group_material_properties`.
 
-**Static ops.** The `solver` API has no fluent Static-op methods. Use Blender
+### Scripting Static Ops
+
+The `solver` API has no fluent Static-op methods. Use Blender
 operators or MCP tools, also callable by
 [Raw Operator Dispatch](../../integrations/python_api.md#fallback-raw-operator-dispatch).
 
@@ -415,7 +416,9 @@ to re-adding. `move_static_op` changes order, and thus motion. See the
 Every op also has `frame_start`, `frame_end`, `transition` (`LINEAR` or
 `SMOOTH`) and `show_overlay` (eye icon). `transition` affects `MOVE_BY` only.
 
-**Blender animation and captures.** Animation has no add-on API. Animate as usual
+### Blender Animation and Captures
+
+Animation has no add-on API. Animate as usual
 (<kbd>I</kbd>, Graph Editor, parent, constraint, driver,
 `obj.keyframe_insert(data_path="location", frame=...)`); **Transfer** reads it.
 
@@ -428,7 +431,9 @@ Scripts must finish captures before **Transfer**:
 - Python: `solver.recapture_all_deformations()`,
   `solver.clear_all_deformations()` and `solver.is_capture_running()`.
 
-A call returns once the first capture starts, so wait before transferring:
+In Python, `solver.recapture_all_deformations(wait=True)` returns when all is
+captured, in `--background` too. Any other call returns once the first capture
+starts, so wait before transferring:
 
 - MCP: poll `get_modal_job_status` until the job's `running` is false, then read
   `last_outcomes`. During a re-capture,
@@ -436,7 +441,7 @@ A call returns once the first capture starts, so wait before transferring:
   keeps it.
 - Python: poll `solver.is_capture_running()` from a timer.
 
-`--background` Blender runs no capture.
+Without `wait=True`, `--background` Blender runs no capture.
 
 :::{admonition} Under the hood
 :class: toggle

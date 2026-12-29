@@ -108,20 +108,19 @@ pub(super) fn scene_collect_pin_marker_indices<'py>(
     Ok(numpy::PyArray1::from_vec(py, out))
 }
 
-/// Static transform-animation keyframe concat
-/// (frontend/_scene_.py ~2207-2215). Caller pre-flattens each anim's
-/// numpy arrays in iteration order; this kernel just validates shapes
-/// and returns the four buffers as numpy arrays.
+/// Shape check of the static transform-animation keyframe streams
+/// (frontend/_scene_.py). The caller concatenates each anim's numpy arrays in
+/// iteration order; this checks that the four streams hold the keyframe count
+/// `kf_counts` sums to.
 #[pyfunction]
 #[pyo3(signature = (kf_counts, times, trans, quats, scales))]
 pub(super) fn scene_concat_static_transform_anims<'py>(
-    py: Python<'py>,
     kf_counts: Vec<usize>,
     times: PyReadonlyArray1<'py, f64>,
     trans: PyReadonlyArray2<'py, f64>,
     quats: PyReadonlyArray2<'py, f64>,
     scales: PyReadonlyArray2<'py, f64>,
-) -> PyResult<Bound<'py, PyDict>> {
+) -> PyResult<()> {
     let total_kf: usize = kf_counts.iter().sum();
     let times_slice = times
         .as_slice()
@@ -150,9 +149,7 @@ pub(super) fn scene_concat_static_transform_anims<'py>(
         scales_slice,
     )
     .map_err(into_py_err)?;
-    let d = PyDict::new(py);
-    d.set_item("total_keyframes", total_kf)?;
-    Ok(d)
+    Ok(())
 }
 
 /// Transform-keyframe segment packing

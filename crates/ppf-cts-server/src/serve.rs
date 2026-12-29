@@ -17,52 +17,26 @@ use crate::executor::EffectExecutor;
 use crate::monitor::spawn_monitor;
 use crate::wire;
 
-/// Clear `HANDLE_FLAG_INHERIT` on the listener's socket handle.
-///
-/// Without this, every child process the server spawns (notably
-/// `ppf-contact-solver.exe` from the solver launcher) inherits the
-/// listen socket on port 9090: Rust's `Command::spawn` defaults to
-/// `bInheritHandles=TRUE` on Windows and tokio's `TcpListener`
-/// doesn't mark sockets non-inheritable. If the parent dies while a
-/// child is still alive, the kernel keeps the port bound -- netstat
-/// shows it as `LISTENING` against a non-existent PID, the next
-/// Connect probes the address and times out (the child isn't running
-/// an accept loop), and the addon surfaces `Port 9090 is in use`.
-///
-/// SOCKET handles are valid HANDLEs for `SetHandleInformation`, per
-/// MSDN's "Windows Sockets" notes. No-op on non-Windows.
-#[cfg(windows)]
-fn mark_listener_no_inherit(listener: &TcpListener) -> std::io::Result<()> {
-    use std::os::raw::c_void;
-    use std::os::windows::io::AsRawSocket;
-
-    type Handle = *mut c_void;
-    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
-    extern "system" {
-        fn SetHandleInformation(h: Handle, dwMask: u32, dwFlags: u32) -> i32;
-    }
-
-    let raw = listener.as_raw_socket();
-    let ok = unsafe { SetHandleInformation(raw as Handle, HANDLE_FLAG_INHERIT, 0) };
-    if ok == 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn mark_listener_no_inherit(_listener: &TcpListener) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Bind on `addr` and return the actual bound address; handy for
 /// tests using `0.0.0.0:0` to pick an ephemeral port.
+///
+/// The socket is made by `std`, then handed to tokio, so that neither it nor
+/// a connection it accepts is inherited by a child process. On Windows, Rust's
+/// `Command` spawns with `bInheritHandles=TRUE`, and tokio's own `bind` makes
+/// an inheritable socket, whose accepted sockets are inheritable too. An
+/// inherited listener keeps the port bound after the server is gone, for as
+/// long as the solver or build worker runs; an inherited connection stays open
+/// after the server closed it, so its client waits for an end that does not
+/// come. Clearing the flag on the listener alone leaves its accepted sockets
+/// inheritable, and clearing it on each of those leaves a window in which a
+/// spawn on another thread takes it. `std` creates the listener
+/// non-inheritable, which its accepted sockets take from it.
 pub async fn bind_listener(
     addr: std::net::SocketAddr,
 ) -> std::io::Result<(TcpListener, std::net::SocketAddr)> {
-    let listener = TcpListener::bind(addr).await?;
-    mark_listener_no_inherit(&listener)?;
+    let listener = std::net::TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
     let bound = listener.local_addr()?;
     Ok((listener, bound))
 }
@@ -75,6 +49,7 @@ const BUILD_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// reported no build and ran a second one over the same project.
 async fn stop_build(engine: &ServerEngine) {
     use ppf_cts_core::state::Build;
+    engine.begin_shutdown();
     if engine.state().build != Build::Building {
         return;
     }
@@ -115,6 +90,10 @@ pub async fn serve_with_listener(
                 // A detached solver process survives (it runs in its own
                 // process group); a build is cancelled below.
                 log::info!(target: "ppf::serve", "shutdown requested; stopping accept loop, in-flight connections will be aborted on runtime shutdown");
+                // Closed first: bound, the port keeps completing handshakes
+                // that nothing accepts, and a server started in its place
+                // cannot bind it, for as long as the build takes to stop.
+                drop(listener);
                 stop_build(&engine).await;
                 return;
             }
@@ -219,6 +198,29 @@ mod tests {
         let finished = Instant::now();
         stop.await.unwrap();
         assert!(finished.elapsed() >= Duration::from_secs(54), "{:?}", finished.elapsed());
+    }
+
+    // Neither the listener nor a connection it accepts is a child's to
+    // inherit: the handle flag is what `CreateProcess` reads.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn no_socket_is_inheritable() {
+        use std::os::windows::io::{AsRawSocket, RawSocket};
+        extern "system" {
+            fn GetHandleInformation(h: *mut std::os::raw::c_void, flags: *mut u32) -> i32;
+        }
+        const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+        let inheritable = |socket: RawSocket| {
+            let mut flags = 0;
+            assert_ne!(unsafe { GetHandleInformation(socket as usize as *mut _, &mut flags) }, 0);
+            flags & HANDLE_FLAG_INHERIT != 0
+        };
+        let (listener, addr) = bind_listener("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let client = tokio::spawn(tokio::net::TcpStream::connect(addr));
+        let (accepted, _) = listener.accept().await.unwrap();
+        assert!(!inheritable(listener.as_raw_socket()), "the listener is inherited by children");
+        assert!(!inheritable(accepted.as_raw_socket()), "a connection is inherited by children");
+        drop(client.await.unwrap().unwrap());
     }
 
     #[tokio::test(start_paused = true)]

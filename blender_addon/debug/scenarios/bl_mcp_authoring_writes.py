@@ -221,7 +221,12 @@ try:
                    {"param_type": "GRAVITY", "frame": 10, "value": 3.0})
     c_short = call("add_dynamic_param_keyframe",
                    {"param_type": "GRAVITY", "frame": 12, "gravity": [1, 2]})
-    gravity_keys = len(state.dyn_params[0].keyframes)
+    schedule = __import__(pkg + ".core.scene_schedule", fromlist=["keyframes"])
+
+    def rows(param_type):
+        return schedule.keyframes(bpy.context.scene, state, param_type)
+
+    gravity_keys = len(rows("GRAVITY"))
     call("remove_dynamic_param", {"param_type": "GRAVITY"})
     c_ff = call("set_force_field_settings",
                 {"collection": bpy.data.collections[0].name,
@@ -230,8 +235,8 @@ try:
     call("set_scene_parameters", {"wind_direction": [1, 0, 0], "wind_strength": 7.0})
     call("add_dynamic_param", {"param_type": "WIND"})
     c_wind = call("add_dynamic_param_keyframe", {"param_type": "WIND", "frame": 10})
-    wind_kf = state.dyn_params[0].keyframes[1]
-    wind_seed = [list(wind_kf.wind_direction_value), wind_kf.wind_strength_value]
+    wind_kf = rows("WIND")[1]
+    wind_seed = [wind_kf["wind_direction"], wind_kf["wind_strength"]]
     call("remove_dynamic_param", {"param_type": "WIND"})
     mcp_check(result, "C_refused_calls_write_nothing",
               refused(c_tet) and tet_item.tet_backend == "FTETWILD"
@@ -356,9 +361,9 @@ try:
               refused(h_set) and refused(h_add) and h_keyed == ["gravity"]
               and abs(air_before - 0.7) > 1e-3 and ok(h_free)
               and abs(state.air_friction - 0.7) < 1e-6
-              and [d.param_type for d in state.dyn_params] == ["AIR_DENSITY"]
-              and refused(h_shadow) and not curve_keys("air_density")
-              and h_api is not None,
+              # The schedule tools and set_scene_keyframe edit one curve.
+              and ok(h_shadow) and [k["frame"] for k in rows("AIR_DENSITY")] == [1, 5, 10]
+              and len(state.dyn_params) == 0 and h_api is None,
               {"set": h_set.get("message"), "add": h_add.get("message"),
                "keyed": h_keyed, "shadow": h_shadow.get("message")})
 

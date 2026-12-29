@@ -65,22 +65,12 @@
 //! pass, so a violation names the row, the column and the row's widths and
 //! stops the step.
 //!
-//! # What is still on the host, and why it is here rather than in the kernel
+//! # Where the contributions come from
 //!
-//! [`Self::push`] takes one contribution and STAGES it: a row, a column and
-//! nine floats appended to three host arrays, with no search and no arithmetic.
-//! The matrix is then built on the device in [`Self::to_flat_into`], which is
-//! the first point in the step where a device is in scope.
-//!
-//! **THAT STAGING IS THE RESIDUAL DIVERGENCE AND IT IS NOT THIS MODULE'S TO
-//! REMOVE.** Every contact block is offered to the FIXED pattern first, and
-//! only what has no slot there reaches this matrix. That routing decision is
-//! made by `driver/contact.rs`'s host loop rather than inside the contact
-//! kernel, and while the ROUTING is on the host the triple is too. What this
-//! module owes that change is the shape it now has: a counting pass, a slab,
-//! and a fill that is a dispatch over contributions. When the routing moves
-//! into the contact kernel, the fill's three staged arrays become that kernel's
-//! own values and the staging goes with them.
+//! The contact kernels append each block that has no slot in the FIXED pattern
+//! straight into this matrix's device staging ([`DynCsrMat::device_staging`]),
+//! so a contribution never crosses to the host. The matrix is then built on the
+//! device in [`DynCsrMat::to_flat_into`].
 //!
 //! # The transpose, and the two scans
 //!
@@ -96,8 +86,7 @@
 // The per-row readers below have no PRODUCTION caller: the driver reads the
 // flat form, while `read_row` and `read_pattern` are how a test inspects one
 // row without restating the layout. `block_is_zero` is the compaction's own
-// rule, exposed for the same reason.
-#![allow(dead_code)]
+// rule, exposed for the same reason. All of them are `#[cfg(test)]`.
 use ppf_cts_compute::{AllocLabel, Buffer, Device, EncoderExt, Fault, Handle, ReadbackBuffer};
 use super::kernels::{
     DynCountTransposePassArgs, DynDryPushPassArgs,
@@ -106,6 +95,7 @@ use super::kernels::{
 };
 use super::scene::{Fatal, FatalResult};
 
+#[cfg(test)]
 // THE ONE ENTRY POINT THIS MODULE STILL NAMES DIRECTLY, AND WHY IT STAYS.
 //
 // `block_is_zero` has no production caller at all. It is the compaction's own
@@ -127,6 +117,7 @@ pub type Block = [f32; 9];
 /// Eigen's dummy precision, NOT exact equality. The two are different rules and
 /// drop different numbers of blocks, which changes the pattern the next step
 /// carries, so the question is asked of the shared body rather than restated.
+#[cfg(test)]
 pub fn block_is_zero(value: &Block) -> bool {
     unsafe { block_is_zero_abi(value.as_ptr()) != 0 }
 }
@@ -159,7 +150,7 @@ fn grow_keeping<T: ppf_cts_compute::Pod, D: Device>(
         buffer.size(device, count, label)?;
         let handle = buffer.handle();
         // Safety: the span [keep, count) lies inside the live allocation, and
-        // the run waits before returning.
+        // the fill runs before anything issued later.
         device.run("csr.grow_keeping", |encoder| unsafe {
             encoder.fill_raw(handle, keep * width, (count - keep) * width, 0)
         })?;
@@ -205,6 +196,59 @@ where
     Ok(())
 }
 
+/// Dynamic blocks an embed reserves for each contact pair and each slot of the
+/// friction record. THE MOST ONE CAN STAGE, not an estimate: a pair has at most
+/// four vertices, all different, and offers the upper triangle of its blocks
+/// once, 4 * 5 / 2 of them. So a reserve cannot be outgrown, however crowded the
+/// contact is.
+pub const BLOCKS_PER_PAIR: usize = 10;
+
+/// What bounds the staging of one pass.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StagingLimits {
+    /// The most blocks the slab may hold.
+    pub blocks: usize,
+    /// The pairs of one batch, once a pass is split.
+    pub batch: usize,
+}
+
+impl Default for StagingLimits {
+    fn default() -> Self {
+        Self {
+            blocks: ppf_cts_compute::MAX_ALLOCATION_BYTES / std::mem::size_of::<Block>(),
+            // 20 Mi blocks, 0.75 GB.
+            batch: 2 << 20,
+        }
+    }
+}
+
+impl StagingLimits {
+    /// How many of `remaining` pairs the next dispatch takes, with `staged`
+    /// blocks already in a slab of `held` and `each` reserved for a pair. Zero
+    /// when the slab has no room left.
+    ///
+    /// ALL OF THEM WHENEVER THE WHOLE RESERVE FITS, so a pass is split only
+    /// where one dispatch cannot run at all. What fits is what a growth can
+    /// allocate with its quarter of headroom. Once split, the slab follows the
+    /// blocks really staged, read back after each batch, plus one batch's
+    /// reserve, instead of `each` for every pair of the scene.
+    ///
+    /// NO ROOM MEANS BELOW A 64TH OF A BATCH, not below one pair: a batch must
+    /// fit the reserve for it, so on a nearly full slab the batches would
+    /// shrink to single pairs and the pass would crawl for millions of them.
+    pub(crate) fn pairs(&self, staged: usize, held: usize, remaining: usize, each: usize) -> usize {
+        let whole = staged + each * remaining;
+        if whole <= held || whole + whole / 4 <= self.blocks {
+            return remaining;
+        }
+        let room = self.blocks.saturating_sub(staged) / each;
+        if room < remaining.min((self.batch / 64).max(1)) {
+            return 0;
+        }
+        remaining.min(self.batch).min(room)
+    }
+}
+
 /// A symmetric block-sparse matrix whose pattern is discovered per step.
 #[derive(Debug, Default)]
 pub struct DynCsrMat {
@@ -240,18 +284,18 @@ pub struct DynCsrMat {
     head: Buffer<u32>,
     /// Where each row's surviving carried run ends and its appended run begins.
     split: Buffer<u32>,
-    /// One slot: fills the slab refused, which is a fatal rather than a number.
+    /// Scratch of the compaction's sort, one word per slab entry.
+    dyn_arrival: Buffer<u32>,
+    /// Two slots: fills the slab refused, which is a fatal rather than a number,
+    /// and a copy of the reserve total, so one read brings both.
     refused: Buffer<u32>,
 
-    /// This step's contributions, staged on the host by [`Self::push`].
-    stage_row: Vec<u32>,
-    stage_column: Vec<u32>,
-    stage_block: Vec<f32>,
-    /// Their device images. Fields rather than locals so a step that pushes no
-    /// more than the last one allocates nothing.
-    stage_row_device: Buffer<u32>,
-    stage_column_device: Buffer<u32>,
-    stage_block_device: Buffer<f32>,
+    /// This step's contributions, which a kernel appends here. Fields rather
+    /// than locals so a step that stages no more than the last one allocates
+    /// nothing.
+    stage_row: Buffer<u32>,
+    stage_column: Buffer<u32>,
+    stage_block: Buffer<f32>,
     /// The slot cursor a DEVICE stager claims from, and the count it reached.
     ///
     /// A kernel that appends a block has no sequential counter to use, so it
@@ -264,16 +308,13 @@ pub struct DynCsrMat {
     /// step's slab so it is allocated once while empty rather than grown under
     /// itself. It never shrinks.
     stage_high_water: usize,
-    /// Blocks a device stager appended this step, read back from `stage_claim`.
-    /// Added to the host-staged count, so the two paths can coexist while the
-    /// remaining callers convert.
-    staged_on_device: usize,
+    /// Blocks appended this step, read back from `stage_claim`.
+    staged: usize,
+    pub(crate) staging_limits: StagingLimits,
 
     /// Blocks the last step handed on, which with the staged count bounds the
     /// slab this step can possibly need.
     carried: usize,
-    /// Blocks stored after the last build.
-    stored: usize,
     /// True between `start_rebuild` and `finalize`, so a misuse is caught at
     /// the call rather than as a wrong matrix later.
     building: bool,
@@ -302,28 +343,12 @@ impl DynCsrMat {
         }
     }
 
-    /// Contributions staged this step, before any compaction.
-    ///
-    /// BOTH PATHS COUNT. A block appended by a kernel is staged exactly as one
-    /// appended by [`Self::push`] is, and the sizing passes downstream read
-    /// this total rather than either half.
-    pub fn staged(&self) -> usize {
-        self.stage_row.len() + self.staged_on_device
-    }
-
     /// Begin a step's assembly.
     pub fn start_rebuild(&mut self) {
-        // THE VECTORS ARE CLEARED, NOT DROPPED, so the capacity a busy step
-        // reached is still there for the next one and a steady state stages
-        // without allocating.
-        self.stage_row.clear();
-        self.stage_column.clear();
-        self.stage_block.clear();
-        // THE DEVICE CURSOR IS RESET WITH THEM. It is zeroed on the device by
-        // `device_staging`, which is the only place a device is in scope; this
-        // clears the host's memory of the last step's total so a step that
-        // stages nothing on the device does not inherit one.
-        self.staged_on_device = 0;
+        // The host's memory of the last step's total is cleared here, so a step
+        // that stages nothing does not inherit one. The device cursor is zeroed
+        // by `device_staging`, which is the only place a device is in scope.
+        self.staged = 0;
         self.building = true;
     }
 
@@ -344,17 +369,17 @@ impl DynCsrMat {
         device: &mut D,
         capacity: usize,
     ) -> FatalResult<DeviceStaging> {
-        // THE BASE IS BOTH STAGED COUNTS, and getting this wrong is what the
+        // THE BASE IS THE RUNNING TOTAL, and getting this wrong is what the
         // `pAp <= 0` guard caught: `deposit` runs once per CHUNK per contact
-        // KIND, so a base of only the host count is zero every time and each
-        // chunk overwrites the last one's blocks from slot zero. The dropped
-        // couplings left the Newton matrix non-SPD and the solve aborted at
-        // iteration 19 of a drape that had been clean.
+        // KIND, so a base that ignores what earlier chunks staged overwrites
+        // their blocks from slot zero. The dropped couplings left the Newton
+        // matrix non-SPD and the solve aborted at iteration 19 of a drape that
+        // had been clean.
         //
         // The claim below is reset per call on purpose: each chunk claims from
         // zero RELATIVE to this base, and `take_device_staged` adds what it
         // claimed to the running total.
-        let base = self.stage_row.len() + self.staged_on_device;
+        let base = self.staged;
         let total = base + capacity;
         // THE SLAB IS NOT SIZED HERE. `Buffer::size` ends in `fill_zero` over
         // the WHOLE allocation, so it zeroes on every call and not only when it
@@ -365,12 +390,12 @@ impl DynCsrMat {
         // `reserve_device_staging` does the sizing ONCE per step, before any
         // chunk runs, and this only hands out the next span. A span past the
         // end is refused rather than served.
-        if total > self.stage_row_device.len() {
+        if total > self.stage_row.len() {
             return Err(Fatal::invariant(format!(
                 "the dynamic staging slab holds {} blocks and this chunk needs {total}. It is \
                  sized once per step by reserve_device_staging, because resizing it zeroes it \
                  and would discard everything staged so far",
-                self.stage_row_device.len()
+                self.stage_row.len()
             )));
         }
         if self.stage_claim.len() < 1 {
@@ -379,9 +404,9 @@ impl DynCsrMat {
         { let h = self.stage_claim.handle(); device.fill_zero(h, 4)?; }
         Ok(DeviceStaging {
             claim: self.stage_claim.handle(),
-            row: self.stage_row_device.span(base, capacity),
-            column: self.stage_column_device.span(base, capacity),
-            block: self.stage_block_device.span(9 * base, 9 * capacity),
+            row: self.stage_row.span(base, capacity),
+            column: self.stage_column.span(base, capacity),
+            block: self.stage_block.span(9 * base, 9 * capacity),
             capacity: capacity as u32,
         })
     }
@@ -399,13 +424,7 @@ impl DynCsrMat {
         device: &mut D,
         capacity: usize,
     ) -> FatalResult<()> {
-        // BOTH HALVES, WHICH IS THE SAME BASE `device_staging` HANDS OUT FROM.
-        // It spans at `stage_row.len() + staged_on_device`, so sizing against
-        // the device half alone is short by exactly the host half, and the
-        // shortfall is invisible until a step stages on BOTH: measured on
-        // `plastic`, three host-staged blocks against a 262,144-slot chunk gave
-        // "the slab holds 262144 blocks and this chunk needs 262147".
-        let staged = self.staged();
+        let staged = self.staged;
         // AT LEAST ONE ELEMENT, ALWAYS. A path that stages nothing still hands
         // the kernel these handles, and a generated entry asserts
         // `args->f.arena < args->seam_arena_count` and RESOLVES the address
@@ -415,25 +434,43 @@ impl DynCsrMat {
         // file nobody wrote. That is the rule that an absent buffer takes a
         // real ZERO-LENGTH allocation rather than a null.
         let want = (staged + capacity).max(self.stage_high_water).max(1);
-        if want <= self.stage_row_device.len() {
+        if want <= self.stage_row.len() {
             return Ok(()); // already big enough, and a no-op does not zero
         }
         // Preserve deposited blocks on the device while growing the slab.
-        // THE CARRY IS BOUNDED BY WHAT THE ALLOCATION ACTUALLY HOLDS, which is
-        // NOT the same number as the one that sized it. `staged` counts the host
-        // half too, and the host blocks are written into this slab only at
-        // `finish_rebuild`; before that the device half sits ABOVE an
-        // uninitialized host prefix and the buffer itself may be shorter than
-        // `staged`, because on the first grow of a step it can still be the
-        // one-element placeholder. Reading `staged` elements from it is then an
-        // out-of-bounds readback, which the ABI refuses by name: `yarn` and
-        // `cards` both died on "the window [0, 488) is outside the 4 bytes this
-        // handle names". Carry the overlap and let the grow zero the rest.
-        let carry_len = staged.min(self.stage_row_device.len());
-        grow_keeping(&mut self.stage_row_device, device, want, carry_len, AllocLabel("csr.dyn_stage_row"))?;
-        grow_keeping(&mut self.stage_column_device, device, want, carry_len, AllocLabel("csr.dyn_stage_column"))?;
-        grow_keeping(&mut self.stage_block_device, device, 9 * want, 9 * carry_len, AllocLabel("csr.dyn_stage_block"))?;
+        // THE CARRY IS THE STAGED COUNT, which the allocation always holds:
+        // `device_staging` refuses a span past its end.
+        grow_keeping(&mut self.stage_row, device, want, staged, AllocLabel("csr.dyn_stage_row"))?;
+        grow_keeping(&mut self.stage_column, device, want, staged, AllocLabel("csr.dyn_stage_column"))?;
+        grow_keeping(&mut self.stage_block, device, 9 * want, 9 * staged, AllocLabel("csr.dyn_stage_block"))?;
         Ok(())
+    }
+
+    /// The number of pairs the next dispatch of an embed takes, of the
+    /// `remaining` ones, at `each` reserved blocks a pair; see
+    /// [`StagingLimits::pairs`]. A slab with no room left is fatal.
+    pub fn staging_batch(&self, remaining: usize, each: usize) -> FatalResult<usize> {
+        let staged = self.staged;
+        let pairs = self.staging_limits.pairs(staged, self.stage_row.len(), remaining, each);
+        if pairs == 0 && remaining > 0 {
+            return Err(Fatal::out_of_memory(format!(
+                "solver driver: the contacts of this step staged {staged} dynamic matrix blocks \
+                 and {remaining} pairs are left, but one allocation holds at most {} blocks",
+                self.staging_limits.blocks
+            )));
+        }
+        Ok(pairs)
+    }
+
+    fn count_staged(&mut self, claimed: usize) {
+        self.staged += claimed;
+        self.stage_high_water = self.stage_high_water.max(self.staged);
+    }
+
+    /// The blocks the slab holds.
+    #[cfg(test)]
+    pub fn slab_blocks(&self) -> usize {
+        self.stage_row.len()
     }
 
     /// Read the cursor back and add what a kernel appended to the staged count.
@@ -461,37 +498,8 @@ impl DynCsrMat {
                  assume"
             )));
         }
-        self.staged_on_device += claimed;
-        self.stage_high_water = self.stage_high_water.max(self.staged_on_device);
+        self.count_staged(claimed);
         Ok(())
-    }
-
-    /// Stage `block` at `(row, column)`.
-    ///
-    /// TRANSPORT AND NOTHING ELSE: no search, no fold, no ordering. Which slot
-    /// the block lands in is the fill pass's decision and is made on the device
-    /// against the pattern the row carries, which is the only place the carried
-    /// and appended runs can be kept disjoint.
-    ///
-    /// Nothing is dropped: unlike the FIXED matrix, whose `push` silently
-    /// returns false for a column outside its build-time pattern, this matrix
-    /// has no pattern to be outside of. The only invalid call is an
-    /// out-of-range row or column, which panics.
-    pub fn push(&mut self, row: usize, column: u32, block: &Block) {
-        assert!(
-            self.building,
-            "push() outside a rebuild: the contribution would be staged into a \
-             step that has already been built"
-        );
-        let rows = self.nrow;
-        assert!(row < rows, "row {row} is outside a matrix of {rows} rows");
-        assert!(
-            (column as usize) < rows,
-            "column {column} is outside a matrix of {rows} rows"
-        );
-        self.stage_row.push(row as u32);
-        self.stage_column.push(column);
-        self.stage_block.extend_from_slice(block);
     }
 
     /// Close the step's staging.
@@ -534,21 +542,7 @@ impl DynCsrMat {
             flat.nnz = 0;
             return Ok(());
         }
-        // BOTH HALVES. `staged()`'s own doc says the sizing passes downstream
-        // read this total rather than either half, and this is the pass it
-        // meant: reading `stage_row.len()` here makes every block a KERNEL
-        // staged invisible to the merge, so the dry pass reserves no slot for
-        // it and the fill never walks it. The block is then silently dropped,
-        // which is a lost Hessian coupling of exactly the kind
-        // `FixedCSRMat::push` can produce, one level further out.
-        //
-        // It is dormant while the contact deposit runs on the host, because
-        // `staged_on_device` is zero and the collider path offers no slots at
-        // all. Under the fused deposit it bites the moment contact density puts
-        // a block outside the fixed pattern: measured on `plastic`, the solve
-        // ran normally for 0.35 s and then collapsed from 78 PCG iterations per
-        // solve to 2, the matrix having lost its stiffest couplings.
-        let staged = self.staged();
+        let staged = self.staged;
         // THE EXACT UPPER BOUND ON THE COUNTING PASS, computed rather than
         // assumed: every row opens its reserve at its carried width and the dry
         // pass adds at most one slot per contribution.
@@ -562,7 +556,7 @@ impl DynCsrMat {
         //    width. `dyn_row_begin_pass`.
         //
         // Safety: every buffer a record names is borrowed for the whole call and
-        // `Device::run` executes and waits before returning. The same holds for
+        // the dispatch runs before anything issued later. The same holds for
         // every dispatch below.
         unsafe {
             encoder.elements(
@@ -585,8 +579,8 @@ impl DynCsrMat {
                     &DynDryPushPassArgs {
                         fixed_offset: self.fixed_offset.handle(),
                         fixed_index: self.fixed_index.handle(),
-                        push_row: self.stage_row_device.span(0, staged),
-                        push_column: self.stage_column_device.span(0, staged),
+                        push_row: self.stage_row.span(0, staged),
+                        push_column: self.stage_column.span(0, staged),
                         reserve: self.dyn_offset.handle(),
                         count: staged as u32,
                         seam_arena_count: 0,
@@ -631,9 +625,9 @@ impl DynCsrMat {
                         dyn_offset: self.dyn_offset.handle(),
                         dyn_index: self.dyn_index.handle(),
                         dyn_value: self.dyn_value.handle(),
-                        push_row: self.stage_row_device.span(0, staged),
-                        push_column: self.stage_column_device.span(0, staged),
-                        push_block: self.stage_block_device.span(0, 9 * staged),
+                        push_row: self.stage_row.span(0, staged),
+                        push_column: self.stage_column.span(0, staged),
+                        push_block: self.stage_block.span(0, 9 * staged),
                         head: self.head.handle(),
                         refused: self.refused.handle(),
                         count: staged as u32,
@@ -653,12 +647,19 @@ impl DynCsrMat {
         //    row's width and only then finds the slot is past the slab, so an
         //    overflowed row's width names entries that are not its own, and
         //    compacting it would sort and fold the NEXT row's blocks. The count
-        //    comes back as a single scalar, so the read costs one word.
-        let refused = self.refused.read_one(device, 0).map_err(|error| {
-            Fatal::invariant(format!(
-                "solver driver: cannot read back the dynamic CSR overflow count: {error:?}"
-            ))
-        })?;
+        //    comes back as a single scalar, and the reserve total the fill ratio
+        //    below wants is copied beside it on the device, so one read of two
+        //    words brings both.
+        let mut verdict = [0u32; 2];
+        device
+            .copy(self.refused.handle(), 4, self.dyn_offset.handle(), 4 * self.nrow, 4)
+            .and_then(|()| self.refused.read(device, 0, &mut verdict))
+            .map_err(|error| {
+                Fatal::invariant(format!(
+                    "solver driver: cannot read back the dynamic CSR overflow count: {error:?}"
+                ))
+            })?;
+        let [refused, reserved] = verdict;
         if refused != 0 {
             return Err(Fatal::invariant(format!(
                 "solver driver: the dynamic CSR fill refused {refused} of {staged} \
@@ -680,8 +681,8 @@ impl DynCsrMat {
         // declares for it, `advance.dyn_consumed.out`.
         //
         // IT IS READ HERE RATHER THAN AFTER THE SCAN THAT PRODUCES IT, so it
-        // costs no synchronization of its own: the overflow check above already
-        // reads a word back at this point, and nothing between the scan and here
+        // costs no synchronization of its own: the overflow check above brought
+        // it back with its own word, and nothing between the scan and here
         // writes `dyn_offset`. Every later pass reads it, which the fill relies
         // on when it takes a row's width as `dyn_offset[row + 1] - dyn_offset[row]`.
         //
@@ -689,29 +690,27 @@ impl DynCsrMat {
         // refuses a write past the slab and that refusal is fatal above, so this
         // is the warning that precedes it rather than a curiosity: a run whose
         // ratio climbs toward 1.0 is one contact set away from being abandoned.
-        let reserved = self.dyn_offset.read_one(device, self.nrow).map_err(|error| {
-            Fatal::invariant(format!(
-                "solver driver: cannot read back the dynamic CSR reserve total: {error:?}"
-            ))
-        })?;
         let capacity = self.dyn_index.handle().size;
         if capacity != 0 {
             super::log::mark("advance", "dyn_consumed", reserved as f64 / capacity as f64);
         }
 
+        let orders_claims = device.orders_claims();
         // 7. Compaction, and the disjointness check that rides its diagnostic
         //    lane. `Row::finalize`.
         unsafe {
-            device.launch(
+            device.launch_and_wait(
                 "dyncsr.row_compact",
                 &DynRowCompactPassArgs {
                     fixed_offset: self.fixed_offset.handle(),
                     fixed_index: self.fixed_index.handle(),
                     dyn_offset: self.dyn_offset.handle(),
                     dyn_index: self.dyn_index.handle(),
+                    dyn_arrival: self.dyn_arrival.handle(),
                     dyn_value: self.dyn_value.handle(),
                     head: self.head.handle(),
                     split: self.split.handle(),
+                    by_value: u32::from(orders_claims),
                     count: rows,
                     seam_arena_count: 0,
                 },
@@ -719,6 +718,9 @@ impl DynCsrMat {
             )
         }
         .map_err(|fault| {
+            if !matches!(fault, Fault::Device { region: "dyncsr.row_compact", .. }) {
+                return Fatal::from(fault);
+            }
             Fatal::invariant(format!(
                 "solver driver: the dynamic CSR compaction reported a column present in \
                  both a row's carried run and its appended run, so the fill appended a \
@@ -786,7 +788,6 @@ impl DynCsrMat {
         // roles rather than one being copied onto the other.
         std::mem::swap(&mut self.fixed_offset, &mut self.head);
         self.carried = total;
-        self.stored = total;
         Ok(())
     }
 
@@ -805,7 +806,7 @@ impl DynCsrMat {
         rows: u32,
     ) -> FatalResult<()> {
         // Safety: the buffer is borrowed for the whole call and every dispatch
-        // inside runs and waits before the next.
+        // inside runs before the next.
         unsafe { scratch.exclusive(device, region, array, rows) }?;
         Ok(())
     }
@@ -839,30 +840,13 @@ impl DynCsrMat {
             reserve(&mut self.head, device, nrow + 1, AllocLabel("csr.dyn_head"))?;
             reserve(&mut self.split, device, nrow, AllocLabel("csr.dyn_split"))?;
             reserve(&mut self.dyn_index, device, bound.max(1), AllocLabel("csr.dyn_index"))?;
+            reserve(&mut self.dyn_arrival, device, bound.max(1), AllocLabel("csr.dyn_arrival"))?;
             reserve(&mut self.dyn_value, device, 9 * bound.max(1), AllocLabel("csr.dyn_value"))?;
-            reserve(&mut self.refused, device, 1, AllocLabel("csr.dyn_refused"))?;
+            reserve(&mut self.refused, device, 2, AllocLabel("csr.dyn_refused"))?;
             // THE REFUSAL COUNTER OPENS AT ZERO EVERY STEP, and a four-byte
             // write is what does it: `Buffer::size` zero-fills only when it
             // allocates, which is once.
-            self.refused.write(device, 0, &[0u32])?;
-            if staged > 0 {
-                reserve(&mut self.stage_row_device, device, staged, AllocLabel("csr.dyn_stage_row"))?;
-                reserve(
-                    &mut self.stage_column_device,
-                    device,
-                    staged,
-                    AllocLabel("csr.dyn_stage_column"),
-                )?;
-                reserve(
-                    &mut self.stage_block_device,
-                    device,
-                    9 * staged,
-                    AllocLabel("csr.dyn_stage_block"),
-                )?;
-                self.stage_row_device.write(device, 0, &self.stage_row)?;
-                self.stage_column_device.write(device, 0, &self.stage_column)?;
-                self.stage_block_device.write(device, 0, &self.stage_block)?;
-            }
+            self.refused.write(device, 0, &[0u32; 2])?;
             Ok(())
         })();
         sized.map_err(|error| {
@@ -880,6 +864,7 @@ impl DynCsrMat {
     /// is not one ascending sequence. Every reader walks a whole row, so that
     /// costs nothing; a test comparing rows must compare BY COLUMN and not by
     /// position.
+    #[cfg(test)]
     pub fn read_row<D: Device>(
         &self,
         device: &mut D,
@@ -899,6 +884,7 @@ impl DynCsrMat {
     }
 
     /// The pattern this row carries into the next step, ascending.
+    #[cfg(test)]
     pub fn read_pattern<D: Device>(&self, device: &mut D, row: usize) -> Result<Vec<u32>, Fault> {
         let mut bounds = [0u32; 2];
         self.fixed_offset.read(device, row, &mut bounds)?;
@@ -911,6 +897,7 @@ impl DynCsrMat {
     }
 
     /// One block by column, or `None`.
+    #[cfg(test)]
     pub fn read_block<D: Device>(
         &self,
         device: &mut D,
@@ -970,6 +957,7 @@ pub struct Flat {
 }
 
 impl Flat {
+    #[cfg(test)]
     pub fn nnz(&self) -> usize {
         self.nnz
     }
@@ -1083,7 +1071,7 @@ impl Flat {
             seam_arena_count: 0,
         };
         // Safety: every buffer a record names is borrowed for the whole call,
-        // and `Device::run` executes and waits before returning. The same holds
+        // and the dispatch runs before anything issued later. The same holds
         // for the four dispatches below.
         unsafe { encoder.elements(&zero_counts, count + 1) }?;
 
@@ -1103,7 +1091,7 @@ impl Flat {
         {
             let array = transpose_offset.handle();
             // Safety: the buffer outlives the call and every dispatch inside
-            // runs and waits before the next.
+            // runs before the next.
             unsafe { scan_scratch.encode_exclusive(encoder, array, count) }?;
         }
 
@@ -1197,28 +1185,88 @@ mod tests {
         [v; 9]
     }
 
+    /// `large-twist`, 9.6 million edges, at the 56.7 million contacts it reaches:
+    /// the reserve for one dispatch is 20 GB, more than an allocation holds, so
+    /// the pass is split; every batch stays below the bound and every pair is
+    /// taken.
+    #[test]
+    fn a_contact_pass_too_large_for_one_allocation_is_split() {
+        let limits = StagingLimits::default();
+        assert_eq!(limits.blocks, 119_304_647);
+        let edges = 9_638_218usize;
+        let pairs = 56_700_000usize;
+        // One pair an edge fits in one dispatch, within a buffer's headroom.
+        assert_eq!(limits.pairs(0, 0, 9_500_000, BLOCKS_PER_PAIR), 9_500_000);
+        assert_eq!(limits.pairs(0, 0, edges, BLOCKS_PER_PAIR), limits.batch);
+        for blocks_per_pair in [0usize, 1, 2] {
+            let (mut first, mut staged, mut batches) = (0, 0, 0);
+            while first < pairs {
+                let n = limits.pairs(staged, 0, pairs - first, BLOCKS_PER_PAIR);
+                assert!(n > 0 && n <= pairs - first);
+                assert!(staged + BLOCKS_PER_PAIR * n <= limits.blocks);
+                first += n;
+                staged += blocks_per_pair * n;
+                batches += 1;
+            }
+            assert_eq!(first, pairs);
+            assert!(batches > 1 && batches < 50, "{batches} batches");
+        }
+        // A slab that fills up is refused while the batches are still large.
+        // Taking what room is left would shrink them to one pair each, with
+        // millions of dispatches to go before the pass ends or gives up.
+        let (mut first, mut staged, mut batches) = (0, 0, 0);
+        loop {
+            let n = limits.pairs(staged, 0, pairs - first, BLOCKS_PER_PAIR);
+            if n == 0 {
+                break;
+            }
+            first += n;
+            staged += if staged < limits.blocks - 100_000 { 3 * n } else { 0 };
+            batches += 1;
+            assert!(batches < 100, "{batches} batches, {} pairs left", pairs - first);
+        }
+        assert!(first < pairs);
+        // No room for one more pair is an answer of its own, never a reserve
+        // that is too small, and it is out of memory.
+        assert_eq!(limits.pairs(limits.blocks - 9, 0, 1, BLOCKS_PER_PAIR), 0);
+        let mut matrix = DynCsrMat::new(1);
+        matrix.staged = limits.blocks - 9;
+        assert!(matrix.staging_batch(1, BLOCKS_PER_PAIR).is_err());
+    }
+
+    /// A pass whose reserve fits, on top of what is staged, is one dispatch.
+    #[test]
+    fn a_contact_pass_that_fits_is_one_dispatch() {
+        let limits = StagingLimits::default();
+        for (staged, pairs) in [(0, 1), (0, 9_500_000), (40_000_000, 5_500_000)] {
+            assert_eq!(limits.pairs(staged, 0, pairs, BLOCKS_PER_PAIR), pairs);
+        }
+        // Also where the slab a former step grew already holds it.
+        assert_eq!(limits.pairs(0, 112_000_000, 11_200_000, BLOCKS_PER_PAIR), 11_200_000);
+    }
+
     #[test]
     fn growing_device_staging_preserves_all_deposited_fields() {
         let mut device = host_device();
         let mut matrix = DynCsrMat::new(4);
         for count in [1usize, 3, 17, 65, 129] {
-            let previous = matrix.staged_on_device;
+            let previous = matrix.staged;
             matrix.reserve_device_staging(&mut device, count - previous).unwrap();
             if previous > 0 {
                 let mut rows = vec![0; previous];
                 let mut columns = vec![0; previous];
                 let mut blocks = vec![0.0; 9 * previous];
-                matrix.stage_row_device.read(&mut device, 0, &mut rows).unwrap();
-                matrix.stage_column_device.read(&mut device, 0, &mut columns).unwrap();
-                matrix.stage_block_device.read(&mut device, 0, &mut blocks).unwrap();
+                matrix.stage_row.read(&mut device, 0, &mut rows).unwrap();
+                matrix.stage_column.read(&mut device, 0, &mut columns).unwrap();
+                matrix.stage_block.read(&mut device, 0, &mut blocks).unwrap();
                 assert_eq!(rows, (0..previous as u32).collect::<Vec<_>>());
                 assert_eq!(columns, (0..previous as u32).map(|x| 2 * x).collect::<Vec<_>>());
                 assert_eq!(blocks, (0..9 * previous).map(|x| x as f32).collect::<Vec<_>>());
             }
-            matrix.stage_row_device.write(&mut device, 0, &(0..count as u32).collect::<Vec<_>>()).unwrap();
-            matrix.stage_column_device.write(&mut device, 0, &(0..count as u32).map(|x| 2 * x).collect::<Vec<_>>()).unwrap();
-            matrix.stage_block_device.write(&mut device, 0, &(0..9 * count).map(|x| x as f32).collect::<Vec<_>>()).unwrap();
-            matrix.staged_on_device = count;
+            matrix.stage_row.write(&mut device, 0, &(0..count as u32).collect::<Vec<_>>()).unwrap();
+            matrix.stage_column.write(&mut device, 0, &(0..count as u32).map(|x| 2 * x).collect::<Vec<_>>()).unwrap();
+            matrix.stage_block.write(&mut device, 0, &(0..9 * count).map(|x| x as f32).collect::<Vec<_>>()).unwrap();
+            matrix.staged = count;
         }
     }
 
@@ -1232,7 +1280,7 @@ mod tests {
                 let mut device = host_device();
                 let mut matrix = DynCsrMat::new(4);
                 matrix.reserve_device_staging(&mut device, count).unwrap();
-                matrix.staged_on_device = count;
+                matrix.staged = count;
                 let start = std::time::Instant::now();
                 matrix.reserve_device_staging(&mut device, count).unwrap();
                 cold.push(start.elapsed().as_secs_f64() * 1000.0);
@@ -1279,6 +1327,19 @@ mod tests {
         }
     }
 
+    /// Stage blocks as the contact kernels do, through the device slab, after
+    /// whatever this step has staged already.
+    fn stage<D: Device>(m: &mut DynCsrMat, device: &mut D, pushes: &[(usize, u32, f32)]) {
+        m.reserve_device_staging(device, pushes.len()).unwrap();
+        let rows: Vec<u32> = pushes.iter().map(|p| p.0 as u32).collect();
+        let columns: Vec<u32> = pushes.iter().map(|p| p.1).collect();
+        let blocks: Vec<f32> = pushes.iter().flat_map(|p| block(p.2)).collect();
+        m.stage_row.write(device, m.staged, &rows).unwrap();
+        m.stage_column.write(device, m.staged, &columns).unwrap();
+        m.stage_block.write(device, 9 * m.staged, &blocks).unwrap();
+        m.staged += pushes.len();
+    }
+
     /// One step: stage the contributions and build the matrix.
     ///
     /// EVERY TEST GOES THROUGH THE DEVICE, because there is no host copy of the
@@ -1287,9 +1348,7 @@ mod tests {
     /// reads is what the sparse matvec reads.
     fn build<D: Device>(m: &mut DynCsrMat, device: &mut D, flat: &mut Flat, pushes: &[(usize, u32, f32)]) {
         m.start_rebuild();
-        for (row, column, value) in pushes {
-            m.push(*row, *column, &block(*value));
-        }
+        stage(m, device, pushes);
         m.finalize();
         m.to_flat_into(device, flat).expect("the build dispatches");
     }
@@ -1344,6 +1403,38 @@ mod tests {
             m.read_block(&mut device, &flat, 0, 1).unwrap().unwrap(),
             block(8.0)
         );
+    }
+
+    #[test]
+    fn a_fresh_pattern_sums_as_a_carried_one_to_the_bit() {
+        // A resumed run starts with no pattern where the uninterrupted one
+        // carries it. The values round differently in another order, and some
+        // are below the zero test alone but not in their sum.
+        let mut device = host_device();
+        let pushes: Vec<(usize, u32, f32)> = (0..240u32)
+            .map(|i| {
+                let scale = [1.0f32, 3.0e3, 7.0e-6, 0.1][(i % 4) as usize];
+                ((i % 2) as usize, i * 7 % 5, (i as f32 * 0.37).sin() * scale)
+            })
+            .chain([(1, 9, 6.0e-6), (1, 9, 6.0e-6), (0, 8, 4.0e-6), (0, 8, -4.0e-6)])
+            .collect();
+        let mut m = DynCsrMat::new(10);
+        let mut flat = Flat::default();
+        let mut built = Vec::new();
+        for _ in 0..2 {
+            build(&mut m, &mut device, &mut flat, &pushes);
+            built.push([0, 1].map(|row| {
+                let (columns, blocks) = m.read_row(&mut device, &flat, row).unwrap();
+                let mut row: Vec<_> = (columns.iter().enumerate())
+                    .map(|(slot, c)| (*c, blocks[9 * slot].to_bits()))
+                    .collect();
+                row.sort_unstable();
+                row
+            }));
+        }
+        assert_eq!(built[0], built[1]);
+        assert!(built[0][1].iter().any(|(c, _)| *c == 9), "a sum past the zero test is kept");
+        assert!(built[0][0].iter().all(|(c, _)| *c != 8), "a zero sum is dropped");
     }
 
     #[test]
@@ -1448,21 +1539,6 @@ mod tests {
             pattern.windows(2).all(|w| w[0] < w[1]),
             "the wide row's pattern is not strictly ascending"
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "outside a rebuild")]
-    fn pushing_outside_a_rebuild_is_refused() {
-        let mut m = DynCsrMat::new(2);
-        m.push(0, 1, &block(1.0));
-    }
-
-    #[test]
-    #[should_panic(expected = "outside a matrix")]
-    fn an_out_of_range_column_is_refused_rather_than_stored() {
-        let mut m = DynCsrMat::new(2);
-        m.start_rebuild();
-        m.push(0, 5, &block(1.0));
     }
 
     #[test]

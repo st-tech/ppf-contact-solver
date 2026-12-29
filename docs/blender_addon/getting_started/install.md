@@ -5,48 +5,60 @@ Install the add-on, then point it at a solver (see
 
 ## Prerequisites
 
+You need these:
+
 - **Blender 5.0 or newer.**
-- **A solver**, which the add-on does not include:
-  1. Unzip a distribution from
-     [GitHub Releases](https://github.com/st-tech/ppf-contact-solver/releases),
-     or build
-     [st-tech/ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver).
-  2. For native connections (**Windows Native**, **macOS Native**, **Linux
-     Native**), set **Solver Path** to that folder. For SSH and Docker, the
-     solver lives on the host or in the container.
-
-  | Hardware | Build | Platforms |
-  | -------- | ----- | --------- |
-  | NVIDIA GPU (Turing or newer, driver 580+) | CUDA 13.2+ | Linux (x86_64, arm64), Windows (x64) |
-  | AMD GPU | ROCm | Linux (x86_64), Windows (x64) |
-  | Apple silicon | Metal | macOS |
-  | Any CPU | CPU | macOS, Windows, Linux |
-
-  - CPU is substantially slower.
-  - x64 Windows and x86_64 Linux distributions hold CUDA, ROCm, and CPU; see
-    {ref}`Choosing the Build <choosing-the-build>`.
-  - `ppf-contact-solver --backend` prints `cuda`, `rocm`, `metal`, or `cpu`.
-  - The ROCm build has not been run on real AMD hardware.
 - **A supported platform:** Apple-silicon macOS, x86-64 or arm64 Linux, x64 or
   arm64 Windows. Blender itself needs no GPU.
+- **A solver**, which the add-on does not include (see [The Solver](#the-solver)).
 - **Internet access** for Option A and the module install buttons.
-- **(Optional) paramiko and docker-py.** When needed, **Backend Communicator**
-  shows a button to click once:
-  - **Install Paramiko to Add-on Directory**: **SSH**, **SSH Command**,
-    **Docker over SSH**, **Docker over SSH Command**.
-  - **Install Docker-Py to Add-on Directory**: **Docker**.
 
-  Modules go into Blender's user `scripts/addons/modules`.
-- **cbor2 (bundled).** **Transfer** needs it. If missing (for example, a
-  hand-copied add-on):
-  - The **Solver** panel shows *cbor2 is missing; Transfer and Run cannot
-    encode*.
-  - Click **Install cbor2 to Add-on Directory** atop **Backend Communicator**. <!-- [feature] op:ssh.install_cbor2 -->
+### The Solver
+
+1. Unzip a distribution from
+   [GitHub Releases](https://github.com/st-tech/ppf-contact-solver/releases),
+   or build
+   [st-tech/ppf-contact-solver](https://github.com/st-tech/ppf-contact-solver).
+2. For native connections (**Windows Native**, **macOS Native**, **Linux
+   Native**), set **Solver Path** to that folder. For SSH and Docker, the
+   solver lives on the host or in the container.
+
+| Hardware | Build | Platforms |
+| -------- | ----- | --------- |
+| NVIDIA GPU (Turing or newer, driver 580+) | CUDA 13.2+ | Linux (x86_64, arm64), Windows (x64) |
+| AMD GPU | ROCm | Linux (x86_64), Windows (x64) |
+| Apple silicon | Metal | macOS |
+| Any CPU | CPU | macOS, Windows, Linux |
+
+- CPU is substantially slower.
+- x64 Windows and x86_64 Linux distributions hold CUDA, ROCm, and CPU; see
+  {ref}`Choosing the Build <choosing-the-build>`.
+- `ppf-contact-solver --backend` prints `cuda`, `rocm`, `metal`, or `cpu`.
+- The ROCm build has not been run on real AMD hardware.
+
+### Python Modules
+
+**paramiko and docker-py** are optional. When one is needed, **Backend
+Communicator** shows a button to click once:
+
+| Button | Connection types |
+| ------ | ---------------- |
+| **Install Paramiko to Add-on Directory** | **SSH**, **SSH Command**, **Docker over SSH**, **Docker over SSH Command** |
+| **Install Docker-Py to Add-on Directory** | **Docker** |
+
+Modules go into Blender's user `scripts/addons/modules`.
+
+**cbor2** is bundled, and **Transfer** needs it. If it is missing (for example,
+in a hand-copied add-on):
+
+- The **Solver** panel shows *cbor2 is missing; Transfer and Run cannot
+  encode*.
+- Click **Install cbor2 to Add-on Directory** atop **Backend Communicator**. <!-- [feature] op:ssh.install_cbor2 -->
 
 <!-- [feature] tool:get_install_status -->
-  [MCP](../integrations/mcp.md) agents can use `install_paramiko`,
-  `install_docker` and `install_cbor2`. Poll `get_install_status` until
-  `installing` is false.
+[MCP](../integrations/mcp.md) agents can use `install_paramiko`,
+`install_docker` and `install_cbor2`. Poll `get_install_status` until
+`installing` is false.
 
 :::{note}
 The add-on looks for `ppf-cts-server` (`ppf-cts-server.exe` on Windows Native)
@@ -67,7 +79,7 @@ only under your path, in the
 1. Open **Edit > Preferences > Get Extensions**.
 2. Click **Repositories** at the top right, then **+** and **Add Remote
    Repository**.
-3. Paste this into **URL** and click **Create**: <!-- [feature] op:object.create_pin_vertex_group -->
+3. Paste this into **URL** and click **Create**:
 
    ```
    https://github.com/st-tech/ppf-contact-solver/releases/download/addon-latest/index.json
@@ -122,6 +134,9 @@ runs work offline.
    ```powershell
    .\install-blender-addon.ps1
    ```
+
+   If PowerShell says *running scripts is disabled on this system*, run
+   `powershell -ExecutionPolicy Bypass -File .\install-blender-addon.ps1`.
 
    The script detects your Blender version. If Blender has never been launched, point the script at its binary:
 

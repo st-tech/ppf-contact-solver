@@ -160,8 +160,8 @@ dirichlet_prescribe(Mat3x3f &diagonal,
 // bytes could be read.
 //
 // `dof_mask` ARRIVES AS AN ELEMENT rather than as a buffer, so the entry point
-// holds the only subscript. It is the same mask `dirichlet_dof_removed`
-// below decides, materialized once per step by the caller.
+// holds the only subscript. It is the pin DOF-removal mask
+// `vertex_dof_removal_mask` materializes once per step.
 //
 // `diagonal` IS A THREAD-SPACE BLOCK AND `force` IS NOT. The block is this
 // row's own 3x3 and a generated entry gathers it, which on MSL means a copy in

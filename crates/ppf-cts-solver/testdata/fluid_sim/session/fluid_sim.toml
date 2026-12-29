@@ -1,0 +1,52 @@
+version = 2
+vertex_sim = "vertex_sim.bin"
+collision_vertex_sim = "collision_vertex_sim.bin"
+strand_diameter = "strand_diameter.bin"
+
+[[sim]]
+name = "wind \"1\""
+cell_size = 0.05
+max_cells = 1000000
+air_density = 1.25
+wind = [1.0, 0.0, -0.5]
+vorticity = 0.25
+detail = 2.0
+surface_cells = 5
+levels = 6
+rebuild_every = 2
+max_iterations = 300
+residual = 1e-05
+residual_speed = 0.001
+sweeps = 3
+stop_unsolved = true
+two_way = false
+
+[[sim.emitter]]
+name = "source"
+vert = "sim-0-emitter-0-vert.bin"
+face = "sim-0-emitter-0-face.bin"
+transform = "sim-0-emitter-0-transform.bin"
+samples = 2
+t0 = 0.5
+dt = 0.25
+velocity = [0.0, 1.0, 0.0]
+start = 0.5
+end = 2.0
+
+[[sim]]
+name = "still"
+cell_size = 0.02
+max_cells = 4000000
+air_density = 1.2
+wind = [0.0, 0.0, 0.0]
+vorticity = 0.0
+detail = 1.0
+surface_cells = 4
+levels = 11
+rebuild_every = 4
+max_iterations = 200
+residual = 0.0001
+residual_speed = 0.0
+sweeps = 2
+stop_unsolved = false
+two_way = true

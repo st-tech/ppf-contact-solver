@@ -70,24 +70,26 @@ def _sphere_grid(radius=1.0, segments=16, rings=8,
 def _sphere_wire_lines(grid, segments, rings, thickness):
     """Thicken a sphere grid's ring (latitude) and meridian (longitude) lines.
 
-    Returns a flat TRIS vertex list built with _line_to_tris.
+    Returns the ``(M, 3)`` TRIS corners of ``_line_to_tris`` of every line:
+    the rings row by row, then the meridians. A sphere is some 800 lines, so
+    they are built in one array, which also uploads as one buffer (a list of
+    ``Vector`` corners took 7 ms to upload per 48,000).
     """
-    tris = []
-    # Ring lines (latitude)
-    for i in range(rings + 1):
-        for j in range(segments):
-            tris.extend(_line_to_tris(grid[i][j], grid[i][(j + 1) % segments], thickness))
-    # Meridian lines (longitude)
-    for j in range(segments):
-        for i in range(rings):
-            tris.extend(_line_to_tris(grid[i][j], grid[i + 1][j], thickness))
-    return tris
+    points = np.array(grid, dtype=np.float64).reshape(rings + 1, segments, 3)
+    meridians = points.transpose(1, 0, 2)
+    starts = np.concatenate(
+        [points.reshape(-1, 3), meridians[:, :-1].reshape(-1, 3)])
+    ends = np.concatenate(
+        [np.roll(points, -1, axis=1).reshape(-1, 3),
+         meridians[:, 1:].reshape(-1, 3)])
+    return _segment_tris(starts, ends, thickness)
 
 
 def _generate_sphere_wireframe(radius=1.0, thickness=0.005, segments=16, rings=8):
-    """Generate triangle-based wireframe for a UV sphere (TRIS primitive).
+    """Generate the ``(M, 3)`` triangle corners of a wireframe UV sphere (TRIS).
 
-    Uses _line_to_tris so line thickness is guaranteed on all platforms.
+    Lines are thickened as ``_line_to_tris`` does, so thickness is guaranteed
+    on all platforms.
     """
     grid = _sphere_grid(radius=radius, segments=segments, rings=rings)
     return _sphere_wire_lines(grid, segments, rings, thickness)
@@ -334,6 +336,13 @@ def _lines_to_tris(starts, ends, thickness):
         np.asarray(thickness, dtype=np.float64), (len(starts),))
     out = np.empty((len(starts), 12, 3), dtype=np.float32)
     return out, _write_line_tris(out, starts, ends, thickness)
+
+
+def _segment_tris(starts, ends, thickness):
+    """The ``(M, 3)`` corners of ``_line_to_tris`` of every line from a row of
+    *starts* to the same row of *ends*, line by line."""
+    tris, has_length = _lines_to_tris(starts, ends, thickness)
+    return (tris if has_length.all() else tris[has_length]).reshape(-1, 3)
 
 
 def _arrows(starts, ends, shaft_end, thickness, radius, direction):

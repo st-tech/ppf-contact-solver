@@ -124,13 +124,22 @@ try:
                     if not says(v, "not connected", "connect_ssh")},
     }
 
-    # D. Ready to Run, nothing saved
+    # D. Ready to Run: the Resume buttons are greyed by the status, so the
+    # refusal names the status; Resumable with nothing saved names the missing
+    # checkpoint.
     online(stm.Solver.READY)
     d1, d2 = tool("resume_simulation"), tool("resume_simulation_from", {"frame": 1})
-    result["checks"]["D_no_checkpoint_refusals_name_it"] = {
-        "ok": says(d1, "no checkpoint is saved", "list_checkpoint_frames")
-        and says(d2, "no checkpoint is saved", "list_checkpoint_frames"),
+    result["checks"]["D_ready_status_refusals_name_it"] = {
+        "ok": says(d1, "Ready to Run", "does not allow it")
+        and says(d2, "Ready to Run", "does not allow it"),
         "details": {"resume": d1[1][:200], "from": d2[1][:200]},
+    }
+    online(stm.Solver.RESUMABLE)
+    d3, d4 = tool("resume_simulation"), tool("resume_simulation_from", {"frame": 1})
+    result["checks"]["D2_no_checkpoint_refusals_name_it"] = {
+        "ok": says(d3, "no checkpoint is saved", "list_checkpoint_frames")
+        and says(d4, "no checkpoint is saved", "list_checkpoint_frames"),
+        "details": {"resume": d3[1][:200], "from": d4[1][:200]},
     }
 
     # E. other states

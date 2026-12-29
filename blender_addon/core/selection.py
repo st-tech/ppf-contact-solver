@@ -100,3 +100,14 @@ def set_mode(mode: str):
               else context.temp_override(window=context.window_manager.windows[0]))
     with window:
         return bpy.ops.object.mode_set(mode=mode)
+
+
+def objects_in_mode(context) -> list:
+    """The objects being edited together: the window's own answer when it has
+    one (``objects_in_mode_unique_data``), else the view layer's visible
+    objects that are in Edit Mode."""
+    if hasattr(context, "objects_in_mode_unique_data"):
+        return list(context.objects_in_mode_unique_data)
+    view_layer = context.view_layer
+    return [o for o in view_layer.objects
+            if o.mode == "EDIT" and o.visible_get(view_layer=view_layer)]

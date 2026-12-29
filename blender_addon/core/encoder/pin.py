@@ -10,10 +10,14 @@ from mathutils import Vector  # pyright: ignore
 
 from ...models.groups import decode_vertex_group_identifier, pin_is_plain
 from ...models.material_maps import pin_tracks_rest_shape
+from ..stepped import drain
 from ..frame_mark import frame_mark, restore_mark
+from ..pin_follow import follows, track_key, track_steps
+from ..pin_keys import renumbered_keys_refusal
 from ..utils import (
     get_id_fcurves,
     get_vertices_in_group,
+    keyframe_frames,
     pin_covers_all_vertices,
     world_matrix,
 )
@@ -41,27 +45,46 @@ def _solver_rot_matrix(obj):
     return world_matrix(obj).to_3x3().to_4x4()
 
 
+def _curve_point_cos(obj) -> list:
+    """The control points of the CURVE *obj* in flat index order: the Bezier
+    points of a spline, or its NURBS and poly points, spline after spline."""
+    cos = []
+    for s in obj.data.splines:
+        if s.type == "BEZIER":
+            cos.extend(bp.co for bp in s.bezier_points)
+        elif s.type in ("NURBS", "POLY"):
+            cos.extend(Vector((p.co[0], p.co[1], p.co[2])) for p in s.points)
+    return cos
+
+
+def _get_point_cos(obj, indices) -> list:
+    """Control point positions by flat index (MESH, CURVE and Hair Curves), in
+    the order of *indices*. A curve is walked once for all of them: walking it
+    for each index made a pin over its points grow with the square of their
+    count."""
+    if obj.type == "MESH":
+        vertices = obj.data.vertices
+        return [vertices[i].co for i in indices]
+    if obj.type == "CURVES":
+        points = obj.data.points
+        return [Vector(points[i].position) for i in indices]
+    if obj.type == "CURVE":
+        cos = _curve_point_cos(obj)
+        out = []
+        for i in indices:
+            # Every caller reads an index it has checked against the object.
+            if not 0 <= i < len(cos):
+                raise IndexError(i)
+            out.append(cos[i])
+        return out
+    if len(indices):
+        raise IndexError(indices[0])
+    return []
+
+
 def _get_point_co(obj, idx):
     """Get control point position by flat index (MESH, CURVE and Hair Curves)."""
-    if obj.type == "MESH":
-        return obj.data.vertices[idx].co
-    elif obj.type == "CURVES":
-        return Vector(obj.data.points[idx].position)
-    elif obj.type == "CURVE":
-        i = 0
-        for s in obj.data.splines:
-            if s.type == "BEZIER":
-                for bp in s.bezier_points:
-                    if i == idx:
-                        return bp.co
-                    i += 1
-            elif s.type in ("NURBS", "POLY"):
-                for p in s.points:
-                    if i == idx:
-                        return Vector((p.co[0], p.co[1], p.co[2]))
-                    i += 1
-    # Every caller reads an index it has checked against the object.
-    raise IndexError(idx)
+    return _get_point_cos(obj, [idx])[0]
 
 
 def _center_vertex_co(obj, idx, prefix, vg_name, obj_name):
@@ -216,7 +239,7 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
             bpy.context.scene.frame_set(frame)
         # Select vertices in Blender world space (direction is Blender space)
         blender_mat = obj.matrix_world
-        positions = np.array([list(blender_mat @ _get_point_co(obj, i)) for i in pin_indices])
+        positions = np.array([list(blender_mat @ co) for co in _get_point_cos(obj, pin_indices)])
         projections = positions @ d
         max_val = projections.max()
         mask = projections > max_val - eps
@@ -224,7 +247,7 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
         # Compute centroid in solver space without translation (solver adds
         # displacement separately, so positions must be in untranslated space).
         solver_mat = _solver_rot_matrix(obj)
-        solver_positions = np.array([list(solver_mat @ _get_point_co(obj, i)) for i in selected_indices])
+        solver_positions = np.array([list(solver_mat @ co) for co in _get_point_cos(obj, selected_indices)])
         centroid = solver_positions.mean(axis=0)
     finally:
         # A raise between the two frame sets left the timeline on the op's frame.
@@ -234,9 +257,16 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
 
 
 _PIN_VERTEX_CO_RGX = None  # lazy-initialized in the collector below
+# F-curves the collector reads between two yields.
+_COLLECT_LOOK = 2000
 
 
 def _collect_pin_vertex_fcurve_frames(obj, vg_name):
+    """:func:`_collect_pin_vertex_fcurve_frames_steps` in one call."""
+    return drain(_collect_pin_vertex_fcurve_frames_steps(obj, vg_name))
+
+
+def _collect_pin_vertex_fcurve_frames_steps(obj, vg_name):
     """Read the vertex-co fcurves on pinned vertices from the action slot
     that animates ``obj.data``. Returns ``(sorted_unique_frames, lookup)``
     where ``lookup`` is ``{(vertex_index, axis_index): fcurve}``, or
@@ -258,12 +288,14 @@ def _collect_pin_vertex_fcurve_frames(obj, vg_name):
     if action is None:
         return [], {}
 
+    # A slice of its own: what ran before it is a large step too.
+    yield
     pinned = set(_get_pin_indices(obj, vg_name))
     if not pinned:
         return [], {}
 
     lookup: dict[tuple[int, int], object] = {}
-    frames: set[int] = set()
+    keyed: list = []
 
     def consume(fc):
         m = rgx.match(fc.data_path)
@@ -276,17 +308,28 @@ def _collect_pin_vertex_fcurve_frames(obj, vg_name):
         if vi not in pinned:
             return
         lookup[(vi, ai)] = fc
-        for kp in fc.keyframe_points:
-            frames.add(int(round(kp.co[0])))
+        keyed.append(keyframe_frames(fc))
 
-    for fc in get_id_fcurves(obj.data):
+    yield
+    curves = get_id_fcurves(obj.data)
+    for i, fc in enumerate(curves):
+        if not i % _COLLECT_LOOK:
+            yield
         consume(fc)
 
-    return sorted(frames), lookup
+    if not keyed:
+        return [], lookup
+    # ``np.rint`` rounds half to even, as ``round`` does.
+    frames = np.unique(np.rint(np.concatenate(keyed)).astype(np.int64))
+    return frames.tolist(), lookup
 
 
-def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
+def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
+                       follow_tracks=None):
     """Encode pin vertex group config and animation.
+
+    ``follow_tracks`` is what ``pin_follow.track_steps`` gives for the pins
+    that follow a surface; a caller that omits it gets it worked out here.
 
     ``fps`` and ``start_frame`` are resolved once by ``_build_param_dict`` and
     threaded in so the whole param build shares a single frame rate and time
@@ -298,6 +341,14 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
         fps = resolve_solver_fps(state)
     if start_frame is None:
         start_frame = resolve_start_frame(state)
+    if follow_tracks is None and not any(
+            follows(pin) for group in groups for pin in group.pin_vertex_groups):
+        follow_tracks = {}
+    if follow_tracks is None:
+        from .mesh import evaluate_at_start_frame
+        from .steps import drain
+        with evaluate_at_start_frame(context, state):
+            follow_tracks = drain(track_steps(context, groups, state, start_frame))
     # Collect per-object pin config (duration, pull, operations) keyed by vertex index
     # Structure: {obj_name: {vertex_index: {"unpin_time": ..., "pull_strength": ..., "operations": [...]}}}
     pin_config = {}
@@ -426,7 +477,7 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 pin_indices = _get_pin_indices(obj, vg_name)
                 if pin_indices:
                     mat = _solver_rot_matrix(obj)
-                    positions = [mat @ _get_point_co(obj, i) for i in pin_indices]
+                    positions = [mat @ co for co in _get_point_cos(obj, pin_indices)]
                     n = len(positions)
                     centroid_blender = [
                         sum(p[0] for p in positions) / n,
@@ -589,8 +640,8 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                             )
                         mat_hint = world_matrix(obj)
                         pos_hint = np.array([
-                            list(mat_hint @ _get_point_co(obj, i))
-                            for i in pin_indices_hint
+                            list(mat_hint @ co)
+                            for co in _get_point_cos(obj, pin_indices_hint)
                         ])
                         centroid_hint = pos_hint.mean(axis=0)
                         centered_hint = pos_hint - centroid_hint
@@ -631,7 +682,7 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             # Key by UUID for rename resilience.
             if obj_uuid not in pin_config:
                 pin_config[obj_uuid] = {}
-            # Keyframed pin animation. Three motion sources can supply
+            # Keyframed pin animation. These motion sources can supply
             # ``pin_anim``:
             #
             # 1. Captured depsgraph cache (``_pindeform.pc2``) written
@@ -648,6 +699,9 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             #    Pub-main mirrors keyframes through
             #    ``state.saved_pin_keyframes`` first which is an O(N^2)
             #    walk; we read fcurves directly to avoid that.
+            #
+            # 3. The surface the pin follows (``pin_follow``), one sample per
+            #    frame like the cache. Such a pin has no operations.
             #
             # STATIC mesh colliders use a separate dense path
             # (``_staticdeform.pc2`` + ``encoder/mesh.py``) and never
@@ -755,6 +809,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 has_embedded_move_fcurves = (
                     embedded_move_count == 1 and obj.type == "MESH"
                 )
+                if has_embedded_move_fcurves:
+                    moved = renumbered_keys_refusal(obj)
+                    if moved:
+                        raise ValueError(moved)
                 fcurve_frames, fcurve_lookup = (
                     _collect_pin_vertex_fcurve_frames(obj, vg_name)
                     if has_embedded_move_fcurves else ([], {})
@@ -795,26 +853,46 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 times = [
                     frame_to_time(f, fps, start_frame) for f in sample_frames
                 ]
+                # Only the pin's own vertices are sampled and carried to solver
+                # space: a stack over the whole mesh held every frame of every
+                # vertex (hundreds of MB on a garment), and only these rows are
+                # shipped.
+                pinned_rows = sorted({
+                    int(vi) for vi in _get_pin_indices(obj, vg_name)
+                    if 0 <= vi < n_verts_total
+                })
+                row_of = {vi: row for row, vi in enumerate(pinned_rows)}
                 pose_stack = np.broadcast_to(
-                    rest_pose, (len(sample_frames), n_verts_total, 3),
+                    rest_pose[pinned_rows],
+                    (len(sample_frames), len(pinned_rows), 3),
                 ).copy()
                 for (vi, ai), fc in fcurve_lookup.items():
-                    if 0 <= vi < n_verts_total:
+                    row = row_of.get(vi)
+                    if row is not None:
                         for k, fr in enumerate(sample_frames):
-                            pose_stack[k, vi, ai] = fc.evaluate(fr)
+                            pose_stack[k, row, ai] = fc.evaluate(fr)
                 transformed = pose_stack @ rot.T + offset
-                for vi in _get_pin_indices(obj, vg_name):
-                    if 0 <= vi < n_verts_total:
-                        vert_tracks[vi] = {
-                            "time": times,
-                            "position": np.ascontiguousarray(
-                                transformed[:, vi, :]
-                            ),
-                        }
+                for vi, row in row_of.items():
+                    vert_tracks[vi] = {
+                        "time": times,
+                        "position": np.ascontiguousarray(
+                            transformed[:, row, :]
+                        ),
+                    }
                 # ``embedded_move_index = 0``: Make Keyframe pins the
                 # EMBEDDED_MOVE op to slot 0 of ``pin_item.operations``,
                 # so after the encode loop skips it the pin_anim track
                 # wants slot 0 of the emitted ``operations`` list.
+                cfg["embedded_move_index"] = 0
+            followed = follow_tracks.get(track_key(group, pin_item))
+            if followed is not None:
+                indices, positions = followed
+                frame_times = [k / fps for k in range(len(positions))]
+                for j, vi in enumerate(indices):
+                    vert_tracks[int(vi)] = {
+                        "time": frame_times,
+                        "position": np.ascontiguousarray(positions[:, j, :]),
+                    }
                 cfg["embedded_move_index"] = 0
             # Tag with group identity so solver can merge torque vertices
             cfg["pin_group_id"] = f"{obj_uuid}:{vg_name}"

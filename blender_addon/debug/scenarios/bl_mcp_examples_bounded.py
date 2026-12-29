@@ -37,6 +37,7 @@ from . import _runner as r
 NEEDS_BLENDER = True
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 _DRIVER_BODY = r"""
 import itertools
@@ -138,7 +139,13 @@ try:
     drift = {}
     small = {"cards": {"n_stack": 2}, "pdrd_chain": {"n_links": 3}, "five-twist": {"n": 8, "n_cylinders": 2},
              "noodle": {"n_grid": 2, "n_segments": 20}, "woven": {"n": 8, "scale": 0.5},
-             "yarn": {"res": 0.5}}
+             "yarn": {"res": 0.5}, "weight-maps": {"n": 8},
+             "fluid-flag": {"res": 0.05}, "fluid-fan": {"res": 0.04}, "fluid-papers": {"res": 0.04, "sheets": 2},
+             "tailor-side-seam": {"n": 4}, "tailor-sleeve-cap": {"n": 4}, "tailor-closed-tube": {"n": 4}, "tailor-jacket": {"n": 16}, "tailor-vest": {"n": 18}, "tailor-shirt": {"n": 36},
+             "tailor-jeans": {"n": 22}, "tailor-overalls": {"n": 26}, "tailor-trousers": {"n": 18},
+             "tailor-skirt": {"n": 12}, "tailor-pencil-skirt": {"n": 18}, "tailor-circle-skirt": {"n": 12}, "tailor-pleated-skirt": {"n": 24, "pleats": 14}, "tailor-dress": {"n": 36},
+             "tailor-umbrella": {"n": 12},
+             "tailor-apron": {"n": 36}, "tailor-tote": {"n": 16}, "tailor-bucket-bag": {"n": 16}}
     for key, parameters in small.items():
         arguments = {"example": key, "target": "CURRENT", "parameters": parameters}
         first = tool("populate_example", arguments)
@@ -158,22 +165,43 @@ except Exception as exc:
 """
 
 
-# Registered as 3 scenarios (this one, ``bl_mcp_examples_bounded_part2`` and
-# ``_part3``): the first runs A, C, D and E; B builds every example at the
-# lowest of each of its limits, and the second does so for yarn alone (its
-# finest offset is one build of about ten seconds) and the third for the
-# other examples.
+# Registered as 11 scenarios (this one and ``bl_mcp_examples_bounded_part2`` to
+# ``_part11``), because one Populate of a garment takes from 20 s to over 80 s on
+# a loaded box and a share has to stay well under the 300 s the rig allows a
+# Blender before it looks hung. B builds every example at the lowest of each of
+# its limits and E populates each one twice; both are dealt between the shares by
+# name. The share that names ``REST`` builds every example no other share
+# names, so a new example is covered without being listed. An entry is
+# (sections, B's examples, E's examples).
+REST = "rest"
 SHARDS = (
-    (("A", "C", "D", "E"), None),
-    (("B",), ("yarn",)),
-    (("B",), ("not", "yarn")),
+    (("A", "B", "D", "E"), REST, REST),
+    (("B",), ("yarn",), None),
+    (("C",), None, None),
+    (("B",), ("tailor-overalls", "tailor-pleated-skirt"), None),
+    (("B",), ("tailor-jeans", "tailor-apron", "tailor-shirt", "tailor-jacket"), None),
+    (("B",), ("tailor-pencil-skirt", "tailor-dress", "tailor-circle-skirt",
+              "tailor-skirt", "tailor-vest", "tailor-trousers"), None),
+    (("E",), None, ("tailor-overalls",)),
+    (("E",), None, ("tailor-jeans", "tailor-shirt")),
+    (("E",), None, ("tailor-apron", "tailor-pleated-skirt", "tailor-jacket")),
+    (("E",), None, ("tailor-pencil-skirt", "tailor-circle-skirt", "tailor-dress")),
+    (("E",), None, ("tailor-skirt", "tailor-vest", "tailor-trousers")),
 )
 
+SHARD = (0, 11)
 
-def _body(sections: tuple, share: tuple | None) -> str:
+
+def _named(position: int) -> set:
+    """Every example some share names for B (*position* 1) or E (2)."""
+    return {key for entry in SHARDS if isinstance(entry[position], tuple)
+            for key in entry[position]}
+
+
+def _body(sections: tuple, b_keys, e_keys) -> str:
     """The driver with only the sections in *sections* (each runs from its
-    ``# ----- X`` line to the next one), and subtest B on this share of the
-    examples."""
+    ``# ----- X`` line to the next one), subtest B on the examples *b_keys* and
+    subtest E on the examples *e_keys*."""
     marks = list(re.finditer(r"^    # ----- ([A-E]) -+\n", _DRIVER_BODY, re.MULTILINE))
     end = _DRIVER_BODY.index("except Exception as exc:")
     out = _DRIVER_BODY[:marks[0].start()]
@@ -182,28 +210,43 @@ def _body(sections: tuple, share: tuple | None) -> str:
         if m.group(1) in sections:
             out += _DRIVER_BODY[m.start():stop]
     out += _DRIVER_BODY[end:]
-    old = "    for key, example in catalogue.items():\n        for name, lowest, highest in example.limits:\n            reply = tool("
-    assert (old in out) == ("B" in sections)
-    if share is None:
-        return out
-    wanted = ("yarn",) == share
-    return out.replace(old, "    for key, example in catalogue.items():\n"
-                       "        if (key == \"yarn\") != %r:\n            continue\n"
-                       "        for name, lowest, highest in example.limits:\n            reply = tool(" % wanted)
+    for section, position, keys, loop in (
+            ("B", 1, b_keys,
+             "    for key, example in catalogue.items():\n"
+             "        for name, lowest, highest in example.limits:\n"),
+            ("E", 2, e_keys, "    for key, parameters in small.items():\n")):
+        assert (loop in out) == (section in sections) == (keys is not None)
+        if keys is None:
+            continue
+        named = sorted(_named(position))
+        if keys == REST:
+            wanted = "key not in %r" % (named,)
+        else:
+            wanted = "key in %r" % (sorted(keys),)
+        head, rest_of = loop.split("\n", 1)
+        out = out.replace(loop, head + "\n        if not (" + wanted + "):\n"
+                          "            continue\n" + rest_of)
+        # A share that names an example the catalogue no longer has would
+        # silently build nothing for it.
+        if keys != REST:
+            out = out.replace(
+                head, "    assert set(%r) <= set(catalogue), sorted(catalogue)\n%s"
+                % (sorted(keys), head), 1)
+    return out
 
 
-def build_driver(ctx: r.ScenarioContext, shard: int = 0) -> str:
-    return _body(*SHARDS[shard])
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    assert shard[1] == len(SHARDS)
+    return _body(*SHARDS[shard[0]])
 
 
-# One tick of the main thread builds every example at every corner of its box:
-# 54 s alone on a loaded host, 86 s with ten Blenders at once, and past the
-# default 90 s with the gate's sixteen (four gate runs timed out at 90.1 to 91.5 s
-# and passed alone).
-RESULT_TIMEOUT_S = 420.0
+# One tick of the main thread does a share's whole work, and unsplit that was
+# past the default 90 s on a host with sixteen Blenders (four gate runs timed out
+# at 90.1 to 91.5 s and passed alone).
+RESULT_TIMEOUT_S = 900.0
 
 
-def run(ctx: r.ScenarioContext, shard: int = 0) -> dict:
+def run(ctx: r.ScenarioContext) -> dict:
     result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, RESULT_TIMEOUT_S))
     if err is not None:
         return err

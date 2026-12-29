@@ -387,26 +387,7 @@ pub fn check_walls_violations_for_objs(
     is_pinned: PyReadonlyArray1<'_, bool>,
     walls: &Bound<'_, PyList>,
 ) -> PyResult<(Vec<(usize, usize, f64)>, Vec<usize>)> {
-    let v_shape = vertices.shape();
-    if v_shape.len() != 2 || v_shape[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "vertices must have shape (N, 3), got {v_shape:?}"
-        )));
-    }
-    let n_verts = v_shape[0];
-    let v_slice = vertices.as_slice().map_err(|_| {
-        PyTypeError::new_err("vertices must be C-contiguous; pass np.ascontiguousarray(...)")
-    })?;
-    let p_slice = is_pinned
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("is_pinned must be C-contiguous"))?;
-    if p_slice.len() != n_verts {
-        return Err(PyValueError::new_err(format!(
-            "is_pinned length {} doesn't match vertex count {}",
-            p_slice.len(),
-            n_verts
-        )));
-    }
+    let (v_slice, p_slice) = crate::utils_py::pinned_vertices(&vertices, &is_pinned)?;
     let mut descs: Vec<ic::WallDesc> = Vec::with_capacity(walls.len());
     let mut idxs: Vec<usize> = Vec::with_capacity(walls.len());
     for (wall_idx, wall) in walls.iter().enumerate() {
@@ -462,26 +443,7 @@ pub fn check_spheres_violations_for_objs(
     is_pinned: PyReadonlyArray1<'_, bool>,
     spheres: &Bound<'_, PyList>,
 ) -> PyResult<(Vec<(usize, usize, f64)>, Vec<usize>, Vec<String>)> {
-    let v_shape = vertices.shape();
-    if v_shape.len() != 2 || v_shape[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "vertices must have shape (N, 3), got {v_shape:?}"
-        )));
-    }
-    let n_verts = v_shape[0];
-    let v_slice = vertices.as_slice().map_err(|_| {
-        PyTypeError::new_err("vertices must be C-contiguous; pass np.ascontiguousarray(...)")
-    })?;
-    let p_slice = is_pinned
-        .as_slice()
-        .map_err(|_| PyTypeError::new_err("is_pinned must be C-contiguous"))?;
-    if p_slice.len() != n_verts {
-        return Err(PyValueError::new_err(format!(
-            "is_pinned length {} doesn't match vertex count {}",
-            p_slice.len(),
-            n_verts
-        )));
-    }
+    let (v_slice, p_slice) = crate::utils_py::pinned_vertices(&vertices, &is_pinned)?;
     let mut descs: Vec<ic::SphereDesc> = Vec::with_capacity(spheres.len());
     let mut idxs: Vec<usize> = Vec::with_capacity(spheres.len());
     let mut tags: Vec<String> = Vec::with_capacity(spheres.len());

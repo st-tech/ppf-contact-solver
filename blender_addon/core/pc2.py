@@ -7,6 +7,7 @@
 import contextlib
 import os
 import struct
+import time
 from typing import NamedTuple
 
 import numpy
@@ -254,6 +255,20 @@ def read_pc2_n_verts(filepath):
     return _read_header_int(filepath, PC2_NVERTS_OFFSET)
 
 
+def _read_floats(f, shape):
+    """The next ``prod(shape)`` little-endian floats of *f* as a writable array.
+
+    Read straight into the array: ``frombuffer(f.read(n)).copy()`` held the
+    bytes and the copy at once, twice the data at the peak (a whole captured
+    animation of 500,000 vertices x 20 frames: 240 MB for 120 MB).
+    """
+    array = numpy.empty(shape, dtype="<f")
+    wanted = array.nbytes
+    if f.readinto(memoryview(array).cast("B")) != wanted:
+        raise ValueError(f"cannot reshape a short read into {shape}")
+    return array
+
+
 def read_pc2_frame(filepath, frame_idx, n_verts):
     """Read a specific frame from a PC2 file."""
     if frame_idx < 0:
@@ -263,8 +278,7 @@ def read_pc2_frame(filepath, frame_idx, n_verts):
     offset = PC2_HEADER_SIZE + frame_idx * n_verts * FRAME_VERTEX_SIZE
     with _reading(filepath) as f:
         f.seek(offset)
-        data = f.read(n_verts * FRAME_VERTEX_SIZE)
-    return numpy.frombuffer(data, dtype="<f").reshape(n_verts, 3).copy()
+        return _read_floats(f, (n_verts, 3))
 
 
 def overwrite_pc2_frame(filepath, frame_idx, positions, n_verts):
@@ -298,9 +312,7 @@ def _load_pc2_array(filepath):
             return None
         # Exactly the frames the header counts: a captured deformation
         # carries its record after them (``read_capture_record``).
-        data = numpy.frombuffer(
-            f.read(n_frames * n_verts * FRAME_VERTEX_SIZE), dtype="<f")
-    return data.reshape(n_frames, n_verts, 3).copy()
+        return _read_floats(f, (n_frames, n_verts, 3))
 
 
 def _load_capture_record(key, path) -> None:
@@ -667,6 +679,58 @@ def needs_cache_visibility_keys(obj, frame_start) -> bool:
     paths = set(_cache_visibility_paths())
     found = {fc.data_path for _, fc in _iter_cache_visibility_fcurves(obj)}
     return found != paths
+
+
+def cache_keys_would_be_skipped(obj, frame_start) -> bool:
+    """True when binding *obj*'s cache at *frame_start* would leave it without
+    the keys that hold it off before that frame: the object's action belongs to
+    another .blend, where Blender inserts none, and the cache is not already
+    bound and keyed for this frame."""
+    if obj.type != "MESH" or frame_start <= 1:
+        return False
+    animation = obj.animation_data
+    action = None if animation is None else animation.action
+    if action is None or action.is_editable:
+        return False
+    mod = obj.modifiers.get(MODIFIER_NAME)
+    return (mod is None or mod.frame_start != frame_start
+            or needs_cache_visibility_keys(obj, frame_start))
+
+
+def lead_in_keys_refusal(scene, frame_start, uuids=None) -> str:
+    """Why frames cannot be fetched onto *scene*'s objects, or "": an object
+    they would go to cannot take its cache's visibility keys.
+
+    *uuids* are the objects the frames are for. None, before the frames are
+    here, asks about every mesh a solve moves: the members of a dynamic group,
+    and a collider moved by its ops or a captured deformation.
+    """
+    # With no lead-in no key is needed, so no group is read.
+    if frame_start <= 1:
+        return ""
+    from ..models.groups import iterate_active_object_groups
+    from .linked_data import linked_object_action_refusal
+    from .uuid_registry import object_index, resolve_assigned
+
+    skipped = []
+    with object_index():
+        for group in iterate_active_object_groups(scene):
+            for assigned in group.assigned_objects:
+                if uuids is None:
+                    if not assigned.included:
+                        continue
+                elif assigned.uuid not in uuids:
+                    continue
+                obj = resolve_assigned(assigned)
+                if obj is None or obj.type != "MESH":
+                    continue
+                if (uuids is None and group.object_type == "STATIC"
+                        and not len(assigned.static_ops)
+                        and not has_static_deform_animation(obj)):
+                    continue
+                if cache_keys_would_be_skipped(obj, frame_start):
+                    skipped.append(obj)
+    return linked_object_action_refusal(skipped)
 
 
 def sync_cache_visibility_keys(obj, frame_start) -> None:
@@ -1127,6 +1191,21 @@ def scene_has_solver_cache(scene=None) -> bool:
     return any(key in uids for key in _curve_cache)
 
 
+def holds_ungrouped_solver_cache(scene, names) -> bool:
+    """True when an object of *names* carries a solved animation while no
+    active group of *scene* holds it, as one does after its group was deleted.
+    Grouping it again makes it block Run."""
+    uids = assigned_uuids_in_active_groups(scene)
+    for name in names:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            continue
+        key = object_pc2_key_readonly(obj)
+        if key not in uids and (obj.modifiers.get(MODIFIER_NAME) is not None or key in _curve_cache):
+            return True
+    return False
+
+
 def deform_files_of_other_groups(scene) -> "set[str]":
     """File names of the captured-deformation caches that groups outside
     *scene*'s active ones still claim.
@@ -1235,6 +1314,17 @@ def scene_has_static_deform_cache(scene=None) -> bool:
 _dropped_files: set = set()
 _moved_files: dict = {}   # file key -> every path the file has had
 
+# A Curve plays its solve by writing its own points, so an undo step pushed
+# during playback holds a solved frame as the Curve's shape. Once the cache is
+# gone nothing else knows the rest pose, so every drop of a Curve's cache keeps
+# its frames here: key -> [(drop stamp, frames, handle types before playback)].
+# The object is stamped with the drop, so a step that holds a lower stamp (or
+# none) is one from before it.
+_dropped_curve_poses: dict = {}
+# Drops kept per Curve: each holds every frame of its solve in memory.
+_DROPS_KEPT = 4
+_DROP_STAMP_KEY = "_ppf_dropped_cache"
+
 
 def _file_key(path: str) -> str:
     return os.path.normcase(os.path.realpath(path))
@@ -1326,9 +1416,22 @@ def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False,
     """
     key = object_pc2_key(obj)
     had_cache = os.path.exists(get_pc2_path(key))
+    frames = None
+    if had_cache and obj.type == "CURVE":
+        # Also for a Curve whose cache playback has not read yet (a file just
+        # opened): the rest pose is restored from it below.
+        if key not in _curve_cache:
+            load_curve_cache(key)
+        frames = _curve_cache.get(key)
     remove_pc2_file(key)
     if had_cache:
         _note_dropped_cache(key)
+    if frames is not None:
+        stamp = time.time_ns()
+        obj[_DROP_STAMP_KEY] = str(stamp)
+        _dropped_curve_poses.setdefault(key, []).append(
+            (stamp, numpy.array(frames), _saved_handle_types.get(key)))
+        del _dropped_curve_poses[key][:-_DROPS_KEPT]
     if strip_above:
         strip_modifiers_above_cache(obj)
     # Before the modifier goes: these keys name it by data path, so they would
@@ -1388,12 +1491,99 @@ _FILE_BOUND_TYPES = ("MESH",)
 _curve_cache: dict[str, numpy.ndarray] = {}
 
 
-def load_curve_cache(key):
-    """Load a curve's PC2 file into the in-memory cache (keyed by UUID)."""
+# What the file looked like (modification time, size) when the cache under
+# each key last matched it: a write by anything but this add-on's own appends
+# shows as a difference, and the cache is then read whole again.
+_curve_cache_stat: dict[str, tuple] = {}  # key -> (stat, the array it matched)
+
+# Frames of spare room kept past the frames a Curve's array holds, as a
+# fraction of them, so a frame appended to the file is copied in once instead
+# of the whole array being copied (and the whole file read) every frame.
+_CURVE_CACHE_SPARE = 0.25
+
+
+def _file_stat(path):
+    info = os.stat(path)
+    return (info.st_mtime_ns, info.st_size)
+
+
+def curve_cache_untouched(key):
+    """True when the file under *key* is what the loaded cache last read.
+
+    Asked before this add-on writes a frame, so that the write is the only
+    difference between the file and the cache (see ``load_curve_cache``).
+    """
+    cache = _curve_cache.get(key)
+    held = _curve_cache_stat.get(key)
+    if not isinstance(cache, numpy.ndarray) or held is None or held[1] is not cache:
+        return False
+    path = get_pc2_path(key)
+    if not os.path.exists(path):
+        return False
+    return held[0] == _file_stat(path)
+
+
+def _extend_curve_cache(key, path, written):
+    """The cache of *key* brought up to the file by reading only the frames
+    the file gained and the ones named in *written* (a ``(first, stop)``
+    range this add-on overwrote), or ``None`` when the file no longer
+    extends it (another vertex count, fewer frames)."""
+    cache = _curve_cache[key]
+    n_old = cache.shape[0]
+    with _reading(path) as f:
+        f.seek(PC2_NVERTS_OFFSET)
+        n_verts = struct.unpack("<i", f.read(4))[0]
+        f.seek(PC2_FRAMECOUNT_OFFSET)
+        n_frames = struct.unpack("<i", f.read(4))[0]
+        if n_verts != cache.shape[1] or n_frames < n_old:
+            return None
+        stride = n_verts * FRAME_VERTEX_SIZE
+        base = cache.base if (
+            isinstance(cache.base, numpy.ndarray)
+            and cache.base.shape[0] >= n_frames
+            and cache.base.shape[1:] == cache.shape[1:]
+            and numpy.shares_memory(cache.base, cache)
+        ) else None
+        if base is None:
+            base = numpy.empty(
+                (max(n_frames, int(n_frames * (1 + _CURVE_CACHE_SPARE))),
+                 n_verts, 3), dtype="<f")
+            base[:n_old] = cache
+        first, stop = written
+        spans = []
+        if first < stop:
+            spans.append((first, min(stop, n_old)))
+        if n_frames > n_old:
+            spans.append((n_old, n_frames))
+        for lo, hi in spans:
+            if lo >= hi:
+                continue
+            f.seek(PC2_HEADER_SIZE + lo * stride)
+            base[lo:hi] = numpy.frombuffer(
+                f.read((hi - lo) * stride), dtype="<f").reshape(hi - lo, n_verts, 3)
+    return base[:n_frames]
+
+
+def load_curve_cache(key, written=None):
+    """Load a curve's PC2 file into the in-memory cache (keyed by UUID).
+
+    *written* is ``(first, stop)``, the frames this add-on has just put in
+    the file (an appended range or an overwritten frame), asked only when
+    ``curve_cache_untouched`` held before the write: the cache then reads
+    those frames and the ones the file gained, not the whole file again
+    (a rod's file is loaded after every frame a run appends, so the whole
+    read was quadratic in the frames).
+    """
     global _curve_last_frame
-    arr = _load_pc2_array(get_pc2_path(key))
+    path = get_pc2_path(key)
+    arr = None
+    if written is not None and isinstance(_curve_cache.get(key), numpy.ndarray):
+        arr = _extend_curve_cache(key, path, written)
+    if arr is None:
+        arr = _load_pc2_array(path)
     if arr is not None:
         _curve_cache[key] = arr
+        _curve_cache_stat[key] = (_file_stat(path), arr)
         # Invalidate the frame-dedup guard. A live append grows this
         # cache mid-tick; if an earlier per-frame scene.frame_set this
         # tick (STATIC per-frame matrices, client.apply_animation) already
@@ -1451,12 +1641,14 @@ def unload_curve_cache(key=None):
     global _curve_last_frame
     if key is None:
         _curve_cache.clear()
+        _curve_cache_stat.clear()
         _handles_freed.clear()
         # Reset the log-once dedup so "log once per message" resets
         # between playback sessions rather than per process.
         _curve_handler_error_reported.clear()
     else:
         _curve_cache.pop(key, None)
+        _curve_cache_stat.pop(key, None)
         _handles_freed.discard(key)
     _curve_last_frame = -1
 
@@ -1516,6 +1708,11 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
             snapshot.append(per_spline)
         _saved_handle_types[key] = snapshot
         _handles_freed.add(key)
+    _write_curve_cvs(obj, cv_data)
+
+
+def _write_curve_cvs(obj, cv_data):
+    """Write *cv_data*, laid out as a cache frame, onto the points of *obj*."""
     # Each spline's points are written in one block: a property write per
     # point cost about 6 us, over 100 ms per frame change for 20,000 points.
     cv_i = 0
@@ -1540,6 +1737,80 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
             cv_i += count
     # A bulk write sends no update of its own.
     obj.data.update_tag()
+
+
+def _read_curve_cvs(obj):
+    """The points of *obj* laid out as a cache frame."""
+    blocks = [numpy.empty((0, 3), dtype=numpy.float32)]
+    for spline in obj.data.splines:
+        if spline.type == "BEZIER":
+            points = spline.bezier_points
+            block = numpy.empty((len(points), 3, 3), dtype=numpy.float32)
+            for column, prop in enumerate(("handle_left", "co", "handle_right")):
+                flat = numpy.empty(len(points) * 3, dtype=numpy.float32)
+                points.foreach_get(prop, flat)
+                block[:, column] = flat.reshape(len(points), 3)
+            blocks.append(block.reshape(-1, 3))
+        else:
+            points = spline.points
+            co = numpy.empty(len(points) * 4, dtype=numpy.float32)
+            points.foreach_get("co", co)
+            blocks.append(co.reshape(len(points), 4)[:, :3])
+    return numpy.concatenate(blocks)
+
+
+def _unkeyed_cvs(obj):
+    """Mask over a cache frame of the rows no animation curve of *obj* drives:
+    a keyed point shows its own animation, not the solve."""
+    from .utils import get_id_fcurves
+
+    keyed = {fc.data_path for fc in get_id_fcurves(obj.data)}
+    mask = []
+    for si, spline in enumerate(obj.data.splines):
+        if spline.type == "BEZIER":
+            mask.extend(
+                f"splines[{si}].bezier_points[{j}].{prop}" not in keyed
+                for j in range(len(spline.bezier_points))
+                for prop in ("handle_left", "co", "handle_right"))
+        else:
+            mask.extend(
+                f"splines[{si}].points[{j}].co" not in keyed
+                for j in range(len(spline.points)))
+    return numpy.array(mask, dtype=bool)
+
+
+def _restore_dropped_curve_rest(obj):
+    """Put the rest pose back on a Curve that an undo or a redo left showing a
+    frame of a solve whose cache has since been dropped.
+
+    Only a state from before the drop is touched (see ``_dropped_curve_poses``)
+    and only when its unkeyed points are exactly one of that solve's frames, so
+    a shape the user gave the curve is left as it is.
+    """
+    key = object_pc2_key_readonly(obj)
+    records = _dropped_curve_poses.get(key)
+    if not records or os.path.exists(get_pc2_path(key)):
+        return
+    stamp = int(obj.get(_DROP_STAMP_KEY, "0"))
+    later = next((r for r in records if r[0] > stamp), None)
+    if later is None:
+        return
+    _, frames, handles = later
+    shown = _read_curve_cvs(obj)
+    if frames.shape[1] != len(shown):
+        return
+    mask = _unkeyed_cvs(obj)
+    if not mask.any() or not (frames[:, mask] == shown[mask]).all(axis=(1, 2)).any():
+        return
+    shown[mask] = frames[0, mask]
+    _write_curve_cvs(obj, shown)
+    if handles is not None:
+        for spline, per_spline in zip(obj.data.splines, handles):
+            if spline.type != "BEZIER":
+                continue
+            for bp, (left, right) in zip(spline.bezier_points, per_spline):
+                bp.handle_left_type = left
+                bp.handle_right_type = right
 
 
 def _apply_hair_points(obj, frame_idx, key):
@@ -1703,6 +1974,7 @@ def capture_cache_load_handler(*_args):
     forget_cache_boundary()
     _dropped_files.clear()
     _moved_files.clear()
+    _dropped_curve_poses.clear()
 
 
 def _pin_capture_path(pin_item) -> str:
@@ -1753,6 +2025,8 @@ def reconcile_caches_after_step(*_args):
         if obj.library is not None:
             continue
         mod = obj.modifiers.get(MODIFIER_NAME)
+        if obj.type == "CURVE":
+            _restore_dropped_curve_rest(obj)
         if obj.type == "CURVE" and CACHE_FOLDER_KEY in obj:
             # A Curve has no modifier: the folder record on it is the whole
             # of what an undo of a removal brings back.
@@ -1959,7 +2233,9 @@ def write_static_deform_pc2(obj, frames, record):
     Args:
         obj: The mesh object.
         frames: ndarray ``(n_frames, n_verts, 3)`` of solver-world-space
-            positions; index 0 is the pose at ``record.start``.
+            positions; index 0 is the pose at ``record.start``. The cache
+            holds this array itself (a copy held a capture of 500,000
+            vertices twice), so the caller writes to it no more.
         record: The :class:`CaptureRecord` the frames were captured against.
     """
     arr = numpy.ascontiguousarray(frames, dtype="<f")
@@ -1968,8 +2244,9 @@ def write_static_deform_pc2(obj, frames, record):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     write_pc2(path, [arr[i] for i in range(arr.shape[0])],
               start=float(record.start), record=record)
-    _static_deform_cache[key] = arr.copy()
+    _static_deform_cache[key] = arr
     _capture_records[key] = record
+    _stale_static.discard(key)
 
 
 def load_static_deform_cache(key):
@@ -1987,6 +2264,7 @@ def unload_static_deform_cache(key=None):
     for k in keys:
         _static_deform_cache.pop(k, None)
         _capture_records.pop(k, None)
+        _stale_static.discard(k)
 
 
 def has_static_deform_animation(obj):
@@ -2024,6 +2302,21 @@ def get_static_deform_cache(obj):
     if key not in _static_deform_cache:
         load_static_deform_cache(key)
     return _static_deform_cache.get(key)
+
+
+# The captures an encode found older than the shape of their body.
+_stale_static: set = set()
+
+
+def mark_static_capture(obj, stale: bool) -> None:
+    """Remember whether the capture of *obj* is older than its shape."""
+    (_stale_static.add if stale else _stale_static.discard)(_static_deform_key_readonly(obj))
+
+
+def static_capture_is_stale(obj) -> bool:
+    """Whether the last encode refused the capture of *obj* as older than its
+    shape. Cheap: a draw may ask."""
+    return bool(_stale_static) and _static_deform_key_readonly(obj) in _stale_static
 
 
 def get_static_deform_record(obj):
@@ -2255,7 +2548,8 @@ def write_pin_anim_pc2(obj, vg_name: str, frames, record):
         frames: ndarray ``(n_frames, n_pin_verts, 3)`` of solver-world-space
             positions; index 0 is the pose at ``record.start``. Vertex
             order matches ``_get_pin_indices(obj, vg_name)`` at capture
-            time.
+            time. The cache holds this array itself, so the caller writes
+            to it no more.
         record: The :class:`CaptureRecord` the frames were made against.
     """
     arr = numpy.ascontiguousarray(frames, dtype="<f")
@@ -2264,7 +2558,7 @@ def write_pin_anim_pc2(obj, vg_name: str, frames, record):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     write_pc2(path, [arr[i] for i in range(arr.shape[0])],
               start=float(record.start), record=record)
-    _pin_anim_cache[key] = arr.copy()
+    _pin_anim_cache[key] = arr
     _capture_records[key] = record
 
 
@@ -2346,6 +2640,7 @@ def migrate_pc2_on_save(*_args):
     Called from a ``bpy.app.handlers.save_post`` handler.
     """
     import shutil
+    from .fluid_cache import migrate_fluid_on_save
     from .statistics_cache import migrate_statistics_on_save
 
     from .uuid_registry import get_object_uuid
@@ -2356,6 +2651,7 @@ def migrate_pc2_on_save(*_args):
     # The files are about to move.
     cache_files.release_all()
     migrate_statistics_on_save()
+    migrate_fluid_on_save()
     target_dir = get_pc2_dir()
     tmp_dir = os.path.realpath(unsaved_dir())
     # The pin-deform files of the temp folder, keyed by every "<uuid>__" they
@@ -2630,6 +2926,28 @@ def reset_render_counter(_scene, *_args):
     _render_job["warned"] = False
 
 
+def answer_counts_for_record(state) -> bool:
+    """Whether the connection's frame count is one to compare with the fetched
+    frames of the scene whose addon state is *state*.
+
+    The server's answer is of the connection's project. It is that scene's
+    when the scene names that project, or holds frames fetched from it (its
+    name field empty or refused since). Any other scene's project has its own
+    frames, and comparing them reported frames as missing that are not, which
+    blocked its bake and export with a Fetch All greyed there.
+    """
+    from .facade import communicator as com
+
+    project = (com.project_name or "").strip()
+    if (state.project_name or "").strip() == project:
+        return True
+    return bool(
+        project
+        and state.fetched_frame
+        and state.fetched_frame[0].project == project
+    )
+
+
 @bpy.app.handlers.persistent
 def warn_missing_frames_on_render(scene, *_args):
     """``render_pre`` handler: on the 2nd frame of a render job we know
@@ -2645,10 +2963,9 @@ def warn_missing_frames_on_render(scene, *_args):
         from ..models.groups import get_addon_data
 
         # The answer is of the connection's project; the record counted
-        # against it is of the scene being rendered. Another scene's project
-        # has its own frames, and comparing them gave a count of frames that
-        # are not missing, or hid ones that are.
-        if (get_addon_data(scene).state.project_name or "").strip() != (com.project_name or ""):
+        # against it is of the scene being rendered.
+        state = get_addon_data(scene).state
+        if not answer_counts_for_record(state):
             _render_job["warned"] = True
             return
         response = com.info.response
@@ -2656,7 +2973,7 @@ def warn_missing_frames_on_render(scene, *_args):
         if remote_frames <= 0 or is_running(response):
             _render_job["warned"] = True
             return
-        fetched = get_addon_data(scene).state.convert_fetched_frames_to_list()
+        fetched = state.convert_fetched_frames_to_list()
         n_missing = remote_frames - len(fetched)
         _render_job["warned"] = True
         if n_missing <= 0:

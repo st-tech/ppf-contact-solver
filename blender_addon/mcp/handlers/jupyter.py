@@ -24,6 +24,10 @@ def export_jupyter_notebook(filepath: str = ""):
     its JupyterLab address on the solver host; reaching it from here needs
     local JupyterLab or port forwarding.
 
+    Refused while the project name holds a space or a character a project name
+    cannot (the notebook opens it by name). Refused after a rename while the
+    previous project still has work in flight.
+
     Args:
         filepath: Path relative to the JupyterLab root (not absolute), ending in
             .ipynb; empty takes the last exported path, or

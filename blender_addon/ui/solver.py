@@ -9,22 +9,25 @@ import threading
 
 import bpy  # pyright: ignore
 
-from bpy.props import BoolProperty  # pyright: ignore
+from bpy.props import BoolProperty, IntProperty  # pyright: ignore
 from bpy.types import (  # pyright: ignore
     Operator,
     Panel,
 )
-from ..i18n.text import iface_, join
+from ..i18n.text import iface_, join, tip_
 
+from ..core import selection
 from ..core.animation import (
     apply_animation_targets,
     capture_animation_targets,
     clear_animation_data,
     prepare_animation_targets,
 )
-from ..core import encode_progress
+from ..core import encode_progress, start_marks
+from ..core.op_reports import told
 from ..core.deferred import once
 from ..core.sliced_run import WAIT
+from ..core.stepped_op import SteppedOperator
 from ..core.async_op import AsyncOperator, StageAbort
 from .dynamics.job_outcomes import (
     FETCH,
@@ -38,6 +41,7 @@ from ..core.client import RemoteStatus
 from ..core.client import communicator as com
 from ..core.derived import is_server_busy_from_response as is_running
 from ..core.facade import engine
+from ..core.pc2 import lead_in_keys_refusal
 from ..core.encoder import resolve_start_frame
 from ..core.encoder.steps import drain
 from ..core.force_field import upload_refusal
@@ -64,6 +68,7 @@ from ..core.utils import (
     attach_modal,
     get_category_name,
     redraw_all_areas,
+    ui_scale,
 )
 from ..models.groups import (
     get_addon_data,
@@ -333,6 +338,14 @@ def mesh_topology_stale_message(context) -> str:
         return iface_("The mesh topology check failed: {error}").format(error=exc)
 
 
+def changed_objects(scene) -> list:
+    """The names of the objects that Run would find changed since the last
+    Transfer, as far as a redraw can tell (``core.edit_record``)."""
+    from ..core import edit_record
+
+    return edit_record.changed_since_transfer(scene)
+
+
 def _geometry_units(context) -> int:
     """About how many steps a geometry encode of the scene takes, for the
     progress bar: each object is checked, summed up, tested and encoded."""
@@ -449,7 +462,10 @@ def _check_project_name_sync(context, wait: bool = True) -> str:
         return error
     from ..models.console import console
 
-    console.write(f"[Project] switched from '{runner_name}' to '{ui_name}'")
+    if runner_name:
+        # Never connected, nothing was switched: Connect takes the name.
+        console.write(
+            f"[Project] switched from '{runner_name}' to '{ui_name}'")
     if not wait:
         return ""
     import time
@@ -540,7 +556,9 @@ def _check_merge_pairs_stitch(context) -> str:
         if problem is not None:
             problems.append(f"{pair_label(pair)}: {problem}")
     if not problems:
-        return ""
+        from ..mesh_ops.tack_ops import first_problem
+
+        return first_problem(scene)
     more = (
         iface_(" (+{count} more)").format(count=len(problems) - 3)
         if len(problems) > 3 else ""
@@ -625,6 +643,78 @@ class TransferRequestMixin:
         return com.query(_DELETE_QUERY, _DELETE_MESSAGE)
 
 
+def _draw_passes(layout, context, state) -> None:
+    """The Multi-Pass Cloth box. Its title says so while it is in effect, as it
+    is closed at first."""
+    from ..mesh_ops import refine_ops
+
+    box = layout.box()
+    row = box.row(align=True)
+    row.alignment = 'LEFT'
+    row.prop(state, "show_passes", icon="TRIA_DOWN" if state.show_passes else "TRIA_RIGHT", emboss=False, text="")
+    title = iface_("Multi-Pass Cloth ({count} Passes)").format(count=state.run_passes) \
+        if state.run_passes > 1 else iface_("Multi-Pass Cloth")
+    row.label(text=title, icon="MOD_CLOTH")
+    if not state.show_passes:
+        return
+    box.prop(state, "run_passes")
+    shells = [obj for _, _, obj in refine_ops.shells(context.scene)]
+    if not shells:
+        _draw_wrapped(box, context, iface_("More than one pass needs cloth. Add an object to a Shell group"), "INFO")
+    elif state.run_passes > 1:
+        col = box.column(align=True)
+        col.label(text="Refine in Passes")
+        # The scene's own list, of which the rows show the shells.
+        col.template_list("SOLVER_UL_RefineObjects", "", context.scene, "objects",
+                          state, "refine_objects_index", rows=min(max(len(shells), 2), 6))
+        shells = refine_ops.wanted(context.scene)
+        if not shells:
+            _draw_wrapped(box, context,
+                          iface_("More than one pass needs cloth to refine. Turn it on in the list of the Multi-Pass Cloth box"), "INFO")
+            return
+        col = box.column(align=True)
+        col.prop(state, "run_max_increase")
+        col.label(text=iface_("{before} to {after} triangles").format(
+            before=f"{refine_ops.coarse_triangles(shells):,}",
+            after=f"{refine_ops.allowed(shells, state.run_max_increase):,}"))
+
+
+def _draw_run(box, context, state) -> None:
+    """Run, with the passes it makes, and the way back from a refined mesh."""
+    from ..mesh_ops import refine_ops
+    from ..nodes import passes
+
+    _draw_passes(box, context, state)
+    many = state.run_passes > 1
+    row = box.row()
+    if many:
+        row.operator("object.run_shell_passes", icon="PLAY",
+                     text=iface_("Run {count} Passes").format(count=state.run_passes))
+    else:
+        # Several passes start with a Transfer, so only this run can be of an
+        # older scene.
+        changed = SOLVER_OT_Run.poll(context) and changed_objects(context.scene)
+        row.operator(SOLVER_OT_Run.bl_idname, icon="ERROR" if changed else "PLAY")
+    row.operator(SOLVER_OT_ResumeFrom.bl_idname, icon="PREV_KEYFRAME").staged = True
+    now = passes.status()
+    if now["state"] == "FAILED":
+        _draw_wrapped(box, context, now["message"], "ERROR")
+    if now["state"] != "RUNNING" and refine_ops.held(context.scene):
+        # [feature] hint:_draw_run.refined_mesh_temporary_until_baked
+        box.label(text="Refined mesh, temporary until baked", icon="MOD_TRIANGULATE")
+        box.operator("object.restore_original_meshes", icon="LOOP_BACK")
+
+
+def _draw_wrapped(layout, context, text, icon) -> None:
+    """*text* over as many lines as the sidebar needs for it."""
+    import textwrap
+
+    width = context.region.width / ui_scale(context)
+    col = layout.column(align=True)
+    for k, line in enumerate(textwrap.wrap(text, max(16, int((width - 70) / 6.5)))):
+        col.label(text=line, icon=icon if k == 0 else "BLANK1", translate=False)
+
+
 # [feature] panel:SSH_PT_SolverPanel
 class SOLVER_PT_SolverPanel(Panel):
     bl_label = "Solver"
@@ -658,8 +748,8 @@ class SOLVER_PT_SolverPanel(Panel):
         row.operator(SOLVER_OT_Transfer.bl_idname, icon="EXPORT")
         row.operator(SOLVER_OT_UpdateParams.bl_idname, icon="OPTIONS")
         row = box.row()
-        row.operator(SOLVER_OT_Run.bl_idname, icon="PLAY")
-        row.operator(SOLVER_OT_ResumeFrom.bl_idname, icon="PREV_KEYFRAME").staged = True
+        row.operator(SOLVER_OT_CheckStartPose.bl_idname, icon="VIEWZOOM")
+        _draw_run(box, context, state)
 
         row = box.row()
         row.operator(SOLVER_OT_FetchData.bl_idname, icon="IMPORT")
@@ -764,13 +854,14 @@ class SOLVER_PT_SolverPanel(Panel):
             # [feature] hint:SOLVER_PT_SolverPanel.no_dynamics_to_simulate
             layout.label(text="No dynamics to simulate", icon="ERROR")
 
-        if com.info.status == RemoteStatus.WAITING_FOR_DATA and has_dynamic and SOLVER_OT_Transfer.poll(context):
+        if com.info.status == RemoteStatus.WAITING_FOR_DATA and has_dynamic and state.run_passes == 1 and SOLVER_OT_Transfer.poll(context):
             row = box.row()
             # [feature] hint:SOLVER_PT_SolverPanel.click_transfer_to_upload_data
             row.label(text="Click \"Transfer\" to upload data", icon="INFO")
 
         # Warn when local animation is the only blocker for Run
-        if local_animation_blocks_run(context):
+        from ..mesh_ops.refine_ops import held
+        if local_animation_blocks_run(context) and not (state.run_passes > 1 and held(context.scene)):
             status = com.info.status
             response = com.info.response
             run_ready = (
@@ -858,6 +949,7 @@ class SOLVER_PT_SolverPanel(Panel):
             sub.prop(state, "mcp_port", text="Port")
 
 
+# [node] action.abort_operation
 # [feature] op:solver.encode_cancel
 @refuse_when_unavailable
 class SOLVER_OT_EncodeCancel(Operator):
@@ -872,11 +964,157 @@ class SOLVER_OT_EncodeCancel(Operator):
         return encode_progress.is_active()
 
     def execute(self, context):
+        from ..nodes import passes
+
         encode_progress.request_cancel()
+        passes.abandon()
         redraw_all_areas(context)
         return {"FINISHED"}
 
 
+# [node] none: selects in the viewport
+# [feature] op:solver.select_squeezed
+class SOLVER_OT_SelectSqueezed(Operator):
+    """Select the squeezed patch in its mesh"""
+
+    bl_idname = "solver.select_squeezed"
+    bl_label = "Select Squeezed Patch"
+    bl_options = {"REGISTER", "UNDO"}
+
+    # [feature] prop:SOLVER_OT_SelectSqueezed.index
+    index: IntProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        found = start_marks.squeezed()
+        if self.index >= len(found):
+            return {"CANCELLED"}
+        name, _percent, vertices = found[self.index]
+        return _select_found(self, context, [(name, vertices)])
+
+
+# [node] none: selects in the viewport
+# [feature] op:solver.select_start_finding
+class SOLVER_OT_SelectStartFinding(Operator):
+    """Select the stitches that cannot be welded or closed, or the piece sewn to nothing"""
+
+    bl_idname = "solver.select_start_finding"
+    bl_label = "Select What Was Found"
+    bl_options = {"REGISTER", "UNDO"}
+
+    # [feature] prop:SOLVER_OT_SelectStartFinding.index
+    index: IntProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        found = start_marks.picks()
+        if self.index >= len(found):
+            return {"CANCELLED"}
+        return _select_found(self, context, found[self.index][2])
+
+
+def _select_found(operator, context, wanted):
+    """Select each ``(object name, vertices)`` of *wanted* and show the
+    vertices in Edit Mode; with no vertices, the objects alone."""
+    objects = []
+    for name, _vertices in wanted:
+        obj = bpy.data.objects.get(name)
+        if obj is None or obj.type != "MESH" or not obj.visible_get():
+            # [feature] msg:_select_found.is_not_a_mesh_in_view
+            told(operator).report({"ERROR"}, iface_("'{name}' is not a mesh in view").format(name=name))
+            return {"CANCELLED"}
+        objects.append(obj)
+    if selection.mode(context) != "OBJECT":
+        selection.set_mode("OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in objects:
+        obj.select_set(True)
+    context.view_layer.objects.active = objects[0]
+    if wanted[0][1] is None:
+        return {"FINISHED"}
+    for obj, (_name, vertices) in zip(objects, wanted):
+        mesh, chosen = obj.data, set(vertices)
+        for vertex in mesh.vertices:
+            vertex.select = vertex.index in chosen
+        for edge in mesh.edges:
+            edge.select = all(v in chosen for v in edge.vertices)
+        for face in mesh.polygons:
+            face.select = all(v in chosen for v in face.vertices)
+    context.tool_settings.mesh_select_mode = (True, False, False)
+    selection.set_mode("EDIT")
+    return {"FINISHED"}
+
+
+# [node] action.check_start_pose
+# [feature] op:solver.check_start_pose
+@refuse_when_unavailable
+class SOLVER_OT_CheckStartPose(SteppedOperator, Operator):
+    """Look for crossing triangles, triangles closer than their contact
+    offsets and triangles past the Strain Limit, without sending anything"""
+
+    bl_idname = "solver.check_start_pose"
+    bl_label = "Check Start Pose"
+
+    @classmethod
+    def poll(cls, _):
+        from ..mesh_ops.snap_ops import snap_refusal
+
+        refusal = snap_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+        return not refusal
+
+    def steps(self, context, job):
+        from ..core import start_check, start_marks
+
+        try:
+            report = yield from start_check.check_start_pose_steps(context, job)
+        except ValueError as exc:
+            if not self._from_ui:
+                start_check.last_error = exc
+            told(self).report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        except Exception as exc:
+            if not self._from_ui:
+                start_check.last_error = exc
+            raise
+        start_check.last_report = report
+        if self._from_ui:
+            for kind in ("crossing", "too_close", "off_pattern", "over_strain", "squeezed", "refused",
+                         "blocked", "in_the_way"):
+                for row in report[kind]:
+                    print(f"start pose {kind}: {row}")
+            start_marks.bring_into_view(context)
+        told(self).report({"INFO"} if report["clean"] else {"WARNING"}, start_check.summary(report))
+        return {"FINISHED"}
+
+
+class PanelHint(str):
+    """A poll message that tells an artist which button comes next. The MCP
+    tools leave it out: ``poll_cause`` names the same causes by their tools."""
+
+
+def _say_what_is_missing(cls, context, *, transferred: bool) -> None:
+    """The tooltip of a greyed Transfer or Run: the one thing to do next, the
+    connection first. *transferred* asks for the scene to be on
+    the server too. It only words what the poll has decided."""
+    status = com.info.status
+    if not com.is_connected():
+        text = iface_("Connect first: Backend Communicator, Connect")
+    elif not com.is_server_running():
+        text = iface_("Start the server first: Backend Communicator, Start Server on Remote")
+    elif not has_simulatable_dynamics(context.scene):
+        text = iface_("Put a mesh in a group first: Cloth in the Tailor panel, or Create Group")
+    elif status.in_progress() or com.busy() or _staged_encode_active() or is_running(com.info.response):
+        text = iface_("Wait until the present work has ended")
+    elif transferred and local_animation_blocks_run(context):
+        text = iface_("Press Clear Local Animation first")
+    elif transferred:
+        text = iface_("Press Transfer first")
+    else:
+        text = iface_(status.value)
+    cls.poll_message_set(PanelHint(text))
+
+
+# [node] action.transfer_data
 # [feature] op:solver.transfer
 @refuse_when_unavailable
 class SOLVER_OT_Transfer(AsyncOperator):
@@ -910,7 +1148,7 @@ class SOLVER_OT_Transfer(AsyncOperator):
         # the cached server response, which lags by one PollTick after
         # a click, so STARTING_SOLVER right after Run would otherwise
         # let Transfer stay clickable for a window.
-        return (
+        ready = (
             has_dynamic
             and not com.busy()
             and not _staged_encode_active()
@@ -924,6 +1162,9 @@ class SOLVER_OT_Transfer(AsyncOperator):
             and not com.busy_project
             and com.connection.remote_root
         )
+        if not ready:
+            _say_what_is_missing(cls, context, transferred=False)
+        return ready
 
     def execute(self, context):
         error = _check_project_name_sync(context, wait=self.at_once)
@@ -1044,6 +1285,7 @@ class SOLVER_OT_Transfer(AsyncOperator):
         report_build_outcome_if_landed(self)
 
 
+# [node] action.run_simulation
 # [feature] op:solver.run
 @refuse_when_unavailable
 class SOLVER_OT_Run(AsyncOperator):
@@ -1053,6 +1295,13 @@ class SOLVER_OT_Run(AsyncOperator):
     bl_label = "Run"
     cancel_message = "Canceled before the run was started."
 
+    @classmethod
+    def description(cls, context, _properties):
+        changed = changed_objects(context.scene) if has_addon_data(context.scene) else []
+        if not changed:
+            return tip_("Run the solver.")
+        return tip_("'{object}' has changed since the last Transfer. Transfer first").format(object=changed[0])
+
     # [feature] prop:SOLVER_OT_Run.at_once
     at_once: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
@@ -1061,7 +1310,7 @@ class SOLVER_OT_Run(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
-        if not _poll_frame_delivery(cls):
+        if not _poll_passes(cls, "run_simulation") or not _poll_frame_delivery(cls):
             return False
         if is_bake_running():
             return False
@@ -1081,9 +1330,14 @@ class SOLVER_OT_Run(AsyncOperator):
             and not is_running(response)
             and not local_animation_blocks_run(context)
         )
+        if not base:
+            _say_what_is_missing(cls, context, transferred=True)
         return base
 
     def execute(self, context):
+        from ..nodes import passes
+
+        passes.forget_ended()
         error = _check_project_name_sync(context, wait=self.at_once)
         if error:
             self.report({"ERROR"}, error)
@@ -1315,6 +1569,7 @@ def _resume_check_stages(op, context):
     ]
 
 
+# [node] action.resume_simulation
 # [feature] op:solver.resume
 @refuse_when_unavailable
 class SOLVER_OT_Resume(AsyncOperator):
@@ -1333,7 +1588,7 @@ class SOLVER_OT_Resume(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        if not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
+        if not _poll_passes(cls) or not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
             return False
@@ -1355,6 +1610,9 @@ class SOLVER_OT_Resume(AsyncOperator):
         )
 
     def execute(self, context):
+        from ..nodes import passes
+
+        passes.forget_ended()
         if self.staged:
             error = _check_project_name_sync(context, wait=False)
             if error:
@@ -1421,6 +1679,7 @@ def _open_checkpoint_picker(window):
     once(_open)
 
 
+# [node] action.resume_simulation_from
 # [feature] op:solver.resume_from
 @refuse_when_unavailable
 class SOLVER_OT_ResumeFrom(AsyncOperator):
@@ -1444,7 +1703,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        if not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
+        if not _poll_passes(cls) or not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
             return False
@@ -1581,6 +1840,15 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
             return {"CANCELLED"}
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
+        from ..nodes import passes
+
+        # The dialog can have been open while passes started.
+        refusal = passes.step_refusal()
+        if refusal:
+            self._refused = refusal
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
+        passes.forget_ended()
         if not com.resume(context, from_frame=from_frame):
             self._refused = iface_(com.info.status.value)
             return {"CANCELLED"}
@@ -1606,6 +1874,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
         return com.is_aborting()
 
 
+# [node] action.update_params
 # [feature] op:solver.update_params
 @refuse_when_unavailable
 class SOLVER_OT_UpdateParams(AsyncOperator):
@@ -1885,6 +2154,18 @@ def _poll_frames_landed(cls) -> bool:
     return True
 
 
+def _poll_passes(cls, *tools: str) -> bool:
+    """False, with the reason as the poll message, while the passes have the
+    solver and the scene (:func:`nodes.passes.step_refusal`)."""
+    from ..nodes import passes
+
+    refusal = passes.step_refusal(*tools)
+    if refusal:
+        cls.poll_message_set(refusal)
+        return False
+    return True
+
+
 def _poll_frame_delivery(cls) -> bool:
     """False, with the reason as the poll message, while Render Animation or
     a capture runs (:func:`frame_delivery_refusal`)."""
@@ -1909,7 +2190,10 @@ def solver_cache_delete_refusal() -> str:
     the record of fetched frames while the connection is busy or frames wait
     to be applied, and a running simulation keeps sending frames to apply.
     """
-    refusal = capture_refusal("BAKE")
+    from ..nodes import passes
+
+    refusal = capture_refusal("BAKE") or passes.step_refusal(
+        "clear_local_animation", "restore_original_meshes", "refine_shells")
     if refusal:
         return refusal
     return solver_writes_refusal()
@@ -1951,6 +2235,7 @@ def cache_folder_refusal() -> str:
     return capture_refusal("OTHER") or solver_writes_refusal()
 
 
+# [node] action.clear_local_animation
 # [feature] op:solver.clear_animation
 @refuse_when_unavailable
 class SOLVER_OT_ClearAnimation(Operator):
@@ -1979,6 +2264,7 @@ class SOLVER_OT_ClearAnimation(Operator):
         return {"FINISHED"}
 
 
+# [node] action.remove_stale_caches
 # [feature] op:solver.remove_stale_caches
 @refuse_when_unavailable
 class SOLVER_OT_RemoveStaleCaches(Operator):
@@ -2027,6 +2313,7 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
 
 # Credit: recappingdude-code asked not to capture each deformation by hand
 # (GitHub issue #79).
+# [node] action.recapture_all_deformations
 # [feature] op:solver.recapture_all_deformations
 @refuse_when_unavailable
 class SOLVER_OT_RecaptureAllDeformations(Operator):
@@ -2079,14 +2366,14 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             self._queue.append((self._PHASE_PIN, None))
         if not self._queue:
             # [feature] msg:SOLVER_OT_RecaptureAllDeformations.no_deformations_to_capture
-            self.report({"WARNING"}, iface_("No deformations to capture"))
+            told(self).report({"WARNING"}, iface_("No deformations to capture"))
             return {"CANCELLED"}
         self._phase = None
         self._summary = {"objs": 0, "pins": 0}
         self._skipped = []
         if not self._start_next(context):
             # [feature] msg:SOLVER_OT_RecaptureAllDeformations.nothing_to_capture
-            self.report({"WARNING"}, iface_("Nothing to capture"))
+            told(self).report({"WARNING"}, iface_("Nothing to capture"))
             return {"CANCELLED"}
         clear_outcome(RECAPTURE_ALL)
         self._scene_uid = context.scene.session_uid
@@ -2123,7 +2410,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
                 # Kept for the outcome too: the status-bar line is gone when
                 # the pass ends, and an MCP caller never sees it.
                 self._skipped.append(err)
-                self.report({"WARNING"}, err)
+                told(self).report({"WARNING"}, err)
         self._phase = None
         return False
 
@@ -2181,8 +2468,8 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
                 try:
                     redraw_all_areas(context)
                     report_outcome(
-                        self, RECAPTURE_ALL, "ERROR",
-                        iface_("Re-capture failed: {error}").format(error=exc))
+                        self, RECAPTURE_ALL, "ERROR", self._with_kept(
+                            iface_("Re-capture failed: {error}").format(error=exc)))
                 finally:
                     self._end_timer(context, {"CANCELLED"})
             return {"CANCELLED"}
@@ -2197,6 +2484,21 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         elif phase == self._PHASE_PIN:
             pc.cleanup_pin_capture(context)
 
+    def _with_kept(self, message):
+        """*message*, saying what the pass wrote before it stopped: the
+        static captures are written when their phase ends, so a stop during
+        the pin captures leaves them."""
+        count = self._summary["objs"]
+        if not count:
+            return message
+        return join("", [
+            message, "" if message.endswith(".") else ".", " ",
+            iface_(
+                "The {count} STATIC collider(s) captured before this keep "
+                "their new captures."
+            ).format(count=count),
+        ])
+
     def _abort(self, context, err):
         # A cleanup that raises still records the outcome and ends the timer.
         try:
@@ -2205,10 +2507,12 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             try:
                 redraw_all_areas(context)
                 if err:
-                    report_outcome(self, RECAPTURE_ALL, "ERROR", err)
+                    report_outcome(
+                        self, RECAPTURE_ALL, "ERROR", self._with_kept(err))
                 else:
                     report_outcome(
-                        self, RECAPTURE_ALL, "INFO", iface_("Re-capture aborted"))
+                        self, RECAPTURE_ALL, "INFO",
+                        self._with_kept(iface_("Re-capture aborted")))
             finally:
                 self._end_timer(context, {"CANCELLED"})
         return {"CANCELLED"}
@@ -2246,6 +2550,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             self._end_timer(context, {"CANCELLED"})
 
 
+# [node] action.clear_all_deformations
 # [feature] op:solver.clear_all_deformations
 @refuse_when_unavailable
 class SOLVER_OT_ClearAllDeformations(Operator):
@@ -2348,7 +2653,7 @@ class SOLVER_OT_ClearAllDeformations(Operator):
             ).format(target=target, failed="; ".join(failed)))
             return {"FINISHED"} if parts else {"CANCELLED"}
         # [feature] msg:SOLVER_OT_ClearAllDeformations.cleared_deformation_cache_for
-        self.report({"INFO"}, iface_("Cleared deformation cache for {target}").format(target=target))
+        told(self).report({"INFO"}, iface_("Cleared deformation cache for {target}").format(target=target))
         return {"FINISHED"}
 
 
@@ -2360,6 +2665,7 @@ def _remove_made(path):
         os.remove(path)
 
 
+# [node] action.migrate_pc2_cache
 # [feature] op:solver.migrate_pc2_folder
 @refuse_when_unavailable
 class SOLVER_OT_MigratePC2Folder(Operator):
@@ -2487,7 +2793,9 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                     target = os.path.join(new_dir, name)
                     if self.keep_copy:
                         undo.append(functools.partial(_remove_made, target))
-                        shutil.copy2(source, target)
+                        # fluid_sim/ is a folder of its own.
+                        copy = shutil.copytree if os.path.isdir(source) else shutil.copy2
+                        copy(source, target)
                     else:
                         move_cache_file(source, target)
                         undo.append(functools.partial(move_cache_file, target, source))
@@ -2527,6 +2835,8 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         for obj in bpy.data.objects:
             if obj.library is None and obj.get(CACHE_FOLDER_KEY) == old_name:
                 obj[CACHE_FOLDER_KEY] = new_name
+        from ..core.fluid_cache import follow_moved_folder
+        follow_moved_folder()
         # Curves play from memory, loaded from the current folder: load
         # what has just arrived there.
         unload_curve_cache()
@@ -2540,7 +2850,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
 
         action = iface_("copied") if self.keep_copy else iface_("moved")
         # [feature] msg:SOLVER_OT_MigratePC2Folder.migrated_modifier_path_s_data_to
-        self.report(
+        told(self).report(
             {"INFO"},
             iface_("Migrated {count} modifier path(s); "
                    "data/{old_name}/ {action} to data/{new_name}/").format(
@@ -2549,6 +2859,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         return {"FINISHED"}
 
 
+# [node] action.fetch_animation
 # [feature] op:solver.fetch_remote_data
 @refuse_when_unavailable
 class SOLVER_OT_FetchData(AsyncOperator):
@@ -2588,6 +2899,12 @@ class SOLVER_OT_FetchData(AsyncOperator):
         )
 
     def execute(self, context):
+        refusal = lead_in_keys_refusal(
+            context.scene,
+            resolve_start_frame(get_addon_data(context.scene).state))
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         _warn_if_mesh_topology_stale(self, context)
         # Keyed only once the request is taken up: keyed first, a refused one
         # left them on every object.
@@ -2596,8 +2913,11 @@ class SOLVER_OT_FetchData(AsyncOperator):
             return not_taken_up(self)
         prepare_animation_targets(context)
         # The scene the frames are applied to: the window may show another
-        # one when the fetch ends.
-        self._scene = context.scene
+        # one when the fetch ends. Kept by its session uid: an undo frees the
+        # scene struct a held reference points at, and the fetch that had
+        # applied every frame then ended in "StructRNA of type Scene has been
+        # removed".
+        self._scene_uid = context.scene.session_uid
         start_fetch(com.session_id)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
@@ -2625,9 +2945,14 @@ class SOLVER_OT_FetchData(AsyncOperator):
             report_outcome(self, FETCH, "ERROR", iface_("Fetch did not finish: {reason}").format(
                 reason=com.info.error or iface_("aborted or disconnected")))
             return
+        scene = next((s for s in bpy.data.scenes
+                      if s.session_uid == self._scene_uid), None)
+        if scene is None:
+            report_outcome(self, FETCH, "ERROR", iface_(
+                "Fetch did not finish: {reason}").format(
+                    reason=iface_("the scene it fetched for was removed")))
+            return
         report_outcome(self, FETCH, "INFO", iface_("Animation data fetch finished."))
-
-        scene = self._scene
         state = get_addon_data(scene).state
         start_frame = resolve_start_frame(state)
         fetched = state.convert_fetched_frames_to_list()
@@ -2643,6 +2968,7 @@ class SOLVER_OT_FetchData(AsyncOperator):
             bpy.ops.screen.animation_play()
 
 
+# [node] action.delete_remote_data
 # [feature] op:solver.delete_remote_data
 @refuse_when_unavailable
 class SOLVER_OT_DeleteRemoteData(AsyncOperator):
@@ -2656,7 +2982,7 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
-        if not _panel_names_connected_project(context):
+        if not _poll_passes(cls) or not _panel_names_connected_project(context):
             return False
         response = com.info.response
         if response is None:
@@ -2715,6 +3041,9 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
 classes = (
     SOLVER_PT_SolverPanel,
     SOLVER_OT_EncodeCancel,
+    SOLVER_OT_CheckStartPose,
+    SOLVER_OT_SelectSqueezed,
+    SOLVER_OT_SelectStartFinding,
     SOLVER_OT_Transfer,
     SOLVER_OT_Run,
     SOLVER_OT_Resume,

@@ -95,11 +95,13 @@ try:
                 native_refusals[f"{kind} {path}"] = why
     # A, remote directories: other requirements (a host, paramiko) may still
     # refuse, so only a refusal that names the path field counts.
-    remote = [("CUSTOM", "ssh_remote_path"), ("DOCKER", "docker_path")]
-    remote_legal = ["/home/me/My Work/ppf (1) & O'Brien's $x ;", "~/my ppf"]
+    spaced = "/home/me/My Work/ppf (1) & O'Brien's $x ;"
+    # "~" is expanded by the SSH host's shell and by nothing inside a container.
+    remote = [("CUSTOM", "ssh_remote_path", (spaced, "~/my ppf")),
+              ("DOCKER", "docker_path", (spaced,))]
     remote_refusals = {}
-    for kind, field in remote:
-        for path in remote_legal:
+    for kind, field, paths in remote:
+        for path in paths:
             why = refusal(kind, field, path) or ""
             label = props.bl_rna.properties[field].name
             if label in why:

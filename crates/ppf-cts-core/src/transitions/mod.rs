@@ -235,8 +235,9 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
             // A fresh upload invalidates any prior build: the app
             // artifact was for an earlier (data, param) tuple. Reset
             // to NONE so the next BuildRequested is accepted. No upload
-            // lands while a build runs (the server refuses it as it
-            // lands), so there is no build in flight to keep.
+            // lands while a build runs or the project's run is live (the
+            // server refuses it as it lands), so there is no build in flight
+            // to keep and no run to leave without its build.
             //
             // THE VERDICT GOES WITH THE BUILD IT WAS ABOUT. `error`,
             // `crash_kind`, `violations` and `exemptions` describe the payload
@@ -345,6 +346,11 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                 // (the on-disk crash marker is already cleared at build
                 // start, so this keeps the in-memory state consistent).
                 solver: Solver::Idle,
+                // A request refused while the build ran (a Save and Quit with
+                // no run) is not the build's verdict.
+                error: String::new(),
+                crash_kind: String::new(),
+                exiting_refusal: false,
                 violations: vec![],
                 exemptions,
                 ..state
@@ -687,6 +693,9 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
         } if matches!(state.solver, Solver::Idle | Solver::Failed)
             && state.build != Build::Building =>
         {
+            // A crash's report is of a run that is over once another is found
+            // running, whatever the build beside it.
+            let state = without_earlier_crash(state);
             let data = if has_data_on_disk {
                 Data::Uploaded
             } else {
@@ -707,7 +716,13 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                     launched: true,
                     data,
                     build,
-                    ..without_earlier_crash(state)
+                    // Over a good build, an error is what a refused request
+                    // left (a failed build's is that build's verdict).
+                    error: if build == Build::Built { String::new() } else { state.error.clone() },
+                    crash_kind: if build == Build::Built { String::new() } else { state.crash_kind.clone() },
+                    exiting_refusal: build != Build::Built && state.exiting_refusal,
+                    violations: if build == Build::Built { vec![] } else { state.violations.clone() },
+                    ..state
                 },
                 vec![Effect::DoLog {
                     message: "Adopting externally-launched solver".to_string(),
@@ -752,6 +767,13 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
             },
             vec![Effect::DoLog { message: error }],
         ),
+
+        Event::ErrorWithdrawn { error } => {
+            if state.error != error {
+                return (state, vec![]);
+            }
+            (ServerState { error: String::new(), ..state }, vec![])
+        }
 
         // ── Guard-rejected or unknown ─────────────────────────────
         _ => (state, vec![]),

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 190" width="700" role="img" aria-label="Fold angle of a welded seam: 0, 90 and 180 degrees" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+<title>Fold angle of a welded seam: 0, 90 and 180 degrees</title>
+<rect width="700" height="190" rx="10" fill="#fff"/>
+<line x1="40.0" y1="110.0" x2="120.0" y2="110.0" stroke="#e8862b" stroke-width="6" stroke-linecap="round"/>
+<line x1="120.0" y1="110.0" x2="200.0" y2="110.0" stroke="#2f6fc4" stroke-width="6" stroke-linecap="round"/>
+<circle cx="120.0" cy="110.0" r="5" fill="#222"/>
+<text x="120" y="145" font-size="15" font-weight="600" fill="#222" text-anchor="middle">0: flat</text>
+<line x1="270.0" y1="110.0" x2="350.0" y2="110.0" stroke="#e8862b" stroke-width="6" stroke-linecap="round"/>
+<line x1="350.0" y1="110.0" x2="350.0" y2="30.0" stroke="#2f6fc4" stroke-width="6" stroke-linecap="round"/>
+<path d="M384 110A34 34 0 0 0 350.0 76.0" fill="none" stroke="#2f9e52" stroke-width="2.5"/>
+<circle cx="350.0" cy="110.0" r="5" fill="#222"/>
+<text x="350" y="145" font-size="15" font-weight="600" fill="#222" text-anchor="middle">90: square</text>
+<line x1="500.0" y1="110.0" x2="580.0" y2="110.0" stroke="#e8862b" stroke-width="6" stroke-linecap="round"/>
+<line x1="580.0" y1="101.0" x2="500.0" y2="101.0" stroke="#2f6fc4" stroke-width="6" stroke-linecap="round"/>
+<line x1="580.0" y1="110.0" x2="580.0" y2="101.0" stroke="#222" stroke-width="1.5" stroke-linecap="round"/>
+<path d="M614 110A34 34 0 0 0 546.0 110.0" fill="none" stroke="#2f9e52" stroke-width="2.5"/>
+<circle cx="580.0" cy="110.0" r="5" fill="#222"/>
+<text x="580" y="145" font-size="15" font-weight="600" fill="#222" text-anchor="middle">180: laid on itself</text>
+<text x="350" y="175" font-size="13" font-weight="400" fill="#777" text-anchor="middle">A (orange) stays, B (blue) turns toward the front of A. The dot is the seam.</text>
+</svg>

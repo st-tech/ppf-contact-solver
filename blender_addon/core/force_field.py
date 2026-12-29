@@ -62,8 +62,10 @@ import numpy as np
 from ..i18n.text import iface_, join
 
 from . import field_eval as _field_eval
+from . import fluid_sim
 from . import noise as _noise
 from . import script_api as _script_api
+from . import script_sandbox as _script_sandbox
 
 SUPPORTED_TYPES = ("FORCE", "WIND", "VORTEX", "TURBULENCE", "MAGNET", "DRAG", "HARMONIC",
                    "TEXTURE", "FLUID_FLOW")
@@ -1794,6 +1796,7 @@ def release_encode_cache() -> None:
     _RECORDS.clear()
     _REPORT.clear()
     _PARTS.clear()
+    fluid_sim.release_parts()
 
 
 def volume_report() -> list:
@@ -1868,21 +1871,30 @@ def upload_refusal(data_bytes: int, param_bytes: int) -> str | None:
     upload.rs), and on a streamed connection that refusal reaches the client
     as a reset socket, so every upload is measured here, whole, before it
     starts. The reason names what the last encode put in the parameters
-    (each Fluid Flow volume and Texture image), which is what makes them
-    large.
+    (each Fluid Flow volume, Texture image and smoke emitter), which is what
+    makes them large.
     """
     data_bytes, param_bytes = int(data_bytes), int(param_bytes)
     total = data_bytes + param_bytes
     if total <= TRANSPORT_CAP_BYTES:
         return None
-    carry = f" ({_parts_line(_PARTS)})" if _PARTS else ""
+    emitters = fluid_sim.emitter_parts()
+    parts = _PARTS + emitters
+    carry = f" ({_parts_line(parts)})" if parts else ""
     remedy = (iface_("Lower a fluid domain's resolution, shorten the solve or use a smaller "
                      "image")
-              if _PARTS else iface_("Send a smaller scene"))
+              if _PARTS else
+              iface_("Use emitters with fewer faces or shorten the solve")
+              if sum(n for _, n in emitters) > data_bytes else iface_("Send a smaller scene"))
     return iface_("The upload comes to {size}: scene geometry {data} and parameters "
                   "{param}{parts}. {remedy}").format(
                       size=_past_cap(total), data=_size(data_bytes), param=_size(param_bytes),
                       parts=carry, remedy=remedy)
+
+
+def blowing(state) -> bool:
+    """Whether the scene has air for a Wind field to blow."""
+    return bool(state.real_air) or float(state.air_density) > 0.0
 
 
 def encode(context, state, start_frame: int, frame_count: int, solver_fps: float,
@@ -1932,10 +1944,10 @@ def encode_steps(context, state, start_frame: int, frame_count: int,
         _REPORT.clear()
         _PARTS.clear()
         return None
-    if any(o.field.type == "WIND" for o in objs) and float(state.air_density) <= 0.0:
+    if any(o.field.type == "WIND" for o in objs) and not blowing(state):
         raise ValueError(iface_(
-            "Force field: a Wind field blows the air, and this scene's Air Density "
-            "is 0, so it would move nothing. Raise Air Density, or use a Force field"
+            "Force field: a Wind field blows the air, and this scene's Air Drag "
+            "is 0, so it would move nothing. Raise Air Drag, or use a Force field"
         ))
     out: dict = {"fields": [], "scripts": []}
     if source.strip():
@@ -2100,24 +2112,6 @@ def encode_steps(context, state, start_frame: int, frame_count: int,
 
 # --- the exact script, locally, for drawing only -----------------------------
 
-def _import_math_only(name, *args, **kwargs):
-    # `import math` is how a script names the math functions, and the
-    # compiler admits that one import; anything else is refused here too.
-    if name != "math":
-        raise ImportError(f"a force field script may import only math, not {name!r}")
-    return math
-
-
-_SCRIPT_BUILTINS = {"abs": abs, "min": min, "max": max, "float": float, "range": range,
-                    "__import__": _import_math_only}
-# The builtins the compiler admits beyond `math`, the same algorithm the
-# solver runs.
-_SCRIPT_GLOBALS = {"noise": _noise.noise, "curl_noise": _noise.curl_noise}
-# The list the panel shows (`core/script_api.py`) names exactly these.
-assert set(_SCRIPT_BUILTINS) - {"__import__"} == {n for n, _, _ in _script_api.PYTHON}
-assert set(_SCRIPT_GLOBALS) == {n for n, _, _ in _script_api.NOISE}
-
-
 def builtins_reference() -> list[dict]:
     """Every function and constant a script may use, as
     ``{"section", "name", "signature", "description"}`` rows, for MCP and the
@@ -2127,23 +2121,14 @@ def builtins_reference() -> list[dict]:
 
 
 def local_script(source: str):
-    """The script's function, for the Visualize overlay only.
+    """``(function, weight)`` of the script, for the Visualize overlay only,
+    or raise ValueError. *weight* estimates one call's microseconds.
 
-    Run with ``math`` and five builtins in reach, the same subset the compiler
-    admits. What reaches the solver is the SERVER's compile of the text, never
-    this.
+    The text comes with a .blend file, so only what ``script_sandbox`` builds
+    from it is ever run. What reaches the solver is the SERVER's compile of
+    the text, never this.
     """
-    namespace = {"math": math, "__builtins__": _SCRIPT_BUILTINS, **_SCRIPT_GLOBALS}
-    exec(compile(source, "<force field script>", "exec"), namespace)
-    fn = namespace.get("eval")
-    if fn is None:
-        fns = [v for k, v in namespace.items()
-               if callable(v) and k not in _SCRIPT_BUILTINS and k != "__builtins__"
-               and k not in _SCRIPT_GLOBALS and not isinstance(v, type(math))]
-        fn = fns[0] if len(fns) == 1 else None
-    if fn is None:
-        raise ValueError("define def eval(x, y, z, t)")
-    return fn
+    return _script_sandbox.build(source)
 
 
 # --- Compile and Check --------------------------------------------------------

@@ -12,6 +12,7 @@ use ppf_cts_disk::PathExt as _;
 use std::collections::HashMap;
 
 use ppf_cts_core::events::Event;
+use ppf_cts_core::state::Solver;
 use ppf_cts_formats::files::{staged_upload_filename, DATA_PICKLE, PARAM_PICKLE, UPLOAD_STAGING_DIR};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -116,13 +117,39 @@ where
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
-    if engine.state().build == ppf_cts_core::state::Build::Building {
-        return write_response(writer, &building_response()).await;
+    if let Some(resp) = in_flight_response(engine) {
+        return write_response(writer, &resp).await;
     }
     if let Some(resp) = deleting_response(engine, name, &project_root) {
         return write_response(writer, &resp).await;
     }
 
+    let stamp = upload::temp_suffix();
+    let data_final = project_root.join(DATA_PICKLE);
+    let param_final = project_root.join(PARAM_PICKLE);
+    let data_tmp = project_root.join(format!("{DATA_PICKLE}.tmp.{stamp}"));
+    let param_tmp = project_root.join(format!("{PARAM_PICKLE}.tmp.{stamp}"));
+
+    // The payload streams into memory, then is staged beside its place under
+    // the project files lock, and refused if a Delete began meanwhile:
+    // written beside the removal, its files stopped the folder being removed.
+    let payloads: std::io::Result<(Vec<u8>, Vec<u8>)> = async {
+        let data = read_exact_n_chunked(reader, data_size as usize).await?;
+        let param = read_exact_n_chunked(reader, param_size as usize).await?;
+        Ok((data, param))
+    }
+    .await;
+    let (data_payload, param_payload) = match payloads {
+        Ok(payloads) => payloads,
+        Err(e) => {
+            let resp = ServerError::Internal(format!("upload_atomic transfer: {e}")).into_response();
+            return write_response(writer, &resp).await;
+        }
+    };
+    let files = engine.lock_project_files().await;
+    if let Some(resp) = deleting_response(engine, name, &project_root) {
+        return write_response(writer, &resp).await;
+    }
     if let Err(e) = ppf_cts_disk::tokio::create_dir_all(&project_root).await {
         let resp = ServerError::Internal(format!(
             "create_dir_all({}): {}",
@@ -133,25 +160,17 @@ where
         return write_response(writer, &resp).await;
     }
 
-    let stamp = upload::temp_suffix();
-    let data_final = project_root.join(DATA_PICKLE);
-    let param_final = project_root.join(PARAM_PICKLE);
-    let data_tmp = project_root.join(format!("{DATA_PICKLE}.tmp.{stamp}"));
-    let param_tmp = project_root.join(format!("{PARAM_PICKLE}.tmp.{stamp}"));
-
-    // The payload is staged beside its place while it streams in, and put in
-    // place only as the upload lands; dropped, the staging removes it.
+    // The staged payload is put in place only as the upload lands; dropped,
+    // the staging removes it.
     let mut staged = upload::Staged::default();
     let result: std::io::Result<()> = async {
         if data_size > 0 {
-            let payload = read_exact_n_chunked(reader, data_size as usize).await?;
             staged.payload(data_tmp.clone(), data_final.clone());
-            ppf_cts_disk::tokio::write(&data_tmp, &payload).await?;
+            ppf_cts_disk::tokio::write(&data_tmp, &data_payload).await?;
         }
         if param_size > 0 {
-            let payload = read_exact_n_chunked(reader, param_size as usize).await?;
             staged.payload(param_tmp.clone(), param_final.clone());
-            ppf_cts_disk::tokio::write(&param_tmp, &payload).await?;
+            ppf_cts_disk::tokio::write(&param_tmp, &param_payload).await?;
         }
         Ok(())
     }
@@ -172,6 +191,8 @@ where
         let resp = ServerError::Internal(format!("write_hash: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
+
+    drop(files);
 
     // The same for the answer: only a half carried has a hash to report.
     let data_hash = if data_size > 0 { data_hash } else { String::new() };
@@ -280,7 +301,24 @@ where
     }
     let project_root = match crate::upload::make_root(name, engine.config()) {
         Ok(root) => root,
-        Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
+        Err(e) => {
+            // The add-on staged its pickles under this name and does not send
+            // them again: a refusal of the name or the root removes them, when
+            // the folder they sit in can be named.
+            let one_folder_name = matches!(
+                std::path::Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                [std::path::Component::Normal(_)]
+            );
+            if one_folder_name {
+                match crate::upload::data_dir(engine.config()) {
+                    Ok(dir) => drop(UnstagedOnDrop::of(name, &upload_id, &dir.join(name), req)),
+                    Err(why) => log::error!(
+                        "the staged upload of {name} stays: the folder it sits in is not known: {why}"
+                    ),
+                }
+            }
+            return write_response(writer, &ServerError::BadRequest(e).into_response()).await;
+        }
     };
     // Whatever refuses this notice from here on, the pickles the add-on
     // staged for it are the server's to remove: it does not send them again,
@@ -294,8 +332,8 @@ where
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
-    if engine.state().build == ppf_cts_core::state::Build::Building {
-        return write_response(writer, &building_response()).await;
+    if let Some(resp) = in_flight_response(engine) {
+        return write_response(writer, &resp).await;
     }
     if let Some(resp) = deleting_response(engine, name, &project_root) {
         return write_response(writer, &resp).await;
@@ -458,6 +496,7 @@ where
         }
         Err(LandRefused::Busy(busy)) => return write_response(writer, &busy_response(name, &busy)).await,
         Err(LandRefused::Building) => return write_response(writer, &building_response()).await,
+        Err(LandRefused::Running) => return write_response(writer, &running_response()).await,
         Err(LandRefused::Deleting) => {
             let resp = ServerError::BadRequest(format!(
                 "The project {name} is still being deleted; send it again."
@@ -497,8 +536,25 @@ pub(super) fn deleting_response(engine: &ServerEngine, name: &str, root: &std::p
     })
 }
 
-/// The refusal for an upload while a build runs. Checked before the payload
-/// streams in, and again as it lands ([`ServerEngine::land_upload`]).
+/// The refusal for an upload of the selected project while it builds or runs,
+/// or None. Checked before the payload streams in, and again as it lands
+/// ([`ServerEngine::land_upload`]). Asked once [`busy_with_another`] has
+/// answered for another project.
+fn in_flight_response(engine: &ServerEngine) -> Option<Value> {
+    let s = engine.state();
+    if s.build == ppf_cts_core::state::Build::Building {
+        return Some(building_response());
+    }
+    matches!(s.solver, Solver::Running | Solver::Saving).then(running_response)
+}
+
+fn running_response() -> Value {
+    ServerError::Conflict(
+        "Cannot upload while the simulation is running. Terminate it or wait for it to end, then retry the upload.".into(),
+    )
+    .into_response()
+}
+
 fn building_response() -> Value {
     ServerError::Conflict(
         "Cannot upload while a build is in progress. Abort the build first, then retry the upload.".into(),
@@ -547,6 +603,52 @@ mod tests {
         assert!(ppf_cts_disk::exists(&param) && ppf_cts_disk::exists(&other));
     }
 
+    // A notice whose project name the server refuses removes the pickles the
+    // add-on staged under that name too: they sit in the same staging folder.
+    #[tokio::test]
+    async fn a_notice_for_a_refused_name_removes_the_pickles_it_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let engine = ServerEngine::new(config);
+        let staging = dir.path().join(UPLOAD_STAGING_DIR);
+        ppf_cts_disk::create_dir_all(&staging).unwrap();
+        let data = staging.join(staged_upload_filename("a b", DATA_PICKLE, "u1"));
+        ppf_cts_disk::write(&data, b"x").unwrap();
+        let req: HashMap<String, Value> = serde_json::from_value(serde_json::json!({
+            "name": "a b", "upload_id": "u1", "has_data": true, "has_param": false,
+        }))
+        .unwrap();
+        let mut out = Vec::new();
+        let exec = crate::executor::DefaultExecutor::new();
+        handle_upload_notify(&mut out, &engine, &exec, &req).await.unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("Invalid project name"));
+        assert!(!ppf_cts_disk::exists(&data), "the staged pickle of a refused name stayed");
+    }
+
+    // A streamed upload writes nothing into the project while the files lock
+    // is held, by the Delete removing the folder for one.
+    #[tokio::test]
+    async fn a_streamed_upload_stages_under_the_project_files_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let held = engine.lock_project_files().await;
+        let sending = {
+            let engine = engine.clone();
+            tokio::spawn(async move { upload(&engine, "p", b"d", b"p").await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!ppf_cts_disk::exists(dir.path().join("p")), "staged beside the lock's holder");
+        drop(held);
+        assert!(sending.await.unwrap().starts_with("OK"));
+        assert!(ppf_cts_disk::exists(dir.path().join("p").join(DATA_PICKLE)));
+    }
+
     fn request(name: &str, data: &[u8], param: &[u8]) -> HashMap<String, Value> {
         serde_json::from_value(serde_json::json!({
             "name": name,
@@ -577,8 +679,6 @@ mod tests {
         names
     }
 
-    // An upload of a project whose folder is being removed is refused before
-    // it makes a file there or reads the payload.
     // A hash sent beside a payload the upload did not carry names a file it
     // never replaced: the old scene's hash stays, and the state reports it.
     #[tokio::test]
@@ -599,6 +699,48 @@ mod tests {
         assert_eq!(engine.state().data_hash, "d-old", "the state took a hash for a payload not sent");
     }
 
+    // An upload of a project whose own run is live, running or saving, is
+    // refused before it stages anything, streamed or staged by the add-on: the
+    // build and the files the run would resume from stay.
+    #[tokio::test]
+    async fn an_upload_of_a_running_project_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        assert_eq!(upload(&engine, "p", b"old", b"old").await, "OK\n");
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.dispatch(Event::StartRequested);
+        let root = dir.path().join("p");
+        let staging = dir.path().join(UPLOAD_STAGING_DIR);
+        ppf_cts_disk::create_dir_all(&staging).unwrap();
+        for solver in [Solver::Running, Solver::Saving] {
+            if solver == Solver::Saving {
+                engine.dispatch(Event::SaveAndQuitRequested);
+            }
+            let before = (engine.state(), files(&root));
+            assert_eq!(before.0.solver, solver);
+            let answer = upload(&engine, "p", b"new", b"new").await;
+            assert!(answer.contains("simulation is running"), "{answer}");
+            let data = staging.join(staged_upload_filename("p", DATA_PICKLE, "u9"));
+            ppf_cts_disk::write(&data, b"new").unwrap();
+            let req: HashMap<String, Value> = serde_json::from_value(serde_json::json!({
+                "name": "p", "upload_id": "u9", "has_data": true, "has_param": false,
+            }))
+            .unwrap();
+            let mut out = Vec::new();
+            let exec = crate::executor::DefaultExecutor::new();
+            handle_upload_notify(&mut out, &engine, &exec, &req).await.unwrap();
+            let answer = String::from_utf8(out).unwrap();
+            assert!(answer.contains("simulation is running"), "{answer}");
+            assert!(!ppf_cts_disk::exists(&data), "the staged pickle of a refused upload stayed");
+            assert_eq!((engine.state(), files(&root)), before, "a refused upload changed the project");
+        }
+    }
+
+    // An upload of a project whose folder is being removed is refused before
+    // it makes a file there or reads the payload.
     #[tokio::test]
     async fn an_upload_of_a_project_being_deleted_is_refused_at_once() {
         let dir = tempfile::tempdir().unwrap();

@@ -42,26 +42,25 @@ SERVER_PROCESS_NAME = "ppf-cts-server"
 # path, which is why the first signal is the polite one.
 _TERM_GRACE_S = 2.0
 
-# Subprocess bound for every tool call here (lsof, netstat, taskkill, pkill).
+# Subprocess bound for every tool call here (lsof, netstat, pkill), and how
+# long a Windows kill waits for the processes to end.
 # All of them answer in well under a second; the bound exists so a hung tool
 # cannot hang the button.
 _TOOL_TIMEOUT_S = 10.0
 
 
 # The code page Windows console tools write in when their output is a pipe.
-# netstat and taskkill print localized text (a French netstat says "ÉCOUTE",
-# a Japanese taskkill reports success in Japanese) in the console's OEM code
-# page, never in UTF-8, and Blender reads text as UTF-8: decoded as that, the
-# first such byte raised UnicodeDecodeError out of a kill that is meant never
-# to raise. "oem" is the codec Python names for that code page on Windows. A
-# console switched to another code page (chcp) can still hand it bytes that
-# code page does not hold; those are replaced: everything parsed out of this
-# output (addresses, ports, pids) is ASCII, and only the wording of a taskkill
-# failure, which is shown and never parsed, can lose a character.
+# netstat prints localized text (a French netstat says "ÉCOUTE") in the
+# console's OEM code page, never in UTF-8, and Blender reads text as UTF-8:
+# decoded as that, the first such byte raised UnicodeDecodeError out of a kill
+# that is meant never to raise. "oem" is the codec Python names for that code
+# page on Windows. A console switched to another code page (chcp) can still
+# hand it bytes that code page does not hold; those are replaced: everything
+# parsed out of this output (addresses, ports, pids) is ASCII.
 CONSOLE_CODEC = "oem"
 
 # No console window for the tool: Blender has no console of its own on Windows,
-# so each netstat or taskkill would flash a new one over it. Spelled out here
+# so each netstat would flash a new one over it. Spelled out here
 # rather than imported from child_process.py because this file is also loaded
 # on its own, outside the add-on's package.
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -120,6 +119,141 @@ class KillReport:
 # ---------------------------------------------------------------------------
 # This machine
 # ---------------------------------------------------------------------------
+
+def _windows_process_tree(root: int) -> list[int]:
+    """*root* and every process started from it, parents before children.
+
+    Read from a process snapshot, as ``taskkill /T`` reads it. A process
+    records only its parent's pid, which Windows reuses, so a "child" created
+    before its parent is another process's and is left out.
+    """
+    import collections
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    k32 = _kernel32()
+    snapshot = k32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    children = collections.defaultdict(list)
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            children[entry.th32ParentProcessID].append(entry.th32ProcessID)
+            more = k32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(snapshot)
+
+    tree = [root]
+    for parent in tree:  # grows as it is read
+        born = _windows_creation_time(parent)
+        for child in children[parent]:
+            if child in tree:
+                continue
+            child_born = _windows_creation_time(child)
+            if born is not None and child_born is not None and child_born >= born:
+                tree.append(child)
+    return tree
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.OpenProcess.restype = wintypes.HANDLE
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(k32, name).argtypes = (wintypes.HANDLE, ctypes.c_void_p)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.c_void_p,) * 4
+    return k32
+
+
+# What OpenProcess answers for a pid no process has.
+_NO_SUCH_PROCESS = 87  # ERROR_INVALID_PARAMETER
+
+
+def _windows_creation_time(pid: int) -> int | None:
+    """When *pid* was started, or ``None`` when no process has that pid.
+
+    Raises OSError for a process that is there and cannot be asked.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = _kernel32()
+    handle = k32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        code = ctypes.get_last_error()
+        if code == _NO_SUCH_PROCESS:
+            return None
+        raise ctypes.WinError(code)
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _windows_kill_tree(pid: int) -> list[str]:
+    """End *pid* and what it started; the reasons for what could not be ended.
+
+    Done with the Win32 calls rather than ``taskkill /F /T``, which took over
+    10 s on a loaded machine (12 busy loops on 8 CPUs), past the bound here,
+    while the Force Terminate button waited for it. These take milliseconds.
+    """
+    import ctypes
+
+    k32 = _kernel32()
+    errors: list[str] = []
+    handles = []
+    try:
+        # Every process is opened before any is ended, so that a pid cannot
+        # pass to another process between the snapshot and its kill.
+        for member in _windows_process_tree(pid):
+            # TERMINATE | SYNCHRONIZE
+            handle = k32.OpenProcess(0x0001 | 0x00100000, False, member)
+            if handle:
+                handles.append((member, handle))
+                continue
+            code = ctypes.get_last_error()
+            # A child that ended since the snapshot needs no kill.
+            if member == pid or code != _NO_SUCH_PROCESS:
+                errors.append(f"kill pid {member}: {ctypes.FormatError(code)}")
+        for member, handle in handles:
+            if not k32.TerminateProcess(handle, 1):
+                code = ctypes.get_last_error()
+                # A process that has ended answers "access denied".
+                if k32.WaitForSingleObject(handle, 0) != 0:
+                    errors.append(f"kill pid {member}: {ctypes.FormatError(code)}")
+        deadline = time.monotonic() + _TOOL_TIMEOUT_S
+        for member, handle in handles:
+            left = max(0.0, deadline - time.monotonic())
+            if k32.WaitForSingleObject(handle, int(left * 1000)) != 0:
+                errors.append(f"kill pid {member}: it has not ended")
+    finally:
+        for _, handle in handles:
+            k32.CloseHandle(handle)
+    return errors
+
 
 def find_local_listener_pids(port: int) -> list[int]:
     """The pids of every process LISTENING on loopback *port*, or ``[]``.
@@ -192,8 +326,9 @@ def kill_local_server(port: int) -> KillReport:
     worker's solve mid-flight (``bl_server_stop_is_real`` states that
     invariant).
 
-    Windows: ``taskkill /F /T`` on every listener, so the solver child a
-    server spawned goes with it. THERE IS NO IMAGE-NAME SWEEP ON WINDOWS
+    Windows: every listener is terminated with its whole process tree
+    (``_windows_kill_tree``), so the solver child a server spawned goes with
+    it. THERE IS NO IMAGE-NAME SWEEP ON WINDOWS
     EITHER: the rig runs its Windows workers in parallel, one server each on
     its own port, and ``taskkill /F /IM ppf-cts-server.exe`` would end every
     one of them. The listener walk names the pid, which is what the sweep
@@ -213,9 +348,10 @@ def kill_local_server(port: int) -> KillReport:
     errors: list[str] = []
     if os.name == "nt":
         for pid in pids:
-            r = _run_console_tool(["taskkill", "/F", "/T", "/PID", str(pid)])
-            if r.returncode != 0:
-                errors.append(f"taskkill pid {pid}: {(r.stderr or r.stdout).strip()}")
+            try:
+                errors.extend(_windows_kill_tree(pid))
+            except OSError as exc:
+                errors.append(f"kill pid {pid}: {exc}")
     else:
         import signal
 
@@ -242,11 +378,14 @@ def kill_local_server(port: int) -> KillReport:
                 errors.append(f"kill -9 pid {pid}: {exc}")
         # A detached wrapper (``bash -c "...; ppf-cts-server --port N"``)
         # holds no socket, so the listener walk cannot see it.
-        subprocess.run(
-            ["pkill", "-f", f"{SERVER_PROCESS_NAME} .*--port {port}([^0-9]|$)"],
-            capture_output=True, timeout=_TOOL_TIMEOUT_S, check=False,
-            creationflags=NO_WINDOW,
-        )
+        try:
+            subprocess.run(
+                ["pkill", "-f", f"{SERVER_PROCESS_NAME} .*--port {port}([^0-9]|$)"],
+                capture_output=True, timeout=_TOOL_TIMEOUT_S, check=False,
+                creationflags=NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append(f"pkill: {exc}")
 
     try:
         survivors = _wait_port_free(port, time.monotonic() + 1.0) if pids else []

@@ -170,9 +170,6 @@ def main():
             with open(part, 'r', encoding='utf-8') as handle:
                 out.write(handle.read())
         out.write(']\n')
-    with open(os.path.join(gen, 'entry-sources.txt'), 'w', encoding='utf-8') as out:
-        for rel in entry_srcs:
-            out.write(rel + '\n')
 
     # The entry objects build.bat must compile, absolute paths, one per line.
     for path in entry_cus:

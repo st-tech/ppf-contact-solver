@@ -8,6 +8,8 @@
 # only another value reaches passes it. These tests take those branches.
 
 import dataclasses
+import ast
+from pathlib import Path
 
 from conftest import load_addon_module
 
@@ -335,7 +337,7 @@ def test_an_apply_abandoned_between_ticks_puts_the_playhead_back():
     fn = src[src.index("def _apply_animation_steps"):]
     fn = fn[:fn.index("\ndef ", 10)] if "\ndef " in fn[10:] else fn
     handler = fn[fn.index("    except GeneratorExit:"):fn.index("    except Exception as e:")]
-    assert "restore_mark(context.scene, original_frame)" in handler
+    assert "restore_playhead()" in handler
     assert handler.rstrip().endswith("raise")
     assert "except" not in handler.split(":", 1)[1], "a failed restore is seen, not swallowed"
 
@@ -352,7 +354,7 @@ def test_converting_a_second_object_keeps_the_first_ones_particle_node_group():
     fn = src[src.index("def build_and_commit_particle_mesh"):src.index("def _is_convertible_solid_mesh")]
     # Material and group are built before the mesh is swapped, and a failure puts it back.
     assert fn.index("_build_particle_mesh_node_group(") < fn.index("obj.data = nm")
-    assert "except BaseException:\n        obj.data = old" in fn
+    assert "except BaseException:\n        # Everything this call wrote is taken back" in fn and "        obj.data = old\n" in fn
     assert "previous_group.users == 0" in fn
 
 
@@ -471,3 +473,272 @@ def test_a_data_receive_that_ends_short_of_its_header_drops_the_connection():
     fn = src[src.index("let mut file = file.take(size);"):]
     fn = fn[:fn.index("pub(super) async fn handle_bdat")]
     assert "sent += n as u64;" in fn and "if sent < size {" in fn and "UnexpectedEof" in fn
+
+
+def test_a_project_switch_and_a_solver_clear_drop_the_statistics_and_the_fetch_ending():
+    from pathlib import Path
+
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    state = (addon / "ui" / "state.py").read_text(encoding="utf-8")
+    fn = state[state.index("def switch_scene_project"):]
+    fn = fn[:fn.index("def _on_project_name_changed")]
+    assert fn.index("state.clear_fetched_frames()") < fn.index("clear_statistics_cache()") < fn.index("clear_outcome(FETCH)")
+    api = (addon / "ops" / "api" / "solver.py").read_text(encoding="utf-8")
+    clear = api[api.index("_safe_clear(state.clear_fetched_frames)"):]
+    assert "clear_statistics_cache()" in clear[:400]
+
+
+def test_make_pin_keyframe_refuses_a_pin_with_no_vertices_before_it_writes_the_marker():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics" / "pin_ops.py").read_text(encoding="utf-8")
+    fn = src[src.index("class OBJECT_OT_MakePinKeyframe"):]
+    fn = fn[:fn.index("class OBJECT_OT_DeletePinKeyframes")]
+    assert fn.index("if not pin_indices:") < fn.index("before = AnimationBackup(obj.data)") < fn.index("_ensure_embedded_move_op(pin_item)")
+
+
+def test_failed_builders_retry_and_a_failed_particle_conversion_takes_back_all_it_wrote():
+    from pathlib import Path
+
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    overlay = (addon / "ui" / "dynamics" / "overlay.py").read_text(encoding="utf-8")
+    at = overlay.index("build_force_field_batches(scene, ff_state, view_distance)")
+    assert overlay.index('_overlay_cache["force_field_key"] = ff_key', at) > at
+    sand = (addon / "ui" / "dynamics" / "sand_ops.py").read_text(encoding="utf-8")
+    fn = sand[sand.index("def build_and_commit_particle_mesh"):]
+    fn = fn[:fn.index("def _is_convertible_solid_mesh")]
+    assert "obj.modifiers.remove(mod)" in fn and "mod.node_group = previous_group" in fn and fn.index("mod.node_group = previous_group") < fn.index("obj.modifiers.remove(mod)")
+    assert "del obj[k]" in fn and "bpy.data.node_groups.remove(ng)" in fn
+    state = (addon / "ui" / "state.py").read_text(encoding="utf-8")
+    hooks = state[state.index("def _undo_handlers"):state.index("def register")]
+    for event in ("load_post", "undo_post", "redo_post"):
+        assert f"(handlers.{event}, profile_selection.forget_selection_records)" in hooks
+
+
+def test_an_export_puts_the_subframe_back_and_an_encode_measures_the_hair_boundary_again():
+    from pathlib import Path
+
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    export = (addon / "ui" / "dynamics" / "export_ops.py").read_text(encoding="utf-8")
+    assert "saved_mark = frame_mark(scene)" in export and "restore_mark(scene, saved_mark)" in export
+    assert "saved_current" not in export
+    mesh = (addon / "core" / "encoder" / "mesh.py").read_text(encoding="utf-8")
+    fn = mesh[mesh.index("def _obj_data_steps"):]
+    assert "forget_cache_boundary()" in fn[:2500]
+
+
+def test_failed_overlay_builders_empty_what_they_fill_and_shutdown_closes_the_listener_first():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    overlay = (root / "blender_addon" / "ui" / "dynamics" / "overlay.py").read_text(encoding="utf-8")
+    rebuild = overlay[overlay.index("def _rebuild_cached"):overlay.index("# Per point overlay")]
+    assert "on_fail=None" in rebuild and rebuild.index("on_fail()") < rebuild.index("        _overlay_cache[key_name] = key\n        return False")
+    for name in ("on_fail=_no_rod", "on_fail=_no_pin", "on_fail=_no_snap"):
+        assert name in overlay
+    for key in ("violation", "exemption"):
+        tail = overlay[overlay.index(f'_overlay_cache["{key}_source"] = '):]
+        tail = tail[:tail.index("except Exception:") + 400]
+        assert f'_overlay_cache["{key}_batches"] = []' in tail[tail.index("except Exception:"):]
+    serve = (root / "crates" / "ppf-cts-server" / "src" / "serve.rs").read_text(encoding="utf-8")
+    cancel = serve[serve.index("_ = &mut cancel =>"):]
+    assert cancel.index("drop(listener);") < cancel.index("stop_build(&engine).await;")
+
+
+def test_a_terminate_request_is_written_again_after_the_signal_lands():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "crates" / "ppf-cts-server" / "src" / "executor" / "mod.rs").read_text(encoding="utf-8")
+    kill = src[src.index("Effect::DoKillSolver { root } =>"):]
+    kill = kill[:kill.index("Effect::", 10)]
+    assert kill.index("solver::terminate_project_run(&root)") < kill.index("if let Some((out, p)) = request_path {") < kill.index("SAVE_AND_QUIT")
+
+
+def test_the_capture_puts_an_array_element_back_as_stored_and_refuses_a_panel_with_no_draw():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "capture.py").read_text(encoding="utf-8")
+    assert "        old = arr[idx]\n        arr[idx] = scalar" in src
+    assert "old = float(arr[idx])" not in src
+    intro = src[src.index('    orig = panel_cls.__dict__.get("draw")\n    if orig is None:'):]
+    assert "raise ValueError" in intro[:200]
+
+
+def test_a_mesh_repair_that_raises_after_it_changed_the_mesh_leaves_its_undo_step():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "mcp" / "handlers" / "mesh_cleaning.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _apply("):]
+    fn = fn[:fn.index("    changed = []")]
+    assert fn.index('status = yield Press(') < fn.index("except RuntimeError:") < fn.index("mark_written()") < fn.index("raise\n")
+
+
+def test_a_connect_whose_modal_cannot_attach_ends_the_attempt():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "connection_ops.py").read_text(encoding="utf-8")
+    at = src.index("self._timer = attach_modal(self, context, get_timer_wait_time())")
+    tail = src[at:at + 400]
+    assert "except BaseException:" in tail and "com.disconnect()" in tail
+    assert tail.index("com.disconnect()") < tail.index("raise")
+
+
+def test_a_pin_rename_whose_capture_file_cannot_move_is_undone():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics" / "pin_ops.py").read_text(encoding="utf-8")
+    at = src.index("move_pin_anim_pc2(obj, old_vg, new_vg)")
+    tail = src[at:at + 900]
+    assert "except OSError as e:" in tail
+    assert tail.index("rename_pin(obj, new_vg, old_vg)") < tail.index('return {"CANCELLED"}')
+
+
+def test_an_unregister_takes_every_module_down_even_when_one_raises():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "__init__.py").read_text(encoding="utf-8")
+    at = src.index("    first_error = None\n")
+    tail = src[at:at + 700]
+    assert "for module in (nodes, zozo_contact_solver, console, mesh_ops, examples," in tail
+    assert tail.index("module.unregister()") < tail.index("raise first_error")
+    assert "\n    zozo_contact_solver.unregister()\n" not in src
+
+
+def test_a_selected_row_follows_its_row_when_rows_below_it_are_removed():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "blender_addon" / "models" / "collection_utils.py"
+    spec = importlib.util.spec_from_file_location("collection_utils_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    after = mod.index_after_removal
+    assert after(1, [0], 2) == 0        # [A, B, C] -> [B, C]: B stays selected
+    assert after(2, [0, 1], 1) == 0
+    assert after(0, [2], 2) == 0        # a row above the selection moves nothing
+    assert after(1, [1], 2) == 1        # the selected row went: the next takes its place
+    assert after(2, [2], 2) == 1        # the last row went: the new last
+    assert after(0, [0], 0) == 0        # nothing left
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics" / "utils.py").read_text(encoding="utf-8")
+    assert src.count("index_after_removal(") == 5
+
+
+def test_the_timeline_sync_follows_the_scene_that_owns_the_state():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "state.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _sync_scene_timeline_to_sim("):]
+    fn = fn[:fn.index("\n\n\n")]
+    assert "scene = self.id_data" in fn and "context.scene" not in fn
+
+
+def test_an_encode_flushes_the_objects_still_in_edit_mode_first():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "encoder" / "mesh.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _obj_data_steps("):]
+    assert fn.index("forget_cache_boundary()\n") < fn.index("ob.update_from_editmode()") < fn.index("resolve_assigned")
+
+
+def test_a_repair_with_nothing_left_takes_down_its_own_refusal_only():
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "geometry_cleanup_ops.py").read_text(encoding="utf-8")
+    assert source.count('_clear_refusal("isolated vert")') == 1
+    assert source.count('_clear_refusal("no usable rest shape")') == 1
+    helper = source[source.index("def _clear_refusal"):]
+    helper = helper[:helper.index("# Credit:")]
+    assert "if marker in english(com.error).lower():" in helper
+
+
+def test_a_named_profile_file_is_written_and_a_dialog_keeps_its_group():
+    ui = Path(__file__).resolve().parents[1] / "blender_addon" / "ui"
+    profiles = (ui / "dynamics" / "profile_ops.py").read_text(encoding="utf-8")
+    connection = (ui / "connection_ops.py").read_text(encoding="utf-8")
+    assert (profiles + connection).count("if not self.filepath and ") == 4
+    assert (profiles + connection).count('subtype="FILE_PATH", options={"SKIP_SAVE"}') == 4
+    assert profiles.count('group_uuid: StringProperty(options={"HIDDEN", "SKIP_SAVE"})') == 4
+    assert profiles.count("if _dialog_group_gone(self, context):") == 4
+
+
+def test_an_export_lifts_and_restores_a_selection_lock():
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics"
+              / "export_ops.py").read_text(encoding="utf-8")
+    assert "obj.hide_select = False" in source
+    assert "obj.hide_select = hide_select" in source
+    assert "if obj.name not in invisible and not obj.select_get()" in source
+
+
+def test_an_abandoned_apply_and_a_stale_connect_watcher_act_on_their_own():
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    client = (addon / "core" / "client.py").read_text(encoding="utf-8")
+    assert client.count("restore_playhead()") == 3
+    assert "if s.session_uid == original_scene" in client
+    facade = (addon / "core" / "facade.py").read_text(encoding="utf-8")
+    assert "if isinstance(event, ConnectRequested):\n            self.connect_serial += 1" in facade
+    operators = (addon / "ui" / "connection_ops.py").read_text(encoding="utf-8")
+    assert operators.index("if com.connect_serial != self._attempt:") < operators.index(
+        "if time.time() - self._start_time > self.timeout:")
+
+
+def test_a_dialog_acts_only_on_what_it_was_opened_for():
+    """Every operator that asks in a dialog first either refuses a target
+    that changed while the dialog was up, or is listed here with why it has
+    none. A new dialog must be put in one of the two."""
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    no_target = {
+        "JUPYTER_OT_Export": "writes the current project to the path typed in it",
+        "EXAMPLES_OT_Populate": "adds an example to the scene, taking nothing from it",
+        "SOLVER_OT_KillOtherSolvers": "stops whatever other solvers there are",
+        "SOLVER_OT_DegenerateTessellationDialog": "shows a message",
+        "SOLVER_OT_ResumeFrom": "checks its frame against the live checkpoint list",
+        "SOLVER_OT_MigratePC2Folder": "moves the caches of the open file",
+        "DEBUG_OT_RenderAnimation": "renders the open scene",
+        "OBJECT_OT_DeleteAllGroups": "deletes every group",
+        "SOLVER_OT_BakeAllAnimation": "bakes every group",
+        "SOLVER_OT_BakeAllSingleFrame": "bakes every group",
+    }
+    guarded = {
+        "OBJECT_OT_DeleteGroup", "OBJECT_OT_RenamePinVertexGroup",
+        "OBJECT_OT_CreatePinVertexGroup", "OBJECT_OT_BakeAnimation",
+        "OBJECT_OT_BakeSingleFrame", "OBJECT_OT_ConvertToParticleMesh", "_RepairBase",
+        "OBJECT_OT_TailorRenameSeam", "OBJECT_OT_TailorTrimThread",
+    }
+    found = {}
+    for folder in ("ui", "mesh_ops"):
+        for path in (addon / folder).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.ClassDef):
+                    continue
+                body = ast.get_source_segment(source, node)
+                if "invoke_props_dialog(" in body or "invoke_confirm(" in body:
+                    found[node.name] = body
+    assert set(found) == guarded | set(no_target)
+    for name in guarded:
+        assert "dialog_target_changed(self, " in found[name], name
+        assert "self.opened_for = " in found[name], name
+    for name, count in (("dynamics/profile_ops.py", 2),):
+        source = (addon / "ui" / name).read_text(encoding="utf-8")
+        assert source.count("if dialog_target_changed(self, ") == count, name
+
+
+def test_a_snap_over_a_pair_in_the_other_order_takes_its_own_order():
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / "mesh_ops"
+              / "snap_ops.py").read_text(encoding="utf-8")
+    found = source.index("pair_index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)")
+    block = source[found:source.index("pair_item.cross_stitch_json = stitch_json", found)]
+    for line in ("pair_item.object_a_uuid = uuid_a", "pair_item.object_b_uuid = uuid_b"):
+        assert "\n        " + line in block, "set only for a new pair"
+
+
+def test_start_server_checks_the_build_it_attaches_to():
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / "core"
+              / "backends.py").read_text(encoding="utf-8")
+    for name in ("win_native", "mac_native", "linux_native"):
+        assert f'self._refuse_other_build("{name}_server_binary")' in source
+
+
+def test_an_export_names_the_project_the_connection_works_on():
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui"
+              / "jupyter_ops.py").read_text(encoding="utf-8")
+    body = source[source.index("def export_notebook"):]
+    assert body.index("_check_project_name_sync(context") < body.index("{project_name}\", project_name")

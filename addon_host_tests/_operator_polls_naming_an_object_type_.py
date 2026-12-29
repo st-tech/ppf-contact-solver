@@ -23,8 +23,20 @@ ADDON = ROOT / "blender_addon"
 
 # "file::Class": reason the type named there is the whole of what the job takes.
 ALLOWED = {
+    "mesh_ops/fasten_ops.py::OBJECT_OT_TailorFastenSimulate":
+        "a simulated trimming is a rigid body, and only a mesh can be one",
+    "mesh_ops/turn_edge_ops.py::_TurnOperator":
+        "turns selected cut edges of a mesh in Edit Mode",
+    "mesh_ops/stitch_ops.py::OBJECT_OT_TailorTopstitch":
+        "stitches beside selected mesh edges in Edit Mode",
+    "mesh_ops/stitch_ops.py::OBJECT_OT_TailorBarTack":
+        "runs between two selected mesh vertices in Edit Mode",
+    "mesh_ops/stitch_ops.py::OBJECT_OT_TailorButtonhole":
+        "runs between two selected mesh vertices in Edit Mode",
     "mesh_ops/utility_ops.py::OBJECT_OT_SymmetricTriangulate":
         "triangulates mesh faces; no other type has any",
+    "ui/dynamics/tailor_panel.py::_MakeMembers":
+        "cloth is flat mesh pieces and a figure is a mesh; Add Objects of the group panel takes the rest",
     "ui/dynamics/pin_ops.py::OBJECT_OT_CreatePinVertexGroup":
         "Create pins the edit selection of a mesh, a curve's control points "
         "or a Hair Curves object's points, each by its own branch, as "

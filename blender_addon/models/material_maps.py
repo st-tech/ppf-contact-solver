@@ -35,7 +35,12 @@ MATERIAL_MAP_KEYS = [
     ("bend-plasticity", "Bend Plasticity Rate", "Bending plasticity creep rate", 9),
     ("bend-warp", "Bending (Warp)", "Extra bending stiffness along UV X", 10),
     ("bend-weft", "Bending (Weft)", "Extra bending stiffness along UV Y", 11),
-    # 12 to 17 are taken by settings of a later version.
+    ("warp-scale", "Stretch Scale (Warp)", "Factor on stretch stiffness along UV X", 12),
+    ("weft-scale", "Stretch Scale (Weft)", "Factor on stretch stiffness along UV Y", 13),
+    ("shear-ratio", "Shear Ratio", "Shear stiffness as a share of the stretch stiffness", 14),
+    ("shear-limit", "Shear Limit", "Largest angle warp and weft may leave the right angle", 15),
+    ("bend-friction", "Bend Friction", "Largest curvature the cloth keeps once let go", 16),
+    ("bend-plasticity-share", "Fold Share", "How much of a bend past the Fold Radius stays", 17),
     ("bend-recovery", "Bend Recovery", "Rate at which creases open again", 18),
 ]
 
@@ -90,6 +95,12 @@ MATERIAL_MAP_BASE_PROP = {
     # Read in the UV frame, which only a triangle carries.
     "bend-warp": {"SHELL": "bend_warp"},
     "bend-weft": {"SHELL": "bend_weft"},
+    "warp-scale": {"SHELL": "warp_scale"},
+    "weft-scale": {"SHELL": "weft_scale"},
+    "shear-ratio": {"SHELL": "shear_ratio"},
+    "shear-limit": {"SHELL": "shear_limit_degrees"},
+    "bend-friction": {"SHELL": "bend_friction"},
+    "bend-plasticity-share": {"SHELL": "fold_share"},
 }
 
 # Keys whose UI value is not the solver's value.
@@ -97,8 +108,13 @@ MATERIAL_SCALE = {
     "strain-limit": 0.01,  # authored in percent
 }
 
+# Keys the solver knows by another name, because it takes another quantity.
+SOLVER_KEY = {
+    "shear-ratio": "shear-scale",
+}
+
 # Keys a feature checkbox switches off. A closed gate means the solver value is
-# zero for the whole solve, whatever the slider, the keyframe or a map target
+# zero (for a shear ratio: Poisson's ratio's own) for the whole solve, whatever the slider, the keyframe or a map target
 # holds.
 MATERIAL_GATE = {
     "pressure": "enable_inflate",
@@ -109,7 +125,13 @@ MATERIAL_GATE = {
     "bend-plasticity-threshold": "enable_bend_plasticity",
     "bend-recovery": "enable_bend_plasticity",
     "bend-creep-max-speed": "enable_bend_plasticity",
+    "shear-ratio": "enable_shear_ratio",
+    "bend-plasticity-share": "keep_folds",
 }
+
+# Bend plasticity of a cloth that keeps its folds: a rate high enough to follow
+# the bend within a frame. What decides is the threshold.
+KEEP_FOLDS_RATE = 1000.0
 
 # The addon property holding a group's density, for the types that carry one.
 _DENSITY_PROP = {
@@ -152,6 +174,43 @@ def rest_shape_plasticity_conflict(group, groups=None):
     return None
 
 
+def cut_from_pattern(group) -> bool:
+    """Whether a Shell group has an included object whose rest shape is a flat
+    pattern: Ease In is offered to such a group only."""
+    return group.object_type == "SHELL" and any(
+        row.included and row.rest_shape_source == "UV_PATTERN"
+        for row in group.assigned_objects)
+
+
+def eases_in(group) -> bool:
+    """Whether the cloth of *group* may start past its Strain Limit and ease
+    onto its flat pattern. Without a limit in force there is nothing to ease."""
+    return bool(group.ease_in) and cut_from_pattern(group) and gate_open(group, "strain-limit")
+
+
+def ease_in_conflict(groups):
+    """``(easing group, kind, other group, detail)`` for the first setting that
+    cannot share a scene with Ease In, or None. The solver replaces the rest
+    shape of EVERY element while cloth eases, so another writer of rest shapes
+    anywhere in the scene would be overwritten. A keyframed shrink is the
+    curves' to tell (`core.encoder.param_anim.refuse_shrink_conflicts`)."""
+    easing = next((g for g in groups if eases_in(g)), None)
+    if easing is None:
+        return None
+    for group in groups:
+        if group.object_type not in ("SHELL", "SOLID"):
+            continue
+        if group.enable_plasticity:
+            return easing, "PLASTICITY", group, ""
+        for pin in group.pin_vertex_groups:
+            if pin_tracks_rest_shape(group, pin):
+                return easing, "TRACKING", group, pin.name
+        for row in group.assigned_objects:
+            if row.included and row.rest_shape_source == "SHAPE_KEY_MIX":
+                return easing, "SHAPE_KEYS", group, row.name
+    return None
+
+
 # Where a map's weights are read from. NUMERIC IDS ARE PERMANENT, for the same
 # reason `MATERIAL_MAP_KEYS`' ids are: this enum lives on a SAVED PropertyGroup.
 SOURCE_TYPE_ITEMS = [
@@ -185,23 +244,39 @@ def density_prop(object_type: str):
     return _DENSITY_PROP.get(object_type)
 
 
+def keeps_folds(group) -> bool:
+    """Whether Keeps Folds sets the bend plasticity of *group*."""
+    return group.object_type == "SHELL" and group.keep_folds
+
+
+def changing_rest_angle(group):
+    """The label of the setting that lets the rest angles of *group* change as
+    it bends, or None. They start at the group's Rest Angle, a reference
+    included. A reference that is animated writes them at every step, so the
+    two do not go together (`core.encoder.mesh._encode_bend_reference_anim`)."""
+    if keeps_folds(group):
+        return "Keeps Folds"
+    if group.object_type in ("SHELL", "ROD") and group.enable_bend_plasticity:
+        return "Bend Plasticity"
+    return None
+
+
 def _closed_gate(group, key: str):
     """What closes `key`'s gate on `group`: ``("off", property)``,
-    ``"reference"`` or ``"shrunk"``, or None when it is open.
+    ``"folds"`` or ``"shrunk"``, or None when it is open.
 
     The one test behind `gate_open` and `gate_reason`, so a gate that is closed
     always has a reason to give.
     """
+    if key in ("bend-plasticity", "bend-plasticity-threshold") and keeps_folds(group):
+        return "folds"
+    if key in ("bend-recovery", "bend-creep-max-speed") and keeps_folds(group):
+        return None  # they act on the folds it keeps
     gate = MATERIAL_GATE.get(key)
     if gate is not None and not getattr(group, gate):
         return ("off", gate)
-    if (key in ("bend-plasticity", "bend-plasticity-threshold", "bend-recovery",
-                "bend-creep-max-speed")
-            and group.bend_rest_angle_source == "FROM_REFERENCE"):
-        # The reference owns the rest angle, which bend plasticity would also
-        # rewrite every step; the panel hides the toggle in this mode, so a
-        # value it still holds must not reach the solver either.
-        return "reference"
+    if key == "shear-limit":
+        return _closed_gate(group, "strain-limit")   # it goes with one
     if key == "strain-limit" and group.object_type == "SHELL":
         # The strain-limit solver bakes its rest shape assuming unit scaling,
         # so a shrink factor other than 1 leaves the limit undefined.
@@ -235,6 +310,45 @@ def wants_anisotropic_bending(group) -> bool:
     )
 
 
+def starting_shear_limit(group) -> float:
+    """The Shear Limit of a Shell group in degrees, the least one where a map
+    varies it, or 0.0 for none."""
+    if group.object_type != "SHELL" or not gate_open(group, "shear-limit"):
+        return 0.0
+    mapped = [e.target_value for e in group.material_maps if e.enabled and e.parameter == "shear-limit"]
+    return float(min([group.shear_limit_degrees, *mapped]))
+
+
+def wants_shear_limit(group) -> bool:
+    """Whether a Shell group limits its shear, which needs the threads of a UV map."""
+    return group.object_type == "SHELL" and gate_open(group, "shear-limit") and group.shear_limit_degrees > 0.0
+
+
+def wants_woven_scales(group) -> bool:
+    """Whether a Shell group treats its threads apart from the plain membrane,
+    by slider or by map. A keyframed scale is the solver's to refuse."""
+    if group.object_type != "SHELL":
+        return False
+    if group.enable_shear_ratio or group.warp_scale != 1.0 or group.weft_scale != 1.0:
+        return True
+    return any(
+        entry.enabled and entry.parameter in ("warp-scale", "weft-scale") and entry.target_value != 1.0
+        for entry in group.material_maps
+    )
+
+
+def woven_model_refusal(group):
+    """Why Transfer refuses the thread settings of *group*, or None: only the
+    Baraff-Witkin model has threads. The panel labels them with it too."""
+    if group.shell_model == "BARAFF_WITKIN" or not wants_woven_scales(group):
+        return None
+    return iface_(
+        "Group '{group}' uses Woven Shear or a Stretch Scale, which only the "
+        "Baraff-Witkin model has. Choose that Model, or turn Woven Shear off and "
+        "set both scales to 1"
+    ).format(group=group.name)
+
+
 def gate_reason(group, key: str):
     """Why `key` is switched off on `group`, or None when it is not.
 
@@ -246,11 +360,8 @@ def gate_reason(group, key: str):
     closed = _closed_gate(group, key)
     if closed is None:
         return None
-    if closed == "reference":
-        return iface_(
-            "the rest angle is From Reference Geometry, which the reference "
-            "owns and bend plasticity would rewrite"
-        )
+    if closed == "folds":
+        return iface_("Keeps Folds is on, which sets the bend plasticity itself")
     if closed == "shrunk":
         return iface_(
             "the shell is shrunk, which leaves the strain limit undefined"
@@ -276,4 +387,12 @@ def to_solver_value(group, key: str, ui_value: float):
         # it here. The density UI minimum is 0.01, so the division is defined.
         if prop is not None and not group.young_mod_density_normalized:
             value = value / float(getattr(group, prop))
+    if key == "shear-ratio":
+        # The solver scales the shear that Poisson's ratio nu gives, which is
+        # 2 nu / (1 - 2 nu) of the stretch.
+        nu = float(group.shell_poisson_ratio)
+        if nu <= 0.0:
+            raise ValueError(
+                iface_("Group '{group}': Poisson's Ratio must be above 0 for a Shear Ratio").format(group=group.name))
+        value *= (1.0 - 2.0 * nu) / (2.0 * nu)
     return value

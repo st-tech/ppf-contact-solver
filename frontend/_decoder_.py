@@ -20,7 +20,7 @@ from ._mesh_ import (
 )
 from ._plot_ import PlotManager
 from ._scene_ import FixedScene, Scene
-from ._session_ import FixedSession, Session
+from ._session_ import FixedSession, Session, kept_vertex_order
 from ._utils_ import Utils
 
 
@@ -438,23 +438,34 @@ class BlenderApp:
                     f"cross_stitch_apply_batch applied {applied} of "
                     f"{len(param_decoder.cross_stitch)} merge pairs"
                 )
-            for cs in resolved:
+            # The batch resolves one entry per payload entry, in order.
+            for cs, sent in zip(resolved, param_decoder.cross_stitch, strict=True):
                 self._scene.cross_stitch(
                     cs["source_name"],
                     cs["target_name"],
                     cs["ind"],
                     cs["w"],
                     stiffness=cs["stitch_stiffness"],
+                    weld=cs["weld"],
+                    bend=cs["bend"],
+                    bend_angle=cs["bend_angle"],
+                    join=bool(sent.get("join", False)),
+                    rest_length=sent.get("rest_length"),
                 )
         self._report_progress(0.82, "Applying invisible colliders...")
         param_decoder.apply_invisible_colliders(self._scene, verbose=self._verbose)
         param_decoder.apply_force_field(self._scene, verbose=self._verbose)
+        param_decoder.apply_fluid_sim(self._scene, verbose=self._verbose)
         self._report_progress(0.84, "Building scene: preparing objects...")
         self._fixed_scene = self._scene.build(
             progress_callback=lambda progress, info: self._report_progress(
                 0.84 + 0.10 * progress,
                 info,
-            )
+            ),
+            vertex_order=(
+                kept_vertex_order(os.path.join(self._root, "session"))
+                if preserve_output else None
+            ),
         )
         self._report_progress(0.94, "Initializing session...")
         self._session = Session(
@@ -570,6 +581,22 @@ def _joined_bytes(value, what: str) -> bytes:
                 raise ValueError(f"{what}: chunk {i} is {type(chunk).__name__}, not bytes")
         return b"".join(value)
     raise ValueError(f"{what} is {type(value).__name__}; expected bytes or a list of bytes")
+
+
+def _wire_array(value, dtype: str, tail: tuple, what: str):
+    """An array the add-on sends as raw bytes (whole or in chunks) or as nested
+    lists, shaped ``(n, *tail)``."""
+    import numpy as np
+
+    if isinstance(value, (bytes, bytearray)) or (
+        isinstance(value, list) and value and isinstance(value[0], (bytes, bytearray))
+    ):
+        data = _joined_bytes(value, what)
+        row = 4 * int(np.prod(tail))
+        if len(data) % row:
+            raise ValueError(f"{what} is {len(data)} bytes, not a whole number of {row}-byte rows")
+        return np.frombuffer(data, dtype=dtype).reshape(-1, *tail)
+    return np.asarray(value)
 
 
 def _fluid_frames(volume: dict, what: str):
@@ -942,6 +969,12 @@ class ParamDecoder:
                         self._apply_material_maps(
                             obj, obj_uuid, val, solid_weight_transfers, verbose
                         )
+                    elif key == "material-factors":
+                        # What the layers of seams and turned edges multiply a
+                        # shell's parameters by: per vertex, keyed by uuid.
+                        for factor_key, per_object in val.items():
+                            if obj_uuid in per_object:
+                                obj.set_param_scale(factor_key, per_object[obj_uuid])
                     elif key == "param-anim":
                         # Sampled F-curves on this group's material sliders,
                         # one value per entry in the scene-wide
@@ -1073,7 +1106,8 @@ class ParamDecoder:
 
         Call :meth:`set_path` first. Static scene parameters are forwarded to
         ``session.param.set``; ``inactive-momentum`` is additionally set as a
-        dynamic hold. Dynamic parameter keyframes from ``dyn_param`` are
+        dynamic hold, and ``stitch-closing``, a time in seconds, as a schedule
+        from 1 to 0 over it. Dynamic parameter keyframes from ``dyn_param`` are
         applied via ``session.param.dyn(...)``.
 
         Args:
@@ -1102,6 +1136,10 @@ class ParamDecoder:
                 inactive_momentum_time = float(v)
                 session.param.set("inactive-momentum")
                 session.param.dyn("inactive-momentum").time(inactive_momentum_time).hold().change(False)
+            elif k == "stitch-closing" and v > 0:
+                # From the gaps of the start pose to closed, at an even pace.
+                session.param.set("stitch-closing", 1.0)
+                session.param.dyn("stitch-closing").time(float(v)).change(0.0)
             else:
                 session.param.set(k, v)
 
@@ -2596,6 +2634,54 @@ class ParamDecoder:
             print(f"=== Force field: {len(ff.get('fields', []))} field object(s), "
                   f"{len(ff.get('scripts', []))} script(s) ===")
 
+    def apply_fluid_sim(self, scene, verbose: bool = False):
+        """Give the scene the add-on's fluid sims, through the public
+        ``scene.fluid_sim`` API.
+
+        Must be called BEFORE ``scene.build()``. The payload is
+        ``{"sims": [...]}``. Each sim holds the arguments of
+        ``FluidSimManager.add``, ``objects`` (the scene names of the objects it
+        influences), ``strand_diameter`` (that of each rod among them) and ``emitters``. An emitter holds the arguments of
+        ``FluidSim.emitter`` with the mesh as ``vert`` and ``face``; these and
+        ``transforms`` are float32, uint32 and float32 bytes, or nested lists.
+
+        Example:
+            ::
+
+                decoder = ParamDecoder().set_path("/path/to/param.pickle")
+                decoder.apply_fluid_sim(scene)
+                fixed_scene = scene.build()
+        """
+        payload = self._data.get("fluid_sim")
+        if not payload:
+            return
+        unknown = sorted(set(payload) - {"sims"})
+        if unknown:
+            raise ValueError(f"the fluid sims arrived with unknown entries {unknown}")
+        for given in payload["sims"]:
+            args = dict(given)
+            objects = args.pop("objects", [])
+            emitters = args.pop("emitters", [])
+            strands = dict(args.pop("strand_diameter", {}))
+            sim = scene.fluid_sim.add(args.pop("name"), **args)
+            for name in objects:
+                sim.influence(name, strand_diameter=strands.pop(name, None))
+            if strands:
+                raise ValueError(
+                    f"fluid sim '{sim.name}' has a strand diameter for objects it does not "
+                    f"influence: {sorted(strands)}")
+            for k, entry in enumerate(emitters):
+                e = dict(entry)
+                what = f"fluid sim '{sim.name}': emitter {e.get('name', k)!r}"
+                V = _wire_array(e.pop("vert"), "<f4", (3,), f"{what}: vert")
+                F = _wire_array(e.pop("face"), "<u4", (3,), f"{what}: face")
+                transforms = e.pop("transforms", None)
+                if transforms is not None:
+                    transforms = _wire_array(transforms, "<f4", (3, 4), f"{what}: transforms")
+                sim.emitter(V, F, transforms=transforms, **e)
+        if verbose:
+            print(f"=== Fluid Simulator: {len(payload['sims'])} sim(s) ===")
+
     def apply_invisible_colliders(self, scene, verbose: bool = False):
         """Create invisible wall and sphere colliders on the scene from the loaded pickle data.
 
@@ -3501,6 +3587,46 @@ class SceneDecoder:
                         else np.ascontiguousarray(brv, dtype=np.float32)
                     )
                     _obj.set_bend_rest_vert(brv_world)
+                # Edges that rest folded, in the object's own vertices.
+                if _obj is not None and obj.get("fold_edge") is not None:
+                    if group_type != "SHELL":
+                        raise ValueError(
+                            f"'{name}' carries fold lines, which apply to Shell "
+                            f"groups, but it is in a {group_type} group"
+                        )
+                    if obj.get("fold_angle") is None:
+                        raise ValueError(f"'{name}' carries fold_edge without fold_angle")
+                    _obj.set_fold_lines(obj["fold_edge"], obj["fold_angle"])
+                # Offsets on the bending rest angle, in the object's own vertices.
+                keys = ("angle_edge", "angle_value", "angle_time")
+                given = [key for key in keys if obj.get(key) is not None]
+                if _obj is not None and given:
+                    if group_type != "SHELL":
+                        raise ValueError(
+                            f"'{name}' carries a rest angle map, which applies to Shell "
+                            f"groups, but it is in a {group_type} group"
+                        )
+                    if len(given) != len(keys):
+                        raise ValueError(
+                            f"'{name}' carries {', '.join(given)} of a rest angle map's "
+                            f"{', '.join(keys)}; all are needed"
+                        )
+                    _obj.set_rest_angle_map(*(obj[key] for key in keys))
+                # Edges that carry a thread, in the object's own vertices.
+                keys = ("line_edge", "line_id", "line_stretch", "line_bend", "line_shorten")
+                given = [key for key in keys if obj.get(key) is not None]
+                if _obj is not None and given:
+                    if group_type != "SHELL":
+                        raise ValueError(
+                            f"'{name}' carries stitch lines, which apply to Shell "
+                            f"groups, but it is in a {group_type} group"
+                        )
+                    if len(given) != len(keys):
+                        raise ValueError(
+                            f"'{name}' carries {', '.join(given)} of a stitch line's "
+                            f"{', '.join(keys)}; all are needed"
+                        )
+                    _obj.set_stitch_lines(*(obj[key] for key in keys))
                 # An animated bending reference (an animated shape-key mix):
                 # every keyframe goes to world space with the same transform,
                 # and its frame offsets become seconds at the solver rate, as
@@ -3525,6 +3651,16 @@ class SceneDecoder:
                         [float(o) / solver_fps for o in anim["frame_offset"]],
                         np.stack(frames),
                     )
+                # A static rest shape: a flat pattern in solver world units,
+                # which no object transform applies to. Its place does not
+                # matter, only its shape.
+                if _obj is not None and obj.get("rest_vert") is not None:
+                    if group_type != "SHELL":
+                        raise ValueError(
+                            f"'{name}' carries a flat pattern, which applies "
+                            f"to Shell groups, but it is in a {group_type} group"
+                        )
+                    _obj.set_rest_vert(obj["rest_vert"])
                 # An animated rest shape (an animated shape-key mix driving the
                 # elastic rest shape): the same transform and time base as the
                 # bending reference above. A SOLID's frames move its Blender

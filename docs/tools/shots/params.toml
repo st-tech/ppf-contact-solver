@@ -13,6 +13,12 @@ pre = "capture_params.py"
 env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600" }
 
 [[shot]]
+image = "scene_params/real_air.png"
+panel = "SSH_PT_ObjectGroupsManager"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_COLLIDER = "0", PPF_CAPTURE_VIEW = "real_air" }
+
+[[shot]]
 image = "invisible_colliders/sub_panel.png"
 panel = "WINDOW"
 action = "open_colliders.py"
@@ -35,6 +41,12 @@ action = "open_force_fields.py"
 crop = "section"
 pre = "capture_params.py"
 env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600", PPF_CAPTURE_VIEW = "force_fields" }
+
+[[shot]]
+image = "fluid_simulator/panel.png"
+panel = "FLUIDSIM_PT_FluidSimulator"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_VIEW = "fluid_simulator" }
 
 [[shot]]
 image = "force_fields/builtins.png"

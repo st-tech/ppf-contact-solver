@@ -17,13 +17,17 @@
 
 import math
 
+import numpy as np
+
 from ...models.material_maps import (
     MAP_OBJECT_TYPES,
+    SOLVER_KEY,
     base_property,
     gate_reason,
     to_solver_value,
 )
 from ...i18n.text import iface_
+from .steps import drain
 
 
 def _weights_from_vertex_group(obj, name):
@@ -41,12 +45,15 @@ def _weights_from_vertex_group(obj, name):
                 "map"
             ).format(object=obj.name, name=name)
         )
-    out = []
-    for i in range(len(obj.data.vertices)):
-        try:
-            out.append(float(vg.weight(i)))
-        except RuntimeError:
-            out.append(0.0)
+    # One walk over the vertices, reading each vertex's own group list: asking
+    # the group for every vertex raised once per unpainted one.
+    index = vg.index
+    out = [0.0] * len(obj.data.vertices)
+    for i, vert in enumerate(obj.data.vertices):
+        for g in vert.groups:
+            if g.group == index:
+                out[i] = float(g.weight)
+                break
     return out
 
 
@@ -71,6 +78,12 @@ def _weights_from_attribute(obj, name, context):
                 "(the eye icon) does not."
             ).format(object=obj.name, name=name)
         )
+    kinds = {m.type for m in obj.modifiers}
+    if "WIREFRAME" in kinds and "NODES" not in kinds:
+        # A mesh rod is drawn through the Wireframe modifier its group gives it,
+        # which replaces the vertices. Only Geometry Nodes can write an
+        # attribute, so without it the base mesh holds the same weights.
+        eval_obj = obj
     eval_mesh = eval_obj.to_mesh()
     try:
         attr = eval_mesh.attributes.get(name)
@@ -135,23 +148,24 @@ def _clamped_weights(w, object_name, source_name):
     weight is refused rather than clamped: `min(1.0, max(0.0, nan))` is `0.0`,
     which reads as "use the base value" and hides the source of the NaN.
     """
-    out = []
-    for i, x in enumerate(w):
-        if not math.isfinite(x):
-            raise ValueError(
-                iface_(
-                    "weight {weight} at vertex {vertex} of '{object_name}' comes "
-                    "from '{source_name}' and is not a finite number, so it names "
-                    "no point between the group's value and the map target"
-                ).format(
-                    weight=x,
-                    vertex=i,
-                    object_name=object_name,
-                    source_name=source_name,
-                )
+    values = np.asarray(w, dtype=np.float64)
+    bad = np.flatnonzero(~np.isfinite(values))
+    if bad.size:
+        i = int(bad[0])
+        raise ValueError(
+            iface_(
+                "weight {weight} at vertex {vertex} of '{object_name}' comes "
+                "from '{source_name}' and is not a finite number, so it names "
+                "no point between the group's value and the map target"
+            ).format(
+                weight=float(values[i]),
+                vertex=i,
+                object_name=object_name,
+                source_name=source_name,
             )
-        out.append(min(1.0, max(0.0, x)))
-    return out
+        )
+    # ``+ 0.0`` turns a negative zero into zero, as ``max(0.0, x)`` did.
+    return (np.clip(values, 0.0, 1.0) + 0.0).tolist()
 
 
 def _witness_tracks(frames, per_object):
@@ -170,26 +184,30 @@ def _witness_tracks(frames, per_object):
     actually carry.
     """
     tracks = []
+    # One array per object: row k is the weights at the k-th authored time.
+    series = {
+        uuid: np.asarray(weights, dtype=np.float64)
+        for uuid, weights in per_object.items()
+        if all(len(row) for row in weights)
+    }
     for k in range(1, len(frames)):
         best_dev, best_track = 0.0, None
-        for weights in per_object.values():
-            if not weights[k]:
-                continue
-            for vertex in range(len(weights[k])):
-                here = float(weights[k][vertex])
-                before = float(weights[k - 1][vertex])
-                if k + 1 < len(frames):
-                    after = float(weights[k + 1][vertex])
-                    span = frames[k + 1] - frames[k - 1]
-                    alpha = (frames[k] - frames[k - 1]) / span if span else 0.0
-                    dev = abs(here - (before + (after - before) * alpha))
-                else:
-                    # The track holds after the last authored frame, so the
-                    # kink there is the last segment's own change.
-                    dev = abs(here - before)
-                if dev > best_dev:
-                    best_dev = dev
-                    best_track = [float(w[vertex]) for w in weights]
+        for weights in series.values():
+            here = weights[k]
+            before = weights[k - 1]
+            if k + 1 < len(frames):
+                after = weights[k + 1]
+                span = frames[k + 1] - frames[k - 1]
+                alpha = (frames[k] - frames[k - 1]) / span if span else 0.0
+                dev = np.abs(here - (before + (after - before) * alpha))
+            else:
+                # The track holds after the last authored frame, so the
+                # kink there is the last segment's own change.
+                dev = np.abs(here - before)
+            vertex = int(np.argmax(dev))
+            if dev[vertex] > best_dev:
+                best_dev = float(dev[vertex])
+                best_track = weights[:, vertex].tolist()
         # A time where no vertex bends needs no sample of its own: the base's
         # own series already governs the composed value there.
         if best_track is not None and best_dev > 0.0:
@@ -321,9 +339,13 @@ def _property_floor(group, key, prop_name) -> float:
 
 
 def encode_material_maps(context, groups, fps, start_frame):
-    """Per-group spatial maps and the series their decimation needs.
+    """:func:`encode_material_map_steps` run to its end."""
+    return drain(encode_material_map_steps(context, groups, fps, start_frame))
 
-    Returns ``(payload, schedules)``.
+
+def encode_material_map_steps(context, groups, fps, start_frame):
+    """Per-group spatial maps and the series their decimation needs, as steps:
+    it yields after each source it reads, and returns ``(payload, schedules)``.
 
     The payload is ``{group_uuid: {solver_key: row}}``. A static map's row is
     ``{"target": float, "weights": {object_uuid: [w per vertex]}}``. A map with
@@ -340,6 +362,7 @@ def encode_material_maps(context, groups, fps, start_frame):
 
     out = {}
     schedules = {}
+    reads = {}
     for group in groups:
         maps = [m for m in getattr(group, "material_maps", []) if m.enabled]
         if not maps:
@@ -420,7 +443,7 @@ def encode_material_maps(context, groups, fps, start_frame):
                 raise ValueError(
                     iface_(
                         "group '{group}' has a '{key}' map, but {reason}, so the "
-                        "parameter is zero for the whole solve. A map target "
+                        "group does not use the parameter. A map target "
                         "cannot reintroduce a value the group switched off; turn "
                         "the parameter on, or remove the map."
                     ).format(
@@ -451,10 +474,20 @@ def encode_material_maps(context, groups, fps, start_frame):
                 # while still shipping its uuid as the key.
                 obj = get_object_by_uuid(assigned.uuid)
                 _refuse_unmappable_object(group, key, assigned, obj)
-                per_object[assigned.uuid] = [
-                    _read_weights(obj, source_type, source_name, context)
-                    for _frame, source_type, source_name in sources
-                ]
+                rows = []
+                for _frame, source_type, source_name in sources:
+                    # Maps of one group (and of several) often paint the same
+                    # source: it is read once per object, then shared. The
+                    # frame does not change inside this call, so a source read
+                    # now is the same at every later read.
+                    read_key = (obj.as_pointer(), source_type, source_name)
+                    if read_key not in reads:
+                        reads[read_key] = _read_weights(
+                            obj, source_type, source_name, context
+                        )
+                        yield
+                    rows.append(reads[read_key])
+                per_object[assigned.uuid] = rows
             if not per_object:
                 continue
             if len(sources) == 1:
@@ -477,5 +510,5 @@ def encode_material_maps(context, groups, fps, start_frame):
                     "tracks": _witness_tracks(frames, per_object),
                 }
         if per_key:
-            out[group.uuid] = per_key
+            out[group.uuid] = {SOLVER_KEY.get(key, key): row for key, row in per_key.items()}
     return out, schedules

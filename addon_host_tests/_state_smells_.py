@@ -140,9 +140,30 @@ def test_open_is_closed_by_with_or_named():
 # "bounded" = its keys come from a fixed set; "log-once" = only decides whether
 # a message is printed again.
 MODULE_STATE = {
+    "ui/dynamics/nozzle_view.py": {
+        "_draw_handle": "the viewport draw handler: register sets it and unregister removes it",
+    },
+    "core/start_check.py": {
+        "last_report": "each run of the operator writes it before the tool that pressed it reads it",
+    },
+    "core/edit_sync.py": {
+        "_synced": "answers only while no edit was counted since; an undo, a redo and a file load count one, and a load clears it",
+        "_edits": "a count that only grows, of edits, undos, redos and file loads",
+        "_drawing": "depth of the draws running, restored by the context manager that raised it",
+        "_own": "true only inside the evaluation of a draw's own sync, reset in a finally",
+    },
     "core/client.py": {
         "_heal_logged": "log-once, bounded by object names",
     },
+    "core/fluid_cache.py": {
+        "_read": "keyed on the folder and a counter every change of the files "
+                 "bumps, a file load among them; at most three entries",
+        "_listing": "one entry, keyed like _read",
+        "_signatures": "one entry, keyed like _read",
+        "_extents": "one entry, keyed on the folder and the counter a load, a "
+                    "clear and a cut bump",
+    },
+    "core/op_reports.py": {"_listening": "one entry per open hearing() block, popped when it leaves, raising or not"},
     "core/deferred.py": {"_pending": "one-shot timers of the interface; each removes itself when it runs, cancel_all on unregister and a load drops the rest"},
     "core/encode_progress.py": {"_state": "one writer (the staged operator); end() on finish, cancel and every failure"},
     "core/facade.py": {"_last_tick_status": "one-slot memo of the last status, compared not trusted", "_last_watch": "one-slot timestamp"},
@@ -152,6 +173,7 @@ MODULE_STATE = {
         "_unread": "cleared with _open",
         "_reading": "a stack, balanced by its context manager",
     },
+    "core/fluid_sim.py": {"_PARTS": "cleared on load"},
     "core/force_field.py": {
         "NOT_YET": "constant sentinel",
         "_RECORDS": "dropped for objects that no longer exist on each pass; cleared on file load",
@@ -167,10 +189,13 @@ MODULE_STATE = {
         "_real_frames": "cleared on load and per object",
         "_dropped_files": "cleared with _moved_files on load",
         "_moved_files": "cleared on load",
+        "_dropped_curve_poses": "cleared on load; matched against the object's drop stamp after an undo",
         "_curve_cache": "cleared on load, per key on unload",
+        "_curve_cache_stat": "cleared with _curve_cache",
         "_handles_freed": "cleared on load",
         "_saved_handle_types": "cleared on load",
         "_curve_handler_error_reported": "log-once",
+        "_stale_static": "dropped with the capture it is of (written again, unloaded, a file load)",
         "_static_deform_cache": "per key unload; reloaded from the file on load",
         "_pin_anim_cache": "per key unload; reloaded from the file on load",
         "_capture_carry": "a stack pushed and popped around one Save As",
@@ -182,12 +207,17 @@ MODULE_STATE = {
         "_cache": "hit: validated against the object's stored uuid on every read; cleared on load",
         "_prev_names": "pruned for deleted objects on every tick; cleared on load",
         "_read_watermark": "one slot, set by every load_post",
+        "_edited_members": "object uuids waiting for their pin hashes; drained by the settle timer, cleared on load",
         "_duplicate_detected": "one flag, set by the depsgraph pass and cleared by the redraw it asks for",
         "_settled_key": "one slot compared with the data key; a difference reruns the settle pass",
     },
     "mcp/blender_handlers.py": {
         "_PENDING_CURVE_BUILDERS": "emptied by a file load, undo and redo; entry checked against the curve's session uid",
         "_DROPPED_CURVE_BUILDERS": "names only, so the next call can say why; cleared when the name is built again",
+    },
+    "mcp/handlers/dyn_params.py": {
+        "removals": "only compared with the count a solver.param.dyn builder read "
+                    "when it was made, so no file, undo or scene change makes it stale",
     },
     "mcp/decorators.py": {"_handler_registry": "filled once at import, one entry per tool"},
     "mcp/sessions.py": {"_sessions": "capped and expired by sessions.py itself, under _sessions_lock"},
@@ -198,6 +228,10 @@ MODULE_STATE = {
         "_mcp_running": "under _mcp_lock",
         "_cancelled_tasks": "dropped when the task finishes",
         "_orphaned_tasks": "dropped when the task finishes",
+        "_stoppers": "dropped when the task finishes",
+    },
+    "mesh_ops/stitch_line_ops.py": {
+        "drawing": "the path of the running draw operator; cleared when it ends, on load and on unregister",
     },
     "mesh_ops/cleaning_ops.py": {"_scan_cache": "hit: session uid and counts re-checked on every read; a scan prunes the reports of deleted objects"},
     "models/console.py": {"_windows_probes": "keyed by the log path asked about, with its own age"},
@@ -211,12 +245,26 @@ MODULE_STATE = {
     "ui/dynamics/pin_capture_ops.py": {"_capture_job": "one job at a time, reset when it ends"},
     "ui/dynamics/static_deform_ops.py": {"_capture_job": "one job at a time, reset when it ends"},
     "ui/dynamics/job_outcomes.py": {"last_outcomes": "popped when a job starts; cleared on load"},
+    "ui/dynamics/flow_picture.py": {
+        "_before": "one entry a 3D view, popped when it goes back; cleared on load. "
+                   "An undo and a scene switch leave the views as they are",
+    },
     "ui/dynamics/overlay.py": {
         "_point_batch_cache": "keyed by overlay name (a fixed set), rebuilt when the point list or the clip matrix changes",
         "_overlay_cache": "versioned: a changed scene key, frame or history epoch rebuilds it",
         "_history_epoch": "one counter, bumped by every undo and redo",
         "_object_update_epoch": "one counter, bumped by every object update",
+        "_batch": "depth and ask flag of the batched_overlays blocks open; back to [0, False] when the outermost ends, also on an exception",
     },
+    "ui/dynamics/fluid_grid_preview.py": {
+        "_changes": "one counter, bumped by every change of an object, and by undo, redo and file load",
+        "_meshes": "one slot keyed by the scene, simulator, frame, objects and the counter; dropped on undo, redo and file load",
+        "_answer": "one slot keyed by the settings and the key of _meshes; dropped on undo, redo and file load",
+    },
+    "core/girth.py": {"_ways": "hit: keyed by a digest of the body, the opening, its length and the step, so no load, undo or edit can make it wrong; bounded"},
+    "mesh_ops/finished_ops.py": {"_made": "hit: keyed by object and what is made, and compared with a digest of all it is made of on every read; a few entries per piece"},
+    "mesh_ops/wear_ops.py": {"_last_measured": "hit: keyed by a digest of the frame files, the seam points, the cut cloth and the places of the pieces, so no load, undo or edit can make it wrong; bounded"},
+    "core/pattern.py": {"_read": "hit: keyed by object and UV map name, compared with a digest of the UVs, the vertex count, the triangles and the scale on every read; bounded"},
     "core/stitch_cache.py": {
         "_entries": "answers only for the stored string it was parsed from; retained to live pairs by the overlay build, cleared on file load",
     },
@@ -227,6 +275,14 @@ MODULE_STATE = {
         "_preview_errors": "cleared on every rebuild",
         "_script_memo": "keyed by the script text, its digest and the time",
     },
+    "ui/dynamics/tailor_panel.py": {"_seam_cache": "hit: keyed by pair index and compared with the stored seams string on every read", "_info_cache": "hit: keyed by pair index, compared with the seams string and the stitch length, and dropped after a few seconds so moved pieces show", "_fold_cache": "hit: compared with the piece, its mode and its element counts, and dropped after a few seconds", "_tack_cache": "hit: compared with the tack's places and its pieces' names, modes and element counts, and dropped after a few seconds"},
+    "core/sew_first.py": {"_found": "hit: compared with the scene's session uid, the count of object updates, the frames sewn and each body's capture and operations; it holds names and frame numbers only"},
+    "mesh_ops/hold_ops.py": {"_found": "hit: compared with the scene's session uid and the count of object updates, which a load and an undo both change; its objects are looked up by name again on every read"},
+    "core/edit_record.py": {"_digests": "keyed by object and its edit count; cleared by undo, redo and load"},
+    "mesh_ops/arrange_ops.py": {"last": "what the last Arrange came to; emptied by each run and by the tool that presses it"},
+    "mesh_ops/seam_ops.py": {"last_brought": "what the last Bring Together came to; emptied by each run and by the tool that presses it"},
+    "mesh_ops/highlight.py": {"_live": "the outlines of the one tool that waits for a click; hidden when it ends, also when a file load or the add-on ends it"},
+    "ui/dynamics/tailor_mode.py": {"_live": "one running Tailor mode at a time; its draw handles and session are reset when the mode ends"},
     "ui/dynamics/panels.py": {"_stitch_cache": "hit: keyed by session uid and a data key; cleared on unregister"},
     "ui/dynamics/profile_ops.py": {"_profile_names_memo": "hit: keyed by the file's stat"},
     "ui/examples.py": {"_CATALOG": "rebuilt by every catalog load", "_ITEMS": "rebuilt with _CATALOG"},
@@ -240,6 +296,10 @@ MODULE_STATE = {
         "_accepted": "popped when read; cleared with the owner",
         "_refused": "popped when read or replaced",
         "_quiet": "a depth counter around the add-on's own writes",
+    },
+    "ui/icons/__init__.py": {
+        "_previews": "static PNGs of the add-on; made at register, removed at unregister, no file describes them",
+        "_gpu_images": "GPU copies of the same PNGs; dropped at unregister, no file describes them",
     },
     "ui/state.py": {
         "_carried": "cleared on every load",

@@ -47,8 +47,8 @@ rod_bend_angle_gradient(const Vec3f &edge0,
     if (cross_squared <= 1.0e-12f * edge0_squared * edge1_squared) {
         return Mat3x2f::Zero();
     }
-    // DIVIDED, not scaled by a reciprocal, which is how `dihedral_angle.hpp`
-    // writes all three: one IEEE rounding per component instead of two. The
+    // DIVIDED, not scaled by a reciprocal, which is how the reference's dihedral
+    // angle writes all three: one IEEE rounding per component instead of two. The
     // shell path in this same tree already divides, so this also stops the two
     // bending arms from spelling the same normalization two ways.
     const Vec3f normal = cross / fmath::sqrt(cross_squared);
@@ -291,8 +291,7 @@ rod_bend_force(const Vec3f &x0,
     if (damping > 0.0f) {
         // THE LAGGED POSE, scaled by the SAME stiffness, which is what makes
         // the turning-angle damping unconditionally dissipative. Its own force
-        // is discarded exactly as `embed_rod_bend_force_hessian` discards
-        // `f_lag`.
+        // is discarded exactly as the reference discards `f_lag`.
         Mat3x3f lagged_gradient;
         Mat9x9f lagged;
         rod_bend_force_hessian(current0, current1, current2,

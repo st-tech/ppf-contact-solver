@@ -13,6 +13,7 @@ from typing import Optional
 
 import bpy  # pyright: ignore
 
+from ...core.op_reports import hearing
 from ..decorators import MCPError, mcp_handler
 from ..undo_steps import mark_written
 from ._helpers import refuse_cancelled as _refuse_cancelled
@@ -28,6 +29,53 @@ def _call(fn, *args, **kwargs):
         raise MCPError(str(e))
 
 
+# [node] action.set_current_frame
+# [feature] tool:set_current_frame
+@mcp_handler
+def set_current_frame(frame: int):
+    """Move Blender to a frame, as scrubbing the timeline does.
+
+    add_pin_keyframe, bake_all_single_frame, bake_group_single_frame and
+    get_force_field_settings read the current frame. get_scene_info reports it.
+    The frame may lie outside the playback range.
+
+    Refused during a bake, capture, scene encode, Render Animation or Resolve
+    Intersections run, or a pending Run or Resume. A negative frame is refused unless the Blender
+    preference Allow Negative Frames is on.
+
+    Args:
+        frame: Blender frame, -1048574 to 1048574.
+    """
+    from ...core import encode_progress
+    from ...core.limits import MAX_TIMELINE_FRAME, frame_past_timeline_refusal
+    from ...i18n.text import iface_
+    from ...ui.dynamics.static_deform_ops import frame_walk_refusal
+
+    past = frame_past_timeline_refusal("frame", frame)
+    if past:
+        raise MCPError(past)
+    if frame < -MAX_TIMELINE_FRAME:
+        raise MCPError(
+            f"frame {frame} is before frame {-MAX_TIMELINE_FRAME}, the first "
+            "frame Blender's timeline holds. Nothing was changed."
+        )
+    reason = frame_walk_refusal()
+    # Moving the frame under a staged encode ends it, sending nothing.
+    if not reason and encode_progress.is_active():
+        reason = iface_("The scene is being encoded; wait for it to finish")
+    if reason:
+        raise MCPError(f"Cannot set the current frame: {reason}")
+    if frame < 0 and not bpy.context.preferences.edit.use_negative_frames:
+        raise MCPError(
+            f"Cannot set the current frame to {frame}: the timeline takes no "
+            "negative frame while the Blender preference Allow Negative Frames "
+            "is off. Nothing was changed."
+        )
+    bpy.context.scene.frame_set(frame)
+    return {"frame_current": bpy.context.scene.frame_current}
+
+
+# [node] action.clear_solver
 # [feature] tool:clear_solver
 @mcp_handler
 def clear_solver():
@@ -39,6 +87,7 @@ def clear_solver():
     Objects held by another scene's group keep theirs.
 
     Refused, changing nothing, during a bake, capture, scene encode, Render Animation, Resolve Intersections, fetch, or simulation (running or starting).
+    So is one that would remove a key from an action linked from another .blend.
     """
     from ...ops.api import solver as solver_api
     from ...ui.solver import solver_cache_delete_refusal
@@ -63,6 +112,7 @@ def clear_solver():
 # ---------------------------------------------------------------------------
 
 
+# [node] wall
 # [feature] tool:add_invisible_wall
 @mcp_handler
 def add_invisible_wall(position: list[float], normal: list[float]):
@@ -79,6 +129,7 @@ def add_invisible_wall(position: list[float], normal: list[float]):
     return "Invisible wall added"
 
 
+# [node] sphere
 # [feature] tool:add_invisible_sphere
 @mcp_handler
 def add_invisible_sphere(
@@ -105,6 +156,7 @@ def add_invisible_sphere(
     return "Invisible sphere added"
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_invisible_colliders
 @mcp_handler
 def list_invisible_colliders():
@@ -136,6 +188,7 @@ def list_invisible_colliders():
     return {"colliders": out}
 
 
+# [node] wall, sphere
 # [feature] tool:remove_invisible_collider
 @mcp_handler
 def remove_invisible_collider(index: int):
@@ -148,6 +201,7 @@ def remove_invisible_collider(index: int):
     return f"Removed collider at index {index}"
 
 
+# [node] wall, sphere
 # [feature] tool:clear_invisible_colliders
 @mcp_handler
 def clear_invisible_colliders():
@@ -178,6 +232,7 @@ def _resolve_name_to_uuid(object_name: str) -> tuple[str, str]:
     return obj.name, uid
 
 
+# [node] merge
 # [feature] tool:add_merge_pair
 @mcp_handler
 def add_merge_pair(object_a: str, object_b: str):
@@ -199,9 +254,8 @@ def add_merge_pair(object_a: str, object_b: str):
     if object_a != object_b:
         _call(mutation.refuse_unsnappable, object_a, "stitched")
         _call(mutation.refuse_unsnappable, object_b, "stitched")
-    name_a, uuid_a = _resolve_name_to_uuid(object_a)
-    name_b, uuid_b = _resolve_name_to_uuid(object_b)
-    added = _call(mutation.add_merge_pair, name_a, name_b)["added"]
+    result = _call(mutation.add_merge_pair, object_a, object_b)
+    name_a, name_b, added = result["object_a"], result["object_b"], result["added"]
     return {
         "message": (
             f"Merge pair added: {name_a} <-> {name_b}; resnap_merge_pair "
@@ -211,11 +265,12 @@ def add_merge_pair(object_a: str, object_b: str):
         "added": added,
         "object_a": name_a,
         "object_b": name_b,
-        "object_a_uuid": uuid_a,
-        "object_b_uuid": uuid_b,
+        "object_a_uuid": result["object_a_uuid"],
+        "object_b_uuid": result["object_b_uuid"],
     }
 
 
+# [node] merge
 # [feature] tool:remove_merge_pair
 @mcp_handler
 def remove_merge_pair(object_a: str, object_b: str):
@@ -234,6 +289,7 @@ def remove_merge_pair(object_a: str, object_b: str):
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_merge_pairs
 @mcp_handler
 def list_merge_pairs():
@@ -261,6 +317,7 @@ def list_merge_pairs():
             "object_a_uuid": p.object_a_uuid,
             "object_b_uuid": p.object_b_uuid,
             "stitch_stiffness": float(p.stitch_stiffness),
+            "weld": bool(p.weld),
             "show_stitch": bool(p.show_stitch),
             "stitch_row_count": pair_stitch_row_count(p),
             "problem": merge_pair_problem(bpy.context.scene, p),
@@ -270,6 +327,7 @@ def list_merge_pairs():
     return {"pairs": pairs}
 
 
+# [node] merge
 # [feature] tool:clear_merge_pairs
 @mcp_handler
 def clear_merge_pairs():
@@ -283,6 +341,7 @@ def clear_merge_pairs():
 # ---------------------------------------------------------------------------
 
 
+# [node] merge.snap
 # [feature] tool:snap_to_vertices
 @mcp_handler
 def snap_to_vertices(object_a: str, object_b: str):
@@ -303,7 +362,10 @@ def snap_to_vertices(object_a: str, object_b: str):
         _call(mutation.refuse_unsnappable, object_b)
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
-    _call(mutation.snap_to_vertices, name_a, name_b)
+    try:
+        yield from mutation.snap_to_vertices_steps(name_a, name_b)
+    except mutation.MutationError as e:
+        raise MCPError(str(e))
     return {
         "message": f"Snapped {name_a} to {name_b}",
         "object_a": name_a,
@@ -346,6 +408,8 @@ def bake_all_animation():
     Like Bake All, every assigned mesh and curve then leaves its group, including colliders and unanimated objects.
     Refused if nothing has animation.
     Also refused, changing nothing, if a cache does not fit or cannot be read, or a baked mesh is shared.
+    So are keys that would go into an action linked from another .blend.
+    Curves needing over 250,000 animation curves (9 per bezier point, 4 per other point) or 50,000,000 keyframes (curves times frames), summed, are refused too.
     Poll get_modal_job_status for the outcome.
 
     Refused during a bake, deformation capture, scene encode, Render Animation, Resolve Intersections run, or while a fetch or simulation applies frames.
@@ -354,11 +418,15 @@ def bake_all_animation():
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
     # correct context; the operator itself skips the confirm dialog when
     # invoked programmatically ('EXEC_DEFAULT').
-    _refuse_cancelled(
-        bpy.ops.solver.bake_all_animation("EXEC_DEFAULT"),
-        "Bake did not start: no object in an active group can be baked "
-        "(a Hair Curves object keeps its solver cache).",
-    )
+    with hearing() as said:
+        _refuse_cancelled(
+            bpy.ops.solver.bake_all_animation("EXEC_DEFAULT"),
+            said.refusal(
+                "Bake did not start",
+                "Bake did not start: no object in an active group can be "
+                "baked (a Hair Curves object keeps its solver cache).",
+            ),
+        )
     return "Bake-all initiated"
 
 
@@ -374,8 +442,11 @@ def bake_all_single_frame():
     Refused, changing nothing, if any such mesh has shape keys besides Basis, or is viewport-disabled before the Starting Frame.
     Also refused if any cache does not fit or cannot be read, or a mesh is shared.
     Refused during a bake, deformation capture, scene encode, Render Animation, Resolve Intersections run, or while a fetch or simulation applies frames.
+
+    ``unbaked_hair_curves`` names Hair Curves objects left on their solver cache.
     """
     from ...models.groups import iterate_active_object_groups
+    from ...ui.dynamics.bake_ops import _hair_curves_left_on_cache
 
     def listed():
         return sum(
@@ -386,7 +457,8 @@ def bake_all_single_frame():
     _refuse_nothing_to_bake()
     before = listed()
     try:
-        status = bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT")
+        with hearing() as said:
+            status = yield Press(bpy.ops.solver.bake_all_single_frame)
     finally:
         # An entry that names no object any more is reported as an error
         # after the others have baked and left their groups.
@@ -394,11 +466,23 @@ def bake_all_single_frame():
             mark_written()
     _refuse_cancelled(
         status,
-        "Nothing was baked: no object in an active group carries simulated "
-        "animation that can be baked (a Hair Curves object keeps its solver "
-        "cache).",
+        said.refusal(
+            "Nothing was baked",
+            "Nothing was baked: no object in an active group carries simulated "
+            "animation that can be baked (a Hair Curves object keeps its "
+            "solver cache).",
+        ),
     )
-    return "Bake-all-single-frame initiated"
+    baked = before - listed()
+    hair = _hair_curves_left_on_cache(bpy.context)
+    message = f"Baked a single frame for {baked} object(s)"
+    if hair:
+        message += f"; not baked, keeping their solver cache: {', '.join(hair)}"
+    return {
+        "message": message,
+        "baked_object_count": baked,
+        "unbaked_hair_curves": hair,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +515,7 @@ def _geometry_counts(obj) -> dict:
     return {}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_scene_info
 @mcp_handler
 def get_scene_info():
@@ -511,6 +596,18 @@ def get_scene_info():
 # ---------------------------------------------------------------------------
 
 
+def _identity_of(object_name: str) -> tuple[str, str]:
+    """(name, uuid) of a named object, for a look-up: the uuid is "" for an
+    object that has none, which no stored record can name. Writes nothing,
+    where :func:`_resolve_name_to_uuid` gives such an object one."""
+    from ...core.uuid_registry import get_object_uuid
+
+    obj = bpy.data.objects.get(object_name)
+    if not obj:
+        raise MCPError(f"Object '{object_name}' not found in scene")
+    return obj.name, get_object_uuid(obj)
+
+
 def _resolve_merge_pair(object_a: str, object_b: str):
     """Return the stored merge pair that joins two named objects.
 
@@ -519,12 +616,12 @@ def _resolve_merge_pair(object_a: str, object_b: str):
     """
     from ...models.groups import get_addon_data
 
-    name_a, uuid_a = _resolve_name_to_uuid(object_a)
-    name_b, uuid_b = _resolve_name_to_uuid(object_b)
+    name_a, uuid_a = _identity_of(object_a)
+    name_b, uuid_b = _identity_of(object_b)
     from ...models.collection_utils import find_merge_pair_index
 
     state = get_addon_data(bpy.context.scene).state
-    index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+    index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b) if uuid_a and uuid_b else -1
     if index >= 0:
         return state.merge_pairs[index]
     raise MCPError(f"No merge pair exists between '{name_a}' and '{name_b}'")
@@ -545,10 +642,15 @@ def _checked_stitch_stiffness(value) -> float:
     return number
 
 
-def _require_stitchable_types(pair) -> None:
+def _require_pair_types(pair, stiffness: bool, weld: bool) -> None:
     """Stitch Stiffness is drawn only for a pair whose two groups' types can
-    be stitched, which a change of type can end after the pair was added."""
-    from ...models.groups import iterate_active_object_groups, pair_supports_cross_stitch
+    be stitched, and Weld for one that can be welded, which a change of type
+    can end after the pair was added."""
+    from ...models.groups import (
+        iterate_active_object_groups,
+        pair_supports_cross_stitch,
+        pair_supports_weld,
+    )
 
     types = {}
     for group in iterate_active_object_groups(bpy.context.scene):
@@ -556,12 +658,13 @@ def _require_stitchable_types(pair) -> None:
             types[assigned.uuid] = group.object_type
     type_a = types.get(pair.object_a_uuid, "")
     type_b = types.get(pair.object_b_uuid, "")
-    if not pair_supports_cross_stitch(type_a, type_b):
+    are = f"this pair is {type_a or 'unassigned'} and {type_b or 'unassigned'}"
+    if stiffness and not pair_supports_cross_stitch(type_a, type_b):
         _refuse_unshown(
-            ["stitch_stiffness"],
-            "for a pair whose two groups can be stitched",
-            f"this pair is {type_a or 'unassigned'} and {type_b or 'unassigned'}",
+            ["stitch_stiffness"], "for a pair whose two groups can be stitched", are,
         )
+    if weld and not pair_supports_weld(type_a, type_b):
+        _refuse_unshown(["weld"], "for a pair of two SHELL objects", are)
 
 
 # [feature] tool:set_merge_pair_properties
@@ -571,23 +674,27 @@ def set_merge_pair_properties(
     object_b: str,
     stitch_stiffness: float | None = None,
     show_stitch: bool | None = None,
+    weld: bool | None = None,
 ):
-    """Set one merge pair's stitch stiffness and stitch visualization.
+    """Set one merge pair's stitch stiffness, weld and stitch visualization.
 
     This ``stitch_stiffness`` is per PAIR, separate from the group parameter in set_group_material_properties.
     It scales the stitch gradient and Hessian directly, without mass or dt normalization. Raise it to hold the seam harder.
 
     It has no effect while ``stitch_row_count`` is 0 (see list_merge_pairs); use resnap_merge_pair.
-    Omitted arguments stay unchanged. stitch_stiffness is refused for unstitchable group types.
+    ``weld`` makes a SHELL seam act like the cloth around it. A snapped pair becomes one mesh: both sides need matching vertices, so call resnap_merge_pair.
+    A sewn pair keeps its soft stitch and also resists folding once the seam closes. Its pieces may start apart, and every seam needs stride 1.
+    Omitted arguments stay unchanged. stitch_stiffness is refused for unstitchable group types and on a welded snapped pair, which has no spring.
 
     Args:
         object_a: Name of one object in the pair.
         object_b: Name of the other, in either order.
         stitch_stiffness: Stiffness of this pair's stitch, 0 or greater.
         show_stitch: Draw this pair's stitch in the viewport.
+        weld: Make the seam bend like the cloth around it.
     """
-    if stitch_stiffness is None and show_stitch is None:
-        raise MCPError("Nothing to set: pass stitch_stiffness, show_stitch, or both")
+    if stitch_stiffness is None and show_stitch is None and weld is None:
+        raise MCPError("Nothing to set: pass stitch_stiffness, weld or show_stitch")
     # Validate every argument before writing any of them, so a rejected value
     # cannot leave the pair half updated.
     stiffness = (
@@ -597,9 +704,18 @@ def set_merge_pair_properties(
     )
 
     pair = _resolve_merge_pair(object_a, object_b)
-    if stiffness is not None:
-        _require_stitchable_types(pair)
+    _require_pair_types(pair, stiffness is not None, weld is not None)
+    from ...mesh_ops.merge_ops import pair_is_sewn
+
+    if stiffness is not None and (pair.weld if weld is None else weld) and not pair_is_sewn(pair):
+        _refuse_unshown(
+            ["stitch_stiffness"], "while weld is off",
+            "pass weld false, which the same call may",
+        )
     updates = {}
+    if weld is not None:
+        pair.weld = weld
+        updates["weld"] = bool(pair.weld)
     if stiffness is not None:
         pair.stitch_stiffness = stiffness
         # Report what Blender stored: the property is single precision.
@@ -621,25 +737,6 @@ def set_merge_pair_properties(
     }
 
 
-class _SnapReports:
-    """Collects what ``_snap_pair`` reports, standing in for an operator.
-
-    ``mesh_ops.snap_ops._snap_pair`` returns only an operator status set; the
-    reason for a status goes to ``report(level, message)``, which the UI shows
-    in the status bar. A tool call has no operator to receive those, so they
-    are kept here and the ERROR text is what a failed re-snap carries back.
-    """
-
-    def __init__(self):
-        self.entries: list[tuple[set[str], str]] = []
-
-    def report(self, level, message):
-        self.entries.append((set(level), str(message)))
-
-    def messages(self, level: str) -> list[str]:
-        return [text for levels, text in self.entries if level in levels]
-
-
 # [feature] tool:resnap_merge_pair
 @mcp_handler
 def resnap_merge_pair(object_a: str, object_b: str):
@@ -655,27 +752,47 @@ def resnap_merge_pair(object_a: str, object_b: str):
         object_a: Name of one object in the pair.
         object_b: Name of the other, in either order.
     """
+    from ...core.selected_row import selected_row
     from ...core.uuid_registry import get_object_by_uuid
     from ...mesh_ops.merge_ops import pair_stitch_row_count
-    from ...mesh_ops.snap_ops import _snap_pair
+    from ...mesh_ops.snap_ops import snap_refusal
+    from ...models.collection_utils import find_merge_pair_index
+    from ...models.groups import get_addon_data
 
     pair = _resolve_merge_pair(object_a, object_b)
     # Resolve the objects from the pair's own UUIDs, in the pair's own order.
     # For a pair of one type (shell-shell, solid-solid, rod-rod) that order is
     # what picks the stitch source and target, so it must be the stored order
     # and not the order this call named them in.
-    obj_a = get_object_by_uuid(pair.object_a_uuid)
-    obj_b = get_object_by_uuid(pair.object_b_uuid)
+    uuid_a, uuid_b = pair.object_a_uuid, pair.object_b_uuid
+    obj_a = get_object_by_uuid(uuid_a)
+    obj_b = get_object_by_uuid(uuid_b)
 
-    reports = _SnapReports()
-    status = _snap_pair(reports, bpy.context, obj_a, obj_b)
+    # The button's poll names a job in the way in bpy.ops' own words, so it is
+    # said here first, as the run itself says it.
+    refusal = snap_refusal()
+    if obj_a and obj_b and refusal:
+        raise MCPError(refusal)
+
+    state = get_addon_data(bpy.context.scene).state
+    index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+    with hearing() as said, selected_row(
+            state, "merge_pairs_index", index, keep=False):
+        try:
+            status = yield Press(bpy.ops.object.resnap_merge_pair)
+        except RuntimeError as e:
+            # An ERROR report of the run; a step that raised is not one.
+            if str(e).startswith("Error: Python:") or not said.of("ERROR"):
+                raise
+            status = {"CANCELLED"}
     if "FINISHED" not in status:
-        errors = reports.messages("ERROR")
+        errors = said.of("ERROR")
         raise MCPError(
             "; ".join(errors)
             or f"Re-snap returned {sorted(status)} without reporting a reason"
         )
 
+    pair = state.merge_pairs[find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)]
     return {
         "message": f"Merge pair re-snapped: {obj_a.name} <-> {obj_b.name}",
         "object_a": obj_a.name,
@@ -683,7 +800,7 @@ def resnap_merge_pair(object_a: str, object_b: str):
         "object_a_uuid": pair.object_a_uuid,
         "object_b_uuid": pair.object_b_uuid,
         "stitch_row_count": pair_stitch_row_count(pair),
-        "report": reports.messages("INFO"),
+        "report": said.of("INFO"),
     }
 
 
@@ -703,12 +820,14 @@ _VISUALIZATION_SETTINGS = (
     "preview_gravity_direction",
     "preview_wind_direction",
 )
+from ..deferred import Press
 
 
 def _visualization_report(state) -> dict:
     return {name: bool(getattr(state, name)) for name in _VISUALIZATION_SETTINGS}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_visualization_settings
 @mcp_handler
 def get_visualization_settings():

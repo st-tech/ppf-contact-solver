@@ -7,6 +7,7 @@ See :mod:`blender_addon.ops.api` for the package overview.
 import bpy  # pyright: ignore
 
 from .._api_markers import blender_api, blender_api_hide
+from ...core.availability import require_editable_scene
 
 
 def _remove_if_exists(name: str) -> None:
@@ -53,13 +54,13 @@ class _CurveBuilder:
     Example::
 
         curve = solver.create_curve("WovenCylinder", bevel_depth=3e-3)
-        for points, closed in strands:
-            curve.add_spline(points, closed=closed)
+        points = [(0.1 * i, 0.0, 0.0) for i in range(8)]
+        curve.add_spline(points)
         obj = curve.finalize()
 
         rod = solver.create_group("Strands", type="ROD")
         rod.add(obj.name)
-        rod.create_pin(obj.name, "left", indices=left_indices)
+        rod.create_pin(obj.name, "left", indices=[0, 7])
     """
 
     def __init__(self, name: str, *, bevel_depth: float = 0.0,
@@ -69,6 +70,7 @@ class _CurveBuilder:
         # The name rule is the MCP tool's, which is the panel's: Blender names
         # an unnamed object "Object", which is not the name asked for, and
         # keeps only the start of a name past its length.
+        require_editable_scene()
         from ...mcp.decorators import (
             ValidationError,
             refuse_long_name,
@@ -236,6 +238,7 @@ class _CurveBuilder:
         Raises:
             RuntimeError: If called twice on one builder.
         """
+        require_editable_scene()
         if object.__getattribute__(self, "_finalized"):
             raise RuntimeError(
                 f"curve '{object.__getattribute__(self, '_name')}' "

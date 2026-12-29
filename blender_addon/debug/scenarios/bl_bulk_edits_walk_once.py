@@ -27,6 +27,9 @@
 #      boundary, non-manifold, folded and flipped edges as before.
 #   H. rod_snap_compares_near_pairs: the closest point between two rods is
 #      found without comparing every point with every segment in Python.
+#   I. mcp_bulk_calls_search_names_once: add_objects_to_group and scan_meshes
+#      given many names walk the object list a fixed number of times instead
+#      of searching it once per name, and answer as before.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -293,6 +296,81 @@ try:
            status == {"FINISHED"} and measured.calls < 8 * 120
            and 0.0 < low.location.z < 0.05,
            {"measured_pairs": measured.calls, "z": low.location.z})
+
+    # I
+    class Seen:
+        searches = 0
+        walks = 0
+
+    class Objects:
+        def get(self, *args):
+            Seen.searches += 1
+            return bpy.data.objects.get(*args)
+
+        def __getitem__(self, key):
+            Seen.searches += 1
+            return bpy.data.objects[key]
+
+        def __iter__(self):
+            Seen.walks += 1
+            return iter(bpy.data.objects)
+
+        def __len__(self):
+            return len(bpy.data.objects)
+
+    class Data:
+        objects = Objects()
+
+        def __getattr__(self, name):
+            return getattr(bpy.data, name)
+
+    class Bpy:
+        data = Data()
+
+        def __getattr__(self, name):
+            return getattr(bpy, name)
+
+    handlers = mod("mcp.integration").get_integrated_handlers()
+    patched = [mod("mcp.handlers.group"), mcp_clean, clean, reg, utils]
+    made = handlers["create_group"]({"name": "bulk", "type": "SHELL"})
+    group_uuid = made["group_uuid"]
+
+    def add_and_scan(count, x):
+        fresh = [quad("many%d_%d" % (count, i), x + 2 * i) for i in range(count)]
+        names = [o.name for o in fresh]
+        ctx.view_layer.update()
+        reg.settle_shared_uuids()
+        real = [m.bpy for m in patched]
+        for m in patched:
+            m.bpy = Bpy()
+        try:
+            seen = []
+            for tool, args in (
+                ("add_objects_to_group",
+                 {"group_uuid": group_uuid,
+                  "object_names": names + names[:2] + ["other"]}),
+                ("scan_meshes", {"object_names": names}),
+            ):
+                Seen.searches = Seen.walks = 0
+                reply = handlers[tool](args)
+                seen.append((Seen.searches, Seen.walks, reply))
+        finally:
+            for m, was in zip(patched, real):
+                m.bpy = was
+        return names, seen
+
+    few_names, few = add_and_scan(8, 200)
+    many_names, many = add_and_scan(32, 300)
+    added, scanned_reply = many[0][2], many[1][2]
+    record("I_mcp_bulk_calls_search_names_once",
+           all(b[0] <= a[0] + 1 and b[1] <= a[1] + 1 for a, b in zip(few, many))
+           and [o["name"] for o in added.get("added_objects", [])] == many_names
+           and len(added.get("warnings", [])) == 3
+           and len(scanned_reply.get("reports", [])) == 32,
+           {"few": [s[:2] for s in few], "many": [s[:2] for s in many],
+            "warnings": added.get("warnings"), "status": added.get("status"),
+            "message": added.get("message"),
+            "scan": scanned_reply.get("message")})
 
     # E
     saved_temp = tempfile.tempdir

@@ -14,6 +14,8 @@ set them:
   they change during the solve.
 - [Force Fields](force_fields.md): Blender force objects that push the
   simulated objects.
+- [Fluid Simulator](fluid_simulator.md): air that pushes the objects and
+  are pushed by them.
 
 ```{toctree}
 :maxdepth: 1
@@ -24,4 +26,5 @@ fabric_presets
 scene
 dynamic
 force_fields
+fluid_simulator
 ```

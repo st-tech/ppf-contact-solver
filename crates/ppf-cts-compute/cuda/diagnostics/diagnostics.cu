@@ -7,26 +7,20 @@
 
 #include "../cuda_utils.hpp"
 
-#include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace diagnostics {
 
-constexpr unsigned kMaxRingCapacity = 1u << 20;
 Channel global_channel;
 
-bool create(unsigned ring_capacity, Channel *out, std::string *error) {
-    if (!out || ring_capacity == 0 || ring_capacity > kMaxRingCapacity) {
+bool create(Channel *out, std::string *error) {
+    if (!out) {
         if (error) {
-            *error = "diagnostic channel needs an output and a ring capacity "
-                     "between 1 and 1048576";
+            *error = "diagnostic channel needs an output";
         }
         return false;
     }
-    const size_t bytes =
-        sizeof(Header) +
-        (static_cast<size_t>(ring_capacity) + 1) * sizeof(BeDiagRecord);
+    const size_t bytes = sizeof(Header) + sizeof(BeDiagRecord);
     // MAPPED HOST MEMORY, so the per-boundary drain is a host read rather than
     // a device-to-host copy. See the Channel comment for why this costs nothing
     // on the hot path.
@@ -54,9 +48,8 @@ bool create(unsigned ring_capacity, Channel *out, std::string *error) {
     out->host_base = static_cast<unsigned char *>(host);
     out->device_base = static_cast<unsigned char *>(device);
     out->bytes = bytes;
-    out->ring_capacity = ring_capacity;
-    // THE WHOLE ALLOCATION STARTS ZEROED, ring included: `reset` clears only the
-    // header, so a record slot is never cleared again and a reader must not be
+    // THE WHOLE ALLOCATION STARTS ZEROED, record included: `reset` clears only
+    // the header, so the record is never cleared again and a reader must not be
     // handed whatever the allocator happened to return.
     std::memset(out->host_base, 0, bytes);
     reset(*out);
@@ -71,19 +64,15 @@ void destroy(Channel *channel) {
     channel->host_base = nullptr;
     channel->device_base = nullptr;
     channel->bytes = 0;
-    channel->ring_capacity = 0;
 }
 
 void reset(const Channel &channel) {
     if (channel.host_base == nullptr) {
         return;
     }
-    // PLAIN HOST STORES. These pages are mapped, so clearing the header is not
-    // a memset the device has to be told about and writing the capacity back is
-    // not an upload.
-    auto *header = reinterpret_cast<Header *>(channel.host_base);
-    std::memset(header, 0, sizeof(Header));
-    header->ring_capacity = channel.ring_capacity;
+    // A PLAIN HOST STORE. These pages are mapped, so clearing the header is not
+    // a memset the device has to be told about.
+    std::memset(channel.host_base, 0, sizeof(Header));
 }
 
 bool read(const Channel &channel, Readback *out, std::string *error) {
@@ -95,11 +84,9 @@ bool read(const Channel &channel, Readback *out, std::string *error) {
     }
     // A HOST READ OF MAPPED PAGES, NOT A TRANSFER. This runs once per boundary
     // whether or not a kernel recorded anything; out of device memory it cost a
-    // copy the size of the whole ring every time, measured on `drape` at 3
-    // frames as 8,277 copies of about 33 KB, 276 MB and roughly 85 percent of
-    // every device-to-host memcpy the process issued. The header carries the
-    // counts, so the records are worth LOOKING at only when it says there are
-    // some, and neither step copies anything now.
+    // copy of the whole channel every time (measured on `drape` at 3 frames as
+    // 8,277 copies, roughly 85 percent of every device-to-host memcpy the
+    // process issued), and nothing is copied now.
     if (channel.host_base == nullptr) {
         if (error) {
             *error = "the diagnostic channel was not created";
@@ -114,43 +101,32 @@ bool read(const Channel &channel, Readback *out, std::string *error) {
         }
         return false;
     }
-    const unsigned written =
-        header.ring_cursor < header.ring_capacity ? header.ring_cursor
-                                                  : header.ring_capacity;
-    if (header.ring_dropped != header.ring_cursor - written) {
-        if (error) {
-            *error = "diagnostic ring overflow accounting is inconsistent";
-        }
-        return false;
-    }
     out->assert_hit = header.assert_ready != 0;
     out->fail_count = header.fail_count;
-    out->ring_written = written;
-    out->ring_dropped = header.ring_dropped;
-    // THE RECORDS ARE READ IN PLACE. They are in mapped host memory, so there
-    // is nothing to copy in and nothing to size: a clean boundary touches the
-    // header and stops, and a dirty one walks the records it says exist.
-    auto *records = reinterpret_cast<const BeDiagRecord *>(
+    // THE RECORD IS READ IN PLACE. It is in mapped host memory, so there is
+    // nothing to copy in.
+    out->assert_record = *reinterpret_cast<const BeDiagRecord *>(
         channel.host_base + sizeof(Header));
-    out->assert_record = records[0];
-    out->ring.assign(records + 1, records + 1 + written);
+    out->assert_submit = header.assert_submit;
     return true;
 }
 
-bool create_global(unsigned ring_capacity, std::string *error) {
+bool create_global(std::string *error) {
     if (global_channel.host_base != nullptr) {
         if (error) {
             *error = "global diagnostic channel was created twice";
         }
         return false;
     }
-    if (!create(ring_capacity, &global_channel, error)) {
+    if (!create(&global_channel, error)) {
         return false;
     }
     return true;
 }
 
 const Channel &global() { return global_channel; }
+
+void set_submit(unsigned submit) { global_channel.submit = submit; }
 
 // THE FILE TABLE, which is what turns a device report's id back into a path.
 //
@@ -251,43 +227,6 @@ bool selftest_global(std::string *error) {
         return false;
     }
     return true;
-}
-
-
-void reset_global() { reset(global_channel); }
-
-bool read_global(Readback *out, std::string *error) {
-    return read(global_channel, out, error);
-}
-
-void reset_assert_global() {
-    if (global_channel.host_base == nullptr) {
-        return;
-    }
-    std::memset(global_channel.host_base + offsetof(Header, assert_claim), 0,
-                3 * sizeof(unsigned));
-}
-
-void check_assert_global() {
-    if (global_channel.host_base == nullptr) {
-        return;
-    }
-    Header header{};
-    BeDiagRecord record{};
-    unsigned char *base = global_channel.host_base;
-    std::memcpy(&header, base, sizeof(header));
-    if (header.assert_ready == 0) {
-        return;
-    }
-    std::memcpy(&record, base + sizeof(Header), sizeof(record));
-    std::fprintf(stderr,
-                 "### cuda device assertion: file-id=%08x line=%u thread=%u "
-                 "payload=[%g,%g,%g,%g], failures=%u\n",
-                 record.file_id, record.line, record.thread_id,
-                 record.payload[0], record.payload[1], record.payload[2],
-                 record.payload[3], header.fail_count);
-    g_ppf_fatal_code = 3;
-    std::exit(1);
 }
 
 } // namespace diagnostics

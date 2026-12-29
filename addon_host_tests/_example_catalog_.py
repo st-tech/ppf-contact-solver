@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -48,6 +49,36 @@ def test_every_example_script_is_listed_and_populatable():
         assert e.title != e.key.replace("-", " ").replace("_", " ").title(), (
             f"{e.key}: build() has no docstring title")
         assert e.description, f"{e.key}: build() docstring has no description"
+
+
+def _names_itself(name: str, text: str) -> list[str]:
+    """What is wrong with the names in the comment a script opens with: its `File:` line and the script its run line starts."""
+    opening = []
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            break
+        opening.append(line[1:].strip())
+    wrong = []
+    if opening[:1] != [f"File: {name}"]:
+        wrong.append(f"line 1 is not `File: {name}`")
+    # Joined, since a run line may be broken after `--python`.
+    started = re.findall(r"--python\s+(\S+?\.py)\b", " ".join(opening))
+    if not started:
+        wrong.append("no line says how to run it")
+    return wrong + [f"the run line starts {path}" for path in started if path.rsplit("/", 1)[-1] != name]
+
+
+def test_every_example_script_names_itself():
+    # A new example often begins as a copy of another, whose names then stay in it.
+    wrong = {p.name: _names_itself(p.name, p.read_text(encoding="utf-8")) for p in sorted(EXAMPLES.glob("*.py"))}
+    assert wrong and not any(wrong.values()), {k: v for k, v in wrong.items() if v}
+
+
+def test_a_script_with_the_names_of_another_is_caught():
+    copied = "# File: a.py\n#\n# Launch it (`blender --python\n# examples/blender/a.py`).\n\nimport bpy\n"
+    assert _names_itself("a.py", copied) == []
+    assert len(_names_itself("b.py", copied)) == 2
+    assert _names_itself("a.py", "# File: a.py\n\nimport bpy\n") == ["no line says how to run it"]
 
 
 def test_character_anim_is_not_offered():
@@ -158,9 +189,31 @@ def test_every_parameter_that_sizes_a_build_is_bounded_and_budgeted():
     # to be added here, and so to LIMITS and the BUDGET.
     sizing = {
         "cards": {"mesh_res", "n_stack", "sphere_subdiv"},
+        "fluid-fan": {"res"},
+        "fluid-flag": {"res"},
+        "fluid-papers": {"res", "sheets"},
         "five-twist": {"n", "n_cylinders", "cylinder_radius", "half_length"},
         "noodle": {"n_grid", "n_segments"},
         "pdrd_chain": {"n_links"},
+        "tailor-closed-tube": {"n"},
+        "tailor-side-seam": {"n"},
+        "tailor-trousers": {"n"},
+        "tailor-overalls": {"n"},
+        "tailor-jeans": {"n"},
+        "tailor-sleeve-cap": {"n"},
+        "tailor-jacket": {"n"},
+        "tailor-vest": {"n"},
+        "tailor-shirt": {"n"},
+        "tailor-skirt": {"n"},
+        "tailor-pencil-skirt": {"n"},
+        "tailor-circle-skirt": {"n"},
+        "tailor-pleated-skirt": {"n", "pleats"},
+        "tailor-dress": {"n"},
+        "tailor-apron": {"n"},
+        "tailor-umbrella": {"n"},
+        "tailor-tote": {"n"},
+        "tailor-bucket-bag": {"n"},
+        "weight-maps": {"n"},
         "woven": {"n", "scale"},
         "yarn": {"offset", "res", "width"},
     }
@@ -168,7 +221,7 @@ def test_every_parameter_that_sizes_a_build_is_bounded_and_budgeted():
     assert set(found) == set(sizing)
     for key, names in sizing.items():
         assert {n for n, _, _ in found[key].limits} == names, key
-        if key != "pdrd_chain":
+        if key not in ("pdrd_chain", "weight-maps", "fluid-fan", "fluid-flag") and not key.startswith("tailor-"):
             assert found[key].budget is not None and set(found[key].budget.names) == names, key
 
 
@@ -392,3 +445,47 @@ def test_each_scripts_check_takes_the_defaults_and_refuses_what_stops_the_build(
         check = getattr(_script(example.key), "check", None)
         if check is not None:
             check(**_defaults(example))
+
+
+# ---------------------------------------------------------------------------
+# The rig builds each example at a size of its own, written down in three
+# scenarios. An example whose lowest size is raised refuses the old one, and
+# only a full rig run would say so.
+
+_SIZE_TABLES = {
+    "bl_blender_examples": "ARGS",
+    "bl_nodes_examples": "ARGS",
+    "bl_mcp_examples_bounded": "small",
+}
+
+
+def _size_table(scenario, name):
+    """The dict literal *name* of the code *scenario* runs in Blender."""
+    path = REPO_ROOT / "blender_addon" / "debug" / "scenarios" / f"{scenario}.py"
+    bodies = [n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+              if isinstance(n, ast.Constant) and isinstance(n.value, str) and f"{name} = {{" in n.value]
+    assert len(bodies) == 1, f"{scenario}: {name} found {len(bodies)} times"
+    found = [n.value for n in ast.walk(ast.parse(re.sub(r"<<(\w+)>>", r"\1", bodies[0])))
+             if isinstance(n, ast.Assign) and [getattr(t, "id", "") for t in n.targets] == [name]]
+    assert len(found) == 1 and isinstance(found[0], ast.Dict), f"{scenario}: {name}"
+    # Only the numbers matter here; a value the script computes has no limit.
+    return {key.value: {k.value: v.value for k, v in zip(row.keys, row.values) if isinstance(v, ast.Constant)}
+            for key, row in zip(found[0].keys, found[0].values)}
+
+
+def test_the_sizes_the_rig_builds_are_sizes_the_examples_take():
+    examples = _by_key()
+    refused = []
+    for scenario, name in _SIZE_TABLES.items():
+        table = _size_table(scenario, name)
+        assert any(key.startswith("tailor-") for key in table), scenario
+        for key, sizes in table.items():
+            if key not in examples:
+                assert _opted_out(EXAMPLES / f"{key}.py"), f"{scenario}: no example {key}"
+                continue
+            defaults = _defaults(examples[key])
+            assert set(sizes) <= set(defaults), f"{scenario}: {key} has no {set(sizes) - set(defaults)}"
+            refusal = catalog.limit_refusal(examples[key], defaults | sizes)
+            if refusal:
+                refused.append(f"{scenario}: {key}: {refusal}")
+    assert not refused, "\n".join(refused)

@@ -6,7 +6,7 @@
 //! The C ABI target: one [`Device`] over any library exporting `be_*`.
 //!
 //! `crates/ppf-cts-solver/src/kernels/seam/backend_abi.h` is the ABI in
-//! full, at version 2. It sits in the neutral kernel tree because it is the
+//! full, at version 3. It sits in the neutral kernel tree because it is the
 //! seam's own declaration rather than any target's: every target compiles it,
 //! and this file is the ONE Rust declaration of it that the header asks for. A
 //! second one anywhere would be the mirror pair the header exists to prevent,
@@ -42,20 +42,10 @@
 //!
 //! # What is bound, and what is deliberately not
 //!
-//! The header declares more than [`Device`] asks for. Bound here is what the
-//! trait's methods need, plus the three calls that are legal before
-//! `be_open` and are what make a stale library fail by name. NOT bound:
-//! `be_read_scalars`, `be_encode_fill`, `be_diag_drain`,
-//! `be_handle_label`, `be_arena_count`, `be_bytes_used`,
-//! `be_encoder_length` and `be_shader_cache_report`. Each lands with the
-//! trait method that calls it: a declaration nothing calls is a mirror pair with
-//! no reader, which is the shape this ABI exists to remove.
-//!
-//! `be_kernel_id_by_name` is not bound for a different reason, and it is a
-//! conclusion rather than a postponement: the table cross-check at open already
-//! establishes the mapping in both directions. The counts are equal and every id
-//! carries the same name on both sides, so the mapping is a bijection and asking
-//! for the reverse lookup would re-derive what has been proved.
+//! Bound here is what the trait's methods need, plus the three calls that are
+//! legal before `be_open` and are what make a stale library fail by name. The
+//! header declares nothing else: a declaration nothing calls is a mirror pair
+//! with no reader, which is the shape this ABI exists to remove.
 
 // What the mirrored declarations below need. The binding needs more, and takes
 // it inside its own gate rather than here, so that the ungated half of this file
@@ -73,7 +63,7 @@ use crate::{Extent, Fault, Handle};
 // ===========================================================================
 
 /// `PPF_BE_ABI_VERSION`. Bumped on any change to a declaration in the header.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 6;
 
 /// `PPF_BE_MAX_ARGS_BYTES`. The portable per-argument cap, taken well short of
 /// Metal's own 32752 B device cliff, which kills the process with SIGABRT and
@@ -160,10 +150,9 @@ pub struct BeLayoutProbe {
     pub device_info_size: u32,
     pub config_size: u32,
     pub region_info_size: u32,
-    pub shader_cache_report_size: u32,
     pub max_args_bytes: u32,
     pub max_arenas: u32,
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 4],
 }
 
 /// `BeError`. Caller-owned storage, fixed size, never allocated by the
@@ -228,10 +217,6 @@ pub struct BeDiagSummary {
     pub assert_hit: i32,
     pub reserved: i32,
     pub assert_record: BeDiagRecord,
-    pub trace_written: u64,
-    pub trace_dropped: u64,
-    pub trace_count: u32,
-    pub reserved2: u32,
 }
 
 /// `BeExtent`.
@@ -244,17 +229,15 @@ pub struct BeExtent {
     pub scratch_bytes: u32,
 }
 
-/// `BeDeviceInfo`. Reporting and limits only.
+/// `BeDeviceInfo`. Reporting only.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct BeDeviceInfo {
     pub device_name: [c_char; 128],
     pub max_arenas: u32,
-    pub max_arena_bytes: u64,
-    pub max_threads_per_group: u32,
-    pub max_group_scratch_bytes: u32,
     pub faults_on_oob: i32,
     pub supports_deferred_regions: i32,
+    pub submits_without_waiting: i32,
 }
 
 impl Default for BeDeviceInfo {
@@ -262,11 +245,9 @@ impl Default for BeDeviceInfo {
         BeDeviceInfo {
             device_name: [0; 128],
             max_arenas: 0,
-            max_arena_bytes: 0,
-            max_threads_per_group: 0,
-            max_group_scratch_bytes: 0,
             faults_on_oob: 0,
             supports_deferred_regions: 0,
+            submits_without_waiting: 0,
         }
     }
 }
@@ -297,26 +278,6 @@ pub struct BeRegionInfo {
     pub allocator_generation: u64,
 }
 
-/// `BeShaderCacheReport`. Mirrored because its size is one of the fields
-/// `be_layout_probe` compares, not because anything here reads it yet.
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
-pub struct BeShaderCacheReport {
-    pub libraries: u32,
-    pub libraries_prebuilt: u32,
-    pub caches_loaded: u32,
-    pub caches_started: u32,
-    pub caches_written: u32,
-    pub pipeline_hits: u32,
-    pub pipeline_misses: u32,
-    pub pipelines_uncached: u32,
-    pub compile_ms: f64,
-    pub prebuilt_load_ms: f64,
-    pub cache_open_ms: f64,
-    pub pipeline_ms: f64,
-    pub serialize_ms: f64,
-}
-
 /// `BeLogFn`. Must not unwind and must not call back into the library.
 pub type BeLogFn = extern "C" fn(context: *mut c_void, level: i32, message: *const c_char);
 
@@ -326,9 +287,6 @@ pub struct BeBackendConfig {
     pub abi_version: u32,
     pub poison_byte: i32,
     pub require_deferred_regions: i32,
-    pub diag_ring_slots: u32,
-    pub pipeline_cache_dir: *const c_char,
-    pub library_dir: *const c_char,
     pub log: Option<BeLogFn>,
     pub log_context: *mut c_void,
     pub repeatable: i32,
@@ -342,7 +300,7 @@ pub struct BeBackendConfig {
 const _: () = assert!(std::mem::size_of::<Handle>() == 16);
 const _: () = assert!(std::mem::size_of::<BeDiagRecord>() == 32);
 const _: () = assert!(std::mem::size_of::<BeExtent>() == 16);
-const _: () = assert!(std::mem::size_of::<BeDiagSummary>() == 72);
+const _: () = assert!(std::mem::size_of::<BeDiagSummary>() == 48);
 const _: () = assert!(std::mem::size_of::<BeCounters>() == 80);
 
 // ===========================================================================
@@ -368,10 +326,9 @@ pub fn expected_layout() -> BeLayoutProbe {
         device_info_size: std::mem::size_of::<BeDeviceInfo>() as u32,
         config_size: std::mem::size_of::<BeBackendConfig>() as u32,
         region_info_size: std::mem::size_of::<BeRegionInfo>() as u32,
-        shader_cache_report_size: std::mem::size_of::<BeShaderCacheReport>() as u32,
         max_args_bytes: MAX_ARGS_BYTES,
         max_arenas: MAX_ARENAS,
-        reserved: [0; 3],
+        reserved: [0; 4],
     }
 }
 
@@ -388,7 +345,7 @@ pub fn expected_layout() -> BeLayoutProbe {
 /// that filled it is not disagreeing about anything this build reads.
 pub fn compare_layout(probe: &BeLayoutProbe) -> Result<(), String> {
     let want = expected_layout();
-    let fields: [(&str, u32, u32); 15] = [
+    let fields: [(&str, u32, u32); 14] = [
         ("abi_version", want.abi_version, probe.abi_version),
         ("handle_size", want.handle_size, probe.handle_size),
         ("handle_align", want.handle_align, probe.handle_align),
@@ -401,11 +358,6 @@ pub fn compare_layout(probe: &BeLayoutProbe) -> Result<(), String> {
         ("device_info_size", want.device_info_size, probe.device_info_size),
         ("config_size", want.config_size, probe.config_size),
         ("region_info_size", want.region_info_size, probe.region_info_size),
-        (
-            "shader_cache_report_size",
-            want.shader_cache_report_size,
-            probe.shader_cache_report_size,
-        ),
         ("max_args_bytes", want.max_args_bytes, probe.max_args_bytes),
         ("max_arenas", want.max_arenas, probe.max_arenas),
     ];
@@ -524,7 +476,6 @@ mod bound {
             count: usize,
             elem_size: usize,
             align: usize,
-            label: *const c_char,
             out: *mut Handle,
             err: *mut BeError,
         ) -> i32;
@@ -641,11 +592,15 @@ mod bound {
             out_diag: *mut BeDiagSummary,
             err: *mut BeError,
         ) -> i32;
+        pub fn be_wait(
+            be: *mut BeBackend,
+            out_diag: *mut BeDiagSummary,
+            out_submit: *mut u32,
+            err: *mut BeError,
+        ) -> i32;
         pub fn be_region_release(be: *mut BeBackend, region: *mut BeRegion);
 
-        // The diagnostic channel. Only the file resolver is bound: the ring
-        // drain lands with the trace oracle, which has nothing to compare
-        // against while one target implements the trait.
+        // The diagnostic channel's file resolver.
         pub fn be_diag_file_path(
             be: *mut BeBackend,
             file_id: u32,
@@ -679,8 +634,8 @@ mod device_impl {
     /// A callback rather than a default, because the obvious default is a
     /// defect: anything this process writes to stderr lands in the session's
     /// error.log and the frontend reports a run with a non-empty error.log as a
-    /// failure, so "the pipeline archive was stale, I recompiled" would turn a
-    /// slow start into a reported crash. The driver decides; the library only
+    /// failure, so a note about a recovered condition would turn a good run into a
+    /// reported crash. The driver decides; the library only
     /// chooses whether a message is worth emitting.
     pub type LogSink = fn(level: i32, message: &str);
 
@@ -726,11 +681,6 @@ mod device_impl {
         /// failure instead of a number that drifts inside the run-to-run
         /// envelope.
         pub require_deferred_regions: bool,
-        /// Records the diagnostic ring holds before it starts DROPPING, never
-        /// wrapping.
-        pub diag_ring_slots: u32,
-        pub pipeline_cache_dir: Option<CString>,
-        pub library_dir: Option<CString>,
         pub log: LogSink,
         /// Every dispatch leaves the same bytes on every run on this device and
         /// build. A library that cannot do it refuses the open.
@@ -747,9 +697,6 @@ mod device_impl {
             OpenConfig {
                 poison_byte: None,
                 require_deferred_regions: false,
-                diag_ring_slots: 1024,
-                pipeline_cache_dir: None,
-                library_dir: None,
                 log,
                 repeatable: false,
             }
@@ -795,6 +742,16 @@ mod device_impl {
         /// moves a string the library is holding.
         labels: Vec<CString>,
         label_index: HashMap<&'static str, usize>,
+        /// Whether a submit may leave its wait and its diagnostics to
+        /// [`Device::wait`].
+        defers: bool,
+        /// The label of every submit and replay issued since the last wait, in
+        /// order, which is what the ordinal `be_wait` answers indexes.
+        issued: Vec<&'static str>,
+        /// A replay is among them. The library takes one at a time.
+        replay_issued: bool,
+        /// What [`Device::take_late_failure`] hands over.
+        late: Option<Fault>,
         repeatable: bool,
         /// Kept alive because `be_open` was given its address.
         log_context: *mut LogContext,
@@ -864,15 +821,6 @@ mod device_impl {
                 abi_version: ABI_VERSION,
                 poison_byte: config.poison_byte.map_or(-1, i32::from),
                 require_deferred_regions: i32::from(config.require_deferred_regions),
-                diag_ring_slots: config.diag_ring_slots,
-                pipeline_cache_dir: config
-                    .pipeline_cache_dir
-                    .as_ref()
-                    .map_or(std::ptr::null(), |p| p.as_ptr()),
-                library_dir: config
-                    .library_dir
-                    .as_ref()
-                    .map_or(std::ptr::null(), |p| p.as_ptr()),
                 log: Some(log_trampoline),
                 log_context: log_context.cast::<c_void>(),
                 repeatable: i32::from(config.repeatable),
@@ -898,19 +846,24 @@ mod device_impl {
                 missing: Vec::new(),
                 labels: Vec::new(),
                 label_index: HashMap::new(),
+                defers: false,
+                issued: Vec::new(),
+                replay_issued: false,
+                late: None,
                 repeatable: config.repeatable,
                 log_context,
             };
-            device.info = device.read_info();
+            let mut raw = BeDeviceInfo::default();
+            be_info(backend, &mut raw);
+            device.defers = raw.submits_without_waiting != 0;
+            device.info = device.read_info(&raw);
             device.missing = device.cross_check_table()?;
             Ok(device)
         }
 
         /// The name the library reports for itself, which is the only place a
         /// target is named on this path.
-        unsafe fn read_info(&self) -> DeviceInfo {
-            let mut raw = BeDeviceInfo::default();
-            be_info(self.backend, &mut raw);
+        unsafe fn read_info(&self, raw: &BeDeviceInfo) -> DeviceInfo {
             let name = be_backend_name();
             let backend: &'static str = if name.is_null() {
                 "unnamed"
@@ -1014,8 +967,8 @@ mod device_impl {
             self.labels[index].as_ptr()
         }
 
-        /// Distinct labels interned so far, which is one per allocation site
-        /// and one per region name rather than one per call.
+        /// Distinct labels interned so far, which is one per region name
+        /// rather than one per call.
         ///
         /// It is here because the ABI requires a label to outlive the backend
         /// and Rust's `&'static str` is not NUL-terminated, so the copies have
@@ -1050,6 +1003,80 @@ mod device_impl {
                 failures: summary.failures,
                 first,
             }
+        }
+
+        /// Append what the device recorded to the platform fault it caused.
+        ///
+        /// A FAILING BOUNDARY THAT ALSO RECORDED SOMETHING REPORTS BOTH, and it
+        /// stays a Platform fault while doing so.
+        ///
+        /// The status names the call that reported the failure; the record names
+        /// the check that failed, its file, its line and four captured values,
+        /// and it is the one of the two that says WHY. Returning the record
+        /// INSTEAD would drop the status, the call name and the library's
+        /// detail, and would change the fault's VARIANT, which callers map to a
+        /// crash kind: a device fault would start being reported as a failed
+        /// assertion.
+        fn with_record(mut fault: Fault, diag: &Diag) -> Fault {
+            if !diag.is_clean() {
+                if let Fault::Platform { detail, .. } = &mut fault {
+                    detail.push_str(&format!(
+                        "; the device also recorded {} failing check(s)",
+                        diag.failures
+                    ));
+                    if let Some(first) = &diag.first {
+                        detail.push_str(&format!(", first at {first}"));
+                    }
+                }
+            }
+            fault
+        }
+
+        /// Wait for every submit issued since the last wait and render the one
+        /// verdict on all of them. `failed` is a call that has already failed,
+        /// with the fault it answered.
+        ///
+        /// `own` says the last submit issued belongs to the caller, so a check
+        /// that failed in it is the caller's to report and not a late one.
+        fn settle(&mut self, failed: Option<Fault>, own: bool) -> Result<(), Fault> {
+            if self.issued.is_empty() {
+                return failed.map_or(Ok(()), Err);
+            }
+            let mut summary = BeDiagSummary::default();
+            let mut submit = u32::MAX;
+            let mut err = BeError::slot();
+            // Safety: the three slots are caller-owned.
+            let code =
+                unsafe { be_wait(self.backend, &mut summary, &mut submit, &mut err) };
+            let diag = self.diag_from(&summary);
+            let last = self.issued.len() - 1;
+            let claimed = self.issued.get(submit as usize).copied();
+            let region = claimed.unwrap_or(self.issued[last]);
+            let waited_for = self.issued.join(", ");
+            self.issued.clear();
+            self.replay_issued = false;
+            let failed = failed.or_else(|| {
+                (code != status::OK).then(|| fault_from(code, &err, "be_wait"))
+            });
+            let earlier = claimed.is_some() && (submit as usize) < last;
+            let fault = match failed {
+                None if diag.is_clean() => return Ok(()),
+                None => Fault::Device { region, diag },
+                // THE CHECK CAME FIRST. Work issued after a failed check ran on
+                // what that check refused, so a failure of a LATER submit is its
+                // consequence, and the check is the one to report.
+                Some(_) if earlier => Fault::Device { region, diag },
+                Some(mut fault) => {
+                    if let Fault::Platform { detail, .. } = &mut fault {
+                        detail.push_str(&format!(" (while running {waited_for})"));
+                    }
+                    Self::with_record(fault, &diag)
+                }
+            };
+            if earlier || !own {
+                self.late.get_or_insert_with(|| fault.clone());
+            }
+            Err(fault)
         }
 
         fn diag_file(&self, file_id: u32) -> String {
@@ -1252,11 +1279,17 @@ mod device_impl {
                 return Err(fault_from(code, &err, "be_encode_fill"));
             }
             let mut summary = BeDiagSummary::default();
+            let slot = if self.defers {
+                self.issued.push("fill_zero");
+                std::ptr::null_mut()
+            } else {
+                &mut summary
+            };
             // Safety: submit closes the encoder whatever it returns, so the
             // pointer is not used again.
-            let code = unsafe { be_encode_submit(encoder, &mut summary, &mut err) };
+            let code = unsafe { be_encode_submit(encoder, slot, &mut err) };
             if code != status::OK {
-                return Err(fault_from(code, &err, "be_encode_submit"));
+                return self.settle(Some(fault_from(code, &err, "be_encode_submit")), true);
             }
             Ok(())
         }
@@ -1299,21 +1332,11 @@ mod device_impl {
             align: usize,
             label: AllocLabel,
         ) -> Result<Handle, Fault> {
-            let name = self.c_label(label.0);
             let mut handle = Handle::NONE;
             let mut err = BeError::slot();
-            // Safety: the label outlives the backend, and the two out pointers
-            // address caller-owned storage.
+            // Safety: the two out pointers address caller-owned storage.
             let code = unsafe {
-                be_alloc(
-                    self.backend,
-                    count,
-                    elem_size,
-                    align,
-                    name,
-                    &mut handle,
-                    &mut err,
-                )
+                be_alloc(self.backend, count, elem_size, align, &mut handle, &mut err)
             };
             if code != status::OK {
                 return Err(Fault::Alloc {
@@ -1456,10 +1479,9 @@ mod device_impl {
                     &mut err,
                 )
             };
-            if code != status::OK {
-                return Err(fault_from(code, &err, "be_read"));
-            }
-            Ok(())
+            // THE READ WAITED, so what the work before it recorded is due now. A
+            // read that failed because that work faulted reports the work.
+            self.settle((code != status::OK).then(|| fault_from(code, &err, "be_read")), false)
         }
 
         /// THE ADDRESS, WHERE THE LIBRARY HAS ONE. A NULL answer is not a
@@ -1529,37 +1551,27 @@ mod device_impl {
                 unsafe { be_encode_abandon(encoder) };
                 return Err(fault);
             }
+            if self.defers {
+                self.issued.push(region);
+                // Safety: as below; NULL leaves the diagnostics to `be_wait`,
+                // which this library declared it supports.
+                let code =
+                    unsafe { be_encode_submit(encoder, std::ptr::null_mut(), &mut err) };
+                if code != status::OK {
+                    self.settle(Some(fault_from(code, &err, "be_encode_submit")), true)?;
+                }
+                return Ok(Diag::default());
+            }
             let mut summary = BeDiagSummary::default();
             // Safety: submit closes the encoder, whatever it returns, so the
             // pointer is not used again.
             let code = unsafe { be_encode_submit(encoder, &mut summary, &mut err) };
             let diag = self.diag_from(&summary);
             if code != status::OK {
-                // A FAILING BOUNDARY THAT ALSO RECORDED SOMETHING REPORTS BOTH,
-                // and it stays a Platform fault while doing so.
-                //
-                // The status names the call that reported the failure; the
-                // record names the check that failed, its file, its line and
-                // four captured values, and it is the one of the two that says
-                // WHY. Returning the record INSTEAD would drop the status, the
-                // call name and the library's detail, and would change the
-                // fault's VARIANT, which callers map to a crash kind: a device
-                // fault would start being reported as a failed assertion. So
-                // the record is appended to the detail the platform fault
-                // already carries.
-                let mut fault = fault_from(code, &err, "be_encode_submit");
-                if !diag.is_clean() {
-                    if let Fault::Platform { detail, .. } = &mut fault {
-                        detail.push_str(&format!(
-                            "; the device also recorded {} failing check(s)",
-                            diag.failures
-                        ));
-                        if let Some(first) = &diag.first {
-                            detail.push_str(&format!(", first at {first}"));
-                        }
-                    }
-                }
-                return Err(fault);
+                return Err(Self::with_record(
+                    fault_from(code, &err, "be_encode_submit"),
+                    &diag,
+                ));
             }
             if diag.is_clean() {
                 Ok(diag)
@@ -1606,12 +1618,30 @@ mod device_impl {
             })
         }
 
+        fn wait(&mut self) -> Result<(), Fault> {
+            self.settle(None, true)
+        }
+
+        fn take_late_failure(&mut self) -> Option<Fault> {
+            self.late.take()
+        }
+
         fn replay(&mut self, region: &AbiRegion, repeats: u32) -> Result<Diag, Fault> {
+            if self.replay_issued {
+                self.settle(None, false)?;
+            }
             let mut summary = BeDiagSummary::default();
             let mut err = BeError::slot();
-            // Safety: the region is live until `release`.
+            let slot = if self.defers {
+                std::ptr::null_mut()
+            } else {
+                &mut summary
+            };
+            // Safety: the region is live until `release`, and a NULL slot goes
+            // only to a library that declared it leaves the diagnostics to
+            // `be_wait`.
             let code = unsafe {
-                be_replay(self.backend, region.region, repeats, &mut summary, &mut err)
+                be_replay(self.backend, region.region, repeats, slot, &mut err)
             };
             if code == status::STALE_REGION {
                 // The one status that maps onto a fault carrying its own
@@ -1623,24 +1653,17 @@ mod device_impl {
                     now: self.allocator_generation(),
                 });
             }
+            if self.defers {
+                self.issued.push(region.label);
+                self.replay_issued = true;
+                if code != status::OK {
+                    self.settle(Some(fault_from(code, &err, "be_replay")), true)?;
+                }
+                return Ok(Diag::default());
+            }
             let diag = self.diag_from(&summary);
             if code != status::OK {
-                // The same rule as `submit`: a failing replay that also
-                // recorded something reports both, and stays the fault variant
-                // its status names.
-                let mut fault = fault_from(code, &err, "be_replay");
-                if !diag.is_clean() {
-                    if let Fault::Platform { detail, .. } = &mut fault {
-                        detail.push_str(&format!(
-                            "; the device also recorded {} failing check(s)",
-                            diag.failures
-                        ));
-                        if let Some(first) = &diag.first {
-                            detail.push_str(&format!(", first at {first}"));
-                        }
-                    }
-                }
-                return Err(fault);
+                return Err(Self::with_record(fault_from(code, &err, "be_replay"), &diag));
             }
             if diag.is_clean() {
                 Ok(diag)
@@ -1764,6 +1787,10 @@ pub mod test_double {
     /// count in the summary, which is the distinction the header draws.
     pub static FAILING_THREADS: AtomicU64 = AtomicU64::new(0);
 
+    /// Whether the double leaves a submit's diagnostics to `be_wait`, as the
+    /// CUDA library does. Off by default, for the reason `HOST_PTR_KNOB` is.
+    pub static DEFER_KNOB: AtomicU32 = AtomicU32::new(0);
+
     /// Takes the knobs and returns them to their honest settings first, so a
     /// test never inherits the previous one's.
     pub fn acquire() -> MutexGuard<'static, ()> {
@@ -1773,6 +1800,7 @@ pub mod test_double {
         TABLE_KNOB.store(TABLE_MATCHES, Ordering::SeqCst);
         HOST_PTR_KNOB.store(HOST_PTR_ABSENT, Ordering::SeqCst);
         FAILING_THREADS.store(0, Ordering::SeqCst);
+        DEFER_KNOB.store(0, Ordering::SeqCst);
         guard
     }
 
@@ -1808,6 +1836,10 @@ pub mod test_double {
         arenas: Vec<Option<Vec<u8>>>,
         generation: u64,
         counters: BeCounters,
+        /// Submits since the last `be_wait`, and the first of them that failed a
+        /// check with what it recorded.
+        submits: u32,
+        claimed: Option<(u32, BeDiagSummary)>,
         log: Option<BeLogFn>,
         log_context: *mut c_void,
     }
@@ -1863,6 +1895,8 @@ pub mod test_double {
             arenas: Vec::new(),
             generation: 0,
             counters: BeCounters::default(),
+            submits: 0,
+            claimed: None,
             log: config.log,
             log_context: config.log_context,
         }));
@@ -1883,11 +1917,9 @@ pub mod test_double {
     pub unsafe extern "C" fn be_info(_be: *mut BeBackend, out: *mut BeDeviceInfo) {
         let mut info = BeDeviceInfo {
             max_arenas: super::MAX_ARENAS,
-            max_arena_bytes: 1 << 30,
-            max_threads_per_group: 1024,
-            max_group_scratch_bytes: 32768,
             faults_on_oob: 1,
             supports_deferred_regions: 1,
+            submits_without_waiting: DEFER_KNOB.load(Ordering::SeqCst) as i32,
             ..BeDeviceInfo::default()
         };
         for (slot, byte) in info.device_name.iter_mut().zip(b"stub device\0") {
@@ -1968,7 +2000,6 @@ pub mod test_double {
         count: usize,
         elem_size: usize,
         align: usize,
-        _label: *const c_char,
         out: *mut Handle,
         err: *mut BeError,
     ) -> i32 {
@@ -2262,6 +2293,41 @@ pub mod test_double {
         status::OK
     }
 
+    /// Hands the diagnostics to the caller, or keeps them for `be_wait`.
+    fn report(backend: &mut Backend, out_diag: *mut BeDiagSummary) {
+        let summary = summary_now();
+        if !out_diag.is_null() {
+            backend.counters.syncs += 1;
+            unsafe { *out_diag = summary };
+            return;
+        }
+        if summary.assert_hit != 0 && backend.claimed.is_none() {
+            backend.claimed = Some((backend.submits, summary));
+        }
+        backend.submits += 1;
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn be_wait(
+        be: *mut BeBackend,
+        out_diag: *mut BeDiagSummary,
+        out_submit: *mut u32,
+        _err: *mut BeError,
+    ) -> i32 {
+        let backend = unsafe { &mut *be.cast::<Backend>() };
+        backend.counters.syncs += 1;
+        backend.submits = 0;
+        let (submit, summary) = backend
+            .claimed
+            .take()
+            .unwrap_or((u32::MAX, BeDiagSummary::default()));
+        unsafe {
+            *out_submit = submit;
+            *out_diag = summary;
+        }
+        status::OK
+    }
+
     fn summary_now() -> BeDiagSummary {
         let failures = FAILING_THREADS.load(Ordering::SeqCst);
         BeDiagSummary {
@@ -2290,11 +2356,10 @@ pub mod test_double {
             return status::MISUSE;
         }
         let backend = unsafe { &mut *encoder.backend };
-        backend.counters.syncs += 1;
         backend.counters.dispatches += encoder.ops.len() as u64;
         // OK FOR WORK THAT RAN, EVEN WITH FAILING THREADS. The counts land in
         // the summary and the driver renders the verdict.
-        unsafe { *out_diag = summary_now() };
+        report(backend, out_diag);
         status::OK
     }
 
@@ -2365,12 +2430,11 @@ pub mod test_double {
                 return status::MISUSE;
             }
         }
-        backend.counters.syncs += 1;
         backend.counters.replays += 1;
         backend.counters.replay_repeats += u64::from(repeats);
         backend.counters.regions_deferred += 1;
         backend.counters.dispatches += region.ops.len() as u64 * u64::from(repeats);
-        unsafe { *out_diag = summary_now() };
+        report(backend, out_diag);
         status::OK
     }
 
@@ -2535,7 +2599,7 @@ mod tests {
         // They are padding for a later revision of the header, so a library that
         // filled them is not disagreeing about anything this build reads.
         let mut probe = expected_layout();
-        probe.reserved = [1, 2, 3];
+        probe.reserved = [1, 2, 3, 4];
         assert_eq!(compare_layout(&probe), Ok(()));
     }
 
@@ -2547,7 +2611,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Handle>(), 16);
         assert_eq!(std::mem::size_of::<BeDiagRecord>(), 32);
         assert_eq!(std::mem::size_of::<BeExtent>(), 16);
-        assert_eq!(std::mem::size_of::<BeDiagSummary>(), 72);
+        assert_eq!(std::mem::size_of::<BeDiagSummary>(), 48);
         assert_eq!(std::mem::size_of::<BeCounters>(), 80);
     }
 
@@ -2892,10 +2956,11 @@ mod tests {
     fn a_label_is_interned_once_however_often_it_is_used() {
         let _guard = stub::acquire();
         let mut device = open();
+        let handle = device
+            .alloc(1, 4, 4, AllocLabel("test.repeated"))
+            .expect("one float");
         for _ in 0..8 {
-            device
-                .alloc(1, 4, 4, AllocLabel("test.repeated"))
-                .expect("one float");
+            device.fill_zero(handle, 4).expect("a fill");
         }
         assert_eq!(device.label_count(), 1);
     }
@@ -2979,6 +3044,55 @@ mod tests {
         // channel recorded into a file name.
         assert_eq!(first.file, "stub_kernel.kernel.cpp");
         assert_eq!(first.line, 314);
+    }
+
+    /// A library that does not wait inside a submit reports a failed check at the
+    /// next read, and the report still names the region it failed in.
+    #[test]
+    fn a_check_that_failed_in_unwaited_work_names_its_own_region() {
+        let _knobs = stub::acquire();
+        stub::DEFER_KNOB.store(1, Ordering::SeqCst);
+        let mut device = open();
+        let mut buffer = Buffer::<f32>::none();
+        buffer.size(&mut device, 4, AllocLabel("test.late")).expect("alloc");
+        device.wait().expect("a clean start");
+        let args = StubArgs { count: 4, scale: 1.0, first: 0, seam_arena_count: 0 };
+        let launch = |device: &mut AbiDevice, region, failing| {
+            stub::FAILING_THREADS.store(failing, Ordering::SeqCst);
+            // Safety: the record names no buffer.
+            device.run(region, |e| unsafe { e.elements(&args, 4) })
+        };
+        let syncs = device.counters().syncs;
+        launch(&mut device, "before", 0).expect("issued");
+        launch(&mut device, "guilty", 3).expect("issued, and not waited for");
+        launch(&mut device, "after", 0).expect("issued past the failure");
+        assert_eq!(device.counters().syncs, syncs, "no submit waited");
+
+        let fault = buffer.read(&mut device, 0, &mut [0.0f32; 4]).expect_err("the check is due");
+        let Fault::Device { region, diag } = fault else {
+            panic!("a failed check is a device fault, got {fault}");
+        };
+        assert_eq!((region, diag.failures), ("guilty", 3));
+        // The reader may have wrapped the fault in a message about the read, so
+        // the device hands the fault itself over, once.
+        assert!(matches!(
+            device.take_late_failure(),
+            Some(Fault::Device { region: "guilty", .. })
+        ));
+        assert!(device.take_late_failure().is_none());
+        buffer.read(&mut device, 0, &mut [0.0f32; 4]).expect("reported once");
+
+        // `run_and_wait` reports its own check, which is not a late one, and an
+        // earlier region's under that region's name, which is.
+        stub::FAILING_THREADS.store(1, Ordering::SeqCst);
+        let own = device.run_and_wait("own", |e| unsafe { e.elements(&args, 4) });
+        assert!(matches!(own, Err(Fault::Device { region: "own", .. })), "{own:?}");
+        assert!(device.take_late_failure().is_none());
+        launch(&mut device, "earlier", 1).expect("issued");
+        stub::FAILING_THREADS.store(0, Ordering::SeqCst);
+        let late = device.run_and_wait("own", |e| unsafe { e.elements(&args, 4) });
+        assert!(matches!(late, Err(Fault::Device { region: "earlier", .. })), "{late:?}");
+        assert!(device.take_late_failure().is_some());
     }
 
     #[test]

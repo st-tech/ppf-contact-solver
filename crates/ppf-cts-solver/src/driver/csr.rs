@@ -34,10 +34,6 @@
 //! 40 seconds instead of a fraction of one. A divergence with no wrong answer
 //! attached is exactly the kind nobody finds.
 
-// Every function here is reached from this module's own tests and from nowhere
-// else, which is what the module documentation above says it is for.
-#![allow(dead_code)]
-
 // THE FOUR SHIM HELPERS THIS MODULE NAMES, AND WHY EACH IS A HELPER.
 //
 // None of them takes a thread range, so none of them is a dispatch: each is one
@@ -58,6 +54,7 @@ extern "C" {
     fn merge_runs_abi(a: *const u32, na: u32, b: *const u32, nb: u32, out: *mut u32);
     fn row_dedupe_abi(
         index: *mut u32,
+        arrival: *mut u32,
         value: *mut f32,
         count: u32,
         carried: u32,
@@ -102,7 +99,7 @@ pub struct Compacted {
     pub appended_begin: u32,
 }
 
-/// Compact a row in place, dropping zero blocks and folding duplicates.
+/// Compact a row in place, folding duplicates and dropping zero blocks.
 ///
 /// `carried` is the width of the pattern the row searched before appending, and
 /// the caller owns that invariant: a smaller value is safe and wasteful, a larger
@@ -114,10 +111,12 @@ pub fn row_dedupe(index: &mut [u32], value: &mut [f32], carried: u32) -> Compact
         9 * index.len(),
         "one 3x3 block per index entry"
     );
+    let mut arrival = vec![0u32; index.len()];
     let mut appended_begin = 0u32;
     let surviving = unsafe {
         row_dedupe_abi(
             index.as_mut_ptr(),
+            arrival.as_mut_ptr(),
             value.as_mut_ptr(),
             count,
             carried,

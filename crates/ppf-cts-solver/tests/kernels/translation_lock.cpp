@@ -222,7 +222,7 @@ void project_one_body(unsigned joint_mode, const Vec3f &joint_axis,
                       unsigned rotation_lock, const Vec3f &rotation_axis,
                       unsigned rotation_mode, float *reduced,
                       const char *what,
-                      unsigned translation_mode = LOCK_TRANSLATION_MODE_AXIS) {
+                      unsigned translation_mode = TRANSLATION_LOCK_AXIS) {
     ChunkDiag diag{};
     pdrd_project_body_dofs_row(&joint_mode, &joint_axis, &translation_lock,
                                &translation_axis, &translation_mode,
@@ -357,9 +357,9 @@ void test_pdrd_all_axes_modes_remove_their_whole_block() {
 
     float translation_only[6] = {3.0f, -7.0f, 11.0f, 2.0f, -5.0f, 13.0f};
     project_one_body(PDRD_JOINT_FREE, zero_axis, 0u, zero_axis,
-                     PDRD_CLOTH_MARKER, zero_axis, LOCK_MODE_ALLOW_ONLY,
+                     PDRD_CLOTH_MARKER, zero_axis, ROTATION_LOCK_ALLOW_ONLY,
                      translation_only, "all-axes translation",
-                     LOCK_TRANSLATION_MODE_ALL);
+                     TRANSLATION_LOCK_ALL);
     check(near(translation_only[0], 0.0f) && near(translation_only[1], 0.0f) &&
               near(translation_only[2], 0.0f),
           "an all-axes translation lock removes the whole translation block");
@@ -369,7 +369,7 @@ void test_pdrd_all_axes_modes_remove_their_whole_block() {
 
     float rotation_only[6] = {3.0f, -7.0f, 11.0f, 2.0f, -5.0f, 13.0f};
     project_one_body(PDRD_JOINT_FREE, zero_axis, PDRD_CLOTH_MARKER, zero_axis,
-                     0u, zero_axis, LOCK_MODE_ALL, rotation_only,
+                     0u, zero_axis, ROTATION_LOCK_ALL, rotation_only,
                      "all-axes rotation");
     check(near(rotation_only[3], 0.0f) && near(rotation_only[4], 0.0f) &&
               near(rotation_only[5], 0.0f),
@@ -385,8 +385,8 @@ void test_pdrd_all_axes_modes_remove_their_whole_block() {
     // it.
     float both[6] = {3.0f, -7.0f, 11.0f, 2.0f, -5.0f, 13.0f};
     project_one_body(PDRD_JOINT_FREE, zero_axis, 0u, zero_axis, 0u, zero_axis,
-                     LOCK_MODE_ALL, both, "both all-axes locks",
-                     LOCK_TRANSLATION_MODE_ALL);
+                     ROTATION_LOCK_ALL, both, "both all-axes locks",
+                     TRANSLATION_LOCK_ALL);
     bool frozen = true;
     for (float value : both) frozen &= near(value, 0.0f);
     check(frozen, "both all-axes locks together freeze all six reduced DOFs");

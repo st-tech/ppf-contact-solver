@@ -875,6 +875,13 @@ class DriverHelpers:
             if s.solver.name == "FAILED":
                 return saw_running
             time.sleep(0.05)
+        # A run still at work is not a run that was waited for: returned as
+        # one, what came next met a running solver (a Fetch All refused, say).
+        s = self.facade.engine.state
+        if s.solver.name in ("STARTING", "RUNNING", "SAVING"):
+            raise RuntimeError(
+                f"the run is not over after {timeout:.0f} s: "
+                f"solver={s.solver.name} frame={s.frame}")
         return saw_running
 
     def force_frame_query(self, *, expected_frames, timeout=30.0):
@@ -982,27 +989,30 @@ class DriverHelpers:
         # dispatch FetchRequested, drain the modal in-driver via
         # direct apply_animation calls (the modal can't fire while we
         # hold the main thread).
-        # A fetch requested while the engine is busy is dropped, and the
-        # loops below would then drain only what the live fetch delivered
-        # and report a total of 0.
+        # It returns only with every frame applied, and raises otherwise: a
+        # refused or unfinished fetch leaves the PC2 caches with whatever the
+        # live fetch delivered, which holds the start pose in between and
+        # still has the full sample count.
         self.wait_not_busy(timeout=fetch_timeout)
         self.facade.runner.clear_fetched_frames()
-        self.com.fetch()
+        fetch_id = self.com.fetch()
+        self.taken_up(fetch_id, "Fetch All")
         deadline = time.time() + fetch_timeout
         while time.time() < deadline:
             self.facade.engine.dispatch(self.events.PollTick())
             self.facade.tick()
             s = self.facade.engine.state
-            if s.activity.name == "APPLYING":
-                break
-            if (s.activity.name == "IDLE"
-                    and s.solver.name in ("READY", "RESUMABLE")):
+            # IDLE after an accepted fetch is a fetch that has ended, whatever
+            # the solver: a FAILED one never turns READY.
+            if s.activity.name in ("APPLYING", "IDLE"):
                 break
             time.sleep(0.2)
 
         runner = self.facade.runner
+        # ``drain_timeout`` bounds a stall, not the whole drain: on a loaded
+        # host one frame can take over half a second to apply.
         deadline = time.time() + drain_timeout
-        applied = total = 0
+        applied = total = most = 0
         while time.time() < deadline:
             self.facade.tick()
             self.client.apply_animation()
@@ -1010,12 +1020,31 @@ class DriverHelpers:
                 queued = len(runner._anim_frames)
                 applied = runner._anim_applied
                 total = runner._anim_total
+            if applied > most:
+                most = applied
+                deadline = time.time() + drain_timeout
             # The engine leaves APPLYING on a later pump when the last frame
             # went in before it had left FETCHING.
             if (queued == 0 and total > 0 and applied >= total
                     and self.facade.engine.state.activity.name == "IDLE"):
-                return applied, total
+                break
+            # Ended with nothing left to apply: no frames, or it failed.
+            if queued == 0 and self.facade.engine.state.activity.name == "IDLE":
+                break
             time.sleep(0.1)
+        s = self.facade.engine.state
+        # ``total`` is what was asked of the server, and ``s.frame`` the last
+        # frame it reports: a run's frames are 1 to that one.
+        if s.solver.name == "FAILED" and not s.frame:
+            raise RuntimeError(
+                f"the solver failed before its first frame: {s.error}")
+        if (s.completed_fetch != fetch_id or queued or applied < total
+                or total < s.frame):
+            raise RuntimeError(
+                f"Fetch All did not bring every frame: applied={applied} "
+                f"total={total} queued={queued} server frame={s.frame} "
+                f"solver={s.solver.name} activity={s.activity.name} "
+                f"error={s.error!r}")
         return applied, total
 
     # -- artifact lookup --

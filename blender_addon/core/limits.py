@@ -118,3 +118,6 @@ MAX_INTERSECTION_CLEARANCE = 10.0
 # states it, in the Min Radius-Edge Ratio and Max Tet Volume descriptions and
 # set_object_tet_settings.
 MAX_TETGEN_STEINER_POINTS = 100_000
+
+# The most values get_node_maps returns per object and map.
+MAX_MAP_VALUES = 10000

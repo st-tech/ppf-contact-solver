@@ -439,13 +439,15 @@ if "!HAS_ROCM!"=="1" (
     )
     REM ASK THE LIBRARY WHAT IT IS. It must export the whole C ABI the module
     REM definition lists, since the solver imports every be_* by name, and it must
-    REM import its own platform's device runtime and not the other's: the two
-    REM platforms write the same file name, so the name says nothing about which
-    REM one is on disk.
+    REM not import the other platform's device runtime: the two platforms write the
+    REM same file name, so the name says nothing about which one is on disk. An AMD
+    REM library imports amdhip64_7.dll. An NVIDIA one imports no runtime at all:
+    REM in CUDA 13.2 cudart.lib is a loader that is linked in, not an import
+    REM library, and the CUDA backend's DLL imports none either.
     if "!ROCM_PLATFORM!"=="amd" (
         "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import amdhip64_7.dll --must-not-import cudart64_13.dll
     ) else (
-        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import cudart64_13.dll --must-not-import amdhip64_7.dll
+        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-not-import amdhip64_7.dll
     )
     if errorlevel 1 (
         "%PYTHON_EXE%" "%BUILD_WIN%\scripts\cargo_wait.py" --quiet "!CARGO_LOGS!" !CARGO_STARTED!
@@ -763,6 +765,9 @@ REM honors PYTHONPATH, which the launchers above set, and it is given no ._pth i
 REM the development tree because an isolated base interpreter also isolates every
 REM venv made from it, which scripts\source-wheel.py builds wheels in.
 if "!PPF_WIN_ARCH!"=="x64" (
+    REM Python reads this file as UTF-8, and %SRC_DIR% may leave the console
+    REM code page.
+    chcp 65001 >nul
     (
     echo python311.zip
     echo .

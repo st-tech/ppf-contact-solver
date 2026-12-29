@@ -49,6 +49,9 @@
 // execution space rather than the device-only one.
 
 #include "../../linalg/smat.hpp"
+// RotationLockMode and TranslationLockMode, which the Rust side writes into
+// `TranslationLock::rotation_mode` and `::translation_mode`.
+#include "../../data_records.hpp"
 // PDRD_JOINT_HINGE, the joint mode this projector dispatches on, so the
 // value is read from the one place that defines it. The Metal backend resolves
 // this include itself and places the pdrd_rigid.kernel.cpp segment ahead of
@@ -60,23 +63,12 @@
 // identical type is legal.
 using Vec3f = linalg::SVec<float, 3>;
 
-// The two Lock Rotation semantics, and the projector's own sizes and status
-// codes. Enumerators rather than `constexpr` variables, for the reason
-// pdrd_rigid.kernel.cpp states: MSL rejects a program-scope constexpr variable
-// outright, and an enumerator carries the same value in both languages.
-//
-// The mode values MUST equal `RotationLockMode` and `TranslationLockMode` in
-// data_records.hpp, which is what the Rust side writes into
-// `TranslationLock::rotation_mode` and `::translation_mode`.
+// The projector's own sizes and status codes. Enumerators rather than
+// `constexpr` variables, for the reason pdrd_rigid.kernel.cpp states: MSL
+// rejects a program-scope constexpr variable outright, and an enumerator carries
+// the same value in both languages. The lock modes it dispatches on are
+// data_records.hpp's `RotationLockMode` and `TranslationLockMode`.
 enum : unsigned {
-    LOCK_MODE_ALLOW_ONLY = 0u,
-    LOCK_MODE_PROHIBIT_AXIS = 1u,
-    // No net rotation about any axis: the whole rotation block goes.
-    LOCK_MODE_ALL = 2u,
-    // `TranslationLockMode`. An axis mode holds the center of mass on a line
-    // along its axis; all-axes holds it at a point.
-    LOCK_TRANSLATION_MODE_AXIS = 0u,
-    LOCK_TRANSLATION_MODE_ALL = 1u,
     // A reduced body block is six coordinates, so at most six independent rows
     // can be removed, and the basis is that many rows of six floats.
     PDRD_LOCK_MAX_ROWS = 6u,
@@ -202,13 +194,13 @@ pdrd_tangent_basis(const Vec3f &axis,
     float *basis, unsigned count,
     const Vec3f &axis, unsigned mode,
     unsigned *status) {
-    if (mode == LOCK_MODE_ALL) {
+    if (mode == ROTATION_LOCK_ALL) {
         return pdrd_append_all_lock(basis, count, 3u, status);
     }
-    if (mode == LOCK_MODE_ALLOW_ONLY) {
+    if (mode == ROTATION_LOCK_ALLOW_ONLY) {
         return pdrd_append_axis_lock(basis, count, axis, 3u, status);
     }
-    if (mode != LOCK_MODE_PROHIBIT_AXIS) {
+    if (mode != ROTATION_LOCK_PROHIBIT_AXIS) {
         *status = PDRD_LOCK_BAD_MODE;
         return count;
     }
@@ -261,9 +253,9 @@ pdrd_tangent_basis(const Vec3f &axis,
         count = pdrd_append_axis_lock(basis, count, joint_axis, 3u, status);
     }
     if (has_translation_lock) {
-        if (translation_mode == LOCK_TRANSLATION_MODE_ALL) {
+        if (translation_mode == TRANSLATION_LOCK_ALL) {
             count = pdrd_append_all_lock(basis, count, 0u, status);
-        } else if (translation_mode == LOCK_TRANSLATION_MODE_AXIS) {
+        } else if (translation_mode == TRANSLATION_LOCK_AXIS) {
             count = pdrd_append_axis_lock(basis, count, translation_axis, 0u,
                                               status);
         } else {

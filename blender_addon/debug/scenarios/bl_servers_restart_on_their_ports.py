@@ -46,6 +46,7 @@ import importlib
 import json
 import socket
 import sys
+import time
 import traceback
 
 result.setdefault("errors", [])
@@ -69,6 +70,9 @@ def reload_addon(between=None):
     for name in [n for n in sys.modules if n == pkg or n.startswith(pkg + ".")]:
         del sys.modules[name]
     importlib.invalidate_caches()
+    # A reload as slow as a loaded box's: longer than the margin a fixed wait
+    # leaves for the restart register() puts off.
+    time.sleep(2.5)
     bpy.ops.preferences.addon_enable(module=pkg)
 
 
@@ -102,7 +106,7 @@ def session():
     mcp_port, _ = mcp_start_server(pkg, mcp_alloc_free_port())
 
     reload_addon()
-    yield 3.0
+    yield from mcp_wait_reload_settled(pkg)
 
     rs = module("core.reload_server")
     inst = rs._reload_server_instance
@@ -140,7 +144,7 @@ def session():
         if not running:
             mcp_start_server(pkg, mcp_port)
         reload_addon(take_port)
-        yield 3.0
+        yield from mcp_wait_reload_settled(pkg)
         mcp_mod = module("mcp.mcp_server")
         running = bool(mcp_mod.is_mcp_running())
         mcp_check(result, "C_mcp_restart_refuses_a_taken_port",

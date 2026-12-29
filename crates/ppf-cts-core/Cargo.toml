@@ -17,8 +17,8 @@ license.workspace = true
 
 [dependencies]
 ppf-cts-disk = { path = "../ppf-cts-disk" }
+ppf-cts-formats = { path = "../ppf-cts-formats" }
 serde.workspace = true
-nalgebra.workspace = true
 ndarray.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

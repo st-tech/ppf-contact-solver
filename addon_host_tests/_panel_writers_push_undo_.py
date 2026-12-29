@@ -22,6 +22,13 @@ ADDON = Path(__file__).resolve().parents[1] / "blender_addon"
 
 # bl_idname -> why the write is no part of an undo step.
 NO_STEP = {
+    "flow.look_at_slice": "turns the 3D view, as orbiting it does",
+    "flow.save_pictures": "writes files; the frame it moves is put back",
+    "solver.check_start_pose":
+        "writes the last report and the viewport marks, module values outside the file",
+    "ppf_nodes.check": "writes the list of changes the panel shows, a module dict",
+    "ppf_nodes.copy_results": "writes the clipboard, which is outside the file",
+    "ppf_nodes.show_node": "selects a node and scrolls to it, as a click does; nothing of the setup changes",
     "object.scan_mesh_defects":
         "writes the scan report cache, a module dict outside the file",
     "ssh.start_server":
@@ -42,6 +49,8 @@ NO_STEP = {
     "scene.select_statistics_object":
         "which object the statistics panel shows, a selection",
     "examples.refresh": "the example browser, on the window manager",
+    "object.tailor_mode":
+        "a modal mode: each write pushes its own named step with ed.undo_push",
     "solver.resume_from":
         "fills the dialog's list of the server's checkpoints before it opens",
 }

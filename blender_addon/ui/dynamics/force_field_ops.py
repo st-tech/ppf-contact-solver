@@ -57,6 +57,7 @@ def check_unavailable_reason(context) -> str:
     return ""
 
 
+# [node] action.set_force_field_settings
 # [feature] op:scene.force_field_new_script
 class SCENE_OT_ForceFieldNewScript(Operator):
     """Create a Text holding a force field script template and use it"""
@@ -73,6 +74,7 @@ class SCENE_OT_ForceFieldNewScript(Operator):
         return {"FINISHED"}
 
 
+# [node] none: lists the names a script may use
 # [feature] op:scene.force_field_builtins
 class SCENE_OT_ForceFieldBuiltins(Operator):
     """List every function, constant and construct a force field script may use"""
@@ -108,6 +110,7 @@ class SCENE_OT_ForceFieldBuiltins(Operator):
                     grid.label(text=what)
 
 
+# [node] action.check_force_field_script
 # [feature] op:solver.force_field_check
 @refuse_when_unavailable
 class SOLVER_OT_ForceFieldCheck(AsyncOperator):
@@ -201,6 +204,7 @@ def _source(context, op):
     return state, targets.resolve_source(state, op.source, script=op.is_script)
 
 
+# [node] force_field_target
 # [feature] op:scene.force_field_choose_groups
 class SCENE_OT_ForceFieldChooseGroups(Operator):
     """Narrow this force field source to the groups you choose"""
@@ -245,6 +249,7 @@ def _target_group_items(_self, context):
     return items
 
 
+# [node] force_field_target
 # [feature] op:scene.force_field_add_group
 class SCENE_OT_ForceFieldAddGroup(Operator):
     """Add a group this force field source pushes"""
@@ -281,7 +286,9 @@ class SCENE_OT_ForceFieldAddGroup(Operator):
         return {"FINISHED"}
 
 
+# [node] force_field_target
 # [feature] op:scene.force_field_remove_group
+@refuse_when_unavailable
 class SCENE_OT_ForceFieldRemoveGroup(Operator):
     """Remove the highlighted group from this force field source"""
 
@@ -293,6 +300,22 @@ class SCENE_OT_ForceFieldRemoveGroup(Operator):
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:SCENE_OT_ForceFieldRemoveGroup.is_script
     is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import can_remove
+
+        # The context holds no source, so this answers for the scene: lit when
+        # some source that lists its groups has a row selected.
+        state = get_addon_data(context.scene).state
+        views = [(state.force_field_script_all, state.force_field_script_groups,
+                  state, "force_field_script_groups_index")]
+        views += [(e.apply_all, e.groups, e, "groups_index")
+                  for e in state.force_field_targets]
+        return any(
+            not apply_all and can_remove(groups, getattr(owner, index_attr))
+            for apply_all, groups, owner, index_attr in views
+        )
 
     def execute(self, context):
         try:

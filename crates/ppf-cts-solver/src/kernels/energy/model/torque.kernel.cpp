@@ -16,11 +16,9 @@
 // handed the same declarations with it removed.
 //
 // Supplies the `fmath::` arithmetic these bodies name, the single-precision
-// bounded cosine among it. The Metal backend resolves this include itself
-// (metal/shader_compiler.mm neutralizes a quoted include as it splices the
-// segment) and answers with its own prologue, so float_math.hpp, which is what
-// the CUDA and host arms of `fmath::cos_bounded` reach, never becomes a segment
-// and its CUDA and std spellings stay out of MSL.
+// bounded cosine among it. Under MSL the prologue supplies `fmath::` itself,
+// and seam.hpp selects no table there, so float_math.hpp, which is what the
+// CUDA and host arms of `fmath::cos_bounded` reach, stays out of MSL.
 #include "../../seam/seam.hpp"
 
 // The commanded-torque constraint, as one body for both backends.
@@ -275,7 +273,7 @@ torque_rperp_step(const Vec3f &r,
 // The per-group pre-pass: one group's centroid, principal axis and radius
 // normalization, which every member of that group then scales its own force by.
 //
-// THREE WALKS OVER THE SAME MEMBERS, in the order `energy.cu` performs them and
+// THREE WALKS OVER THE SAME MEMBERS, in the order the reference performs them and
 // for the reason it cannot fuse them either: the covariance is about the
 // centroid, so it cannot start until the first walk finishes, and the
 // perpendicular radius is about the axis the covariance produces. Each walk

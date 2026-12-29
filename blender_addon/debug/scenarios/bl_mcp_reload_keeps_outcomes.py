@@ -57,10 +57,12 @@ _CHECKS = (
     "F_a_resolve_run_cut_short_says_so",
     "G_a_local_git_pull_cut_short_says_so",
     "H_a_carried_outcome_is_english_over_mcp",
+    "I_a_reload_leaves_the_installed_wheels",
 )
 
 _DRIVER_BODY = r"""
 import importlib
+import importlib.util
 import sys
 import os
 import tempfile
@@ -196,6 +198,21 @@ try:
             (view.language, view.use_translate_interface,
              view.use_translate_reports) = saved_language
         made_japanese = made != "Capture aborted"
+
+        # I: every worker of the rig imports from one extensions directory, so
+        # a reload here must not take the wheels away or write them anew.
+        def wheel():
+            path = importlib.util.find_spec("cbor2._cbor2").origin
+            stat = os.stat(path)
+            return path, stat.st_ino, stat.st_mtime_ns
+
+        installed = wheel()
+        bpy.ops.preferences.addon_disable(module=pkg)
+        held = os.path.exists(installed[0])
+        bpy.ops.preferences.addon_enable(module=pkg)
+        mcp_check(result, "I_a_reload_leaves_the_installed_wheels",
+                  held and wheel() == installed,
+                  {"installed": installed, "held_while_disabled": held})
 
         reload_addon()
 

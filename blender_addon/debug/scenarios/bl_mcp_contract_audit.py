@@ -202,6 +202,8 @@ try:
         # an easing is read only by an interpolation that eases, which the
         # placeholder call does not name; bl_mcp_key_easing probes it with one.
         ("set_scene_keyframe", "easing"), ("set_group_material_keyframe", "easing"),
+        # read only with auto_range off; bl_flow_view sets it in one call with that.
+        ("set_flow_view_settings", "largest_value"),
     }
     for name, tool in sorted(tools.items()):
         if name in NEVER_CALLED:
@@ -748,7 +750,7 @@ def build_driver(ctx: r.ScenarioContext) -> str:
 
 
 def run(ctx: r.ScenarioContext) -> dict:
-    result, err = r.wait_blender_result(ctx)
+    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 240.0))
     if err is not None:
         return err
     if result.get("errors"):

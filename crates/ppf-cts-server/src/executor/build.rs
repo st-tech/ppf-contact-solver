@@ -1537,8 +1537,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_build_that_ends_without_its_exit_stops_its_worker() {
-        let mut child = tokio::process::Command::new("sleep")
-            .arg("30")
+        // Windows has no `sleep` of its own; pinging itself takes as long.
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "31", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+        let mut child = tokio::process::Command::new(program)
+            .args(args)
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         assert_eq!(stop_worker_note(&mut child), "");

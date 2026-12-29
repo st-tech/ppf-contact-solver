@@ -379,6 +379,7 @@ def stop_render_animation():
     return {"message": "Debug Render stop requested; the frame in flight finishes first"}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_render_animation_status
 @debug_handler
 def get_render_animation_status():
@@ -410,6 +411,7 @@ def get_render_animation_status():
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_debug_operation_results
 @debug_handler
 def get_debug_operation_results():
@@ -431,6 +433,7 @@ def get_debug_operation_results():
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_shell_command_result
 @debug_handler
 def get_shell_command_result():

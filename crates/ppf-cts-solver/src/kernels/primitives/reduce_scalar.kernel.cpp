@@ -24,8 +24,7 @@
 // its own argument. The unsigned reductions below are exact on the same terms.
 //
 // NO SENTINEL: each block seeds from its own first element, so the bodies need
-// no constant, and `common.hpp`'s tree-specific `FLT_MAX` of `1.0e8f` and
-// NEGATIVE `FLT_MIN` never come into it.
+// no constant.
 //
 // A NaN WINS. `fmath::min` and `max` are `fminf` and `fmaxf`, which return the
 // other operand when one is NaN, so a NaN time of impact or magnitude would

@@ -35,44 +35,16 @@
 #include "model/snhk.hpp"
 #include "model/stvk.hpp"
 
-// ONE DISPATCH FOR THE SPECTRAL HESSIAN AND ITS CONVERSION.
-//
-// The staged assembly ran `tet_spectral_hessian` and then
-// `tet_convert_hessian`, which meant writing the 9x9 to global memory and
-// reading all 81 floats of it back to build the 12x12. This composition calls
-// THE SAME TWO BODIES in the same order and keeps the 9x9 in the thread's
-// registers, so it is the staged pair's arithmetic exactly, by construction
-// rather than by assertion: nothing is rewritten, the two calls are nested.
-//
-// It is deliberately NOT `tet_spectral_hessian_fused`, which computes the same
-// matrix by its own expressions. `tests/kernels/tet_hessian_agreement.cpp`
-// measures those two as equal, but the fused body is also what `c4bcd850`
-// reverted the driver away from, and a composition that cannot differ needs no
-// such argument.
-[[seam::entry(hessian)]]
-[[seam::device_fn]] inline Mat12x12f
-tet_spectral_convert_hessian(const Vec3f &gradient_sigma,
-                                 const Mat3x3f &hessian_sigma,
-                                 const Mat3x3f &u, const Vec3f &sigma,
-                                 const Mat3x3f &vt,
-                                 const Mat3x3f &inverse_rest,
-                                 const float &mass, float eigenanalysis_eps) {
-    return tet_convert_hessian(
-        tet_spectral_hessian(gradient_sigma, hessian_sigma, u, sigma, vt,
-                             eigenanalysis_eps),
-        inverse_rest, mass);
-}
-
 // The elastic gradient and PSD-projected Hessian of one tetrahedron, in element
 // (x) space, with the Rayleigh damping block folded in.
 //
 // RETURNS FALSE, AND ONLY FALSE, FOR A MODEL ID NO BRANCH BELOW HANDLES. The
 // model id is validated where it is dispatched and nowhere else, for the reason
-// stated at face_elastic_force_hessian: a PDRD body's elements carry
-// ELASTIC_MODEL_PDRD with `mu == 0` and leave at the `mu > 0.0f` gate
-// before any dispatch, so an up-front validation would refuse a scene that
-// simulates correctly, while no validation at all would route an unrecognized
-// ELASTIC model to SNHk and assemble the wrong material silently.
+// stated at face_elastic_force_hessian: an element with `mu == 0` leaves at
+// the `mu > 0.0f` gate before any dispatch, so an up-front validation would
+// refuse a scene that simulates correctly, while no validation at all would
+// route an unrecognized ELASTIC model to SNHk and assemble the wrong material
+// silently.
 //
 // BaraffWitkin is a SHELL model and has no solid form, so this dispatch has
 // three arms where the face's has four.
@@ -299,4 +271,3 @@ template <typename D>
     mass[element] = prop.mass;
     damping[element] = material.deform_damping;
 }
-

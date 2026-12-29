@@ -15,7 +15,7 @@
 // ---------------------------------------------------------------------------
 // Inline annotations.
 //
-// THREE NAMES, AND THE DISTINCTION IS LOAD-BEARING. A `__host__ __device__`
+// THE EXECUTION SPACE IS LOAD-BEARING. A `__host__ __device__`
 // function template is device code for every type it is instantiated with, so a
 // host caller passing a wider type emits that instantiation on the GPU even
 // though no kernel calls it. That is one of the ways float64 reaches device
@@ -23,23 +23,18 @@
 // that only the device runs must say so, and widening it to both execution
 // spaces is a change in what nvcc compiles rather than a tidy-up.
 //
-// SM_INLINE_DEVICE is the default for a kernel body. The two host-and-device
-// names differ only in the order of the two qualifiers, which nvcc reads
-// identically; they are separate names so a body keeps the token order it was
-// written with and the seam introduces no incidental edit.
+// Only the host-and-device name is defined here, because it is the only one a
+// shared header names.
 // ---------------------------------------------------------------------------
 
-#define SM_INLINE_DEVICE __device__ inline
 #define SM_INLINE_DEVICE_HOST __device__ __host__ inline
 
 // ---------------------------------------------------------------------------
 // Address spaces. MSL requires one on every pointer and reference; CUDA and the
-// host have a single address space and expand all three to nothing.
+// host have a single address space and expand it to nothing.
 // ---------------------------------------------------------------------------
 
 #define SM_THREAD
-#define SM_DEVICE
-#define SM_THREADGROUP
 
 // ---------------------------------------------------------------------------
 // Math.
@@ -54,11 +49,6 @@
 #define SM_MIN fminf
 #define SM_SQRT sqrtf
 #define SM_DIV(a, b) ((a) / (b))
-#define SM_FMA fmaf
-#define SM_ACOS acosf
-#define SM_ATAN2(y, x) atan2f((y), (x))
-#define SM_ISNAN isnan
-#define SM_ISINF isinf
 #define SM_NEXTAFTER(a, b) nextafterf((a), (b))
 #define SM_NUMERIC_MAX(T) std::numeric_limits<T>::max()
 #define SM_INFINITY (std::numeric_limits<float>::infinity())
@@ -73,66 +63,17 @@
 // special-function unit loses the argument's low bits as the argument grows. A
 // caller that can guarantee a bounded argument pays nothing; one that cannot has
 // to reduce first, which is what the periodic form does.
-#define SM_COS fmath::cos_bounded
-#define SM_COS_BOUNDED fmath::cos_bounded
-#define SM_SIN_BOUNDED fmath::sin_bounded
 #define SM_SIN_PERIODIC(x) fmath::sin_periodic(x)
 #define SM_LOG fmath::log
-#define SM_EXP fmath::exp
-
-// ---------------------------------------------------------------------------
-// Bit and lane intrinsics.
-// ---------------------------------------------------------------------------
-
-#define SM_CLZ(value) __clz(value)
-#define SM_POPCOUNT(value) __popc(value)
-
-// SIMD geometry. A CUDA warp is 32 lanes on every architecture this solver
-// ships cubins for.
-#define SM_SIMD_WIDTH SEAM_HIP_WAVEFRONT
-
-#define SM_SHUFFLE_DOWN(value, offset)                                         \
-    __shfl_down((value), (offset), SM_SIMD_WIDTH)
-#define SM_SHUFFLE_UP(value, offset)                                           \
-    __shfl_up((value), (offset), SM_SIMD_WIDTH)
-#define SM_SIMD_BALLOT(predicate) __ballot((predicate))
-
-#define SM_THREADGROUP_BARRIER() __syncthreads()
-
-// ---------------------------------------------------------------------------
-// Atomics.
-//
-// The load and the store are PLAIN dereferences, not atomic intrinsics. Every
-// call site pairs them with an atomic read-modify-write on the same address
-// within one kernel, where a 32-bit aligned access is already indivisible, so
-// what the shared contract asks of them is atomicity of the read-modify-write
-// alone. Substituting an intrinsic here would change the emitted code on a path
-// nothing has asked to change; the Metal prologue routes them through relaxed
-// atomics because MSL types the address as `atomic_uint` and gives no way to
-// read it plainly.
-//
-// The type names here are the plain scalars the buffers hold. The `compute::`
-// table further down types the address as a SLOT instead, and that is the table
-// a neutral kernel body reaches, since a body carries no preprocessor and
-// cannot name a macro at all.
-// ---------------------------------------------------------------------------
-
-#define SM_ATOMIC_UINT unsigned
-#define SM_ATOMIC_FLOAT float
-
-#define SM_ATOMIC_LOAD_UINT(pointer) (*(pointer))
-#define SM_ATOMIC_STORE_UINT(pointer, value) (*(pointer) = (value))
-#define SM_ATOMIC_ADD_UINT(pointer, value) atomicAdd((pointer), (value))
-#define SM_ATOMIC_ADD_FLOAT(pointer, value) atomicAdd((pointer), (value))
 
 // ===========================================================================
 // The `ppf` namespace: the same table as ordinary C++ names.
 //
 // A neutral kernel source (`*.kernel.cpp`, rendered by seam/kernelgen.py) has
 // no preprocessor at all, so it cannot name a macro. It calls these instead,
-// and each backend prologue defines them with that backend's spelling. The
-// replacement text is the same as the macro directly above it, name for name,
-// so a call through either form compiles to the same thing.
+// and each backend prologue defines them with that backend's spelling. Where a
+// macro of the same name remains above, the replacement text is the same, so a
+// call through either form compiles to the same thing.
 //
 // A function carries two properties a macro does not. It is TYPE CHECKED where
 // it is defined rather than where it is expanded, so a wrong body on one
@@ -158,8 +99,7 @@
 // target must declare it and rule 6 of check-shared-wiring.py fails the build
 // when one does not. A queue is the opposite kind of name: it appears only in
 // the HOST declaration a launcher is declared with, no kernel body names one,
-// and the Metal driver is handed a concatenated shader source that reads none
-// of those headers, so there is no MSL counterpart to require. It sits at file
+// and an MSL translation unit reads none of those headers, so there is no MSL counterpart to require. It sits at file
 // scope for that reason rather than by oversight.
 //
 // The alias is what lets a launcher declaration in the neutral tree name a
@@ -235,9 +175,6 @@ __host__ __device__ inline float nextafter(float a, float b) {
 __host__ __device__ inline float infinity() {
     return std::numeric_limits<float>::infinity();
 }
-__host__ __device__ inline float float_max() {
-    return std::numeric_limits<float>::max();
-}
 
 }  // namespace fmath
 
@@ -305,12 +242,10 @@ namespace compute {
 constexpr unsigned simd_width = SEAM_HIP_WAVEFRONT;
 
 // GENERIC OVER THE SHUFFLED TYPE, because a lane shuffle moves a value between
-// lanes and does not care what the value means. SM_SHUFFLE_DOWN below is a
-// macro and so was type-generic by construction; these carry the same
-// replacement text and must stay as generic, or a body it already serves stops
-// compiling. `ppf_warp_reduce` (primitives/reduce.kernel.cpp) is the caller that
-// needs it: it is a template over the reduced type and kernels/reduce.cu
-// instantiates it on float, unsigned and char.
+// lanes and does not care what the value means. It must stay generic, or a
+// body it already serves stops compiling. `warp_reduce` (primitives/reduce.kernel.cpp) is the caller that
+// needs it: it is a template over the reduced type and shuffles that type
+// itself.
 //
 // Routing a wider type through an `unsigned` parameter instead would be a
 // silent wrong answer rather than a compile error: a float argument would
@@ -326,10 +261,6 @@ __device__ inline T shuffle_down(T value, unsigned offset) {
     // HIP has no `_sync` form: the wavefront is the synchronization unit and
     // the third argument is the WIDTH rather than a participation mask.
     return __shfl_down(value, offset, simd_width);
-}
-template <class T>
-__device__ inline T shuffle_up(T value, unsigned offset) {
-    return __shfl_up(value, offset, simd_width);
 }
 // THE BALLOT'S TYPE IS NAMED, BECAUSE IT IS NOT THE SAME WIDTH EVERYWHERE.
 //

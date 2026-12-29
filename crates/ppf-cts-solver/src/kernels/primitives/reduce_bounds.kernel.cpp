@@ -25,10 +25,8 @@
 // every association order gives the same bits. This is not the float-sum case,
 // where an order change is a different answer.
 //
-// NO SENTINEL, and that is deliberate. `common.hpp` redefines `FLT_MAX` to
-// `1.0e8f` and `FLT_MIN` to a NEGATIVE `-1.0e8f`, so a body that seeded from
-// either would be reading a tree-specific constant it does not include. Each
-// block seeds from its own FIRST element instead, which needs no constant and
+// NO SENTINEL, and that is deliberate. Each block seeds from its own FIRST
+// element, which needs no constant and
 // is exact for any input; the driver never dispatches a block with no elements.
 
 // One block's bounds, over the three centroid arrays.

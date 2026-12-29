@@ -251,7 +251,8 @@ pub struct View {
     empty_value: Handle,
     unreduced: Handle,
     pub edge_block: Handle,
-    /// Scratch for [`View::encode_apply_wrapped`]'s caller: the expanded input
+    /// Scratch for the operator's tie wrap ([`View::encode_expand`], then
+    /// [`View::encode_fold`]): the expanded input
     /// and the unfolded output over the vertex rows.
     pub expanded: Handle,
     pub unfolded: Handle,
@@ -320,6 +321,19 @@ impl State {
             self.ties
         );
         Ok(())
+    }
+
+    /// Mark every vertex a tie holds or hangs from.
+    pub fn mark_vertices(&self, mark: &mut [bool]) {
+        if self.ties == 0 {
+            return;
+        }
+        for (v, tie) in self.tie_of.host()[..mark.len()].iter().enumerate() {
+            mark[v] |= *tie != TIE_NONE;
+        }
+        for (v, range) in self.ctrl_offset.host()[..=mark.len()].windows(2).enumerate() {
+            mark[v] |= range[0] < range[1];
+        }
     }
 
     /// The Cosserat solve's augmented scratch, `None` without a tie or
@@ -842,6 +856,7 @@ mod tests {
                 rows: n as u32,
             },
             diagonal: zero_diag.handle(),
+            removed: crate::driver::operator::nothing_removed(&mut device, n),
             difference: None,
             tie: None,
         };

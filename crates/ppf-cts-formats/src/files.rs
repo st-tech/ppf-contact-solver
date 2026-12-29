@@ -42,6 +42,10 @@ pub const COMMAND_SH: &str = "command.sh";
 
 /// Per-project run script on Windows, invoked via cmd /C.
 pub const COMMAND_BAT: &str = "command.bat";
+/// The environment variable `cmd.exe` takes the path of `COMMAND_BAT` from, so
+/// that no part of the user's path is on its command line, where cmd expands a
+/// `%NAME%` even inside quotes.
+pub const LAUNCHER_ENV: &str = "PPF_CTS_LAUNCHER";
 
 /// Solver-written record of self-intersections, read by the monitor
 /// when a run crashes.
@@ -103,12 +107,6 @@ pub const DATA_HASH_FILE: &str = "data_hash.txt";
 
 /// Quick fingerprint of the last param.pickle write.
 pub const PARAM_HASH_FILE: &str = "param_hash.txt";
-
-/// Per-object vertex-index map produced by the build worker.
-pub const MAP_PICKLE: &str = "map.pickle";
-
-/// Frame-embedding surface map for tetrahedralized SOLID groups.
-pub const SURFACE_MAP_PICKLE: &str = "surface_map.pickle";
 
 /// Static scene metadata (Vertices / Triangles / Tetrahedra / FPS / ...).
 pub const SCENE_INFO_JSON: &str = "scene_info.json";
@@ -223,6 +221,40 @@ pub const STATSTATE_PREFIX: &str = "statstate_";
 /// Trailing fragment of a per-frame statistics-tracking name.
 pub const STATSTATE_SUFFIX: &str = ".bin.gz";
 
+/// Leading fragment of a step-start name (`stepstart_<N>.bin.gz`).
+pub const STEPSTART_PREFIX: &str = "stepstart_";
+
+/// Trailing fragment of a step-start name.
+pub const STEPSTART_SUFFIX: &str = ".bin.gz";
+
+/// The translation locks the solver last ran this output under. A build that
+/// keeps the output for a resume compares the scene's locks against it.
+pub const TRANSLATION_LOCKS: &str = "translation_locks.json";
+
+/// How far the shells that start past their strain limit have eased onto their
+/// rest shape, rewritten every frame until all have (`ease_rest.rs`).
+pub const REST_EASING: &str = "rest_easing.json";
+
+/// The widest stitch gap of the last frame of a scene with stitches, rewritten
+/// every frame: `{"frame", "gap", "vertex", "object", "closing"}`, the object's
+/// name null for a scene that names none, `closing` the `stitch-closing` the
+/// step that reached the frame was solved with.
+pub const STITCH_GAP: &str = "stitch_gap.json";
+
+/// The stitches that ask to join their vertices, rewritten whenever some do or
+/// are looked at: `{"time", "stitches", "joined", "left"}`, how many ask and how
+/// many have joined. `left` has an entry for each seam with stitches that have
+/// not: `{"cross_stitch", "objects", "open", "unsound", "blocked"}`. The first is
+/// the place of the seam among the scene's `cross_stitch` calls, null for an
+/// object's own stitches; `objects` its two names, null for a scene that names
+/// none; the others hold rows of that seam: those still open, those whose join
+/// would not leave one sheet, and those with other cloth between their ends.
+pub const STITCH_JOIN: &str = "stitch_join.json";
+
+/// Which stitches of a run became joined vertices (`join::Joined`), written
+/// when they do. A checkpoint with the joined scene's vertex count is of after.
+pub const JOINED: &str = "joined.bin.gz";
+
 /// Leading fragment of a per-frame display-pin name (`display_pin_<N>.bin`):
 /// the scripted positions, at that frame's time, of the Blender vertices an
 /// exact SOLID pin holds.
@@ -231,25 +263,43 @@ pub const DISPLAY_PIN_PREFIX: &str = "display_pin_";
 /// Trailing fragment of a per-frame display-pin name.
 pub const DISPLAY_PIN_SUFFIX: &str = ".bin";
 
-/// The scene's build-time solver payload (mesh topology, per-element
-/// properties and parameters, constraints). Written once per run, since
-/// nothing in it changes as the simulation advances; the one part that does,
-/// the rest shape that plasticity creeps, is also written per frame as
-/// `plastic_<N>.bin.gz`.
-pub const DATASET: &str = "dataset.bin.gz";
+/// Leading fragment of a per-frame fluid frame name (`fluid_<N>.bin`): the air
+/// of every fluid sim at that frame.
+pub const FLUID_FRAME_PREFIX: &str = "fluid_";
 
-/// The collision/render mesh the solver was built from. Written once per run.
+/// Trailing fragment of a per-frame fluid frame name.
+pub const FLUID_FRAME_SUFFIX: &str = ".bin";
+
+/// Leading fragment of a per-frame fluid state name (`fluidstate_<N>.bin`).
+pub const FLUIDSTATE_PREFIX: &str = "fluidstate_";
+
+/// Trailing fragment of a per-frame fluid state name.
+pub const FLUIDSTATE_SUFFIX: &str = ".bin";
+
+/// The edges the fold files list, as `u32` pairs in the numbering of
+/// `vert_<N>.bin`. Written once, only for a scene whose shells creep in bending.
+pub const FOLD_EDGE: &str = "fold_edge.bin";
+
+/// Leading fragment of a per-frame fold name (`fold_<N>.bin`): how far each
+/// edge's rest angle has crept from the authored one, one `f32` an edge in
+/// degrees, positive toward the side the face normals point to.
+pub const FOLD_PREFIX: &str = "fold_";
+
+/// Trailing fragment of a per-frame fold name.
+pub const FOLD_SUFFIX: &str = ".bin";
+
+/// Which solver vertex each vertex of an object is, written beside the scene.
+pub const VERTEX_MAP: &str = "map.pickle";
+
+/// The mesh an earlier solver saved once beside its checkpoints. Only read: it
+/// tells a resume how that solver's scene numbered the vertices. A fresh run
+/// clears the directory, so it is there only with that solver's checkpoints.
 pub const MESHSET: &str = "meshset.bin.gz";
 
-/// Marks an output directory as using the split checkpoint layout, where
-/// `dataset.bin.gz` is written once and the rest shape a plastic scene creeps
-/// (the `inv_rest*` matrices and rest angles) is also written per frame as
-/// `plastic_<N>.bin.gz`. Written once, beside the dataset, and never pruned,
-/// so its presence is an exact witness of which scheme produced the
-/// checkpoints. Without it, a missing per-frame file is ambiguous: the dataset
-/// always holds SOME rest shape, so the question is which frame's it is, and a
-/// directory whose dataset is rewritten every save wants the opposite handling
-/// from one where this checkpoint's shape was deleted.
+/// Marks an output directory whose checkpoints carry their own copy of the
+/// rest shape that plasticity creeps (the `inv_rest*` matrices and rest
+/// angles), as `plastic_<N>.bin.gz`. Written once and never pruned. Nothing
+/// else of the scene is saved: a resume builds it again from the scene input.
 pub const CHECKPOINT_LAYOUT: &str = "checkpoint_layout.txt";
 
 /// Contents of `CHECKPOINT_LAYOUT`. Only the file's existence is load-bearing;
@@ -257,23 +307,22 @@ pub const CHECKPOINT_LAYOUT: &str = "checkpoint_layout.txt";
 /// what it asserts.
 pub const CHECKPOINT_LAYOUT_NOTE: &str = concat!(
     "This directory uses the split checkpoint layout.\n",
-    "  dataset.bin.gz    build-time solver payload, written once\n",
-    "  meshset.bin.gz    build-time mesh, written once\n",
     "  state_<N>.bin.gz  per-frame positions\n",
     "  plastic_<N>.bin.gz  per-frame rest shape (inverse rest matrices and\n",
-    "                      rest bend angles), which plasticity creeps away\n",
-    "                      from the build-time values held in the dataset.\n",
-    "                      Paired 1:1 with state_<N>.bin.gz whenever some\n",
-    "                      material has plasticity enabled.\n",
+    "                      rest bend angles) of the elements plasticity has\n",
+    "                      crept from the authored values. Paired 1:1 with\n",
+    "                      state_<N>.bin.gz.\n",
     "  friction_<N>.bin.gz per-frame friction memory: where each frictional\n",
     "                      contact stuck, carried from step to step. Paired\n",
-    "                      1:1 with state_<N>.bin.gz whenever some pair of\n",
-    "                      the scene can carry friction.\n",
+    "                      1:1 with state_<N>.bin.gz.\n",
     "  runstate_<N>.bin.gz per-frame rotational run state a step carries to\n",
     "                      the next: the Cosserat rod frames and their\n",
     "                      history, the SAND grains' spin, and the PDRD\n",
     "                      bodies' running rotation. Paired 1:1 with\n",
     "                      state_<N>.bin.gz whenever the scene has any.\n",
+    "  stepstart_<N>.bin.gz start of a step that crossed several frames\n",
+    "  fluidstate_<N>.bin  per-frame air of the fluid simulators, whenever the\n",
+    "                      scene has any.\n",
     "  statstate_<N>.bin.gz per-frame timeline-statistics tracking: each\n",
     "                      object's rest area, length and volume and its\n",
     "                      previous location, velocity and positions, which\n",
@@ -337,6 +386,33 @@ pub fn runstate_filename(frame: i32) -> String {
 /// positions). Present only for a scene that records timeline statistics.
 pub fn statstate_filename(frame: i32) -> String {
     format!("{STATSTATE_PREFIX}{frame}{STATSTATE_SUFFIX}")
+}
+
+/// `stepstart_<N>.bin.gz`, alongside the `state_<N>.bin.gz` it belongs to: the
+/// simulation time at which the step that crossed frame N began. Present only
+/// for a checkpoint of a step that crossed later frames too, which a resume
+/// writes again from that step's two poses before it advances.
+pub fn stepstart_filename(frame: i32) -> String {
+    format!("{STEPSTART_PREFIX}{frame}{STEPSTART_SUFFIX}")
+}
+
+/// Per-frame air of every fluid sim, written by the solver as
+/// `fluid_<N>.bin` before the `vert_<N>.bin` of the same frame. Present only
+/// for a scene with a fluid sim. The frontend's `_fluid_sim_.py` has the same
+/// name.
+pub fn fluid_frame_filename(frame: i32) -> String {
+    format!("{FLUID_FRAME_PREFIX}{frame}{FLUID_FRAME_SUFFIX}")
+}
+
+/// Per-frame fluid state written by the solver as `fluidstate_<N>.bin`,
+/// alongside the `state_<N>.bin.gz` it belongs to: what a resume needs to go on
+/// with the air of every fluid sim. Present only for a scene with a fluid sim.
+pub fn fluidstate_filename(frame: i32) -> String {
+    format!("{FLUIDSTATE_PREFIX}{frame}{FLUIDSTATE_SUFFIX}")
+}
+
+pub fn fold_filename(frame: i32) -> String {
+    format!("{FOLD_PREFIX}{frame}{FOLD_SUFFIX}")
 }
 
 /// Per-frame display-pin positions written by the solver as

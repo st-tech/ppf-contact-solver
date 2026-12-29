@@ -298,7 +298,7 @@ class SessionExport:
         if ffmpeg_path is not None and png_files:
             vid_name = "frame.mp4"
             command = _rust.ffmpeg_video_command(ffmpeg_path, ext, vid_name)
-            subprocess.run(command, shell=True, cwd=path)
+            subprocess.run(command, cwd=path)
             movie = os.path.join(path, vid_name)
         elif frame_pngs:
             movie = os.path.join(path, "frame.webp")
@@ -688,6 +688,52 @@ class SessionGet:
             return None
         return (arr, int(n))
 
+    # [feature] frontend:SessionGet.fold_angles
+    def fold_angles(self, name: str, n: Optional[int] = None) -> Optional[tuple[np.ndarray, np.ndarray]]:
+        """Get how far bend plasticity has folded a shell at a frame.
+
+        The angles start another scene from this frame: give them to
+        ``set_rest_angle_map`` of an object that keeps the original rest shape
+        and starts at the frame's vertices. Folds across a weld are not listed.
+
+        Args:
+            name (str): The object.
+            n (Optional[int], optional): The frame number. If ``None``, the
+                latest frame. Defaults to ``None``.
+
+        Returns:
+            Optional[tuple[np.ndarray, np.ndarray]]: ``(edge, angle)``: vertex
+            pairs of the object, ``(K, 2)``, and how far each edge's rest angle
+            is from the one the scene gave it, in degrees, positive toward the
+            side the face normals point to. ``None`` without such a frame.
+
+        Raises:
+            ValueError: If the object's bending does not creep.
+
+        Example:
+            Go on from frame 60 with the folds pressed so far::
+
+                edge, angle = session.get.fold_angles("sheet", 60)
+                sheet.set_rest_angle_map(edge, angle)
+        """
+        scene = self._fixed_session.session.fixed_scene
+        if scene is None:
+            raise ValueError("fold angles need the scene of the session")
+        if name not in scene._creep_local:
+            raise ValueError(f"'{name}' has no bend plasticity, so its rest angles stay as the scene gave them")
+        if n is None:
+            n = self.latest_frame()
+        path = os.path.join(self._fixed_session.output.path, f"fold_{int(n)}.bin")
+        if not _disk_.exists(path):
+            return None
+        angle = _disk_.np_fromfile(path, dtype=np.float32)
+        start = 0
+        for other, edge in scene._creep_local.items():
+            if other == name:
+                return edge.copy(), angle[start:start + len(edge)].copy()
+            start += len(edge)
+        return None
+
     # [feature] frontend:SessionGet.statistics_frames
     def statistics_frames(self) -> list[int]:
         """List the output frames that carry per-object statistics.
@@ -766,6 +812,34 @@ class SessionGet:
             "time": float(record["time"]),
             "objects": objects,
         }
+
+    # [feature] frontend:SessionGet.fluid_frame
+    def fluid_frame(self, n: Optional[int] = None) -> Optional[dict]:
+        """Get the air of every fluid sim at one output frame.
+
+        Args:
+            n (Optional[int], optional): The frame number. If ``None``, the
+                latest frame is read. Defaults to ``None``.
+
+        Returns:
+            Optional[dict]: ``{sim name: FluidFrame}``, or ``None`` when the
+            frame is not written yet or the scene has no fluid sim.
+
+        Raises:
+            ValueError: If the frame's file is damaged.
+
+        Example:
+            The fastest air of a sim at frame 30::
+
+                air = session.get.fluid_frame(30)["air"]
+                print(np.linalg.norm(air.velocity, axis=1).max())
+        """
+        from ._fluid_sim_ import read_session_frame
+
+        output = self._fixed_session.output.path
+        if n is None:
+            n = self.latest_frame()
+        return read_session_frame(self._fixed_session.info.path, output, int(n))
 
     # [feature] frontend:SessionGet.statistics_series
     def statistics_series(

@@ -26,7 +26,7 @@ WHY IT IS TRUSTED: it was FAULT-INJECTED before being relied on. With
 command line and exits 1 on both platform branches; with the injection removed
 it passes. A gate that has never failed is a gate nobody has checked.
 """
-import os, re, subprocess, sys
+import os, subprocess, sys
 
 # scripts/ -> workflows/ -> .github/ -> repo root: four levels, not three.
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),

@@ -12,6 +12,7 @@ from ..core.utils import redraw_all_areas
 from ..models.groups import get_addon_data
 
 
+# [node] none: the MCP server's own switch
 # [feature] op:mcp.start_server
 class MCP_OT_StartServer(Operator):
     """Start the MCP server."""
@@ -65,6 +66,7 @@ class MCP_OT_StartServer(Operator):
             return {"CANCELLED"}
 
 
+# [node] none: the MCP server's own switch
 # [feature] op:mcp.stop_server
 class MCP_OT_StopServer(Operator):
     """Stop the MCP server."""

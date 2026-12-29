@@ -21,7 +21,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 
 2. **Add the static sphere.** Choose **Add > Mesh > Ico Sphere**. In **Adjust
    Last Operation**, set **Subdivisions** to **4** (1,280 triangles) and keep
-   **Radius** 1 m. Optionally use **Object > Shade Smooth** (display only). <!-- [feature] prop:InvisibleColliderKeyframe.radius --> <!-- [feature] prop:InvisibleColliderItem.radius -->
+   **Radius** 1 m. Optionally use **Object > Shade Smooth** (display only).
 
    ```{figure} ../images/getting_started/step2_sphere.png
    :alt: Ico sphere at the origin, drawn with its wireframe
@@ -95,7 +95,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 7. **Create the Cloth group (Shell).** In **Dynamics Groups**, click **Create
    Group**, set the type dropdown beside **Name** to **Shell**, and rename it
    *Cloth*. Select the plane, then click **Add Selected Objects**. It turns
-   green. <!-- [feature] panel:DYNAMICS_PT_Groups --> <!-- [feature] op:object.add_objects_to_group --> <!-- [feature] op:object.add_intersection_allowance_objects --> <!-- [feature] prop:InvisibleColliderItem.name --> <!-- [feature] prop:MaterialMapSample.source_name --> <!-- [feature] prop:MaterialMapItem.source_name -->
+   green. <!-- [feature] panel:DYNAMICS_PT_Groups --> <!-- [feature] op:object.add_objects_to_group --> <!-- [feature] op:object.add_intersection_allowance_objects -->
 
    ```{figure} ../images/getting_started/step3_group_created.png
    :alt: Dynamics Groups panel after Create Group, Add Selected Objects highlighted

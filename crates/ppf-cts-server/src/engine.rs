@@ -113,6 +113,8 @@ struct Held {
     cancel: Arc<Mutex<CancelState>>,
     /// The project folders a delete is still removing, once per delete.
     deleting: Vec<String>,
+    /// The server is shutting down ([`ServerEngine::begin_shutdown`]).
+    shutting_down: bool,
 }
 
 /// How many launch outcomes are kept for the answers waiting on them.
@@ -163,8 +165,9 @@ impl Held {
         // At rest the state speaks of the record beside the payload's build,
         // and an upload replaces that payload: a verdict or an adoption the
         // monitor decided on before it (reading the build marker the upload
-        // then removed) is not about the state after it. A run in flight is
-        // the same run across an upload, and its launch keeps its epoch.
+        // then removed) is not about the state after it. A run in flight takes
+        // no upload, and an id re-read from disk under it (a selection of its
+        // project) leaves it the same run, whose launch keeps its epoch.
         let new_payload_at_rest =
             !active(old) && !active(&new) && old.upload_id != new.upload_id;
         if old.name != new.name
@@ -183,6 +186,12 @@ impl Held {
     /// with the state and epoch it leaves: a run begins in this transition,
     /// so any launch recorded before is for a run that has ended.
     fn apply(&mut self, event: Event) -> Vec<Effect> {
+        // A request still being handled when the shutdown began may ask for a
+        // build after the one in flight was stopped: its worker, in a process
+        // group of its own, would outlive the server.
+        if self.shutting_down && matches!(event, Event::BuildRequested { .. }) {
+            return Vec::new();
+        }
         let (new_state, effects) = transition(self.state.clone(), event);
         self.replace(new_state);
         for fx in &effects {
@@ -255,6 +264,8 @@ pub enum LandRefused {
     Busy(String),
     /// A build is running.
     Building,
+    /// The project's own run is live: running, or saving on its way out.
+    Running,
     /// The project's folder is still being deleted.
     Deleting,
     /// The upload's files could not be put in place.
@@ -308,6 +319,11 @@ struct CancelState {
 
 impl ServerEngine {
     pub fn new(config: EngineConfig) -> Self {
+        // `cfg!` and not the attribute: the no-fallback scan of a file ends at
+        // its first test attribute.
+        if cfg!(test) {
+            keep_test_scans_in_their_process_tree();
+        }
         let cancel = Arc::new(Mutex::new(CancelState::default()));
         Self {
             inner: Arc::new(EngineInner {
@@ -321,6 +337,7 @@ impl ServerEngine {
                     outcomes: std::collections::VecDeque::new(),
                     cancel: cancel.clone(),
                     deleting: Vec::new(),
+                    shutting_down: false,
                 }),
                 config,
                 cancel,
@@ -375,6 +392,12 @@ impl ServerEngine {
     /// because the lock is dropped before this returns.
     pub fn dispatch(&self, event: Event) -> Vec<Effect> {
         self.inner.state.write().apply(event)
+    }
+
+    /// Take no further build. Under the state's lock, so a build asked for
+    /// before this is seen by whoever stops the one in flight.
+    pub fn begin_shutdown(&self) {
+        self.inner.state.write().shutting_down = true;
     }
 
     /// [`Self::dispatch`] of an event decided on the state of `epoch`
@@ -471,10 +494,12 @@ impl ServerEngine {
     /// An upload of project `name` at `root` lands: `commit` puts its staged
     /// files in place, the project context is set to it and `landed` (its
     /// `UploadLanded`) is applied, under one lock. Refused, with nothing
-    /// changed, while a build runs (`Building`) or while another project is
-    /// selected and busy (`Busy`, `ServerState::is_busy`, naming it).
+    /// changed, while a build runs (`Building`), while the project's run is
+    /// live (`Running`: put in place under it, the upload would leave the run
+    /// with no build to resume) or while another project is selected and busy
+    /// (`Busy`, `ServerState::is_busy`, naming it).
     ///
-    /// The upload checks both before its payload streams in, and a build or
+    /// The upload checks these before its payload streams in, and a build or
     /// run may start meanwhile, which is seen here. A build reads the
     /// project's files while it runs: put in place under it, they would
     /// change as it reads them, and its verdict would be reported under this
@@ -512,6 +537,10 @@ impl ServerEngine {
         }
         if guard.state.build == Build::Building {
             return Err(LandRefused::Building);
+        }
+        // Another project was answered above, so this run is the upload's own.
+        if matches!(guard.state.solver, Solver::Running | Solver::Saving) {
+            return Err(LandRefused::Running);
         }
         if guard.deleting.iter().any(|r| r == root) {
             return Err(LandRefused::Deleting);
@@ -590,6 +619,7 @@ impl ServerEngine {
             launches: held.launches,
             cancel: engine.inner.cancel.clone(),
             deleting: held.deleting.clone(),
+            shutting_down: held.shutting_down,
             superseding: held.superseding.clone(),
             outcomes: held.outcomes.clone(),
         };
@@ -711,6 +741,12 @@ impl ServerEngine {
         }
     }
 
+    /// The project files lock if it is free now, for a caller that must not
+    /// wait on its holder.
+    pub(crate) fn try_lock_project_files(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.inner.project_files.try_lock().ok()
+    }
+
     /// The lock itself, for a test that holds it as a launch would.
     #[cfg(test)]
     pub(crate) fn project_files(&self) -> &tokio::sync::Mutex<()> {
@@ -830,6 +866,15 @@ pub(crate) fn select_project(name: &str, root: &str) -> Event {
     }
 }
 
+/// Narrow every solver scan of the test process to its own descendants, as
+/// CI and the gate do. A scan of the whole host sees the stand-in solvers of
+/// another test process, or a real run, and the launch under test is refused
+/// for it; a `kill_other_solvers` under test ends them.
+pub(crate) fn keep_test_scans_in_their_process_tree() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("PPF_SOLVER_SCAN_DESCENDANTS", "1"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,6 +912,14 @@ mod tests {
     /// Ask for a cancel, as a TCMD cancel_build does; true when taken up.
     fn ask_cancel(engine: &ServerEngine) -> bool {
         engine.dispatch(Event::CancelBuildRequested).iter().any(|e| matches!(e, Effect::DoCancelBuild))
+    }
+
+    #[test]
+    fn a_shutting_down_server_takes_no_build() {
+        let engine = uploaded_engine();
+        engine.begin_shutdown();
+        assert!(!ask_build(&engine));
+        assert_eq!(engine.state().build, Build::None);
     }
 
     #[test]
@@ -1063,12 +1116,23 @@ mod tests {
         let refused = engine.land_upload("q", "/tmp/q", Event::upload_landed("u2"), || panic!("committed"));
         assert!(matches!(refused, Err(LandRefused::Busy(ref n)) if n == "p"), "{refused:?}");
         assert_eq!(engine.state(), s, "a refused upload changed the state");
-        // The busy project's own upload still lands.
+        // Nor the running project's own, running or saving: its run would end
+        // with no build to resume.
+        for saving in [false, true] {
+            if saving {
+                engine.dispatch(Event::SaveAndQuitRequested);
+                assert_eq!(engine.state().solver, Solver::Saving);
+            }
+            let s = engine.state();
+            let refused = engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || panic!("committed"));
+            assert!(matches!(refused, Err(LandRefused::Running)), "{refused:?}");
+            assert_eq!(engine.state(), s, "a refused upload changed the state");
+        }
+
+        // Once the run has ended it lands, and not while a build runs.
+        engine.dispatch(Event::SolverFinished { resumable: false });
         assert!(engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || Ok(())).is_ok());
         assert_eq!(engine.state().upload_id, "u3");
-
-        // Not while a build runs, its own project's included: its files stay.
-        engine.dispatch(Event::SolverFinished { resumable: false });
         engine.dispatch(Event::BuildRequested { preserve_output: false });
         let s = engine.state();
         assert_eq!(s.build, Build::Building);
@@ -1135,9 +1199,9 @@ mod tests {
     // (the build marker, the run's record), then dispatches. An upload
     // landing in between replaces the payload those files were of: what the
     // monitor decided is dropped, and its next look reads the new payload's.
-    // A run in flight is the same run across an upload: its events land.
+    // A run in flight takes no upload, and keeps its epoch: its events land.
     #[test]
-    fn an_upload_at_rest_moves_the_epoch_and_one_during_a_run_does_not() {
+    fn an_upload_at_rest_moves_the_epoch_and_a_run_takes_none() {
         let engine = ServerEngine::new(EngineConfig::default());
         engine.land_upload("p", "/tmp/p", Event::upload_landed("u1"), || Ok(())).unwrap();
         engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
@@ -1150,7 +1214,8 @@ mod tests {
         engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
         engine.dispatch(Event::StartRequested);
         let (_, epoch) = engine.state_and_epoch();
-        engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || Ok(())).unwrap();
+        let refused = engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || panic!("committed"));
+        assert!(matches!(refused, Err(LandRefused::Running)), "{refused:?}");
         assert!(engine.dispatch_in_epoch(Event::SolverLaunched, epoch).is_some());
         assert!(engine.state().launched);
     }

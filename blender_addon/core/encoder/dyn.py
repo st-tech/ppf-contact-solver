@@ -10,6 +10,8 @@ from . import (
     solver_gravity,
     solver_wind,
 )
+from ..limits import step_size_refusal
+from .scene_anim import REAL_AIR_REPLACES
 from ...i18n.text import iface_
 
 
@@ -19,6 +21,7 @@ _DYN_PARAM_SOLVER_KEYS = {
     "AIR_DENSITY": "air-density",
     "AIR_FRICTION": "air-friction",
     "VERTEX_AIR_DAMP": "isotropic-air-friction",
+    "STEP_SIZE": "dt",
 }
 
 
@@ -146,6 +149,9 @@ def _encode_dyn_params(state, fps, start_frame):
         # list are not in use (`resolve_gravity_3d`).
         if dyn_item.param_type == "GRAVITY" and state.use_scene_gravity:
             continue
+        # Real Air has its own values.
+        if dyn_item.param_type in REAL_AIR_REPLACES and state.real_air:
+            continue
 
         times = _keyframe_times(
             iface_("Dynamic parameter {param_type}").format(param_type=dyn_item.param_type), dyn_item.keyframes,
@@ -168,6 +174,8 @@ def _encode_dyn_params(state, fps, start_frame):
                     value = [float(state.air_friction)]
                 elif dyn_item.param_type == "VERTEX_AIR_DAMP":
                     value = [float(state.vertex_air_damp)]
+                elif dyn_item.param_type == "STEP_SIZE":
+                    value = [float(state.step_size)]
                 else:
                     continue
             else:
@@ -182,6 +190,11 @@ def _encode_dyn_params(state, fps, start_frame):
                         iface_("The wind keyframe at frame {frame}").format(frame=kf.frame))
                 else:
                     value = [float(kf.scalar_value)]
+                    if solver_key == "dt":
+                        refusal = step_size_refusal(value[0], iface_(
+                            "The keyframed Step Size at frame {frame}").format(frame=kf.frame))
+                        if refusal is not None:
+                            raise ValueError(refusal)
 
             is_hold = kf.use_hold if i > 0 else False
             entries.append((time_seconds, value, is_hold))

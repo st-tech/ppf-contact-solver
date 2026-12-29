@@ -11,54 +11,8 @@
 // is a one-liner. Per-vertex math goes through `datamodel::pin_apply`
 // so this module and the solver-side `src/scene.rs::apply_op` produce
 // identical positions.
-//
-// The easing helpers (`bezier_progress` / `eased_progress`) are thin
-// adapters over `datamodel::easing`: their only callers are pin
-// operations and the Python easing wrapper, and they preserve the
-// tuple-/string-based public API while the actual math lives in the
-// centralized module.
 
 use super::quaternion::{apply_trs_to_verts, quat_slerp};
-use crate::datamodel::easing::{self, TransitionKind};
-
-// ---------------------------------------------------------------------------
-// Bezier / smooth easing.
-
-/// Cubic Bezier easing. `handles = (p1, p2)` where each is `(x, y)`.
-/// `P0 = (0, 0)`, `P3 = (1, 1)`. Mirrors `_bezier_progress`. Thin
-/// adapter forwarding to `datamodel::easing::bezier_progress`
-/// (`right = handles.0`, `left = handles.1`).
-pub fn bezier_progress(t: f64, handles: ([f64; 2], [f64; 2])) -> f64 {
-    easing::bezier_progress(t, handles.0, handles.1)
-}
-
-/// Linear progress in `[0, 1]` over `[t_start, t_end]`. `transition` is
-/// one of `"linear"`, `"smooth"`, `"bezier"`. Mirrors `_eased_progress`.
-/// When `transition` isn't recognized (or is `"bezier"` without
-/// handles), falls through to the linear branch (same as Python). Thin
-/// adapter forwarding to `datamodel::easing::eased_progress`, which also
-/// guards the zero-duration window (`t_end == t_start` returns `0.0`
-/// instead of a nan/inf).
-pub fn eased_progress(
-    time: f64,
-    t_start: f64,
-    t_end: f64,
-    transition: &str,
-    bezier_handles: Option<([f64; 2], [f64; 2])>,
-) -> f64 {
-    let kind = match transition {
-        "smooth" => TransitionKind::Smooth,
-        "bezier" => match bezier_handles {
-            Some((right, left)) => TransitionKind::Bezier {
-                right_handle: right,
-                left_handle: left,
-            },
-            None => TransitionKind::Linear,
-        },
-        _ => TransitionKind::Linear,
-    };
-    easing::eased_progress(time, t_start, t_end, &kind)
-}
 
 // ---------------------------------------------------------------------------
 // Pin operations.

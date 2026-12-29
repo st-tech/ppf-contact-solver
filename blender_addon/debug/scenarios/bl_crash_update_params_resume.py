@@ -55,8 +55,18 @@ def poll_once(dh, pump=True):
 
 def solver_pid(output_dir):
     import cbor2
-    with open(os.path.join(output_dir, "status.cbor"), "rb") as f:
-        return int(cbor2.loads(f.read())["payload"]["pid"])
+    # The solver is running and rewrites its progress record in place, so a
+    # read can land mid-write: read again until one is whole.
+    deadline = time.time() + 10.0
+    while True:
+        with open(os.path.join(output_dir, "status.cbor"), "rb") as f:
+            data = f.read()
+        try:
+            return int(cbor2.loads(data)["payload"]["pid"])
+        except cbor2.CBORDecodeError:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.001)
 
 
 def run_until_crash(dh, output_dir, timeout=120.0):

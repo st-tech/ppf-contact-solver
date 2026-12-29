@@ -11,12 +11,16 @@
 #   A. undo_or_redo_ends_it -- an undo, and an undo then a redo, between two
 #      slices end the call with the add-on's own reason and nothing sent; the
 #      next call works.
-#   B. cancel_at_each_phase -- notifications/cancelled (cancel_mcp_task) and a
-#      dropped connection (orphan_mcp_task) while the call is queued behind a
-#      staged one, while it encodes and while it is in its last stage: a
-#      queued call never runs, a running one is let finish with its whole
-#      effect or none, and its result is dropped; nothing stays active or
-#      pending, and a status read afterwards answers.
+#   B. cancel_at_each_phase -- cancel_mcp_task (notifications/cancelled, a
+#      2026-07-28 close and the timeout) and orphan_mcp_task (a dropped legacy
+#      connection, no cancellation) while the call is queued behind a staged
+#      one, while it encodes and while it is in its last stage. A cancelled
+#      call sends nothing and runs nothing; an orphaned one has its whole
+#      effect. No result is kept, nothing stays active or pending, and a
+#      status read afterwards answers.
+#   D. cancel_stops_no_other_encode -- cancelling a queued call, or a call
+#      already answered, while the panel's staged operator or another call
+#      encodes leaves that encode to its full effect.
 #   C. own_timers_do_not_end_it -- the add-on's own tick (facade.tick), a
 #      depsgraph evaluation and a status read called between every two
 #      slices leave the call to end with its full effect.
@@ -107,6 +111,14 @@ def mine(items):
     return [x for j, x in enumerate(items) if j % <<N>> == <<I>>]
 
 
+def watch_handlers():
+    # The handlers a staged run's watch of the scene holds.
+    return sum(1 for hs in (bpy.app.handlers.depsgraph_update_post,
+                            bpy.app.handlers.save_pre)
+               for fn in hs
+               if type(getattr(fn, "__self__", None)).__name__ == "SceneWatch")
+
+
 def script():
     setup_scene()
     yield
@@ -125,6 +137,8 @@ def script():
             with bpy.context.temp_override(window=window()):
                 bpy.ops.ed.undo_push(message="rig one")
                 bpy.ops.ed.undo_push(message="rig two")
+
+            watched = watch_handlers()
 
             def move_history(label, done, how=how):
                 if done == 0:
@@ -145,12 +159,14 @@ def script():
             yield from answer(post("get_remote_status", {}))
             rows[tool] = {"reply": reply, "did": effects(),
                           "active": progress.is_active(),
+                          "left_watching": watch_handlers() - watched,
                           "next": (got[0] or {}).get("status")}
         dh.record(
             "A_undo_or_redo_ends_it_" + how,
             all((v["reply"] or {}).get("status") == "error"
-                and "ended before the scene was prepared" in v["reply"]["message"]
+                and "An undo or redo was made while preparing" in v["reply"]["message"]
                 and v["did"] == 0 and not v["active"] and v["next"] == "success"
+                and v["left_watching"] == 0
                 for v in rows.values()),
             rows)
 
@@ -180,7 +196,7 @@ def script():
                 "did": effects(), "only_blocker_ran": len(sent) == 1
                 and not ran and not resumed, "active": progress.is_active(),
                 "pending": task_system.mcp_task_pending(queued)}
-            # encoding, and in the last stage: the call is let finish.
+            # encoding, and in the last stage.
             for phase in ("preparing", "last_stage"):
                 prepare(tool)
                 task = post(tool, args)
@@ -218,13 +234,58 @@ def script():
             return (v["only_blocker_ran"] and v["blocker"] == "success"
                     and not v["active"] and not v["pending"]
                     and (v["dropped_early"] == [True] or "dropped" in key))
+        did = 0 if " cancelled " in key else 1
         return (bool(v["acted_at"]) and v["drained"] and not v["late_result"]
-                and v["did"] == 1 and not v["active"]
+                and v["did"] == did and not v["active"]
                 and v["frame"] == CURRENT_FRAME and v["next"] == "success")
 
     dh.record(
         "B_cancel_at_each_phase",
         all(row_ok(k, v) for k, v in rows.items()), rows)
+
+    # D. A cancellation ends the cancelled call's encode and no other.
+    rows = {}
+    for tool, args, stages in mine(TOOLS):
+        args = call_args(tool, args)
+        # The panel's own press encodes while a queued MCP call is cancelled,
+        # and an answered call is cancelled late.
+        prepare("transfer_data")
+        done = post("get_remote_status", {})
+        yield from drained(done)
+        with bpy.context.temp_override(window=window()):
+            bpy.ops.solver.transfer("INVOKE_DEFAULT")
+        panel_active = progress.is_active()
+        queued = post(tool, args)
+        never_ran = task_system.cancel_mcp_task(queued)
+        task_system.cancel_mcp_task(done)
+        started = time.monotonic()
+        while progress.is_active() and time.monotonic() - started < 40.0:
+            yield
+        yield from settle()
+        rows[tool + " beside the panel"] = {
+            "panel_active": panel_active, "never_ran": never_ran,
+            "did": effects(), "ok_did": 1}
+        # Another call's encode, while an earlier answered call and a queued
+        # one are cancelled.
+        prepare(tool)
+        task = post(tool, args)
+        behind = post("transfer_data", {})
+
+        def cancel_others(label, n, behind=behind, done=done):
+            task_system.cancel_mcp_task(behind)
+            task_system.cancel_mcp_task(done)
+            return True
+
+        yield from answer(task, at=cancel_others)
+        yield from drained(behind)
+        rows[tool + " beside calls"] = {
+            "reply": (got[0] or {}).get("status"), "did": effects(),
+            "ok_did": 1, "panel_active": True, "never_ran": True}
+    dh.record(
+        "D_cancel_stops_no_other_encode",
+        all(v["did"] == v["ok_did"] and v["panel_active"] and v["never_ran"]
+            and v.get("reply", "success") == "success" for v in rows.values()),
+        rows)
 
     # C. The add-on's own timers and reads between every two slices.
     rows = {}

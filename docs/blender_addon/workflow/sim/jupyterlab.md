@@ -38,23 +38,38 @@ Use JupyterLab to drive, preview or inspect the run from Python.
 
 ## Prerequisites
 
+Four things must be in place.
+
 <!-- [feature] op:solver.jupyter_delete -->
-- **JupyterLab on the solver host.** The solver's launcher or install script
-  starts it and prints its URL; see the
-  [solver README](https://github.com/st-tech/ppf-contact-solver).
-- **Port forwarding for a remote host.** **Open URL** opens
-  `http://localhost:<Port>/lab/tree/<path>`, and the add-on forwards nothing. Run
-  for example `ssh -L 8080:localhost:8080 your-host`, and set **Port** to the
-  local port.
-- **A connection and running server** (**Connect**, **Start Server on Remote**;
-  see [Connections](../../connections/index.md)). **Transfer** needs the server.
-  **Export** enables once connected, and **Delete** once you have also exported.
-  Both need the server too. The notebook starts the solver itself. <!-- [feature] hint:SOLVER_PT_SolverPanel.connect_to_server_to_export_delete --> <!-- [feature] msg:JUPYTER_OT_Export.exported_via_solver_server -->
-- **A Transfer of this project**, from this or an earlier connection. Without it,
-  `BlenderApp.open(...)` raises `FileNotFoundError`.
-- **A source build under `target/<backend>/release`** (as `target/cpu`) is not
-  fully supported here. Notebooks go to `target/examples`, not `examples`. In a
-  git checkout, `BlenderApp.open` may not find the project.
+### JupyterLab on the Solver Host
+
+The solver's launcher or install script starts it and prints its URL; see the
+[solver README](https://github.com/st-tech/ppf-contact-solver).
+
+### Port Forwarding for a Remote Host
+
+**Open URL** opens `http://localhost:<Port>/lab/tree/<path>`, and the add-on
+forwards nothing. Run for example `ssh -L 8080:localhost:8080 your-host`, and
+set **Port** to the local port.
+
+### A Connection and a Running Server
+
+Press **Connect**, then **Start Server on Remote** (see
+[Connections](../../connections/index.md)). The notebook starts the solver
+itself.
+
+| Button | Needs |
+| ------ | ----- |
+| **Transfer** | The server. |
+| **Export** | A connection (it enables once connected) and the server. |
+| **Delete** | A connection, an earlier export, and the server. |
+
+<!-- [feature] hint:SOLVER_PT_SolverPanel.connect_to_server_to_export_delete --> <!-- [feature] msg:JUPYTER_OT_Export.exported_via_solver_server -->
+
+### A Transfer of This Project
+
+It can come from this or an earlier connection. Without it,
+`BlenderApp.open(...)` raises `FileNotFoundError`.
 
 ## The JupyterLab Box
 
@@ -99,11 +114,16 @@ Export again if the **Project Name** changes.
 without checking the file. **Delete** removes that notebook and record, graying
 out both until the next **Export**.
 
-| Button | Report |
-| ------ | ------ |
-| **Export** | Success: *Exported blender-export/shirt.ipynb via solver server*. Errors: *Filepath is empty*, *Filename must end with .ipynb*, *The notebook path must be relative to the JupyterLab root*, *The notebook has no file name before .ipynb*, *Not connected to solver server. Connect first.*, *Server rejected notebook:* with the server's reason, and *Export failed:* with the reason the request did not complete. |
-| **Open URL** | *Opened* followed by the URL, for example `http://localhost:8080/lab/tree/blender-export/shirt.ipynb`. |
-| **Delete** | Success: *Deleted blender-export/shirt.ipynb*. Errors: *Not connected to solver server. Connect first.*, *Server rejected delete:* with the server's reason, and *Delete failed:* with the reason. |
+Each button reports its result:
+
+| Button | Result | Report |
+| ------ | ------ | ------ |
+| **Export** | Success | *Exported blender-export/shirt.ipynb via solver server* |
+| **Export** | Path error | *Filepath is empty*, *Filename must end with .ipynb*, *The notebook path must be relative to the JupyterLab root*, *The notebook has no file name before .ipynb* |
+| **Export** | Server error | *Not connected to solver server. Connect first.*, *Server rejected notebook:* with the server's reason, and *Export failed:* with the reason the request did not complete |
+| **Open URL** | Success | *Opened* followed by the URL, for example `http://localhost:8080/lab/tree/blender-export/shirt.ipynb` |
+| **Delete** | Success | *Deleted blender-export/shirt.ipynb* |
+| **Delete** | Error | *Not connected to solver server. Connect first.*, *Server rejected delete:* with the server's reason, and *Delete failed:* with the reason |
 
 ## Python / MCP
 

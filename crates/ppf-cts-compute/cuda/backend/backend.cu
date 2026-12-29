@@ -75,8 +75,6 @@ extern "C" void be_encode_abandon(BeEncoder *enc);
 
 extern "C" unsigned char g_ppf_fatal_code = 0;
 extern "C" char g_ppf_fatal_detail[512] = {0};
-unsigned long long g_device_alloc_count = 0;
-unsigned long long g_device_free_count = 0;
 int g_ppf_kernel_timeout_enabled = -1;
 
 // The arena's binding budget and the ABI's are the same number by construction
@@ -272,35 +270,30 @@ struct BeBackend {
     unsigned long long bin_cells = 0;
     compute::repeatable::Table exact{};
     bool device_lost;
+    // WHAT IS ON THE STREAM AND NOT WAITED FOR. A submit whose caller passed no
+    // diagnostic slot returns once its launches are issued; `finish` is the one
+    // place that waits, and every transfer to the host goes through it.
+    bool outstanding = false;
+    // Submits and replays since the last `be_wait`, which is what a record's
+    // `assert_submit` counts in.
+    unsigned submits = 0;
+    // The ordinal of the replay among them. A captured launch carries the
+    // channel it was captured with, so its own ordinal cannot be in it.
+    unsigned replay_submit = 0;
+    // Pinned bytes small transfers pass through: `STAGING_WRITE` of them handed
+    // out in order to uploads the device has not consumed yet, then one slot
+    // for a read.
+    unsigned char *staging = nullptr;
+    size_t staged = 0;
     unsigned long long generation;
     BeEncoder *open_encoder;
-    // (arena, offset) to the caller's label. The caller guarantees a label
-    // outlives the backend, so nothing is copied and nothing is owned.
-    std::map<unsigned long long, const char *> labels;
-    // PER-LABEL TRANSFER TALLY, which is what a parity run against another
-    // backend reads. `nsys` gives totals and
-    // per-kernel names; it cannot say WHICH BUFFER moved 63 GB, because a
-    // transfer carries no name of its own. The label the allocation was made
-    // under is that name, and this keys on it.
+    // PER-REGION SUBMIT TALLY. While it is on, every submit ends in a
+    // synchronize, so that a region's row holds that region's device time; a
+    // run without it waits only where the host reads. The label a boundary was
+    // opened under names the row.
     //
-    // It is off unless PPF_TRANSFER_STATS is set, and it counts rather than
-    // times: a count is a property of the algorithm and travels between
-    // machines, where a time is a property of the box.
-    struct TransferTally {
-        unsigned long long h2d_calls = 0, h2d_bytes = 0;
-        unsigned long long d2h_calls = 0, d2h_bytes = 0;
-    };
-    std::map<std::string, TransferTally> transfers;
-    bool transfer_stats = false;
-    // PER-REGION SUBMIT TALLY, the same idea one level up. A submit ENDS IN A
-    // SYNCHRONIZE, measured at 75.3 percent of this tree's CUDA API time, and
-    // nsys can say how many
-    // there were but not WHICH PHASE issued them: a synchronize carries no name
-    // either. The region label a boundary was opened under is that name.
-    //
-    // Off unless PPF_REGION_STATS is set, and a COUNT rather than a time for
-    // the reason the tally above is: a count is a property of the driver and
-    // travels between machines.
+    // Off unless PPF_REGION_STATS is set, and a COUNT rather than a time: a
+    // count is a property of the driver and travels between machines.
     struct RegionTally {
         unsigned long long submits = 0;
         double seconds = 0.0;
@@ -322,10 +315,6 @@ struct BeBackend {
 };
 
 namespace {
-
-unsigned long long block_key(const BeHandle &handle) {
-    return (static_cast<unsigned long long>(handle.arena) << 32) | handle.off;
-}
 
 void emit_log(BeBackend *be, int32_t level, const std::string &message) {
     if (be && be->log) {
@@ -359,6 +348,26 @@ BeStatus fault(BeBackend *be, BeError *err, cudaError_t code,
     return set_error(err, STATUS_DEVICE_FAULT,
                      static_cast<long long>(code),
                      what + ": " + cudaGetErrorString(code));
+}
+
+// The submit ordinal a CAPTURED launch carries; see `BeBackend::replay_submit`.
+constexpr unsigned REPLAY_SUBMIT = UINT32_MAX;
+
+// The pinned staging block: uploads up to `STAGING_WRITE` in total between two
+// waits, and one read of up to `STAGING_READ`. Larger transfers wait and go
+// straight across.
+constexpr size_t STAGING_WRITE = size_t(1) << 20;
+constexpr size_t STAGING_READ = size_t(1) << 16;
+
+// Waits for everything on the stream, and does nothing when nothing is there.
+cudaError_t finish(BeBackend *be) {
+    if (!be->outstanding) {
+        return cudaSuccess;
+    }
+    be->outstanding = false;
+    be->staged = 0;
+    be->counters.syncs += 1;
+    return cudaStreamSynchronize(be->queue);
 }
 
 // Defined with the transfers it also serves, below. Declared here because a
@@ -463,6 +472,7 @@ void finish_exact(BeBackend *be) {
 
 BeStatus run_items(BeBackend *be, const std::vector<Item> &items,
                     BeError *err) {
+    be->outstanding = true;
     for (const Item &item : items) {
         if (item.is_fill) {
             unsigned char *base = nullptr;
@@ -544,32 +554,34 @@ BeStatus run_items(BeBackend *be, const std::vector<Item> &items,
 // Reads the diagnostic channel into the ABI's summary and resets it for the
 // next boundary. The channel is the LIBRARY's transport; what the counts mean
 // is the driver's, which is why this fills a report and returns no verdict.
-void drain_diag(BeBackend *be, BeDiagSummary *out) {
+//
+// It closes the count of submits as well, and returns the ordinal of the one
+// whose launch claimed the record, UINT32_MAX when there is no record.
+unsigned drain_diag(BeBackend *be, BeDiagSummary *out) {
     if (!out) {
-        return;
+        return UINT32_MAX;
     }
+    be->submits = 0;
     std::memset(out, 0, sizeof(*out));
     diagnostics::Readback back;
     std::string detail;
     if (!diagnostics::read(be->diag, &back, &detail)) {
-        return;
+        return UINT32_MAX;
     }
     out->failures = back.fail_count;
     out->assert_hit = back.assert_hit ? 1 : 0;
     out->assert_record = back.assert_record;
-    out->trace_written = back.ring_written;
-    out->trace_dropped = back.ring_dropped;
-    out->trace_count = static_cast<uint32_t>(back.ring.size());
-    // THE CLEAR IS 32 BYTES OF HOST MEMORY. The channel is mapped, so this is
-    // a plain store rather than a memset plus an upload: those would run on
-    // every boundary, and measured that way were 8,552 memsets and about 8,280
-    // of the 8,979 host-to-device copies on `drape` at 3 frames, against a
-    // reference run that issues 105 memsets in total.
-    //
-    // THE RING BODY NEEDS NO CLEARING. A reader takes `ring_cursor` records and
-    // nothing past it, so a stale record below the cursor is unreachable, which
-    // is why this only ever touched the header.
+    // THE CLEAR IS 16 BYTES OF HOST MEMORY, the header alone. The channel is
+    // mapped, so this is a plain store rather than a memset plus an upload:
+    // those would run on every boundary, and measured that way were 8,552
+    // memsets and about 8,280 of the 8,979 host-to-device copies on `drape` at
+    // 3 frames, against a reference run that issues 105 memsets in total.
     diagnostics::reset(be->diag);
+    if (!back.assert_hit) {
+        return UINT32_MAX;
+    }
+    return back.assert_submit == REPLAY_SUBMIT ? be->replay_submit
+                                               : back.assert_submit;
 }
 
 } // namespace
@@ -599,8 +611,6 @@ extern "C" void be_layout_probe(BeLayoutProbe *out) {
     out->device_info_size = static_cast<uint32_t>(sizeof(BeDeviceInfo));
     out->config_size = static_cast<uint32_t>(sizeof(BeBackendConfig));
     out->region_info_size = static_cast<uint32_t>(sizeof(BeRegionInfo));
-    out->shader_cache_report_size =
-        static_cast<uint32_t>(sizeof(BeShaderCacheReport));
     out->max_args_bytes = PPF_BE_MAX_ARGS_BYTES;
     out->max_arenas = PPF_BE_MAX_ARENAS;
 }
@@ -610,15 +620,17 @@ extern "C" void be_layout_probe(BeLayoutProbe *out) {
 // ===========================================================================
 
 // Defined below; declared here because be_open registers it with atexit.
-static void dump_transfer_stats(BeBackend *be);
-
 static void dump_region_stats(BeBackend *be);
 
+// EVERY ENVIRONMENT VARIABLE THIS LIBRARY READS, all of them in be_open and
+// nowhere else (.github/workflows/scripts/check-env-reads.py enforces it):
+//
+// | variable | meaning |
+// |---|---|
+// | `PPF_REGION_STATS` | waits at every submit and prints submits and wall time per region at exit |
+// | `PPF_DIAG_SELFTEST` | refuses the open unless the device diagnostic channel reports |
 extern "C" BeStatus be_open(const BeBackendConfig *config,
                                  BeBackend **out, BeError *err) {
-    // PPF_TRANSFER_STATS names every buffer that crosses the seam and how much
-    // it moved. Off by default: it costs a map lookup per transfer.
-
     if (!config || !out) {
         return misuse(err, "be_open needs a config and an output slot");
     }
@@ -631,9 +643,6 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     if (g_backend) {
         return misuse(err, "this library supports one live backend and one is "
                            "already open");
-    }
-    if (config->diag_ring_slots == 0) {
-        return misuse(err, "the diagnostic ring needs at least one slot");
     }
     // The device is selected and the context created here rather than lazily,
     // so a host with no usable device fails at open, by name, with nothing to
@@ -653,12 +662,8 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     }
 
     auto *be = new BeBackend();
-    be->transfer_stats = getenv("PPF_TRANSFER_STATS") != nullptr;
     be->region_stats = getenv("PPF_REGION_STATS") != nullptr;
-    if (be->transfer_stats) {
-        atexit([]() { dump_transfer_stats(g_backend); });
-    }
-    // AT EXIT, NOT AT `be_close`, for the reason the tally above is: the solver
+    // AT EXIT, NOT AT `be_close`: the solver
     // process does not always reach `be_close`, so a dump hung there prints
     // nothing and reads as "no boundaries were counted". Measured the hard way.
     if (be->region_stats) {
@@ -679,8 +684,18 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
         delete be;
         return platform(err, code, "cudaStreamCreate");
     }
+    void *staging = nullptr;
+    code = cudaHostAlloc(&staging, STAGING_WRITE + STAGING_READ,
+                         cudaHostAllocDefault);
+    if (code != cudaSuccess) {
+        cudaStreamDestroy(be->queue);
+        delete be;
+        return platform(err, code, "allocating the pinned staging block");
+    }
+    be->staging = static_cast<unsigned char *>(staging);
     be->allocator = compute::arena::create();
     if (!be->allocator) {
+        cudaFreeHost(be->staging);
         cudaStreamDestroy(be->queue);
         delete be;
         return set_error(err, STATUS_PLATFORM, 0,
@@ -704,8 +719,9 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     // and `create_global` refuses a second creation by design, so a second
     // backend in one process takes the existing one instead of failing.
     if (diagnostics::global().device_base == nullptr &&
-        !diagnostics::create_global(config->diag_ring_slots, &detail)) {
+        !diagnostics::create_global(&detail)) {
         compute::arena::destroy(be->allocator);
+        cudaFreeHost(be->staging);
         cudaStreamDestroy(be->queue);
         delete be;
         return set_error(err, STATUS_PLATFORM, 0,
@@ -732,6 +748,7 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
         std::string why;
         if (!diagnostics::selftest_global(&why)) {
             compute::arena::destroy(be->allocator);
+            cudaFreeHost(be->staging);
             cudaStreamDestroy(be->queue);
             delete be;
             return set_error(err, STATUS_PLATFORM, 0,
@@ -801,28 +818,6 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     return STATUS_OK;
 }
 
-// The per-label transfer table. Printed from `be_close` and from an `atexit`
-// handler, because a solver that exits without closing its backend would
-// otherwise produce nothing, which is what happened the first time this was
-// run. Printing twice is prevented by clearing the map.
-static void dump_transfer_stats(BeBackend *be) {
-    if (!be || !be->transfer_stats || be->transfers.empty()) {
-        return;
-    }
-    fprintf(stderr, "\n=== PPF_TRANSFER_STATS: bytes across the seam, by buffer ===\n");
-    fprintf(stderr, "%-44s %10s %14s %10s %14s\n", "label", "h2d calls",
-            "h2d MB", "d2h calls", "d2h MB");
-    for (const auto &row : be->transfers) {
-        fprintf(stderr, "%-44s %10llu %14.1f %10llu %14.1f\n",
-                row.first.c_str(),
-                (unsigned long long)row.second.h2d_calls,
-                row.second.h2d_bytes / 1048576.0,
-                (unsigned long long)row.second.d2h_calls,
-                row.second.d2h_bytes / 1048576.0);
-    }
-    be->transfers.clear();
-}
-
 // WHICH PHASE PAID FOR THE STALLS. Sorted by count rather than by name, because
 // the question this answers is always "what dominates" and a reader should not
 // have to sort 200 rows by eye.
@@ -870,7 +865,6 @@ static void dump_region_stats(BeBackend *be) {
 }
 
 extern "C" void be_close(BeBackend *be) {
-    dump_transfer_stats(be);
     if (!be) {
         return;
     }
@@ -882,7 +876,9 @@ extern "C" void be_close(BeBackend *be) {
     // pages on backend teardown would leave the next kernel launched in this
     // process writing through a dangling pointer. It is one small mapped
     // allocation, reused for the life of the process.
+    (void)finish(be);
     compute::arena::destroy(be->allocator);
+    cudaFreeHost(be->staging);
     if (be->repeatable) {
         // The table outlives the backend, and a zero count is what an ordinary
         // run opened after this one reads.
@@ -903,12 +899,12 @@ extern "C" void be_info(BeBackend *be, BeDeviceInfo *out) {
     }
     std::memset(out, 0, sizeof(*out));
     out->max_arenas = PPF_BE_MAX_ARENAS;
-    out->max_arena_bytes = compute::arena::kMaxArenaBytes;
     // CUDA FAULTS ON AN OUT-OF-BOUNDS DEVICE ACCESS, which is the opposite of
     // Metal and is reported rather than assumed anywhere: a driver may not
     // branch on it, and a report that names its verdict's fault model needs it.
     out->faults_on_oob = 1;
     out->supports_deferred_regions = 1;
+    out->submits_without_waiting = 1;
     int device = 0;
     if (cudaGetDevice(&device) != cudaSuccess) {
         std::snprintf(out->device_name, sizeof(out->device_name), "%s",
@@ -922,10 +918,6 @@ extern "C" void be_info(BeBackend *be, BeDeviceInfo *out) {
         return;
     }
     std::snprintf(out->device_name, sizeof(out->device_name), "%s", prop.name);
-    out->max_threads_per_group =
-        static_cast<uint32_t>(prop.maxThreadsPerBlock);
-    out->max_group_scratch_bytes =
-        static_cast<uint32_t>(prop.sharedMemPerBlock);
 }
 
 // ===========================================================================
@@ -936,23 +928,6 @@ extern "C" uint32_t be_kernel_count(BeBackend *) { return kKernelCount; }
 
 extern "C" const char *be_kernel_name(BeBackend *, uint32_t kernel_id) {
     return kernel_id < kKernelCount ? kKernelTable[kernel_id].name : nullptr;
-}
-
-extern "C" BeStatus be_kernel_id_by_name(BeBackend *, const char *name,
-                                              uint32_t *out, BeError *err) {
-    if (!name || !out) {
-        return misuse(err, "be_kernel_id_by_name needs a name and an "
-                           "output slot");
-    }
-    for (unsigned i = 0; i < kKernelCount; ++i) {
-        if (std::strcmp(kKernelTable[i].name, name) == 0) {
-            *out = i;
-            return STATUS_OK;
-        }
-    }
-    return set_error(err, STATUS_NO_KERNEL, 0,
-                     std::string("this library carries no kernel named ") +
-                         name);
 }
 
 extern "C" uint32_t be_kernel_args_bytes(BeBackend *, uint32_t kernel_id) {
@@ -993,29 +968,26 @@ extern "C" BeStatus be_prepare_kernels(BeBackend *be,
     return STATUS_OK;
 }
 
-extern "C" void be_shader_cache_report(BeBackend *,
-                                           BeShaderCacheReport *out) {
-    if (out) {
-        // All zero, and honestly so: this target compiles no shader at run
-        // time and keeps no pipeline cache, so every figure a report would
-        // carry is genuinely nothing rather than unmeasured.
-        std::memset(out, 0, sizeof(*out));
-    }
-}
-
 // ===========================================================================
 // MEMORY
 // ===========================================================================
 
 extern "C" BeStatus be_alloc(BeBackend *be, size_t count,
                                   size_t elem_size, size_t align,
-                                  const char *label, BeHandle *out,
-                                  BeError *err) {
+                                  BeHandle *out, BeError *err) {
     if (lost(be, err)) {
         return STATUS_DEVICE_LOST;
     }
     if (!be || !out) {
         return misuse(err, "be_alloc needs a backend and an output slot");
+    }
+    // An allocation may open an arena, which rewrites the base table every
+    // queued launch resolves its handles through, so nothing is queued here.
+    // `be_free` need not wait: what reuses the span is issued after what still
+    // reads it.
+    const cudaError_t waited = finish(be);
+    if (waited != cudaSuccess) {
+        return fault(be, err, waited, "cudaStreamSynchronize");
     }
     std::string detail;
     if (!compute::arena::alloc(be->allocator, count, elem_size, align, out,
@@ -1023,16 +995,10 @@ extern "C" BeStatus be_alloc(BeBackend *be, size_t count,
         return set_error(err, STATUS_BAD_ALLOC, 0, detail);
     }
     be->generation += 1;
-    // A ZERO-COUNT REQUEST REGISTERS NO BLOCK, so it gets no label. The key is
-    // (arena, offset) and such a handle names (0, 0), which is also where the
-    // first real allocation lands: labelling it would overwrite that block's
-    // label, and freeing it would erase it.
+    // A ZERO-COUNT REQUEST REGISTERS NO BLOCK, so there is nothing to poison.
     unsigned long long capacity = 0;
     const bool has_block =
         compute::arena::block_bytes(be->allocator, *out, &capacity, &detail);
-    if (has_block) {
-        be->labels[block_key(*out)] = label;
-    }
     // FRESH BYTES ARE UNSPECIFIED UNLESS THE DRIVER SAID OTHERWISE, and the
     // default must not be zero: a buffer accumulated into but never cleared is
     // correct only while the memory it happens to get is still zero, and fresh
@@ -1061,11 +1027,9 @@ extern "C" BeStatus be_grow(BeBackend *be, BeHandle *handle,
     if (!be || !handle) {
         return misuse(err, "be_grow needs a backend and a handle");
     }
-    const unsigned long long was = block_key(*handle);
-    const char *label = nullptr;
-    auto it = be->labels.find(was);
-    if (it != be->labels.end()) {
-        label = it->second;
+    const cudaError_t waited = finish(be);
+    if (waited != cudaSuccess) {
+        return fault(be, err, waited, "cudaStreamSynchronize");
     }
     std::string detail;
     if (!compute::arena::grow(be->allocator, handle, new_count, elem_size,
@@ -1076,8 +1040,6 @@ extern "C" BeStatus be_grow(BeBackend *be, BeHandle *handle,
     // stale, a recorded region included. The generation is what a replay
     // compares against.
     be->generation += 1;
-    be->labels.erase(was);
-    be->labels[block_key(*handle)] = label;
     return STATUS_OK;
 }
 
@@ -1089,22 +1051,12 @@ extern "C" BeStatus be_free(BeBackend *be, BeHandle *handle,
     if (!be || !handle) {
         return misuse(err, "be_free needs a backend and a handle");
     }
-    const unsigned long long was = block_key(*handle);
     std::string detail;
     if (!compute::arena::free(be->allocator, handle, &detail)) {
         return misuse(err, detail);
     }
     be->generation += 1;
-    be->labels.erase(was);
     return STATUS_OK;
-}
-
-extern "C" const char *be_handle_label(BeBackend *be, BeHandle handle) {
-    if (!be) {
-        return nullptr;
-    }
-    auto it = be->labels.find(block_key(handle));
-    return it == be->labels.end() ? nullptr : it->second;
 }
 
 namespace {
@@ -1168,17 +1120,29 @@ extern "C" BeStatus be_write(BeBackend *be, BeHandle handle,
     if (status != STATUS_OK) {
         return status;
     }
-    if (be->transfer_stats) {
-        const char *name = be_handle_label(be, handle);
-        auto &row = be->transfers[name ? name : "<unlabelled>"];
-        row.h2d_calls += 1;
-        row.h2d_bytes += bytes;
-    }
     if (bytes == 0) {
         return STATUS_OK;
     }
-    const cudaError_t code =
-        cudaMemcpy(base, src, bytes, cudaMemcpyHostToDevice);
+    // ORDERED AGAINST THE LAUNCHES ALREADY ON THE STREAM, which may still read
+    // the old bytes. A small upload is copied to pinned memory and queued behind
+    // them; a large one, or a full staging block, waits.
+    cudaError_t code = cudaSuccess;
+    if (bytes > STAGING_WRITE - be->staged) {
+        code = finish(be);
+        if (code != cudaSuccess) {
+            return fault(be, err, code, "cudaStreamSynchronize");
+        }
+    }
+    if (bytes <= STAGING_WRITE) {
+        unsigned char *slot = be->staging + be->staged;
+        std::memcpy(slot, src, bytes);
+        be->staged += bytes;
+        be->outstanding = true;
+        code = cudaMemcpyAsync(base, slot, bytes, cudaMemcpyHostToDevice,
+                               be->queue);
+    } else {
+        code = cudaMemcpy(base, src, bytes, cudaMemcpyHostToDevice);
+    }
     if (code != cudaSuccess) {
         return fault(be, err, code, "cudaMemcpy host to device");
     }
@@ -1200,22 +1164,34 @@ extern "C" BeStatus be_read(BeBackend *be, BeHandle handle,
     if (status != STATUS_OK) {
         return status;
     }
-    if (be->transfer_stats) {
-        const char *name = be_handle_label(be, handle);
-        auto &row = be->transfers[name ? name : "<unlabelled>"];
-        row.d2h_calls += 1;
-        row.d2h_bytes += bytes;
-    }
     if (bytes == 0) {
         return STATUS_OK;
     }
-    const cudaError_t code =
-        cudaMemcpy(dst, base, bytes, cudaMemcpyDeviceToHost);
+    // ONE WAIT FOR THE LAUNCHES AND THE COPY TOGETHER when the bytes fit the
+    // staging slot. A large read waits first and copies straight across.
+    cudaError_t code = cudaSuccess;
+    if (bytes <= STAGING_READ) {
+        unsigned char *slot = be->staging + STAGING_WRITE;
+        be->outstanding = true;
+        code = cudaMemcpyAsync(slot, base, bytes, cudaMemcpyDeviceToHost,
+                               be->queue);
+        if (code == cudaSuccess) {
+            code = finish(be);
+        }
+        if (code == cudaSuccess) {
+            std::memcpy(dst, slot, bytes);
+        }
+    } else {
+        code = finish(be);
+        if (code == cudaSuccess) {
+            code = cudaMemcpy(dst, base, bytes, cudaMemcpyDeviceToHost);
+            be->counters.syncs += 1;
+        }
+    }
     if (code != cudaSuccess) {
         return fault(be, err, code, "cudaMemcpy device to host");
     }
     be->counters.bytes_downloaded += bytes;
-    be->counters.syncs += 1;
     return STATUS_OK;
 }
 
@@ -1242,53 +1218,15 @@ extern "C" BeStatus be_copy(BeBackend *be, BeHandle dst,
     if (bytes == 0) {
         return STATUS_OK;
     }
-    // NOT COUNTED AS A TRANSFER, because nothing crosses the bus. The rows
-    // `PPF_TRANSFER_STATS` prints are host-to-device and device-to-host, and a
-    // device-to-device copy belongs in neither; counting it in both is what the
-    // host bounce this replaces effectively did.
-    const cudaError_t code =
-        cudaMemcpy(dst_base, src_base, bytes, cudaMemcpyDeviceToDevice);
+    // NOT COUNTED AS A TRANSFER, because nothing crosses the bus.
+    // `bytes_uploaded` and `bytes_downloaded` count host-to-device and
+    // device-to-host, and a device-to-device copy belongs in neither.
+    be->outstanding = true;
+    const cudaError_t code = cudaMemcpyAsync(
+        dst_base, src_base, bytes, cudaMemcpyDeviceToDevice, be->queue);
     if (code != cudaSuccess) {
         return fault(be, err, code, "cudaMemcpy device to device");
     }
-    return STATUS_OK;
-}
-
-extern "C" BeStatus be_read_scalars(BeBackend *be, BeHandle handle,
-                                         uint32_t first, float *dst,
-                                         uint32_t count, BeError *err) {
-    if (lost(be, err)) {
-        return STATUS_DEVICE_LOST;
-    }
-    if (!be || (!dst && count > 0)) {
-        return misuse(err, "be_read_scalars needs a backend and a "
-                           "destination");
-    }
-    if (count == 0) {
-        return STATUS_OK;
-    }
-    const size_t bytes = static_cast<size_t>(count) * sizeof(float);
-    unsigned char *base = nullptr;
-    const BeStatus status =
-        window(be, handle, static_cast<size_t>(first) * sizeof(float), bytes,
-               &base, err);
-    if (status != STATUS_OK) {
-        return status;
-    }
-    // THE PINNED STAGING BUFFER IS THE WHOLE REASON THIS CALL IS SEPARATE FROM
-    // be_read. A device-to-host copy into PAGEABLE host memory degrades to
-    // a blocking staged transfer costing about 100 microseconds of host time
-    // per call whatever the size; with a pinned destination the same copy is a
-    // direct DMA at about 5 microseconds.
-    float *stage = static_cast<float *>(pinned_scratch(bytes));
-    const cudaError_t code =
-        cudaMemcpy(stage, base, bytes, cudaMemcpyDeviceToHost);
-    if (code != cudaSuccess) {
-        return fault(be, err, code, "cudaMemcpy device to host (scalars)");
-    }
-    std::memcpy(dst, stage, bytes);
-    be->counters.bytes_downloaded += bytes;
-    be->counters.syncs += 1;
     return STATUS_OK;
 }
 
@@ -1324,14 +1262,6 @@ extern "C" BeStatus be_host_ptr(BeBackend *be, BeHandle handle,
 
 extern "C" uint64_t be_allocator_generation(BeBackend *be) {
     return be ? be->generation : 0;
-}
-
-extern "C" uint32_t be_arena_count(BeBackend *be) {
-    return be ? compute::arena::arena_count(be->allocator) : 0;
-}
-
-extern "C" uint64_t be_bytes_used(BeBackend *be) {
-    return be ? compute::arena::bytes_used(be->allocator) : 0;
 }
 
 extern "C" uint64_t be_bytes_reserved(BeBackend *be) {
@@ -1382,6 +1312,7 @@ extern "C" BeStatus be_encode_begin(BeBackend *be, const char *region,
     // is issued, so a library cannot decide after the fact which of the two it
     // was building.
     if (mode == ENCODE_RECORD) {
+        diagnostics::set_submit(REPLAY_SUBMIT);
         const cudaError_t code = cudaStreamBeginCapture(
             be->queue, cudaStreamCaptureModeThreadLocal);
         if (code == cudaSuccess) {
@@ -1563,10 +1494,6 @@ extern "C" BeStatus be_encode_fill(BeEncoder *enc, BeHandle dst,
     return STATUS_OK;
 }
 
-extern "C" uint32_t be_encoder_length(BeEncoder *enc) {
-    return enc ? static_cast<uint32_t>(enc->items.size()) : 0;
-}
-
 namespace {
 
 void close_encoder(BeEncoder *enc) {
@@ -1615,6 +1542,7 @@ extern "C" BeStatus be_encode_submit(BeEncoder *enc,
     // THE READ IS SAFE AFTER A FAULT, which is why it can sit here: the channel
     // is mapped host memory and `read` walks it IN PLACE, so the drain issues
     // no CUDA call and does not depend on a context a fault has poisoned.
+    diagnostics::set_submit(be->submits++);
     const BeStatus status = run_items(be, items, err);
     if (status != STATUS_OK) {
         // SYNCHRONIZED FIRST, BECAUSE A LAUNCH FAILING DOES NOT STOP THE ONES
@@ -1624,19 +1552,24 @@ extern "C" BeStatus be_encode_submit(BeEncoder *enc,
         // short. The wait is allowed to fail: a poisoned context still leaves
         // the mapped pages readable, and what the drain finds is then whatever
         // the device managed to record.
-        cudaStreamSynchronize(be->queue);
+        (void)finish(be);
         drain_diag(be, out_diag);
         return status;
     }
-    const cudaError_t code = cudaStreamSynchronize(be->queue);
-    if (code != cudaSuccess) {
-        const BeStatus failed = fault(be, err, code, "cudaStreamSynchronize");
-        drain_diag(be, out_diag);
-        return failed;
+    // NO WAIT WHEN THE CALLER LEFT THE DIAGNOSTICS TO `be_wait`. The launches
+    // are on the stream and the host goes on. PPF_REGION_STATS charges each
+    // region its own device time, so it waits here all the same.
+    if (out_diag || be->region_stats) {
+        const cudaError_t code = finish(be);
+        if (code != cudaSuccess) {
+            const BeStatus failed =
+                fault(be, err, code, "cudaStreamSynchronize");
+            drain_diag(be, out_diag);
+            return failed;
+        }
     }
     be->counters.dispatches += dispatches;
     be->counters.fills += fills;
-    be->counters.syncs += 1;
     // CHARGED AT THE SYNCHRONIZE, so the row carries encode plus launch plus
     // wait, which is exactly what the host pays for this boundary.
     if (be->region_stats && be->open_region) {
@@ -1817,9 +1750,12 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
                              " and the allocator is now at " +
                              std::to_string(be->generation));
     }
+    be->replay_submit = be->submits++;
+    diagnostics::set_submit(be->replay_submit);
     if (repeats == 0) {
         return STATUS_OK;
     }
+    be->outstanding = true;
     const auto replay_at = std::chrono::steady_clock::now();
     // A FAILING REPEAT STILL DELIVERS WHAT THE DEVICE RECORDED, for the reason
     // `be_encode_submit` does: the record names the check, the file, the line
@@ -1849,7 +1785,7 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
             const cudaError_t code = cudaGraphLaunch(region->unrolled, be->queue);
             if (code != cudaSuccess) {
                 const BeStatus failed = fault(be, err, code, "cudaGraphLaunch");
-                cudaStreamSynchronize(be->queue);
+                (void)finish(be);
                 drain_diag(be, out_diag);
                 return failed;
             }
@@ -1861,14 +1797,14 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
             const cudaError_t code = cudaGraphLaunch(region->exec, be->queue);
             if (code != cudaSuccess) {
                 const BeStatus failed = fault(be, err, code, "cudaGraphLaunch");
-                cudaStreamSynchronize(be->queue);
+                (void)finish(be);
                 drain_diag(be, out_diag);
                 return failed;
             }
         } else {
             const BeStatus status = run_items(be, region->items, err);
             if (status != STATUS_OK) {
-                cudaStreamSynchronize(be->queue);
+                (void)finish(be);
                 drain_diag(be, out_diag);
                 return status;
             }
@@ -1878,12 +1814,18 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
     // recorded body is accepted under: a device failure raised on repeat k is
     // reported after repeat repeats - 1 has run, so a body may be recorded
     // only if its failure mode is latch and continue.
+    //
+    // The wait is `be_wait`'s when the caller passed no diagnostic slot, on the
+    // terms `be_encode_submit` states.
     const auto replay_submitted = std::chrono::steady_clock::now();
-    const cudaError_t code = cudaStreamSynchronize(be->queue);
-    if (code != cudaSuccess) {
-        const BeStatus failed = fault(be, err, code, "cudaStreamSynchronize");
-        drain_diag(be, out_diag);
-        return failed;
+    if (out_diag || be->region_stats) {
+        const cudaError_t code = finish(be);
+        if (code != cudaSuccess) {
+            const BeStatus failed =
+                fault(be, err, code, "cudaStreamSynchronize");
+            drain_diag(be, out_diag);
+            return failed;
+        }
     }
     be->counters.replays += 1;
     be->counters.replay_repeats += repeats;
@@ -1905,14 +1847,37 @@ extern "C" BeStatus be_replay(BeBackend *be, BeRegion *region,
         row.wait +=
             std::chrono::duration<double>(now - replay_submitted).count();
     }
-    be->counters.syncs += 1;
     drain_diag(be, out_diag);
     return STATUS_OK;
 }
 
-extern "C" void be_region_release(BeBackend *, BeRegion *region) {
+extern "C" BeStatus be_wait(BeBackend *be, BeDiagSummary *out_diag,
+                            uint32_t *out_submit, BeError *err) {
+    if (!be || !out_diag || !out_submit) {
+        return misuse(err, "be_wait needs a backend and two output slots");
+    }
+    // DRAINED ON A LOST DEVICE TOO: the channel is host memory, and what it
+    // holds is what explains the loss.
+    const bool was_lost = lost(be, err);
+    const cudaError_t code = finish(be);
+    *out_submit = drain_diag(be, out_diag);
+    if (was_lost) {
+        return STATUS_DEVICE_LOST;
+    }
+    if (code != cudaSuccess) {
+        return fault(be, err, code, "cudaStreamSynchronize");
+    }
+    return STATUS_OK;
+}
+
+extern "C" void be_region_release(BeBackend *be, BeRegion *region) {
     if (!region) {
         return;
+    }
+    // A replay of it may still be running. A failure here latches in the
+    // stream and the next wait reports it.
+    if (be && be->outstanding) {
+        (void)cudaStreamSynchronize(be->queue);
     }
     if (region->exec) {
         cudaGraphExecDestroy(region->exec);
@@ -1929,27 +1894,6 @@ extern "C" void be_region_release(BeBackend *, BeRegion *region) {
 // ===========================================================================
 // THE DIAGNOSTIC CHANNEL
 // ===========================================================================
-
-extern "C" BeStatus be_diag_drain(BeBackend *be, BeDiagRecord *out,
-                                       uint32_t capacity, uint32_t *out_count,
-                                       BeError *err) {
-    if (!be || !out_count) {
-        return misuse(err, "be_diag_drain needs a backend and a count "
-                           "slot");
-    }
-    diagnostics::Readback back;
-    std::string detail;
-    if (!diagnostics::read(be->diag, &back, &detail)) {
-        return set_error(err, STATUS_PLATFORM, 0,
-                         "the diagnostic channel could not be read: " + detail);
-    }
-    *out_count = static_cast<uint32_t>(back.ring.size());
-    const uint32_t copy = *out_count < capacity ? *out_count : capacity;
-    if (copy > 0 && out) {
-        std::memcpy(out, back.ring.data(), copy * sizeof(BeDiagRecord));
-    }
-    return STATUS_OK;
-}
 
 extern "C" BeStatus be_diag_file_path(BeBackend *, uint32_t file_id,
                                            char *out, size_t capacity,

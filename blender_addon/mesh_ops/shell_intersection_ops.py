@@ -56,6 +56,7 @@ import time
 
 from dataclasses import dataclass, field, replace
 
+from ..core.op_reports import hearing, told
 from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
 from ..core.selection import mode as context_mode
@@ -68,6 +69,7 @@ from bpy.types import Operator  # pyright: ignore
 from ..core.client import communicator as com
 from ..core.encoder.pin import pin_vertex_indices
 from ..core.intersection_correction import resolvable_clearance
+from ..core.linked_data import linked_data_refusal
 from ..core import shell_untangle as su
 from ..core.shell_untangle import Report, Run, Settings, Surface, untangle
 from ..core.uuid_registry import resolve_assigned, resolve_pin
@@ -88,8 +90,9 @@ from .intersection_ops import (
     push_undo_before,
     request_abort,
     run_rigid_steps,
+    stamp_outcome,
     set_busy,
-    volumetric_entries,
+    volumetric_count,
 )
 from ..core.availability import refuse_when_unavailable
 from ..core import stepped
@@ -177,6 +180,10 @@ class Scene:
         clearance: The distance asked on top of the contact offsets, in Blender
             units.
         movable: True when some vertex may move.
+        scene_uid: `session_uid` of the Blender scene that was read.
+        basis: `_collision_basis` of that scene as it was read.
+        frame: the frame it was read on.
+        colliders_at: `_collider_matrices` of that scene on that frame.
     """
 
     surfaces: list
@@ -187,6 +194,10 @@ class Scene:
     skipped: list
     clearance: float
     movable: bool
+    scene_uid: int
+    basis: tuple
+    frame: int
+    colliders_at: dict
 
 
 @dataclass
@@ -305,6 +316,38 @@ def _pinned_vertices(scene) -> dict:
     return pinned
 
 
+def _collision_basis(scene) -> tuple:
+    """Which meshes the shell pass reads, as what (a collider with its stored
+    coordinates), and what the pins hold."""
+    members = []
+    for group in iterate_active_object_groups(scene):
+        if not (group.object_type == SHELL_TYPE or group.object_type in COLLIDER_TYPES):
+            continue
+        for assigned in group.assigned_objects:
+            if not assigned.included:
+                continue
+            obj = resolve_assigned(assigned)
+            if obj is not None and obj.type == "MESH" and obj.data is not None:
+                shape = b""
+                if group.object_type in COLLIDER_TYPES:
+                    co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+                    obj.data.vertices.foreach_get("co", co)
+                    shape = co.tobytes()
+                members.append((obj.name_full, group.object_type, shape))
+    return sorted(members), _pinned_vertices(scene)
+
+
+def _collider_matrices(scene) -> dict:
+    """The world matrix of each collider as the scene is now."""
+    return {
+        obj.name_full: tuple(v for row in obj.matrix_world for v in row)
+        for group in iterate_active_object_groups(scene)
+        if group.object_type in COLLIDER_TYPES
+        for obj in (resolve_assigned(a) for a in group.assigned_objects if a.included)
+        if obj is not None
+    }
+
+
 def _same_pose(rest: np.ndarray, shipped: np.ndarray) -> bool:
     """Whether the pose Transfer ships is the stored mesh, to single precision.
 
@@ -323,7 +366,9 @@ def _hold_reason(obj, mesh, rest, shipped, world, selected_only):
     """Why a SHELL object is held as a whole, or None when it may deform."""
     if selected_only and not obj.select_get():
         return HELD_UNSELECTED
-    if obj.library is not None or getattr(mesh, "library", None) is not None:
+    # Vertices written to a linked mesh, or to an override of one, are
+    # dropped when the file is saved.
+    if obj.library is not None or linked_data_refusal([obj]):
         return HELD_LINKED
     if mesh.users - (1 if mesh.use_fake_user else 0) > 1:
         return HELD_SHARED
@@ -361,7 +406,10 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
 
     blender_scene = context.scene
     state = get_addon_data(blender_scene).state
-    pinned = _pinned_vertices(blender_scene)
+    basis = _collision_basis(blender_scene)
+    frame = blender_scene.frame_current
+    colliders_at = _collider_matrices(blender_scene)
+    pinned = basis[1]
     surfaces, targets, held, partial, skipped, gaps = [], {}, {}, {}, [], []
     colliders = 0
     seen = set()
@@ -434,7 +482,8 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
         )
         base = resolvable_clearance(base, extent)
     return Scene(
-        surfaces, targets, held, partial, colliders, skipped, base, movable
+        surfaces, targets, held, partial, colliders, skipped, base, movable,
+        blender_scene.session_uid, basis, frame, colliders_at,
     )
 
 
@@ -483,6 +532,10 @@ def _changed_target(scene: Scene) -> str | None:
             # session, and a write into them is overwritten when it ends.
             if mesh.is_editmode:
                 return name
+            # A shape key added under the run shows instead of what is written,
+            # and a second user of the mesh would be moved with it.
+            if mesh.shape_keys is not None or mesh.users - (1 if mesh.use_fake_user else 0) > 1:
+                return name
             co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
             mesh.vertices.foreach_get("co", co)
             matrix = np.array(target.obj.matrix_world, dtype=np.float64)
@@ -495,6 +548,30 @@ def _changed_target(scene: Scene) -> str | None:
         if not np.array_equal(matrix, target.matrix):
             return name
     return None
+
+
+def _changed_setup(context, scene: Scene) -> str:
+    """Why the result no longer belongs to the scene shown, or "".
+
+    The interface is free while a run goes, so another scene can be shown, or
+    a pin or a group changed, and the result was solved for neither.
+    """
+    if context.scene.session_uid != scene.scene_uid:
+        return iface_(
+            "Another scene is shown than the one the run read, so the result "
+            "was not written. Run again"
+        )
+    # An animated collider moves with the timeline, which is no edit, so its
+    # place is compared on the frame it was read on.
+    if _collision_basis(context.scene) != scene.basis or (
+        context.scene.frame_current == scene.frame
+        and _collider_matrices(context.scene) != scene.colliders_at
+    ):
+        return iface_(
+            "The pins, the groups or a collider were changed while the run was "
+            "going, so the result was not written. Run again"
+        )
+    return ""
 
 
 def shell_entries(scene):
@@ -570,6 +647,7 @@ def untangle_outcome(rep: Report):
     return join("; ", [_UNTANGLE_TEXT[t]().format(**v) for t, v in said])
 
 
+# [node] action.resolve_all_intersections
 # [feature] op:object.resolve_all_intersections
 @refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersections(Operator):
@@ -580,6 +658,8 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
     back. Pinned vertices, and objects whose mesh cannot be edited, stay where
     they are and the rest moves around them"""
 
+    #: ``told`` keeps each report as this job's outcome.
+    outcome_job = "resolve_intersections"
     bl_idname = "object.resolve_all_intersections"
     bl_label = "Resolve All Intersections"
     bl_options = {"UNDO"}
@@ -658,6 +738,9 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         # press that is refused or fails leaves no earlier run's outcome.
         _last_report = None
         clear_rigid_report()
+        from ..ui.dynamics.job_outcomes import RESOLVE, clear_outcome
+
+        clear_outcome(RESOLVE)
         rigid, stopped = None, None
         try:
             rigid, stopped = yield from run_rigid_steps(
@@ -671,14 +754,14 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 clearance=self.clearance,
             )
         except ValueError as error:
-            self.report({"ERROR"}, str(error))
+            told(self).report({"ERROR"}, str(error))
             # A rigid pass that already ran has written transforms, which only
             # an undo step can take back.
             return None, {"FINISHED"} if rigid else {"CANCELLED"}
         if not scene.movable:
             if stopped is not None:
                 # [feature] msg:OBJECT_OT_ResolveAllIntersections.needs_a_shell_object_that_may
-                self.report(
+                told(self).report(
                     {"WARNING"},
                     iface_(
                         "Needs a SHELL object that may deform, or two or more "
@@ -687,7 +770,8 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 )
                 return None, {"CANCELLED"}
             _last_report = {"rigid": rigid, "shell": None}
-            self.report({"INFO"}, self._rigid_line(rigid))
+            stamp_outcome(rigid["moved"])
+            told(self).report({"INFO"}, self._rigid_line(rigid))
             return None, {"FINISHED"}
         settings = Settings(clearance=scene.clearance)
         return Plan(rigid, scene, settings), None
@@ -721,6 +805,10 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         on the same pairs.
         """
         positions, rep = result
+        changed = _changed_setup(context, plan.scene)
+        if changed:
+            plan.refused = changed
+            return False
         edited = _changed_target(plan.scene)
         if edited is not None:
             plan.refused = iface_(
@@ -759,44 +847,48 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             com.dismiss_violations()
         shell = _shell_report(plan.scene, rep, moved, canceled, plan.passes)
         _last_report = {"rigid": plan.rigid, "shell": shell}
+        stamp_outcome(plan.rigid["moved"] if plan.rigid else None, shell["moved"])
 
-        if plan.refused:
-            self.report({"WARNING"}, plan.refused)
-        elif canceled:
-            # [feature] msg:OBJECT_OT_ResolveAllIntersections.aborted_shell_object_s_changed
-            self.report(
-                {"INFO"},
-                iface_("Aborted: {count} shell object(s) changed").format(
-                    count=len(moved)
-                ),
-            )
-        elif not rep.converged or rep.remaining:
-            # [feature] msg:OBJECT_OT_ResolveAllIntersections.shells_not_resolved
-            self.report(
-                {"WARNING"},
-                iface_("Shells not resolved: {message}").format(
-                    message=untangle_outcome(rep) or iface_("pairs are still inside their margin")
-                ),
-            )
-        elif not rep.initial:
-            if plan.rigid and plan.rigid["initial_pairs"]:
-                self.report({"INFO"}, self._rigid_line(plan.rigid))
+        with hearing() as said:
+            if plan.refused:
+                told(self).report({"WARNING"}, plan.refused)
+            elif canceled:
+                # [feature] msg:OBJECT_OT_ResolveAllIntersections.aborted_shell_object_s_changed
+                told(self).report(
+                    {"INFO"},
+                    iface_("Aborted: {count} shell object(s) changed").format(
+                        count=len(moved)
+                    ),
+                )
+            elif not rep.converged or rep.remaining:
+                # [feature] msg:OBJECT_OT_ResolveAllIntersections.shells_not_resolved
+                told(self).report(
+                    {"WARNING"},
+                    iface_("Shells not resolved: {message}").format(
+                        message=untangle_outcome(rep) or iface_("pairs are still inside their margin")
+                    ),
+                )
+            elif not rep.initial:
+                if plan.rigid and plan.rigid["initial_pairs"]:
+                    told(self).report({"INFO"}, self._rigid_line(plan.rigid))
+                else:
+                    # [feature] msg:OBJECT_OT_ResolveAllIntersections.no_overlapping_surfaces_found
+                    told(self).report({"INFO"}, iface_("No overlapping surfaces found"))
             else:
-                # [feature] msg:OBJECT_OT_ResolveAllIntersections.no_overlapping_surfaces_found
-                self.report({"INFO"}, iface_("No overlapping surfaces found"))
-        else:
-            # [feature] msg:OBJECT_OT_ResolveAllIntersections.opened_overlapping_pair_s_shell_object
-            self.report(
-                {"INFO"},
-                iface_(
-                    "Opened {pairs} overlapping pair(s); {count} shell "
-                    "object(s) moved by at most {distance}. Run Transfer again"
-                ).format(
-                    pairs=rep.initial,
-                    count=len(moved),
-                    distance=f"{max(moved.values(), default=0.0):.4g}",
-                ),
-            )
+                # [feature] msg:OBJECT_OT_ResolveAllIntersections.opened_overlapping_pair_s_shell_object
+                told(self).report(
+                    {"INFO"},
+                    iface_(
+                        "Opened {pairs} overlapping pair(s); {count} shell "
+                        "object(s) moved by at most {distance}. Run Transfer again"
+                    ).format(
+                        pairs=rep.initial,
+                        count=len(moved),
+                        distance=f"{max(moved.values(), default=0.0):.4g}",
+                    ),
+                )
+        # The Last run box and the tools read why with the rest of the run.
+        _last_report["warnings"] = said.of("WARNING")
         return {"FINISHED"}
 
     # -- In line (scripts, the MCP tool) -------------------------------------
@@ -808,7 +900,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 result = untangle(plan.scene.surfaces, plan.settings)
                 again = self._write(context, plan, result, canceled=False)
             except ValueError as error:
-                self.report({"ERROR"}, str(error))
+                told(self).report({"ERROR"}, str(error))
                 written = plan.rigid or plan.passes > 1 or plan.final is not None
                 return {"FINISHED"} if written else {"CANCELLED"}
         return self._finish(context, plan, canceled=False)
@@ -877,7 +969,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             self._run.start()
         except (OSError, RuntimeError) as error:
             # [feature] msg:OBJECT_OT_ResolveAllIntersections.could_not_start_a_background_process
-            self.report(
+            told(self).report(
                 {"WARNING"},
                 iface_(
                     "Could not start a background process ({error}); "
@@ -970,7 +1062,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 self._end_setup(context, None)
                 report_timer_failure(
                     f"{type(self).__name__} modal", error, repeating=False)
-                self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
+                told(self).report({"ERROR"}, iface_("{operation} failed: {error}").format(
                     operation=job.label, error=error))
                 # What was written before the failure needs its undo step.
                 return {"FINISHED"} if job.wrote else {"CANCELLED"}
@@ -1011,7 +1103,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 "{operation} canceled. What it had already done stays; "
                 "undo takes it back."
             ).format(operation=runner.job.label)
-        self.report({"WARNING"}, message)
+        told(self).report({"WARNING"}, message)
         return result
 
     def _publish(self, context):
@@ -1061,6 +1153,13 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         clear_abort()
         _redraw(context)
 
+    def _keep_failure(self, error):
+        """A modal about to raise reports nothing: keep what ended the run."""
+        from ..ui.dynamics.job_outcomes import RESOLVE, keep_report
+
+        keep_report(RESOLVE, "ERROR", iface_("{operation} failed: {error}").format(
+            operation=iface_(type(self).bl_label), error=error))
+
     def modal(self, context, event):
         if self._setup is None and self._run is None:
             # The setup ended itself (Esc, an undo, a failure) before Blender
@@ -1069,13 +1168,15 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         if self._setup is not None:
             try:
                 return self._setup_modal(context, event)
-            except BaseException:
+            except BaseException as error:
+                self._keep_failure(error)
                 self._setup.cancel()
                 self._end_setup(context, None)
                 raise
         try:
             return self._modal(context, event)
-        except BaseException:
+        except BaseException as error:
+            self._keep_failure(error)
             # The buttons are gated on the run, so no way out of it may leave
             # the run marked as going.
             self._run.kill()
@@ -1094,7 +1195,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 again = self._write(context, plan, self._run.result(), canceled)
             except (ValueError, RuntimeError) as error:
                 self._release(context)
-                self.report({"ERROR"}, str(error))
+                told(self).report({"ERROR"}, str(error))
                 written = plan.rigid or plan.passes > 1 or plan.final is not None
                 return {"FINISHED"} if written else {"CANCELLED"}
             if again:
@@ -1118,6 +1219,9 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
     def cancel(self, context):
         # Blender ended the modal from outside (the file was closed or loaded
         # over): nothing will read the result.
+        from ..ui.dynamics.job_outcomes import RESOLVE, record_canceled
+
+        record_canceled(RESOLVE)
         if self._setup is not None:
             if history_moves() != self._history:
                 # An undo no modal event has followed yet.
@@ -1226,7 +1330,7 @@ def draw_shell_intersection_correction(layout, context):
     box.prop(state, "intersection_fix_selected_only")
 
     shells = sum(1 for _entry in shell_entries(scene))
-    volumetric = sum(1 for _entry in volumetric_entries(scene))
+    volumetric = volumetric_count(scene)
     busy = get_busy()
     col = box.column()
     col.enabled = (context_mode(context) == "OBJECT" and (shells >= 1 or volumetric >= 2)
@@ -1316,6 +1420,7 @@ def draw_shell_intersection_correction(layout, context):
         )
 
 
+# [node] action.abort_resolve_intersections
 # [feature] op:object.resolve_all_intersections_abort
 @refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersectionsAbort(Operator):

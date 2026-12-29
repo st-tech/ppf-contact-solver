@@ -15,23 +15,21 @@
 // requires an address space on every reference; CUDA and the host have one
 // address space and are handed the same declarations with it removed.
 //
-// No include of its own. The matrix and vector names, and linalg::eig::symm3x3,
-// come from whatever declares them for the backend that is compiling, which is
-// data.hpp under nvcc and on the host and the shader prologue's aliases under
-// MSL. `fmath::abs`, `fmath::max` and `fmath::div` come from that backend's
-// prologue in the same way: cpp/seam under nvcc and on the host, the prologue
-// in metal/shader_compiler.mm under MSL. `fmath::div` is not decoration: it is
+// The only include is the sibling body that forms the shape gradients. The
+// matrix and vector names, and linalg::eig::symm3x3, come from whatever
+// declares them for the backend that is compiling, which is data.hpp under
+// nvcc and on the host and the shader prologue's aliases under MSL.
+// `fmath::abs`, `fmath::max` and `fmath::div` come from that backend's prologue
+// in the same way: cpp/seam under nvcc and on the host, the prologue in
+// metal/shader_compiler.mm under MSL. `fmath::div` is not decoration: it is
 // `metal::precise::divide` on MSL, and the plain MSL operator is not correctly
 // rounded.
 
-// The two entry points, declared once each and rendered for four targets. Both
-// are element gathers into one element scatter, exactly as the face pair is:
-// the body takes the spectral terms of one tet and returns its result, so the
-// return value reaches memory at the thread index in the scatter buffer.
-//
-// `tet_spectral_hessian_fused` beside them has no entry of its own,
-// because this driver does not dispatch it.
-[[seam::entry(force)]]
+// No entry point: `energy/tet_force.kernel.cpp` calls these bodies from
+// inside the fused tet embed.
+
+#include "../utility/tet_convert.kernel.cpp"
+
 [[seam::device_fn]] inline Mat3x3f
 tet_spectral_force(const Vec3f &gradient_sigma,
                        const Mat3x3f &u,
@@ -147,14 +145,6 @@ tet_spectral_hessian(const Vec3f &gradient_sigma,
 // It ACCUMULATES into `out` rather than returning a matrix: a 12x12 returned by
 // value blows the 1 KB default device stack, and accumulating in place keeps
 // the tet chain's peak footprint at the caller's one 12x12.
-//
-// The shape gradients are formed here rather than through
-// tet_shape_gradients (utility/tet_convert.kernel.cpp), which computes the
-// identical expression. That is deliberate and is the one duplication in this
-// file: the Metal shader is one concatenated string whose segment ORDER is the
-// include mechanism, and this body sits ahead of tet_convert in it, so calling
-// across would depend on an ordering this file cannot state. Reordering the
-// segments and calling the shared body is a Metal-side change.
 [[seam::device_fn]] inline void tet_spectral_hessian_fused(
     const Vec3f &gradient_sigma,
     const Mat3x3f &hessian_sigma,
@@ -206,14 +196,7 @@ tet_spectral_hessian(const Vec3f &gradient_sigma,
     lambda[7] = fmath::max(0.0f, eigenvalues[1]);
     lambda[8] = fmath::max(0.0f, eigenvalues[2]);
 
-    Vec3f shape_gradient =
-        -inverse_rest.row(0) - inverse_rest.row(1) - inverse_rest.row(2);
-    Mat3x4f shape;
-    shape.col(0) = shape_gradient;
-    shape.col(1) = inverse_rest.row(0);
-    shape.col(2) = inverse_rest.row(1);
-    shape.col(3) = inverse_rest.row(2);
-    const Mat3x4f w = vt * shape;
+    const Mat3x4f w = vt * tet_shape_gradients(inverse_rest);
 
     constexpr float inverse_sqrt_two = 0.7071067811865475f;
     // Twist (antisymmetric, sign -1) then flip (symmetric, sign +1) index

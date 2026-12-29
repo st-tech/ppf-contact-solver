@@ -12,17 +12,6 @@ belongs here.
 
 ## Status
 
-**The shader pre-compile (build.sh step 4) is currently a graceful SKIP.** The dump tool
-it drives, `ppf-metal-shader-dump`, calls `metal_backend::backend_bringup`, which lives in
-`bringup.mm` and is deliberately not in the shipped `libppfbe_metal.dylib` (the dylib is the
-runtime ABI entry points only), so the tool does not link against the runtime backend.
-Restoring the pre-compile means porting the tool to link the bring-up and shader-assembly
-objects instead. Until then build.sh completes and the backend compiles its shader at run
-time (about 6.5 s, OS-cached), so nothing is broken, the first solver run is just slower.
-"The Metal toolchain" section below describes the tool as it will be once
-ported.
-
-
 `build.sh` and `bundle.sh` have been run on an Apple M1 and complete. That
 run was of an earlier version of these scripts, one that carried no bundled
 interpreter, and what it produced was a flat `dist/` directory. That shape is
@@ -74,15 +63,13 @@ relaxing it would have shipped a payload whose backend cannot open, and the
 first person to find that out would be a user who has to work out from a
 traceback what a `library_dir` is.
 
-The three files now say the opposite. `build.rs` emits nothing, `launch.rs`
-names no `library_dir`, and `be_open` falls back to the directory this dylib
-was itself loaded from, resolved through `dladdr` by the same
-`context_prebuilt_library_dir` the shader cache already used.
-`ppf_entries.metallib` sits beside the dylib in the build tree and in the
-distribution alike, so the question has one answer in both layouts and nothing
-has to be told. `be_open` still refuses, by name, when the caller names no
-directory and it cannot resolve its own, which is the case that should never
-arise and would otherwise be a silent load of nothing. **The code is fixed and
+`build.rs` emits nothing, the ABI names no library directory, and `be_open`
+loads from the directory this dylib was itself loaded from, resolved through
+`dladdr` by `context_prebuilt_library_dir`. `ppf_entries.metallib` sits beside
+the dylib in the build tree and in the distribution alike, so the question has
+one answer in both layouts and nothing has to be told. `be_open` still refuses,
+by name, when it cannot resolve its own directory, which would otherwise be a
+silent load of nothing. **The code is fixed and
 the build has still not been run**, for the reason in "Not run" below; what is
 settled is the cause, not that gate C now passes.
 
@@ -171,13 +158,13 @@ No admin privileges are required, and nothing is installed system wide.
 `warmup.sh` writes only into this directory and into the developer
 environment.
 
-## The Metal toolchain, and why nothing here provisions one
+## The Metal toolchain
 
 **The Metal shader compiler is a SEPARATE COMPONENT, and installing full Xcode
 does not supply it**: it needs `xcodebuild -downloadComponent MetalToolchain`.
-Nothing here provisions it, and nothing here requires it. The backend can always
-assemble its shader and compile it at run time through `newLibraryWithSource`,
-which is what a machine without the component does.
+Nothing here provisions it, and a build needs it: `xcrun metal` compiles every
+generated entry point and `xcrun metallib` links them into
+`ppf_entries.metallib`, which the backend loads and cannot open without.
 
 Test for it by INVOKING the tool, never by locating it. `xcrun --find metal`
 resolves to a path inside the Xcode toolchain whether or not the component is
@@ -185,48 +172,7 @@ installed, so a check that only looks for the binary reports a toolchain that
 cannot run. `xcrun metal --version` is what settles it, and without the component
 it fails with "cannot execute tool 'metal' due to missing Metal Toolchain".
 
-Availability varies by machine. On one Apple M1 machine running macOS 26.5.2 the
-component was installed as of 2026-08-14, reporting version 32023.864.
-
-`build.sh` step 4 uses it when it is there. It runs the backend once with no
-scene, through `ppf-metal-shader-dump`, to get the assembled shader text and the
-exact compiler arguments the backend's own compile options amount to; compiles
-each library into a `.metallib` under those arguments; installs the results
-beside `libppfbe_metal.dylib`; and then re-runs the tool and requires every
-library to load pre-compiled. Without the component the step prints one
-paragraph and continues. `PPF_MAC_METALLIB=0` skips it either way.
-
-**A stale artifact is a wrong answer, not a slow start**, so each file is NAMED
-by a hash over the assembled source, the math mode read back out of the compile
-options, and the language version. An edited kernel names a file that is not
-there and the run compiles from source. This script never computes that name: it
-asks the backend for it, which is what makes the two sides agree. Measured on the
-M1: one comment line added to a shared header moved the solver library's key,
-3 of 4 libraries stayed pre-compiled and one fell back to a 6.4 s source compile;
-a truncated, empty or garbage file is reported and falls back the same way.
-
-What it is worth, one small scene on that M1: 4.5 s against 10.5 s when the OS
-shader cache has been evicted, and nothing at all when that cache is warm, which
-is the steady state on a machine that has run the shader before. The point is
-that the OS cache is evictable and not ours to key.
-
-The OTHER half of startup, creating the compute pipeline states, is 16.2 s cold
-and is cached by the backend itself through `MTLBinaryArchive`
-(`crates/ppf-cts-compute/metal/pipeline_cache.hpp`). Nothing here has to
-provision it and no build step produces it: the archive is written on the first
-run into `~/.cache/ppf-cts/metal-pipeline-archive` and keyed on the assembled
-source, the device, the OS build, the compile options and which route produced
-the library, so a stale one misses and recompiles rather than loading. It cannot
-be shipped, because a binary archive is keyed to a device and a driver. Two
-consequences for packaging. A distribution ships with an empty archive, so a
-user's FIRST run pays that half of the cold startup (about 20.6 s on that M1 for
-a small scene with the shader libraries pre-compiled, about 27.7 s without) and
-later runs about 4.5 s. And the archive lives under the user's home, never
-inside the distribution directory or the source tree, so a read-only install
-directory is fine. `PPF_METAL_ARCHIVE=0` turns it off, `PPF_METAL_ARCHIVE_DIR`
-relocates it.
-
-A macOS build is therefore one command with no flags:
+A macOS build is one command with no flags:
 
 ```bash
 cargo build --release
@@ -282,13 +228,7 @@ defaults `FIXTURE_PYTHON` to, so the fixtures work with no further setup. Set
 
 Runs `cargo build --release`, then verifies that all three workspace
 default-members landed in `target/release` and that the solver binary really
-does link `libppfbe_metal.dylib`, then pre-compiles the shader libraries
-where the Metal Toolchain is installed, then writes `start.sh`.
-
-The shader step also runs the backend's two parity self-tests, since those are
-what compile the vec-op and solver libraries in the first place. A machine that
-cannot reproduce this backend's arithmetic therefore cannot produce an artifact,
-and the build says which comparison failed.
+does link `libppfbe_metal.dylib`, then writes `start.sh`.
 
 ### 3. Run
 
@@ -309,8 +249,7 @@ under "The distribution" below.
 ```
 
 Packages `dist/<name>/`: the binaries, the backend dylib, the
-generated entry library `ppf_entries.metallib`, the pre-compiled shader
-libraries when `build.sh` produced any, the frontend, the examples, the crate
+generated entry library `ppf_entries.metallib`, the frontend, the examples, the crate
 source roots the frontend harvests log-channel names from, and the bundled
 interpreter. It rewrites each Mach-O file's load commands so nothing points
 back into the build tree, thins every universal file to arm64, generates the
@@ -325,23 +264,9 @@ thinning and bytecode compilation therefore all happen before it, and so do the
 gates, so a payload that is going to be rejected is rejected in seconds rather
 than after the signing loop.
 
-The shader libraries travel with the dylib, in `bin/`, because the backend
-resolves that directory through `dladdr` on its own code. Verified by relocating
-the flat `dist/` an earlier run produced: it reports its own directory as the
-shader library directory and loads the hash-named shader libraries out of it,
-never the build tree's. That measurement covers the shader cache and nothing
-else; `ppf_entries.metallib` sits in the same directory and is resolved by a
-different route, which the next paragraph takes up.
-
-`ppf_entries.metallib` sits in that same directory and is resolved differently,
-which is worth keeping straight. The shader libraries are a cache: each is
-named by a hash over the text it was compiled from, absence is a supported
-state, and the backend finds them through `dladdr`. The entry library is not
-optional, so the packaging asserts that file by name rather than counting it
-among the cache. `be_open` takes the directory the CALLER names in
-`OpenConfig.library_dir` and, where the caller names none, resolves the one
-this dylib was loaded from. Nothing in the shipped solver names one, which is
-what the defect recorded under "Status" above was about.
+`ppf_entries.metallib` travels with the dylib, in `bin/`, and the packaging
+asserts that file by name. `be_open` loads it from the directory the dylib was
+loaded from, resolved through `dladdr` on its own code.
 
 `bundle.sh` does **not** notarize, and it says so at the end rather than
 pretending. See "Signing and notarization" below.
@@ -472,7 +397,6 @@ there unzips anything and the path is the one this file names throughout.
     config.sh  README.txt  THIRD_PARTY_LICENSES.txt
     bin/libppfbe_metal.dylib           the Metal backend
     bin/ppf_entries.metallib           the generated entry library, required
-    bin/<hash>.metallib                the shader cache, optional, zero or more
     target/release/                    solver, server, the PyO3 cdylib
     frontend/  examples/  crates/*/src/
     python/                            the bundled interpreter
@@ -642,12 +566,10 @@ else:
     jupyter/data/                   JUPYTER_DATA_DIR
     jupyter/runtime/                JUPYTER_RUNTIME_DIR
     jupyter/ipython/                IPYTHONDIR
-<distribution>/cache/ppf-cts/       the asset cache and the Metal pipeline
-                                    archive
+<distribution>/cache/ppf-cts/       the asset cache
     <hash>__<name>.npz              meshes and tetrahedralizations, cached
     downloads/                      preset meshes as fetched
     Codim-IPC/  tet-assets/         repositories an example sparse-cloned
-    metal-pipeline-archive/         the compute pipeline states, per device
 <distribution>/examples/            the notebooks, served and saved in place
 ```
 
@@ -660,11 +582,7 @@ decides this. `compose_data_dir` and `default_cache_dir` in
 cache inside a tree that carries it, which is also where a Windows tree has
 always kept them. A file rather than a variable, because the launcher is not the
 only way in: the Blender add-on spawns the distribution's `ppf-cts-server`
-directly. The one cache the solver process writes itself, the Metal pipeline
-archive, follows the same marker: the session launch script
-(`crates/ppf-cts-core/src/datamodel/session/scripts.rs`) exports
-`PPF_METAL_ARCHIVE_DIR` into the tree's cache directory before every solve,
-keeping a value the user already set. The launcher sets the Jupyter and IPython
+directly. The launcher sets the Jupyter and IPython
 directories itself.
 
 Most of `cache/ppf-cts` is put there by an example notebook rather than by the
@@ -803,7 +721,7 @@ together are the whole of it.
   rather than the few binaries it starts.
 
 Nothing the program writes is an exception to this either. Sessions, the asset
-cache, the Metal pipeline archive, the Jupyter state and what a notebook fetches
+cache, the Jupyter state and what a notebook fetches
 all land inside the distribution directory, so removing that directory removes
 them.
 
@@ -825,10 +743,8 @@ them.
   an example notebook fetches" above. Bundling a git would make the
   distribution carry a second toolchain to serve four of twenty-nine examples,
   so the requirement is documented rather than removed.
-- **The Metal Toolchain component.** `build.sh` uses it when it is installed and
-  says so and continues when it is not. Downloading it here would make it a
-  prerequisite of every build from source, in exchange for a startup cost the OS
-  shader cache already absorbs on any machine that has run the shader once.
+- **The Metal Toolchain component.** A build needs it; see "The Metal
+  toolchain" above.
 
 ## Running the example suite on a Mac with no egress
 
@@ -1021,13 +937,11 @@ which defaults to the bundled interpreter with `PPF_CTS_VENV` as an override,
 serves the distribution's own `examples/`, and keeps Jupyter's state under its
 `local/share/ppf-cts`. See "The distribution" above.
 
-Two environment switches, each defaulting to on, each skipping one optional
-step. Neither is a `config.sh` key: they are read where they are used, the way
-`PPF_MAC_METALLIB` already was.
+One environment switch, defaulting to on, skips one optional step. It is not a
+`config.sh` key: it is read where it is used.
 
 | Switch | Read by | Setting it to 0 |
 | --- | --- | --- |
-| `PPF_MAC_METALLIB` | `build.sh` | Skips pre-compiling the shader libraries |
 | `PPF_MAC_PYTHON` | `warmup.sh` | Skips the bundled interpreter, and `bundle.sh` then refuses |
 
 `clean-build.sh`, `clear-cache.sh` and `clear-all.sh` have Windows

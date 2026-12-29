@@ -15,7 +15,7 @@
 //! **The sort is STABLE, ascending by key, with equal keys left in their
 //! original index order.**
 //!
-//! That is not a preference. `radix_sort.cu:56-58` records that the LBVH tree
+//! That is not a preference. The reference's radix sort records that the LBVH tree
 //! builder depends on it: two primitives with the same Morton code must come out
 //! in ascending primitive order, because Karras's internal-node construction
 //! resolves a duplicate-key run by index and produces a different tree if the
@@ -31,12 +31,6 @@
 //! would look for in a sort. Naming the requirement in a module, with a test
 //! that fails when it is violated, is what turns that into something a reviewer
 //! can see.
-
-// `par_stable_sort_by_key` is called from `bvh.rs`'s test oracle
-// `primitive_order`, and `stable_sort_by_key` is the serial reference this
-// module's own tests hold it to; no production path calls either, which is what
-// the allow covers.
-#![allow(dead_code)]
 
 use rayon::prelude::*;
 

@@ -6,7 +6,7 @@ import numpy
 
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .pc2 import cleanup_mesh_cache, has_mesh_cache
-from .utils import get_id_fcurves
+from .utils import get_id_fcurves, keyframe_frames
 
 
 def sync_scene_timeline_to_sim(scene, state) -> None:
@@ -25,42 +25,47 @@ def clear_animation_data(context, move_to_frame: bool = True):
             resolve_start_frame(get_addon_data(context.scene).state)
         )
     get_addon_data(context.scene).state.clear_fetched_frames()
+    from .fluid_cache import clear_fluid_cache
     from .statistics_cache import clear_statistics_cache
     clear_statistics_cache()
+    clear_fluid_cache()
     from ..models.groups import iterate_object_groups
     from .pc2 import group_pointers, held_outside, uuids_held_outside
     mine = group_pointers(iterate_object_groups(context.scene))
     held = uuids_held_outside(mine)
-    for group in iterate_active_object_groups(context.scene):
-        for assigned in group.assigned_objects:
-            from .uuid_registry import resolve_assigned
-            obj = resolve_assigned(assigned)
-            if not obj:
-                continue
-            # A Linked Copy shares its objects: a group of another scene that
-            # still holds this one keeps playing its cache.
-            if held_outside(assigned.uuid, mine, held):
-                continue
-            if group.object_type == "STATIC":
-                # UI-op static objects get MESH_CACHE when they're
-                # animated via move/spin/scale ops; drop it here. Rest-
-                # pose and fcurve-driven static objects have no cache,
-                # so cleanup_mesh_cache is a no-op for them.
-                if obj.type in ("MESH", "CURVE"):
+    from .uuid_registry import object_index, resolve_assigned
+    # One walk of the file answers every lookup (a lookup by name walks the
+    # object list); no object is added, removed or renamed below.
+    with object_index():
+        for group in iterate_active_object_groups(context.scene):
+            for assigned in group.assigned_objects:
+                obj = resolve_assigned(assigned)
+                if not obj:
+                    continue
+                # A Linked Copy shares its objects: a group of another scene
+                # that still holds this one keeps playing its cache.
+                if held_outside(assigned.uuid, mine, held):
+                    continue
+                if group.object_type == "STATIC":
+                    # UI-op static objects get MESH_CACHE when they're
+                    # animated via move/spin/scale ops; drop it here. Rest-
+                    # pose and fcurve-driven static objects have no cache,
+                    # so cleanup_mesh_cache is a no-op for them.
+                    if obj.type in ("MESH", "CURVE"):
+                        cleanup_mesh_cache(obj)
+                    continue
+                # Clear curve animation (MESH_CACHE + PC2). A Hair Curves
+                # object is cleared the same way: its groom was never
+                # overwritten, so there is no shape to restore afterwards.
+                if obj.type in ("CURVE", "CURVES"):
                     cleanup_mesh_cache(obj)
-                continue
-            # Clear curve animation (MESH_CACHE + PC2). A Hair Curves
-            # object is cleared the same way: its groom was never
-            # overwritten, so there is no shape to restore afterwards.
-            if obj.type in ("CURVE", "CURVES"):
+                    continue
+                if obj.type != "MESH":
+                    continue
+                # Remove the output MESH_CACHE modifier and its PC2 file.
+                # Keyframed-pin PC2 caches use a separate key and are left
+                # intact — their playback handler keeps driving the mesh.
                 cleanup_mesh_cache(obj)
-                continue
-            if obj.type != "MESH":
-                continue
-            # Remove the output MESH_CACHE modifier and its PC2 file.
-            # Keyframed-pin PC2 caches use a separate key and are left
-            # intact — their playback handler keeps driving the mesh.
-            cleanup_mesh_cache(obj)
 
 
 def _iterate_dynamic_objects(scene):
@@ -190,9 +195,8 @@ def _has_frame_one_geometry_keys(obj):
     for fc in get_id_fcurves(obj.data):
         if not fc.data_path.startswith(path_prefixes):
             continue
-        for kp in fc.keyframe_points:
-            if round(kp.co[0]) == 1:
-                return True
+        if (numpy.rint(keyframe_frames(fc)) == 1).any():
+            return True
     return False
 
 
@@ -205,27 +209,29 @@ def prepare_animation_targets(context):
     back to itself held the click for a second at 500k vertices; it is only
     marked as preserved.
     """
-    from .uuid_registry import get_or_create_object_uuid
+    from .uuid_registry import get_or_create_object_uuid, object_index
 
-    for obj in _iterate_dynamic_objects(context.scene):
-        if not get_or_create_object_uuid(obj) or _has_frame_one_geometry_keys(obj):
-            continue
-        if obj.type != "MESH":
-            _restore_object_geometry(obj, _capture_object_geometry(obj))
-        _insert_frame_one_keys(obj, context)
+    with object_index():
+        for obj in _iterate_dynamic_objects(context.scene):
+            if not get_or_create_object_uuid(obj) or _has_frame_one_geometry_keys(obj):
+                continue
+            if obj.type != "MESH":
+                _restore_object_geometry(obj, _capture_object_geometry(obj))
+            _insert_frame_one_keys(obj, context)
 
 
 def capture_animation_targets(context) -> dict:
     """The current visible shape of every dynamic object, by uuid: the first
     half of :func:`prepare_animation_targets`, for a caller that clears the
     animation later (a Run, once the server takes it up)."""
-    from .uuid_registry import get_or_create_object_uuid
+    from .uuid_registry import get_or_create_object_uuid, object_index
 
     snapshots = {}
-    for obj in _iterate_dynamic_objects(context.scene):
-        uid = get_or_create_object_uuid(obj)
-        if uid:
-            snapshots[uid] = _capture_object_geometry(obj)
+    with object_index():
+        for obj in _iterate_dynamic_objects(context.scene):
+            uid = get_or_create_object_uuid(obj)
+            if uid:
+                snapshots[uid] = _capture_object_geometry(obj)
     return snapshots
 
 
@@ -233,18 +239,19 @@ def apply_animation_targets(context, snapshots: dict, *, clear_existing: bool):
     """The second half of :func:`prepare_animation_targets`: clear the
     animation (``clear_existing``) and key the shapes ``snapshots`` holds
     (:func:`capture_animation_targets`) as frame 1."""
-    from .uuid_registry import get_or_create_object_uuid
+    from .uuid_registry import get_or_create_object_uuid, object_index
 
     scene = context.scene
     if clear_existing:
         clear_animation_data(context, move_to_frame=False)
-    for obj in _iterate_dynamic_objects(scene):
-        uid = get_or_create_object_uuid(obj)
-        if not uid:
-            continue
-        snapshot = snapshots.get(uid)
-        if snapshot is None:
-            continue
-        if clear_existing or not _has_frame_one_geometry_keys(obj):
-            _restore_object_geometry(obj, snapshot)
-            _insert_frame_one_keys(obj, context)
+    with object_index():
+        for obj in _iterate_dynamic_objects(scene):
+            uid = get_or_create_object_uuid(obj)
+            if not uid:
+                continue
+            snapshot = snapshots.get(uid)
+            if snapshot is None:
+                continue
+            if clear_existing or not _has_frame_one_geometry_keys(obj):
+                _restore_object_geometry(obj, snapshot)
+                _insert_frame_one_keys(obj, context)

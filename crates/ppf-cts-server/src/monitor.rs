@@ -117,6 +117,11 @@ struct MonitorContext {
     /// (`ServerEngine::state_and_epoch`). Every event the tick dispatches
     /// carries it, and is dropped if the state has moved on since.
     epoch: u64,
+    /// The refusal this monitor put in the state's error because a session
+    /// could not be examined, held until a tick examines it again.
+    unexamined: Option<String>,
+    /// Whether this tick's own examination failed.
+    unexamined_now: bool,
     /// The events the tick dispatched, for the replay of the state machine's
     /// spec.
     #[cfg(feature = "replay")]
@@ -124,6 +129,26 @@ struct MonitorContext {
 }
 
 async fn tick(
+    engine: &ServerEngine,
+    executor: &dyn EffectExecutor,
+    ctx: &mut MonitorContext,
+    grace_ms: u64,
+) -> Result<(), MonitorError> {
+    ctx.unexamined_now = false;
+    follow(engine, executor, ctx, grace_ms).await?;
+    // Nothing failed this time, so the refusal no longer holds: it was left
+    // standing over a run followed again, until another error replaced it.
+    if !ctx.unexamined_now {
+        if let Some(error) = ctx.unexamined.take() {
+            ctx.epoch = engine.state_and_epoch().1;
+            dispatch_in_epoch(engine, executor, ctx, Event::ErrorWithdrawn { error }).await;
+        }
+    }
+    Ok(())
+}
+
+/// One look at the run, and what it says dispatched.
+async fn follow(
     engine: &ServerEngine,
     executor: &dyn EffectExecutor,
     ctx: &mut MonitorContext,
@@ -789,7 +814,7 @@ async fn finish_solver(
     // Only a verdict this monitor's own epoch gave: after another request
     // moved the engine on, the request on disk may be a new run's.
     if dispatch_in_epoch(engine, executor, ctx, Event::SolverFinished { resumable }).await {
-        crate::executor::forget_save_request(engine, root).await;
+        crate::executor::forget_save_request_unwaited(engine, root);
     }
     ctx.last_solver_state = Solver::Idle;
     ctx.solver_started_at = None;
@@ -825,7 +850,7 @@ async fn report_crash(
     )
     .await;
     if told {
-        crate::executor::forget_save_request(engine, root).await;
+        crate::executor::forget_save_request_unwaited(engine, root);
     }
     ctx.last_solver_state = Solver::Idle;
     ctx.solver_started_at = None;
@@ -928,12 +953,16 @@ fn write_abrupt_seal(out_dir: &Path, rec: &status::RunStatus, kind: CrashKind, d
 /// the frame, pid and launch id are unknown, so they are written as the zero
 /// that means unknown, which is exactly what the detail already says.
 ///
+/// Not over a run a Terminate ended, as with [`seal_abrupt_crash`]: its kill
+/// may be what tore the record.
+///
 /// Only over the torn record the verdict was read from, and under the
 /// session's liveness lock, held from that check through the write
 /// ([`still_the_dead_run`]).
 fn seal_torn_record_crash(out_dir: &Path, kind: CrashKind, detail: &str) {
     let torn = |now: &Result<Option<status::RunStatus>, FormatError>| {
         matches!(now, Err(FormatError::CborDe(_) | FormatError::CborSer(_)))
+            && terminate_requested(out_dir).is_ok_and(|asked| !asked)
     };
     let Some(held) = seal_lock_for(out_dir, torn) else {
         return;
@@ -1000,7 +1029,7 @@ pub(crate) const SEAL_LOCK: &str = "seal.lock";
 fn still_the_dead_run(
     out_dir: &Path,
     read_it: impl FnOnce(&Result<Option<status::RunStatus>, FormatError>) -> bool,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<Option<lock::Lock>, String> {
     let path = out_dir
         .parent()
         .ok_or_else(|| format!("the output directory {} has no session directory above it", out_dir.display()))?
@@ -1014,6 +1043,7 @@ fn still_the_dead_run(
         .map_err(|e| format!("the session's seal lock {} could not be opened: {e}", path.display()))?;
     held.lock()
         .map_err(|e| format!("the session's seal lock {} could not be taken: {e}", path.display()))?;
+    let held = lock::Lock::holding(held);
     let free = !lock::is_held_by_other(out_dir)
         .map_err(|e| format!("the session's liveness lock in {} could not be read: {e}", out_dir.display()))?;
     Ok((free && read_it(&status::read(out_dir))).then_some(held))
@@ -1024,7 +1054,7 @@ fn still_the_dead_run(
 fn seal_lock_for(
     out_dir: &Path,
     read_it: impl FnOnce(&Result<Option<status::RunStatus>, FormatError>) -> bool,
-) -> Option<std::fs::File> {
+) -> Option<lock::Lock> {
     match still_the_dead_run(out_dir, read_it) {
         Ok(held) => held,
         Err(e) => {
@@ -1331,7 +1361,11 @@ async fn refuse_unprobed(
          known, so the run's state cannot be followed until it can.",
         out_dir.display()
     );
-    tell_error_once(engine, executor, ctx, error).await;
+    ctx.unexamined_now = true;
+    tell_error_once(engine, executor, ctx, error.clone()).await;
+    if engine.state().error == error {
+        ctx.unexamined = Some(error);
+    }
     Ok(())
 }
 
@@ -2583,6 +2617,17 @@ mod tests {
         let s = engine.state();
         assert_eq!(s.solver, Solver::Running);
         assert!(s.error.contains("cannot be examined"), "{}", s.error);
+        // The refusal stands while the lock cannot be examined, and goes when
+        // it can again.
+        tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
+        assert!(engine.state().error.contains("cannot be examined"));
+        ppf_cts_disk::remove_dir_all(out.join(ppf_cts_formats::files::STATUS_LOCK)).unwrap();
+        let _held = lock::acquire(&out).unwrap();
+        tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
+        assert_eq!(engine.state().error, "");
+        drop(_held);
+        ppf_cts_disk::remove_file(out.join(ppf_cts_formats::files::STATUS_LOCK)).unwrap();
+        ppf_cts_disk::create_dir_all(out.join(ppf_cts_formats::files::STATUS_LOCK)).unwrap();
         // and the same for the selection: refused, not answered from a guess
         let rec = status::read(&out).unwrap().unwrap();
         assert!(ended_outcome(&out, &rec).is_err());
@@ -2637,6 +2682,21 @@ mod tests {
             ppf_cts_disk::write(out.join(TERMINATE_REQUEST), b"").unwrap();
             assert_eq!(unreadable_outcome(&out, fault).unwrap(), None, "{fault:?} terminated");
         }
+    }
+
+    // A Terminate asked for between the tick's read and the seal: neither the
+    // record it read nor a torn one is then sealed as a crash.
+    #[test]
+    fn no_crash_is_sealed_over_a_terminated_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = make_out_dir(dir.path());
+        ppf_cts_disk::write(out.join(ppf_cts_formats::files::STATUS_RECORD), b"\xa5torn").unwrap();
+        ppf_cts_disk::write(out.join(TERMINATE_REQUEST), b"").unwrap();
+        seal_torn_record_crash(&out, CrashKind::UnknownAbrupt, "torn");
+        assert!(status::read(&out).is_err(), "a crash was sealed over a terminated run");
+        ppf_cts_disk::remove_file(out.join(TERMINATE_REQUEST)).unwrap();
+        seal_torn_record_crash(&out, CrashKind::UnknownAbrupt, "torn");
+        assert!(status::read(&out).unwrap().unwrap().outcome.is_some());
     }
 
     /// A signal record of the dead run that is torn, unrecognized or
@@ -2965,6 +3025,40 @@ mod tests {
             ("READY", "", ""),
             "the build reports the crash of the run it replaced"
         );
+    }
+
+    // A Delete holds the project files lock while its solver exits: a run
+    // ending meanwhile is still told at once, and the save request it did not
+    // read goes when the lock is free, unless a new run has begun.
+    #[tokio::test]
+    async fn a_held_files_lock_does_not_stall_a_verdict() {
+        for started_again in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_str().unwrap().to_string();
+            let engine = ServerEngine::new(Default::default());
+            engine.land_upload("p", &root, Event::upload_landed("uid"), || Ok(())).unwrap();
+            engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+            engine.dispatch(Event::StartRequested);
+            let output = ppf_cts_formats::files::session_output_dir(dir.path());
+            ppf_cts_disk::create_dir_all(&output).unwrap();
+            let sentinel = output.join(ppf_cts_formats::files::SAVE_AND_QUIT);
+            ppf_cts_disk::write(&sentinel, "").unwrap();
+            let held = engine.project_files().lock().await;
+            let mut ctx = MonitorContext { epoch: engine.state_and_epoch().1, ..Default::default() };
+            let exec = crate::executor::DefaultExecutor::new();
+            tokio::time::timeout(Duration::from_secs(5), finish_solver(&engine, &exec, &mut ctx, dir.path(), false))
+                .await
+                .expect("the monitor waited on the project files lock");
+            assert_eq!(engine.state().solver, Solver::Idle);
+            if started_again {
+                engine.dispatch(Event::StartRequested);
+            }
+            drop(held);
+            // Queued behind the removal (the lock is first come, first served).
+            tokio::task::yield_now().await;
+            drop(engine.project_files().lock().await);
+            assert_eq!(ppf_cts_disk::exists(&sentinel), started_again);
+        }
     }
 
     #[tokio::test]

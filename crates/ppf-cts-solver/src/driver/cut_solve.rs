@@ -17,9 +17,12 @@
 //! and fifty to meet the residual rule, and 97% of those directions are then
 //! cut to a few percent of their length.
 //!
-//! So a solve the driver EXPECTS to be cut may stop early, on a test that is a
-//! bound rather than an estimate, and it starts from the part of the last
-//! direction the line search left untaken.
+//! So a Newton solve stops early, on a test that is a bound rather than an
+//! estimate, and the line search says whether that was enough. If it cuts the
+//! direction, the step takes what it allows. If it does not, the solve goes on
+//! from where it stopped, to `cg-tol`, and the line search runs again. A sweep
+//! costs a few tens of iterations and the rest of a long solve a hundred or
+//! more.
 //!
 //! # The test
 //!
@@ -30,8 +33,8 @@
 //! captured is `r . A^-1 r`, and with the inertia term alone standing in for
 //! `A` that is at most `dt^2 r . M^-1 r`: one scaled dot product of the
 //! residual. The solve stops when that bound is at most
-//! [`MISSED_ENERGY_RATIO`] times the decrease the iterate holds, which is to
-//! say when it provably holds ten elevenths of what the direction can give.
+//! [`missed_energy_ratio`] times the decrease the iterate holds, which is to
+//! say when it provably holds 99.7% of what the direction can give.
 //! The bound is tight exactly for the modes conjugate gradients resolves last
 //! (a body's rigid motion, where inertia is the whole matrix), so it cannot be
 //! met while those are unresolved. An estimate from how fast the energy is
@@ -47,114 +50,148 @@
 //!
 //! # What keeps the result what it was
 //!
-//! A direction stopped early is never taken whole: the step takes at most
-//! [`HELD_BACK_FRACTION`] of it and the Newton loop does not end on it. Every
-//! direction a step applies in full, and the trailing iteration, is solved to
-//! `cg-tol` from the seed exactly as before. For the cut steps themselves the
-//! loss is bounded by the test alone, whatever the solve started from: a step
-//! of `t` along a direction that misses at most `ratio` times the energy it
-//! holds shrinks the model's error by at least `1 - t (1 - s)`, with
-//! `s = sqrt(ratio / (1 + ratio))`, where the exact direction shrinks it by
-//! `1 - t`. At a ratio of 0.1 that is `1 - 0.70 t` in the worst case. For a
-//! solve from zero the loss is exact rather than bounded: the squared error
-//! falls by `t (2 - t)` times the energy the iterate holds.
+//! A direction stopped early is never taken whole: it goes on to `cg-tol`
+//! first, to the same answer as a solve never stopped. So every direction a
+//! step applies in full, and the trailing iteration, is one solved to `cg-tol`.
+//! Taking a part of a stopped direction that nothing cut is not enough: the
+//! full solve's direction may meet a contact that the stopped one passes by,
+//! and the step then goes another way than after a full solve.
+//!
+//! For a step that is cut the loss is exact: the squared error of the model
+//! falls by `t (2 - t)` times the energy the iterate holds, where `t` is the
+//! fraction taken, and the iterate holds all but `ratio` of it.
 //!
 //! # When it is armed
 //!
 //! Two conditions, both about cost and neither about correctness:
 //!
-//! - the last [`CUTS_TO_EXPECT`] line searches were cut (for a step's first
-//!   solve, the first line searches of that many steps before it);
-//! - the last solve to `cg-tol` took [`SHORTEST_FULL_SOLVE`] iterations or
-//!   more. Where a full solve is a few tens of iterations there is nothing to
-//!   save, and those are the scenes (stacked cloth, a hanging sheet) whose line
-//!   searches are cut by contacts that already have barrier rows, where a
+//! - the last [`UNCUT_TO_GIVE_UP`] line searches were not all uncut (for a
+//!   step's first solve, the first line searches of that many steps before it),
+//!   because a stop whose direction is not cut costs a sweep;
+//! - a Newton direction solved to `cg-tol` here takes [`SHORTEST_FULL_SOLVE`]
+//!   iterations or more, as last measured. Where a full solve is a few tens of
+//!   iterations there is nothing to save, and those are the scenes (stacked
+//!   cloth, a hanging sheet) whose line searches are cut by contacts that already have barrier rows, where a
 //!   looser direction is cut sooner and costs a Newton iteration. Measured
 //!   without this condition: stack 106.5 s to 179.0 s, hang 67.3 s to 83.3 s.
+//!
+//! THE TRAILING ITERATION'S SOLVE IS NOT SUCH A MEASUREMENT. It runs in every
+//! step, on the clock shrunk to what the step advanced, so its inertia term is
+//! larger and it takes about half the iterations: 111 against 234 on woven
+//! rods, 139 against 255 on pulled yarn. Read as the measure, it kept the first
+//! solve of most steps there from stopping early. While every Newton solve
+//! stops early none of them measures the full length, so a stop caps it at
+//! [`FULL_OVER_EARLY`] times its own count: once the stops get short, one solve
+//! runs to `cg-tol` and measures again.
 //!
 
 use crate::data::{PullPair, VertexProp};
 
 /// The most energy an early-stopped solve may still be missing, as a fraction
-/// of the energy it holds. At 0.1 the iterate provably holds ten elevenths of
-/// the direction's energy; measured, it holds 99.8% or more when the bound
-/// first passes.
-pub const MISSED_ENERGY_RATIO: f32 = 0.1;
+/// of the energy it holds, whatever the tolerance. At 0.003 the iterate
+/// provably holds 99.7% of the direction's energy.
+const MOST_MISSED_ENERGY: f32 = 0.003;
 
-/// The most of an early-stopped direction a step takes. The same fraction of
-/// the way the line search parks a step that is cut at a contact.
-pub const HELD_BACK_FRACTION: f32 = 0.8;
+/// The same fraction, per unit of `cg-tol`: at the default of 1e-3 the two
+/// agree.
+const MISSED_ENERGY_PER_TOLERANCE: f32 = 3.0;
 
-/// How many cut line searches in a row make the next solve expected to be cut.
-const CUTS_TO_EXPECT: u32 = 2;
+/// The most energy an early-stopped solve may miss at this `cg-tol`, as a
+/// fraction of the energy it holds. It shrinks with the tolerance, so a run
+/// asked for tighter solves gets them for the cut directions too, and it does
+/// not grow with a looser one.
+///
+/// THE LOSS OF ONE STEP HAS A DIRECTION, so over the steps it adds up instead
+/// of averaging out, and the bound on one step does not show that. Conjugate
+/// gradients resolves a body's net motion last, so what a stopped solve misses
+/// is part of the push on the body, always short of it: a free chain pushed at
+/// one end loses 9% of its net motion at a ratio of 0.1 and 1.6% at 0.003.
+/// Measured on the drape example at 8000 vertices after 40 frames, as the
+/// offset of the center of mass, averaged over up to 14 starts, from runs with
+/// no early stop, which scatter by 3 mm: 30 mm at a ratio of 0.1, 16 mm at
+/// 0.03, 8 mm at 0.01, 4 mm at 0.003 and 3 mm at 0.001. Judge a change of this
+/// number by such runs, with the early stop off or tightened in the reference.
+pub fn missed_energy_ratio(cg_tol: f32) -> f32 {
+    (MISSED_ENERGY_PER_TOLERANCE * cg_tol).min(MOST_MISSED_ENERGY)
+}
 
-/// The least iteration count of the last solve to `cg-tol` at which an early
+/// How many uncut line searches in a row end the early stops until one is cut
+/// again. Counted on recorded runs, a rule that waits for two cuts in a row
+/// misses 86 of 337 cut directions on pulled yarn and this one 4, for 16 more
+/// sweeps of an uncut one.
+const UNCUT_TO_GIVE_UP: u32 = 2;
+
+/// The least iteration count of a Newton solve to `cg-tol` at which an early
 /// stop is worth arming. The first two looks of an armed solve fall at
 /// iterations 1 and 9, so below about a hundred iterations it could save at
 /// most a few tens of iterations a solve.
 const SHORTEST_FULL_SOLVE: u32 = 128;
 
-/// `PPF_SOLVE_TO_TOL=1`: every solve runs to `cg-tol`, as if this module were
-/// not there. For measuring one build against itself.
-pub fn disabled() -> bool {
-    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var_os("PPF_SOLVE_TO_TOL").is_some())
-}
-
-/// `PPF_VERIFY_EARLY_STOP=1`: a solve that meets the bound runs on to `cg-tol`
-/// and the energy it gains after that point is compared with the bound, which
-/// is the bound's whole claim. The run ends on the first solve that gains more.
-pub fn verify() -> bool {
-    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FLAG.get_or_init(|| std::env::var_os("PPF_VERIFY_EARLY_STOP").is_some())
-}
+/// The most a solve to `cg-tol` is taken to need, in units of the iterations
+/// one stopped early took. Measured, 2.2 to 4.2.
+const FULL_OVER_EARLY: u32 = 4;
 
 /// Whether the next line search is expected to be cut, from the ones before.
-#[derive(Debug, Default)]
+///
+/// Carried from step to step, so a checkpoint carries it too (`backend.rs`,
+/// `State`): a resume without it solves its first steps to `cg-tol` where the
+/// uninterrupted run stops early, and the two runs part there.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Expectation {
-    /// Cut line searches in a row within the current step, seeded at a step's
-    /// start from `first_cuts_in_a_row`.
-    cuts_in_a_row: u32,
-    /// Steps in a row whose FIRST line search was cut.
-    first_cuts_in_a_row: u32,
+    /// How many more uncut line searches in a row the early stops go on
+    /// through, starting each step at `first_tries`.
+    tries: u32,
+    /// The same over the FIRST line searches of the steps.
+    first_tries: u32,
     /// The current step has not recorded a line search yet.
     first_search_pending: bool,
-    /// The iteration count of the last solve that ran to `cg-tol`.
-    last_full_solve: u32,
+    /// The iterations a Newton solve to `cg-tol` takes, as last measured.
+    full_solve: u32,
+}
+
+impl Default for Expectation {
+    fn default() -> Self {
+        Self {
+            tries: UNCUT_TO_GIVE_UP,
+            first_tries: UNCUT_TO_GIVE_UP,
+            first_search_pending: false,
+            full_solve: 0,
+        }
+    }
+}
+
+fn tries_after(tries: u32, cut: bool) -> u32 {
+    if cut { UNCUT_TO_GIVE_UP } else { tries.saturating_sub(1) }
 }
 
 impl Expectation {
-    /// A time step begins. Its first solve is expected to be cut when the
-    /// first line searches of the last steps were.
+    /// A time step begins. Its first solve is expected to do as the first
+    /// solves of the steps before it.
     pub fn begin_step(&mut self) {
-        self.cuts_in_a_row = if self.first_cuts_in_a_row >= CUTS_TO_EXPECT {
-            CUTS_TO_EXPECT
-        } else {
-            0
-        };
+        self.tries = self.first_tries;
         self.first_search_pending = true;
     }
 
     /// Whether the solve about to run may stop early.
-    pub fn expects_cut(&self) -> bool {
-        self.cuts_in_a_row >= CUTS_TO_EXPECT && self.last_full_solve >= SHORTEST_FULL_SOLVE
+    pub fn may_be_cut(&self) -> bool {
+        self.tries > 0 && self.full_solve >= SHORTEST_FULL_SOLVE
     }
 
-    /// A solve ran to `cg-tol` in this many iterations.
+    /// The solve of a regular (not trailing) iteration ran to `cg-tol`.
     pub fn record_full_solve(&mut self, iterations: u32) {
-        self.last_full_solve = iterations;
+        self.full_solve = iterations;
+    }
+
+    /// A solve stopped early.
+    pub fn record_early_stop(&mut self, iterations: u32) {
+        self.full_solve = self.full_solve.min(FULL_OVER_EARLY * iterations);
     }
 
     /// A line search of a regular (not trailing) iteration ended, cut or not.
     pub fn record_search(&mut self, cut: bool) {
-        self.cuts_in_a_row = if cut { self.cuts_in_a_row.saturating_add(1) } else { 0 };
-        if self.first_search_pending {
-            self.first_search_pending = false;
-            self.first_cuts_in_a_row = if cut {
-                self.first_cuts_in_a_row.saturating_add(1)
-            } else {
-                0
-            };
+        self.tries = tries_after(self.tries, cut);
+        if std::mem::take(&mut self.first_search_pending) {
+            self.first_tries = tries_after(self.first_tries, cut);
         }
     }
 }
@@ -276,53 +313,59 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_expected_before_two_cuts_in_a_row_and_a_long_full_solve() {
+    fn the_energy_a_stopped_solve_may_miss_follows_the_tolerance_down_and_not_up() {
+        assert!((missed_energy_ratio(1.0e-3) - 0.003).abs() < 1.0e-6, "at the default");
+        assert!((missed_energy_ratio(1.0e-5) - 3.0e-5).abs() < 1.0e-8, "a tighter run");
+        assert_eq!(missed_energy_ratio(1.0e-1), 0.003, "a looser run");
+    }
+
+    #[test]
+    fn a_solve_may_stop_until_two_searches_in_a_row_were_not_cut() {
         let mut e = Expectation::default();
         e.begin_step();
-        assert!(!e.expects_cut());
+        assert!(!e.may_be_cut(), "no full solve was measured");
         e.record_full_solve(400);
-        e.record_search(true);
-        assert!(!e.expects_cut(), "one cut is not two");
-        e.record_search(true);
-        assert!(e.expects_cut());
+        assert!(e.may_be_cut());
         e.record_search(false);
-        assert!(!e.expects_cut(), "an uncut search ends the run");
+        assert!(e.may_be_cut());
+        e.record_search(false);
+        assert!(!e.may_be_cut(), "two uncut searches in a row");
         e.record_search(true);
-        e.record_search(true);
-        assert!(e.expects_cut());
+        assert!(e.may_be_cut());
         e.record_full_solve(40);
-        assert!(!e.expects_cut(), "a short full solve leaves nothing to save");
+        assert!(!e.may_be_cut(), "a short full solve leaves nothing to save");
     }
 
     #[test]
-    fn a_steps_first_solve_is_expected_to_be_cut_after_two_steps_that_opened_on_a_cut() {
+    fn short_early_stops_ask_for_a_full_solve_again() {
         let mut e = Expectation::default();
         e.record_full_solve(400);
-        e.begin_step();
-        e.record_search(true);
-        e.record_search(false);
-        e.begin_step();
-        assert!(!e.expects_cut(), "one step opened on a cut");
-        e.record_search(true);
-        e.begin_step();
-        assert!(e.expects_cut(), "two steps in a row opened on a cut");
-        e.record_search(false);
-        e.begin_step();
-        assert!(!e.expects_cut(), "the last step opened uncut");
+        e.record_early_stop(60);
+        assert!(e.may_be_cut(), "a full solve may still take 240");
+        e.record_early_stop(20);
+        assert!(!e.may_be_cut(), "a full solve is taken to need 80 at most");
+        e.record_early_stop(100);
+        assert!(!e.may_be_cut(), "an early stop never raises the measure");
+        e.record_full_solve(300);
+        assert!(e.may_be_cut());
     }
 
     #[test]
-    fn only_a_steps_first_search_counts_toward_the_next_steps_opening() {
+    fn a_steps_first_solve_follows_the_first_searches_of_the_steps_before() {
         let mut e = Expectation::default();
         e.record_full_solve(400);
-        for _ in 0..3 {
+        for _ in 0..2 {
             e.begin_step();
             e.record_search(false);
             e.record_search(true);
             e.record_search(true);
         }
         e.begin_step();
-        assert!(!e.expects_cut());
+        assert!(!e.may_be_cut(), "two steps in a row opened uncut");
+        e.record_search(true);
+        assert!(e.may_be_cut(), "within the step, its own searches count");
+        e.begin_step();
+        assert!(e.may_be_cut(), "the last step opened on a cut");
     }
 
     #[test]

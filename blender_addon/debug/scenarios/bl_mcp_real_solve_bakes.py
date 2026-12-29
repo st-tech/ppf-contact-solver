@@ -302,7 +302,7 @@ try:
         while not outcome and waited < 30.0:
             waited += 0.1
             yield 0.1
-        yield 1.0
+        yield from mcp_wait_reload_settled(pkg)
         return outcome
 
     def stop_playback():

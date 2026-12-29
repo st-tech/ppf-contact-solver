@@ -39,6 +39,10 @@ DIGEST_BYTES_PER_STEP = 1 << 23
 # A row of more elements than this is written as an array of its own.
 _ROW_ELEMENTS = 64
 
+# A map of more entries than this (a pin's configuration per vertex) is written
+# this many entries per step.
+_MAP_ENTRIES_PER_STEP = 1000
+
 
 def _head(major: int, value: int) -> bytes:
     """The CBOR head of *major* type holding *value*, in its shortest form."""
@@ -213,6 +217,29 @@ def _arrays_in(value):
                 yield from _arrays_in(item)
 
 
+def _holds_large_map(value, depth: int = 4) -> bool:
+    """Whether *value* is a map of many entries, or holds one in its maps."""
+    if not isinstance(value, dict):
+        return False
+    if len(value) > _MAP_ENTRIES_PER_STEP:
+        return True
+    return depth > 0 and any(_holds_large_map(item, depth - 1) for item in value.values())
+
+
+def _map_steps(value: dict, dumps, out: list):
+    """Append to *out* the bytes of ``dumps(value)``, a map's entries a part
+    per step: a map is its head and then each key and value."""
+    out.append(_head(5, len(value)))
+    for i, (key, item) in enumerate(value.items()):
+        out.append(dumps(key))
+        if _holds_large_map(item):
+            yield from _map_steps(item, dumps, out)
+        else:
+            out.append(dumps(item))
+        if i % _MAP_ENTRIES_PER_STEP == _MAP_ENTRIES_PER_STEP - 1:
+            yield
+
+
 def dumps_envelope_steps(kind: str, payload):
     """:func:`dumps_envelope` in steps (``steps.drain``): the arrays are
     written a part per step, then cbor2 lays the structure around them."""
@@ -241,7 +268,12 @@ def dumps_envelope_steps(kind: str, payload):
             encoder.write(data)
 
     envelope = {"version": SCHEMA_VERSION, "kind": kind, "payload": payload}
-    encoded = cbor2.dumps(envelope, default=default)
+    out: list[bytes] = []
+    if _holds_large_map(envelope):
+        yield from _map_steps(envelope, lambda item: cbor2.dumps(item, default=default), out)
+        encoded = b"".join(out)
+    else:
+        encoded = cbor2.dumps(envelope, default=default)
     yield
     return encoded
 

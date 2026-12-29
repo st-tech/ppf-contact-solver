@@ -26,7 +26,7 @@
 // atomic cursor. It is the whole of the offline linear-system dumper's device
 // work, and both of the dumper's passes are this one body: the dynamic
 // contact matrix and the fixed matrix differ only in which arrays they hand
-// it (main/dump_linsys.hpp).
+// it (`driver/dump_linsys.rs`).
 //
 // THE ROW'S EXTENT ARRIVES AS TWO NUMBERS RATHER THAN AS A PATTERN THIS BODY
 // WALKS, and that is what lets one body serve both matrices. A fixed CSR row

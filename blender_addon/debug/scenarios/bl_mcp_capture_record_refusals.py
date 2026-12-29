@@ -36,6 +36,13 @@
 #   E. recapture_is_accepted: captured again at the new starting frame (and
 #      the pin written again), transfer_data uploads and builds, and the
 #      status reports the new starting frame.
+#   F. reshaped_object_is_refused: a point of the collider moved after its
+#      capture, the count unchanged. Both encodes refuse by name, and the
+#      Tailor panel's next button is Capture Body until it is captured again.
+#   G. later_motion_is_compared: the starting frame is as captured and a later one
+#      is not. Refused naming that frame, for a shape key and for a driver that
+#      reads the scene; unchanged motion is let through, the timeline stays, and
+#      no scene is left behind.
 
 from __future__ import annotations
 
@@ -231,6 +238,78 @@ try:
               and server_hash() != uploaded,
               {"captured": recaptured, "pinned": rewritten, "sent": sent,
                "wall": wall_status, "pin": pin_status})
+
+    # ----- F -----------------------------------------------------------------
+    panel = __import__(pkg + ".ui.dynamics.tailor_panel", fromlist=["x"])
+    uploaded = server_hash()
+    calm = panel._uncaptured_body(bpy.context)
+    for key in wall.data.shape_keys.key_blocks:
+        key.data[0].co.x += 0.05
+    edited = {name: send(name) for name in ("update_params", "transfer_data")}
+    asked, kept = panel._uncaptured_body(bpy.context), server_hash() == uploaded
+    captured_last = capture(wall)
+    done = panel._uncaptured_body(bpy.context)
+    sent, built = transfer()
+    dh.record("F_reshaped_object_is_refused",
+              all(refused(a, "'Wall'", "older than its shape", "Capture it again") for a in edited.values())
+              and kept and (calm, asked, done) == (False, True, False)
+              and captured_last[0] and built and server_hash() != uploaded,
+              {"replies": edited, "nothing sent": kept, "panel asks to capture": [calm, asked, done],
+               "captured": captured_last, "sent": sent})
+
+    # ----- G -----------------------------------------------------------------
+    scene = bpy.context.scene
+
+    def straight(owner):
+        # Straight between keys, so that a key changes no frame before its neighbor.
+        for layer in owner.animation_data.action.layers:
+            for strip in layer.strips:
+                for bag in strip.channelbags:
+                    for curve in bag.fcurves:
+                        for key in curve.keyframe_points:
+                            key.interpolation = "LINEAR"
+
+    keys = wall.data.shape_keys
+    straight(keys)
+    sway = wall.shape_key_add(name="Sway")
+    for point in sway.data:
+        point.co.x += 0.2
+    asks = sway.driver_add("value").driver
+    asks.type, variable = "SUM", asks.variables.new()
+    variable.type = "CONTEXT_PROP"
+    variable.targets[0].context_property = "ACTIVE_SCENE"
+    variable.targets[0].data_path = '["sway"]'
+    for frame, value in ((1, 0.0), (5, 0.4), (8, 0.7)):
+        scene["sway"] = value
+        scene.keyframe_insert('["sway"]', frame=frame)
+    straight(scene)
+    # Its subdivided shape has other points, so the capture is made without it.
+    wall.modifiers.new("Round", "SUBSURF")
+    scene.frame_set(2)
+    again = capture(wall)
+    same, same_built = transfer()
+    later = {}
+    lift.value = 0.9
+    lift.keyframe_insert("value", frame=7)
+    straight(keys)
+    scene.frame_set(2)
+    later["shape key"] = send("transfer_data")
+    asked = panel._uncaptured_body(bpy.context)
+    after_key = capture(wall)
+    scene["sway"] = 0.1
+    scene.keyframe_insert('["sway"]', frame=7)
+    straight(scene)
+    scene.frame_set(2)
+    later["scene driver"] = send("transfer_data")
+    after_driver = capture(wall)
+    last, last_built = transfer()
+    dh.record("G_later_motion_is_compared",
+              again[0] and same_built and asked and after_key[0] and after_driver[0] and last_built
+              and refused(later["shape key"], "'Wall'", "older than its motion", "at frame 6", "Capture it again")
+              and refused(later["scene driver"], "'Wall'", "older than its motion", "at frame 6")
+              and scene.frame_current == 2 and len(bpy.data.scenes) == 1,
+              {"captured": [again, after_key, after_driver], "unchanged": same, "later": later, "last": last,
+               "asked": asked, "frame": scene.frame_current, "scenes": [s.name for s in bpy.data.scenes]})
 
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))

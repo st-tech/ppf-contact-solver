@@ -35,6 +35,9 @@ def make_group(object_type="SHELL", **overrides):
         enable_plasticity=True,
         enable_bend_plasticity=True,
         bend_rest_angle_source="FLAT",
+        keep_folds=False,
+        enable_shear_ratio=False,
+        shell_poisson_ratio=0.4,
         shrink_x=1.0,
         shrink_y=1.0,
         pin_vertex_groups=[],
@@ -150,7 +153,7 @@ def test_an_uncaptured_pull_pin_leaves_plasticity_open(mm):
 
 @pytest.mark.parametrize(
     "key", ["bend", "friction", "deformation-damping", "bending-damping",
-            "bend-warp", "bend-weft"]
+            "bend-warp", "bend-weft", "warp-scale", "weft-scale"]
 )
 def test_an_ungated_unscaled_key_round_trips(mm, key):
     group = make_group("SHELL")
@@ -181,6 +184,12 @@ def test_the_map_parameter_ids_are_permanent(mm):
         "bend-plasticity": 9,
         "bend-warp": 10,
         "bend-weft": 11,
+        "warp-scale": 12,
+        "weft-scale": 13,
+        "shear-ratio": 14,
+        "shear-limit": 15,
+        "bend-friction": 16,
+        "bend-plasticity-share": 17,
         "bend-recovery": 18,
     }
 
@@ -220,3 +229,36 @@ def test_a_disabled_or_zero_map_asks_for_nothing(mm):
     # A map on some other parameter is not a request for anisotropy either.
     group.material_maps = [make_map("bend", 5000.0)]
     assert mm.wants_anisotropic_bending(group) is False
+
+
+def test_a_shear_ratio_becomes_a_factor_on_the_shear_of_poissons_ratio(mm):
+    # At nu 0.4 shear is 4 times the stretch, so a twentieth of it is 1/80.
+    group = make_group("SHELL", enable_shear_ratio=True)
+    assert mm.to_solver_value(group, "shear-ratio", 0.05) == pytest.approx(0.0125)
+    group.enable_shear_ratio = False
+    assert mm.to_solver_value(group, "shear-ratio", 0.05) is None
+
+
+def test_keeps_folds_takes_over_the_bend_plasticity(mm):
+    group = make_group("SHELL", keep_folds=True)
+    assert mm.gate_open(group, "bend-plasticity") is False
+    assert "Keeps Folds" in mm.gate_reason(group, "bend-plasticity")
+    group.bend_rest_angle_source = "FROM_REFERENCE"
+    assert mm.keeps_folds(group) is True
+
+
+def test_bend_friction_needs_no_keeps_folds(mm):
+    for keeps in (True, False):
+        assert mm.to_solver_value(make_group("SHELL", keep_folds=keeps), "bend-friction", 20.0) == 20.0
+
+
+def test_the_rest_angle_changes_from_a_reference_too(mm):
+    group = make_group("SHELL", enable_bend_plasticity=True, keep_folds=False)
+    group.bend_rest_angle_source = "FROM_REFERENCE"
+    assert mm.gate_open(group, "bend-plasticity") is True
+    assert mm.gate_reason(group, "bend-plasticity") is None
+    assert mm.changing_rest_angle(group) == "Bend Plasticity"
+    group.keep_folds = True
+    assert mm.changing_rest_angle(group) == "Keeps Folds"
+    group.keep_folds = group.enable_bend_plasticity = False
+    assert mm.changing_rest_angle(group) is None

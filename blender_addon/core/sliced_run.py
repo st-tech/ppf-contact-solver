@@ -60,8 +60,13 @@ class SceneWatch:
             self.run.end()
 
     def mark(self) -> None:
-        """Take the frame now shown as the one the next slice expects."""
-        self._frame = (self.scene.frame_current, self.scene.frame_subframe)
+        """Take the frame now shown as the one the next slice expects. Steps
+        ended by an undo or a file load are left after their scene is gone,
+        and then there is no frame to take."""
+        try:
+            self._frame = (self.scene.frame_current, self.scene.frame_subframe)
+        except ReferenceError:  # the scene was freed by an undo or a load
+            self._frame = None
 
     def moved(self) -> bool:
         """Whether the frame changed since the last slice."""

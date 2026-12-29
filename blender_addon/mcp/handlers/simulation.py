@@ -3,10 +3,12 @@
 
 import bpy  # pyright: ignore
 
+from ...core.op_reports import hearing
 from ...core.client import communicator as com
 from ...core import services
 from ...core.selected_row import selected_row
 from .. import deferred
+from ..deferred import Press
 from ._helpers import output_path
 from ..decorators import (
     english_text,
@@ -62,7 +64,8 @@ def _statuses(*names):
 
 
 _RUNNABLE = ("READY", "RESUMABLE", "SIMULATION_FAILED")
-_RESUMABLE = ("READY", "RESUMABLE", "SIMULATION_FAILED")
+# The statuses the Resume buttons' polls accept; Ready is not among them.
+_RESUMABLE = ("RESUMABLE", "SIMULATION_FAILED")
 _UPLOADED = ("WAITING_FOR_BUILD", "READY", "RESUMABLE", "SIMULATION_FAILED")
 
 
@@ -101,11 +104,12 @@ def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
     """
     from ...core.derived import is_server_busy_from_response as is_running
     from ...core.client import RemoteStatus
+    from ...ui.solver import PanelHint
 
     heard: list[str] = []
     if "poll_message_set" not in op_cls.__dict__:
         op_cls.poll_message_set = staticmethod(
-            lambda message, *_rest: heard.append(str(message))
+            lambda message, *_rest: None if isinstance(message, PanelHint) else heard.append(str(message))
         )
         try:
             op_cls.poll(bpy.context)
@@ -261,6 +265,14 @@ def _topology_warnings() -> list[str]:
     return [message] if message else []
 
 
+def _fluid_volume_lines() -> list[str]:
+    """What Transfer and Update Params report of each Fluid Flow volume the
+    encode just sent."""
+    from ...core import force_field as ff
+
+    return [ff.volume_report_line(entry) for entry in ff.volume_report()]
+
+
 def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
                   at_once: dict | None = None, **staged):
     """Press a staged operator (Transfer, Run, Update Params, Resume) and
@@ -282,9 +294,9 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
             return f"Cannot {action}: {text.strip()}"
         return f"{name} failed: {text}"
 
-    def press(**kwargs) -> None:
+    def press(**kwargs) -> set:
         try:
-            op("EXEC_DEFAULT", **kwargs)
+            return op("EXEC_DEFAULT", **kwargs)
         except RuntimeError as exc:
             # Without *action* the decorator words it, a poll's refusal as
             # its reason alone.
@@ -293,7 +305,10 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
             raise MCPError(refused(str(exc))) from None
 
     if not deferred.allowed():
-        press(**(at_once or {}))
+        # An ERROR report raised above. A CANCELLED without one is refused
+        # too, or the reply would claim a run that never started.
+        if "CANCELLED" in press(**(at_once or {})):
+            raise MCPError(refused("the operation was canceled without saying why"))
         return reply()
 
     def failed(level, text, own) -> dict:
@@ -305,14 +320,82 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
             message = refused(text)
         return {"status": "error", "message": message}
 
-    def press_from_window() -> None:
+    def press_from_window() -> set:
         # The pump runs from a timer, whose context names no window.
         window = bpy.context.window or bpy.context.window_manager.windows[0]
         with bpy.context.temp_override(window=window):
-            press(**staged)
+            return press(**staged)
 
     return deferred.press_staged(
         press_from_window, reply, failed, english_text, drift_texts)
+
+
+# [feature] tool:check_start_pose
+@mcp_handler
+def check_start_pose():
+    """Check the start pose for what Transfer would refuse, in Blender.
+
+    Needs no connection and changes nothing. The timeline must be on the start
+    frame (set_current_frame). It reports, per pair of objects,
+    the triangles that cross. It also reports those closer than their two
+    Contact Offsets. Per shell cut from a flat pattern, it reports the
+    triangles with an edge under 0.5x or over 2x its pattern length. Per shell, it reports the triangles past the Strain Limit
+    against its Rest Shape. `squeezed` lists each patch of cloth starting under 95% of its pattern size, with `object`, `place` and `to_percent`. It is a note, as a gather is meant, and leaves `clean` true. `refused` names what Transfer would refuse of the welds. That is cloth with an animated rest shape. It is also a seam whose stitches start too far apart, with `stitches` and `vertices`. `blocked` lists stitches that cannot close, per `source`, `target` and barring `by`, with `stitches` and `vertices`. `by` is one of their own two pieces, or is held still. `in_the_way` lists the same past a free third piece. It can move aside, so it leaves the report clean. `loose` names shells sewn to nothing while others of their group are sewn: a note. Welded vertices, collision meshes and intersection
+    allowances are treated as the build treats them. Rigid (PDRD) bodies are
+    checked as shells are. Rod groups are checked too: a segment through a
+    triangle crosses. Segments and triangles inside their two Contact Offsets
+    are too close. So is a segment no longer than its rod's offset, listed
+    against the rod itself. A rod's numbers are its segments. `clean` needs nothing found
+    and everything tested. `not_checked` names what was not tested, such as
+    sand. It
+    also names maps and invisible colliders. A Solid is tested in full with
+    the TetGen tetrahedralizer, a closed mesh and no pin. With fTetWild each
+    build makes a new surface, so it is named, and `remeshed_solids` lists it.
+    `not_checked_names` lists the objects. `notes` faults nothing. `slides` names the top edge of each garment
+    that would slide down the body, and how far; hold_edge holds it. It is no
+    fault, and Transfer takes it. `moves_early` names each body that starts to
+    move, and when, before the frames of Sew First are over. It reads
+    keyframes, captures and operations, not drivers. Triangle numbers are Blender loop
+    triangles. Also refused during a deformation capture, bake, Render
+    Animation, Transfer encode, Resolve Intersections run, or pending Run.
+    """
+    from ...core import sew_first, start_check
+    from ...mesh_ops import hold_ops
+    from ...mesh_ops.snap_ops import snap_refusal
+
+    refusal = snap_refusal()
+    if refusal:
+        raise MCPError(refusal)
+    # The panel's operator, which runs in slices where the event loop turns.
+    start_check.last_error = None
+    slides = []
+
+    def lay():
+        # What slides, sliced with the check: it lays a tape round the body.
+        # Ahead of the check, so that a cancel here leaves no marks.
+        try:
+            found = yield from hold_ops.sliding_steps(bpy.context.scene)
+        except Exception as exc:
+            start_check.last_error = exc
+            raise
+        slides.extend(
+            {"runs": [{"object": name, "vertices": run} for name, run in item["runs"]], "meters": round(item["slides"], 4)}
+            for item in found)
+
+    try:
+        yield Press(bpy.ops.solver.check_start_pose, before=lay)
+    except Exception:
+        error, start_check.last_error = start_check.last_error, None
+        if error is None:
+            raise
+        if isinstance(error, ValueError):
+            raise MCPError(str(error)) from error
+        raise error
+    try:
+        early = sew_first.moves_early(bpy.context.scene)
+    except ValueError as exc:
+        raise MCPError(str(exc)) from exc
+    return {**start_check.last_report, "slides": slides, "moves_early": early}
 
 
 # [feature] tool:transfer_data
@@ -326,9 +409,10 @@ def transfer_data():
     Flow volume is sent (get_force_field_settings bounds its size).
 
     Encoding finishes before this returns, with Blender's interface still
-    running. Editing, saving, undoing or regrouping the scene meanwhile, or
-    pressing Cancel, refuses the call with nothing sent. The same holds for
-    run_simulation, update_params and the resume tools.
+    running. Editing, saving, undoing or regrouping the scene meanwhile,
+    pressing Cancel or calling abort_operation refuses the call with nothing
+    sent. Cancelling this call then also stops it with nothing sent. The same
+    holds for run_simulation, update_params and the resume tools.
 
     Refused with the reason when the scene does not encode or the upload cannot
     start. Also refused during a bake, deformation capture or Resolve
@@ -337,7 +421,8 @@ def transfer_data():
     dynamics to simulate, as the Solver panel says.
 
     Upload and build continue after return. Poll get_remote_status; `error` and
-    `violations` there report a server refusal.
+    `violations` there report a server refusal. `fluid_volumes` gives the size
+    of each Fluid Flow volume sent.
     """
     from ...ui.solver import SOLVER_OT_Transfer, has_simulatable_dynamics
 
@@ -353,13 +438,14 @@ def transfer_data():
         lambda: {
             "message": "Data transfer initiated",
             "current_status": com.info.status.value,
+            "fluid_volumes": _fluid_volume_lines(),
         },
         action="transfer data", at_once={"at_once": True})
 
 
 # [feature] tool:run_simulation
 @simulation_handler
-def run_simulation():
+def run_simulation(passes: int = 1, max_increase: float | None = None):
     """Start simulation.
 
     Refused while the scene holds a solved animation (clear_local_animation
@@ -372,9 +458,35 @@ def run_simulation():
     `error` report a start the server refused. `warnings` holds the status bar
     line when mesh topology changed since the last transfer, else it is empty.
     It does not stop the run.
+
+    With `passes` above 1 it simulates that often. Each pass transfers, runs and
+    fetches by itself, and before the next one every shell gets more triangles
+    where the run could not follow it. It starts from the original meshes, and
+    clears the animation on refined ones. The last animation stays fetched.
+    Poll `passes` in get_remote_status until its `state` leaves RUNNING.
+    terminate_simulation or abort_operation ends all the passes. A refined mesh
+    is temporary until a bake; restore_original_meshes goes back.
+
+    Args:
+        passes: How many times to simulate, from 1 to 10.
+        max_increase: How many times the triangles of the original shells the
+            last pass may have, all of them together. 2 is twice. 3 when
+            omitted. Refused with passes 1, which refines nothing.
     """
+    from ...nodes import passes as chain
     from ...ui.solver import SOLVER_OT_Run, local_animation_blocks_run
 
+    if passes == 1 and max_increase is not None:
+        raise MCPError(f"Cannot start simulation: max_increase {max_increase} is read only with "
+                       "passes above 1; one pass refines nothing (refine_shells does)")
+    if passes != 1:
+        try:
+            now = chain.start(bpy.context.scene, passes,
+                              3.0 if max_increase is None else max_increase)
+        except ValueError as exc:
+            raise MCPError(f"Cannot start simulation: {exc}") from exc
+        return {"message": f"Started {passes} passes", "current_status": com.info.status.value,
+                "warnings": [], "passes": now}
     _refuse_frame_delivery("start simulation")
     if (com.is_connected() and not SOLVER_OT_Run.poll(bpy.context)
             and local_animation_blocks_run(bpy.context)):
@@ -436,11 +548,13 @@ def terminate_simulation():
     Accepted while a run is simulating. Also accepted after the server refused
     a build because an ended run's solver still holds the session
     (`exiting_refusal` in get_remote_status). Refused otherwise, and while the
-    server is not running. abort_operation cancels a Transfer or build.
+    server is not running. abort_operation cancels a Transfer or build. It also
+    ends the passes of run_simulation.
 
     Returns once the request is sent. Poll get_remote_status until the run
     stops simulating; if it did not end, read `error` there.
     """
+    from ...nodes import passes
     from ...ui.solver_control_ops import SOLVER_OT_Terminate
 
     if not com.is_connected():
@@ -454,7 +568,10 @@ def terminate_simulation():
             "starts it, force_terminate_server ends a server that does not "
             f"answer (status={com.info.status.value})"
         )
+    stopped = passes.abandon()
     if not SOLVER_OT_Terminate.poll(bpy.context):
+        if stopped:
+            return {"message": "Stopped the passes between two runs", "current_status": com.info.status.value}
         raise MCPError(
             "Cannot terminate: no run is simulating, and no refusal asks for "
             "Terminate (abort_operation cancels a Transfer or a build) "
@@ -501,8 +618,9 @@ def save_and_quit_simulation():
     Refused unless a run is simulating on the connected server, and while
     another operation is in flight. Returns once the request is sent. Poll
     get_remote_status until the run ends; list_checkpoint_frames then lists the
-    saved state.
+    saved state. It ends the passes of run_simulation too.
     """
+    from ...nodes import passes
     from ...ui.solver_control_ops import SOLVER_OT_SaveAndQuit
 
     _require_operator_poll(
@@ -510,6 +628,7 @@ def save_and_quit_simulation():
         needs=[(_run_is_simulating,
                 "no run of this project is simulating on the server "
                 "(`current_status` in get_remote_status)")])
+    passes.abandon()
     services.save_and_quit()
     return {
         "message": "Save and quit initiated",
@@ -524,7 +643,7 @@ def update_params():
 
     Re-encodes and uploads the parameters, force fields included. A Fluid Flow
     volume is sent again, and re-read at every solve frame when its source
-    changed.
+    changed. `fluid_volumes` gives the size of each one sent.
 
     Refused during a bake, deformation capture or Resolve Intersections run
     (get_modal_job_status), or while Render Animation steps the frame
@@ -542,6 +661,7 @@ def update_params():
         lambda: {
             "message": "Parameter update initiated",
             "current_status": com.info.status.value,
+            "fluid_volumes": _fluid_volume_lines(),
         },
         staged=True)
 
@@ -584,7 +704,9 @@ def fetch_animation():
     project. Refused during Render Animation (get_render_animation_status), a
     deformation capture, bake or Resolve Intersections run
     (get_modal_job_status). Also refused while frames of an earlier fetch or a
-    run are being applied.
+    run are being applied. With Starting Frame above 1, refused when an object
+    the frames go to has an action linked from another .blend. A run's live
+    frames are refused too, reported in `last_fetch`.
 
     `warnings` holds the status bar line when mesh topology changed since the
     last transfer, else it is empty. It does not stop the fetch.
@@ -834,6 +956,11 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
     result["frame_end"] = done["frame_end"]
     result["hidden_not_exported"] = done["hidden_not_exported"]
     result["no_cache_not_exported"] = done["no_cache_not_exported"]
+    result["shorter_caches_hold_final_pose"] = done["shorter_caches_hold_final_pose"]
+    if done["shorter_caches_hold_final_pose"]:
+        result["message"] += (
+            ". Shorter caches hold their final pose past their length"
+        )
     if done["hidden_not_exported"]:
         result["message"] += (
             f". {len(done['hidden_not_exported'])} object(s) hidden in the "
@@ -865,7 +992,8 @@ def export_usd(filepath: str):
     solver cache, playable in other DCC tools. Every frame must be fetched
     first: call fetch_animation and wait for it to finish. Rod and curve
     objects are not carried. A mesh whose cache does not fit it or cannot be
-    read refuses the export.
+    read refuses the export, as does a mesh in a collection with selection
+    disabled.
 
     The reply lists:
 
@@ -877,6 +1005,7 @@ def export_usd(filepath: str):
     - `no_cache_not_exported`: meshes with a solver cache modifier whose cache
       file is missing or holds no frame.
     - `excluded_curves`: rod and curve objects left out.
+    - `shorter_caches_hold_final_pose`: true when the caches differ in length.
 
     Args:
         filepath: Destination ending in .usdc (crate), .usda (ASCII), .usd or
@@ -901,7 +1030,8 @@ def export_alembic(filepath: str):
     solver cache, playable in other DCC tools. Every frame must be fetched
     first: call fetch_animation and wait for it to finish. Rod and curve
     objects are not carried. A mesh whose cache does not fit it or cannot be
-    read refuses the export.
+    read refuses the export, as does a mesh in a collection with selection
+    disabled.
 
     The reply lists:
 
@@ -913,6 +1043,7 @@ def export_alembic(filepath: str):
     - `no_cache_not_exported`: meshes with a solver cache modifier whose cache
       file is missing or holds no frame.
     - `excluded_curves`: rod and curve objects left out.
+    - `shorter_caches_hold_final_pose`: true when the caches differ in length.
 
     Args:
         filepath: Destination .abc path. A leading "//" (blend-relative) or "~"
@@ -925,6 +1056,7 @@ def export_alembic(filepath: str):
         bpy.ops.solver.export_alembic, filepath, "Alembic", (".abc",))
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_fetch_status
 @mcp_handler
 def get_fetch_status():
@@ -940,15 +1072,18 @@ def get_fetch_status():
     - `expected_frame_count`: the scene's Frame Count. The starting frame is
       never fetched, so a complete fetch lists `expected_frame_count - 1`
       frames.
-    - `last_fetch`: how the latest Fetch All (tool or button) ended, as `level`
-      (INFO or ERROR) and `message`. An ERROR (failed, aborted, lost
+    - `last_fetch`: the latest Fetch All's ending, or a refusal of a run's live
+      frames. It has `level` (INFO or ERROR) and `message`. An ERROR (failed, aborted, lost
       connection) means frames are missing. Null while one runs, before any on
       this file, and after a new connection.
     - `frames_arriving`: true while frames of a Fetch All or run are being
       applied. A run's last frames arrive after get_remote_status leaves
       Simulation Running. `fetched_frames` can still grow, and cache-writing
       tools are refused.
-    - `unfetched_count`: the panel's "frames unfetched" count (0 during a run).
+    - `unfetched_count`: the panel's "frames unfetched" count. It is 0 on a
+      scene of another project than the connection's. It is 0 during a run,
+      and while not connected, where the run's length is unknown: compare
+      `fetched_count` with `expected_frame_count` there.
     - `modifiers_bake_removes`: per object, the modifiers above its simulation
       cache that baking deletes. Check it before a bake.
     - `unexportable_curves`: rod and curve objects export_usd and
@@ -1109,14 +1244,26 @@ def _pin_capture_job_state() -> dict:
 
 
 def _resolve_job_state() -> dict:
-    """State of the panel's background Resolve All Intersections run.
+    """State of the panel's background Resolve run, of either button.
 
     It counts passes over the overlaps, not frames, so the frame counters
     stay null and ``status_line`` says where it is.
     """
-    from ...mesh_ops.intersection_ops import get_busy
+    from ...mesh_ops.intersection_ops import get_busy, rigid_run
 
-    busy = get_busy()
+    busy, rigid = get_busy(), rigid_run()
+    if busy is None and rigid is not None:
+        percent = int(100 * max(0.0, min(1.0, rigid["job"].progress)))
+        return {
+            "job": _RESOLVE_JOB,
+            "running": True,
+            "abort_requested": rigid["cancel"],
+            "abort_tool": "abort_resolve_intersections",
+            "frames_done": None,
+            "frames_total": None,
+            "item_count": None,
+            "status_line": f"{rigid['job'].label}: {percent}%",
+        }
     return {
         "job": _RESOLVE_JOB,
         "running": busy is not None,
@@ -1178,7 +1325,8 @@ def abort_bake():
 
     Raises the abort flag of the job started by bake_group_animation or
     bake_all_animation. On its next timer tick it removes the shape keys and
-    F-curves it added and restores changed curve handle types. PC2 caches,
+    F-curves it added. It puts back curve keys it wrote over. It restores curve
+    handle types. PC2 caches,
     ContactSolverCache modifiers and group membership are as before the bake.
 
     bake_group_single_frame and bake_all_single_frame start no such job.
@@ -1241,6 +1389,9 @@ def abort_pin_deformation_capture():
     samples are discarded, and each pin keeps its previous capture (see
     get_pin_deformation_status).
 
+    In recapture_all_deformations, the pin captures come last: static captures
+    already taken are kept, and last_outcomes says so.
+
     Refused when no pin capture is running or an abort is already pending. Poll
     get_modal_job_status until it reports running false.
     """
@@ -1254,23 +1405,32 @@ def abort_pin_deformation_capture():
 # [feature] tool:abort_resolve_intersections
 @mcp_handler
 def abort_resolve_intersections():
-    """Stop the Resolve All Intersections run started from the panel.
+    """Stop the Resolve run started from the panel, by either button.
 
-    The panel's Abort button. A run stopped during setup leaves the shells
-    unchanged; later, they keep the state reached. resolve_all_intersections
-    and resolve_intersections finish before returning, so they cannot be
-    aborted.
+    The panel's Abort button for Resolve All Intersections: a run stopped
+    during setup leaves the shells unchanged; later, they keep the state
+    reached. A Resolve Intersections run is stopped as Esc stops it. The
+    resolve_all_intersections and resolve_intersections tools finish before
+    returning, so they cannot be aborted.
 
     Refused when no panel run is going or an abort is already pending. Poll
     get_modal_job_status until the job reports running false.
     """
-    return _request_abort(
-        _resolve_job_state(),
-        bpy.ops.object.resolve_all_intersections_abort,
-        "Resolve All Intersections run",
-    )
+    from ...mesh_ops.intersection_ops import get_busy, rigid_run
+
+    rigid = rigid_run()
+    operator, label = (bpy.ops.object.resolve_all_intersections_abort,
+                       "Resolve All Intersections run")
+    if rigid is not None and get_busy() is None:
+        def operator(_context):
+            rigid["cancel"] = True
+            return {"FINISHED"}
+
+        label = "Resolve Intersections run"
+    return _request_abort(_resolve_job_state(), operator, label)
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_modal_job_status
 @mcp_handler
 def get_modal_job_status():
@@ -1285,9 +1445,10 @@ def get_modal_job_status():
       recapture_all_deformations and stopped by abort_static_deformation_capture.
     - ``pin_deformation_capture`` is started by capture_pin_deformation or
       recapture_all_deformations and stopped by abort_pin_deformation_capture.
-    - ``resolve_intersections``: started only from the panel; stopped by
-      abort_resolve_intersections. Frame counters are always null;
-      get_resolve_intersections_report reads how it ended.
+    - ``resolve_intersections``: the panel's run; stopped by
+      abort_resolve_intersections. Frame counters are always null. Its
+      outcome says why a press was refused;
+      get_resolve_intersections_report reads what a run did.
 
     bake_group_single_frame and bake_all_single_frame start none of the three.
     They finish before returning.
@@ -1297,17 +1458,18 @@ def get_modal_job_status():
     ``frames_total``, ``item_count`` (objects; pins for pin capture) and
     ``status_line`` are null when not running.
 
-    ``last_outcomes`` maps job name to how the latest bake, capture, Re-capture
-    All or Fetch All (``fetch_animation``) ended: ``level`` (INFO or ERROR) and
-    message. get_fetch_status `last_fetch` shows Fetch All's. Restarting a bake,
-    capture or Fetch All drops its entry, loading a file drops that file's, and a
-    new connection drops Fetch All's. A job canceled by Blender (file load) is an ERROR saying
+    ``last_outcomes`` maps job name to how the latest job ended. The jobs are
+    bake, capture, Re-capture All, Fetch All (``fetch_animation``),
+    ``start_from_frame`` and both
+    Resolve Intersections buttons. Each has ``level`` (INFO, WARNING or ERROR)
+    and message. get_fetch_status `last_fetch` shows Fetch All's. Restarting one
+    drops its entry, loading a file drops that file's, and a new connection
+    drops Fetch All's. A job canceled by Blender (file load) is an ERROR saying
     so.
 
     An add-on reload or disable ends every running job as an ERROR "Cut short
-    by an add-on reload or disable". Resolve Intersections' is under
-    `resolve_intersections`. Outcomes survive the reload. Except for Resolve
-    Intersections, no outcome and not running means never started on this file.
+    by an add-on reload or disable". Outcomes survive the reload. No outcome
+    and not running means never started on this file.
 
     A job belongs to the scene active when it started. Activating another scene
     stops a capture (ERROR naming the change; its scene returns to its frame).
@@ -1350,6 +1512,7 @@ def _pc2_migration(context):
     return {"from": f"data/{old_name}/", "to": f"data/{new_name}/"}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_cache_status
 @mcp_handler
 def get_cache_status():
@@ -1428,6 +1591,7 @@ def migrate_pc2_cache(keep_copy: bool = True):
 
     The Migrate PC2 Cache button: copies (or moves) data/<old name>/ to
     data/<new name>/ and rewrites every ContactSolverCache modifier path.
+    `notes` holds the status bar line, which counts the paths.
 
     Refused when get_cache_status reports no `migration`. Refused when the new
     folder holds anything besides captured deformations. Those are this file's
@@ -1454,7 +1618,8 @@ def migrate_pc2_cache(keep_copy: bool = True):
             "(get_cache_status lists the missing files)"
         )
     try:
-        status = bpy.ops.solver.migrate_pc2_folder("EXEC_DEFAULT", keep_copy=keep_copy)
+        with hearing() as said:
+            status = bpy.ops.solver.migrate_pc2_folder("EXEC_DEFAULT", keep_copy=keep_copy)
     except RuntimeError as exc:
         # The operator reports its refusal as an ERROR, which bpy.ops raises.
         raise MCPError(f"Migration failed: {exc}") from exc
@@ -1468,4 +1633,5 @@ def migrate_pc2_cache(keep_copy: bool = True):
         "from": migration["from"],
         "to": migration["to"],
         "kept_copy": keep_copy,
+        "notes": said.of("INFO"),
     }

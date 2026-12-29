@@ -21,6 +21,7 @@
 //     the residual readers / formatters from `FixedSession.start`.
 
 use ppf_cts_disk::PathExt as _;
+use ppf_cts_formats::files;
 use std::path::{Path, PathBuf};
 
 /// Read the file at `path`, return all lines (without trailing
@@ -106,28 +107,19 @@ pub fn latest_step_average(path: &Path) -> Option<f64> {
 
 /// Pattern rules used by `analyze_solver_error`. Order matters:
 /// matching is left-to-right and the first hit wins.
-const ERROR_PATTERNS: &[(&str, &str)] = &[
-    ("cuda: no device found", "No CUDA device found"),
+pub(super) const ERROR_PATTERNS: &[(&str, &str)] = &[
     ("### ccd failed", "Continuous Collision Detection failed"),
     ("### cg failed", "Linear solver failed"),
     ("### intersection detected", "Intersection detected"),
-    (
-        "error: reduce buffer size is too small",
-        "Insufficient GPU memory",
-    ),
-    ("stack overflow", "BVH traversal stack overflow"),
-    ("overflow detected", "Numerical overflow"),
-    (
-        "e.squarednorm() > sqr(offset)",
-        "Contact offset too large: a rod vertex is within offset distance \
-         of a triangle face. Reduce contact-offset or increase separation.",
-    ),
+    // What the Rust runtime prints as it aborts a thread out of stack.
+    ("stack overflow", "The solver overflowed its stack"),
 ];
 
 /// Scan combined log + err lines for a known failure mode and return
 /// a single user-facing message. Returns `None` when nothing matched.
 ///
 ///   * exact-substring match against lowercased+trimmed lines
+///   * the solver's own `### FATAL: ` line, whole
 ///   * panic / assertion-failed fallback returns a 7-line context
 ///     block (3 before + the hit + 3 after, blanks dropped)
 pub fn analyze_solver_error(log_lines: &[String], err_lines: &[String]) -> Option<String> {
@@ -140,6 +132,10 @@ pub fn analyze_solver_error(log_lines: &[String], err_lines: &[String]) -> Optio
     }
 
     for line in &all {
+        // The solver's own sentence names the object and what to change.
+        if let Some(sentence) = line.trim().strip_prefix("### cg failed. ") {
+            return Some(format!("Linear solver failed. {sentence}"));
+        }
         let lower = line.to_lowercase();
         let lower = lower.trim();
         for (pat, msg) in ERROR_PATTERNS {
@@ -147,6 +143,11 @@ pub fn analyze_solver_error(log_lines: &[String], err_lines: &[String]) -> Optio
                 return Some((*msg).to_string());
             }
         }
+    }
+
+    // What the solver itself says as it stops.
+    if let Some(reason) = all.iter().find_map(|line| line.split_once("### FATAL: ")) {
+        return Some(reason.1.trim().to_string());
     }
 
     // Panic / assertion-failed fallback with surrounding context.
@@ -369,7 +370,7 @@ pub fn log_filename_path(
         .iter()
         .find(|(k, _)| *k == name)
         .map(|(_, v)| *v)?;
-    Some(info_path.join("output").join("data").join(filename))
+    Some(info_path.join(files::OUTPUT_DIR).join(files::DATA_DIR).join(filename))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,8 +382,8 @@ pub enum LogStream {
 /// Pick `stdout.log` or `error.log` under a session directory.
 pub fn log_tail_path(info_path: &Path, stream: LogStream) -> PathBuf {
     let leaf = match stream {
-        LogStream::Stdout => "stdout.log",
-        LogStream::Stderr => "error.log",
+        LogStream::Stdout => files::STDOUT_LOG,
+        LogStream::Stderr => files::ERROR_LOG,
     };
     info_path.join(leaf)
 }

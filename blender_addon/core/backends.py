@@ -18,12 +18,15 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import shlex
+import signal
 import socket
 import subprocess
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from .protocol import (
@@ -38,6 +41,7 @@ from .protocol import (
     socket_upload_atomic,
 )
 from .connection import DEVICE_GPU
+from .protocol import PROTOCOL_VERSION
 from .gpu_devices import AUTOMATIC
 from . import remote_shell
 from .child_process import NO_WINDOW
@@ -169,6 +173,13 @@ _TRANSFER_CHANNEL_TIMEOUT_S = 30.0
 # a slow link and short enough that a dead one is REPORTED, which is what the
 # user can act on.
 SSH_HANDSHAKE_TIMEOUT_S = 20.0
+
+# How long an SSH host is given to answer a liveness probe (``SSHBackend.
+# is_alive``). A keepalive sends and expects no answer, so a connection whose
+# other end vanished without closing it (a host powered off, a NAT that dropped
+# the flow) stays "active" to paramiko until the OS gives up retransmitting,
+# many minutes later.
+_SSH_PROBE_TIMEOUT_S = 10.0
 
 
 # paramiko's own text for a handshake that ran out of time. Its three timers
@@ -814,6 +825,87 @@ def _receive_via_disk(
 
 
 # ---------------------------------------------------------------------------
+# The build check of a server on the solver host
+# ---------------------------------------------------------------------------
+
+def _remote_other_build(self, response: dict) -> str:
+    """Why the server that answered on the solver host is not one to use, or "".
+
+    A server left running there (by an earlier connection, another Blender or a
+    terminal) takes its solves from its own build, whatever Compute Device and
+    GPU Backend are shown, so it is held to them as a local server is: the
+    selection the connection was made with, replaced by the one Start Server
+    was last given. Nothing to compare (another protocol version, which the
+    handshake stops, or a host listing holding no build for the selection,
+    which Start Server refuses by name) is not refused.
+    """
+    from . import remote_builds
+    from .connection import (
+        DEVICE_CPU,
+        DEVICE_GPU,
+        remote_server_binary,
+        remote_target_dir,
+    )
+
+    if str(response.get("protocol_version")) != PROTOCOL_VERSION:
+        return ""
+    root = remote_builds.normalize_root(self._directory)
+
+    def target_dir(device):
+        found = remote_server_binary(
+            root, remote_builds.cached_builds(), device, self._gpu_backend)
+        if found is None:
+            return None
+        return remote_target_dir(found) or posixpath.join(root, "target")
+
+    expected = target_dir(self._device)
+    if expected is None:
+        return ""
+    found = str(response.get("solver_target_dir") or "")
+    if found and _same_remote_directory(self, found, expected):
+        return ""
+    other = DEVICE_CPU if self._device == DEVICE_GPU else DEVICE_GPU
+    there = target_dir(other)
+    remedy = (
+        f"Press Force Terminate Process to end the server on port "
+        f"{self._port}, then Start Server"
+    )
+    if found and there and _same_remote_directory(self, found, there):
+        remedy += f", or set Compute Device to {other} and Start Server to use it"
+    what = f"the build in {found}" if found else "a build it does not report"
+    return (
+        f"A solver server is already running on port {self._port} of the "
+        f"solver host, and its runs use {what}. Compute Device is set to "
+        f"{self._device}, whose build is in {expected}. {remedy}."
+    )
+
+
+def _same_remote_directory(self, left: str, right: str) -> bool:
+    """Whether two paths name one directory on the solver host, which only the
+    host can say: the root may be spelled with ``~`` or through a link."""
+    if left == right:
+        return True
+    cache = self.__dict__.setdefault("_same_directories", {})
+    if (left, right) not in cache:
+        result = self.exec_command(
+            f"if [ {remote_shell.path_word(left)} -ef "
+            f"{remote_shell.path_word(right)} ]; then echo same; "
+            "else echo differ; fi",
+            shell=True,
+        )
+        answer = [line.strip() for line in result.get("stdout", [])]
+        if "same" not in answer and "differ" not in answer:
+            # The command did not run, which says nothing about the paths:
+            # not remembered, so the next answer asks again.
+            raise ConnectionError(
+                "Could not compare the solver host's build directories: "
+                + " ".join(result.get("stderr", []))
+            )
+        cache[(left, right)] = "same" in answer
+    return cache[(left, right)]
+
+
+# ---------------------------------------------------------------------------
 # SSH backend
 # ---------------------------------------------------------------------------
 
@@ -846,6 +938,8 @@ class SSHBackend:
         # of the host, once, by `core.remote_builds`.
         self._device = device
         self._gpu_backend = gpu_backend
+
+    other_build_refusal = _remote_other_build
 
     @property
     def backend_type(self) -> str:
@@ -949,13 +1043,23 @@ class SSHBackend:
             _close_jump_clients(self._jump_clients)
 
     def is_alive(self) -> bool:
+        """Whether the host still answers over this connection.
+
+        Asked after an exchange failed, and it asks the host rather than the
+        transport's own flag: a half-open connection keeps that flag set.
+        """
         if not self._instance:
             return False
         try:
             transport = self._instance.get_transport()
-            return transport is not None and transport.is_active()
-        except Exception:
-            return False
+            if transport is None or not transport.is_active():
+                return False
+            transport.open_session(timeout=_SSH_PROBE_TIMEOUT_S).close()
+        except Exception as exc:
+            # A refusal of the session (``ChannelException``, which carries
+            # the host's reason code) is an answer.
+            return isinstance(getattr(exc, "code", None), int)
+        return True
 
 
 # ---------------------------------------------------------------------------
@@ -981,6 +1085,8 @@ class DockerBackend:
         # The same two answers the SSH backend holds, for the same reason.
         self._device = device
         self._gpu_backend = gpu_backend
+
+    other_build_refusal = _remote_other_build
 
     @property
     def backend_type(self) -> str:
@@ -1112,6 +1218,29 @@ def local_command_text(raw: bytes) -> str:
         return raw.decode(CONSOLE_CODEC, "replace")
 
 
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """End *process* and everything it started.
+
+    ``kill`` alone ends the shell of a ``shell=True`` command: what the shell
+    started runs on and holds the output pipes, so the read after it waits for
+    that to finish, and the timeout bounds nothing. On POSIX the process leads
+    a session of its own (see the caller), so its group is all of them.
+    """
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+            creationflags=NO_WINDOW,
+        )
+        process.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        # The whole group has already ended.
+        pass
+
+
 def _native_exec_command(
     self, command: str, *, shell: bool = False, cwd: str | None = None,
     timeout: float | None = None,
@@ -1129,12 +1258,15 @@ def _native_exec_command(
         process = subprocess.Popen(
             command, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW,
+            start_new_session=os.name != "nt",
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
-            stdout, stderr = process.communicate()
+            _kill_process_tree(process)
+            # Bounded as well: a process that left the tree (its own session,
+            # or orphaned on Windows) can still hold a pipe.
+            stdout, stderr = process.communicate(timeout=10)
             return {
                 "exit_code": 124,
                 "stdout": command_lines(local_command_text(stdout)),
@@ -1251,6 +1383,58 @@ def _native_server_alive(self) -> bool:
     return _probe_ppf_cts_server(self._port)
 
 
+def _native_build_resolver(self, server_binary: str):
+    """*server_binary* of ``connection`` for the GPU build this backend runs."""
+    from . import connection
+    resolve = getattr(connection, server_binary)
+    if server_binary == "mac_native_server_binary":
+        return resolve
+    return lambda root, device: resolve(root, device, self._gpu_backend)
+
+
+def _native_refuse_other_build(self, server_binary: str) -> None:
+    """Refuse a server Start Server would attach to that runs another build.
+
+    One this backend spawned is its own while it runs. Another may have taken
+    the port since Connect looked, from another Blender or a terminal, with
+    the other Compute Device's build. *server_binary* names the platform's
+    binary resolver in ``connection``.
+    """
+    if self._process is not None and self._process.poll() is None:
+        return
+    from . import connection
+    connection.check_running_server(
+        connection._query_ppf_cts_server(self._port), self._directory,
+        self._port, self._device, _native_build_resolver(self, server_binary),
+    )
+
+
+def _native_other_build(server_binary: str):
+    """A backend's ``other_build_refusal``: why the server that answered is
+    not one to use, or "".
+
+    One this backend spawned and that still runs is its own. Any other server
+    on the port (started from a terminal or another Blender since Connect
+    looked, or in the place of one that exited) is held to the same build
+    check as Connect: its runs take the solver of its own build, whatever
+    Compute Device is shown.
+    """
+    def other_build_refusal(self, response: dict) -> str:
+        if self._process is not None and self._process.poll() is None:
+            return ""
+        from . import connection
+        try:
+            connection.check_running_server(
+                response, self._directory, self._port, self._device,
+                _native_build_resolver(self, server_binary),
+            )
+        except connection.NativeServerMismatch as e:
+            return str(e)
+        return ""
+
+    return other_build_refusal
+
+
 def _native_is_alive(self) -> bool:
     # The connection is this machine, which a stopped server does not take
     # away: there is no transport to lose, so it is always usable. Read as
@@ -1327,6 +1511,7 @@ class WinNativeBackend:
         Returns True when a server was actually spawned, so the caller can say
         whether the device selection reached anything."""
         if self._server_alive():
+            self._refuse_other_build("win_native_server_binary")
             return False
         from .connection import spawn_win_native_server
         self._process = spawn_win_native_server(
@@ -1368,6 +1553,8 @@ class WinNativeBackend:
 
     is_alive = _native_is_alive
     _server_alive = _native_server_alive
+    _refuse_other_build = _native_refuse_other_build
+    other_build_refusal = _native_other_build("win_native_server_binary")
 
 
 # ---------------------------------------------------------------------------
@@ -1432,6 +1619,7 @@ class MacNativeBackend:
         whether it started one or attached to one already running.
         """
         if self._server_alive():
+            self._refuse_other_build("mac_native_server_binary")
             return False
         from .connection import spawn_mac_native_server
         self._process = spawn_mac_native_server(
@@ -1456,6 +1644,8 @@ class MacNativeBackend:
 
     is_alive = _native_is_alive
     _server_alive = _native_server_alive
+    _refuse_other_build = _native_refuse_other_build
+    other_build_refusal = _native_other_build("mac_native_server_binary")
 
 
 # ---------------------------------------------------------------------------
@@ -1529,6 +1719,7 @@ class LinuxNativeBackend:
         whether the device selection reached anything.
         """
         if self._server_alive():
+            self._refuse_other_build("linux_native_server_binary")
             return False
         from .connection import spawn_linux_native_server
         self._process = spawn_linux_native_server(
@@ -1559,6 +1750,15 @@ class LinuxNativeBackend:
 
     is_alive = _native_is_alive
     _server_alive = _native_server_alive
+    _refuse_other_build = _native_refuse_other_build
+    other_build_refusal = _native_other_build("linux_native_server_binary")
+
+
+# The backends on a solver host, and all those whose server the status poll
+# holds to the selected build (``other_build_refusal``).
+REMOTE_BACKEND_CLASSES = (SSHBackend, DockerBackend)
+BUILD_CHECKED_BACKEND_CLASSES = REMOTE_BACKEND_CLASSES + (
+    WinNativeBackend, MacNativeBackend, LinuxNativeBackend)
 
 
 # ---------------------------------------------------------------------------
@@ -1659,14 +1859,73 @@ def _require_published_port(instance, container: str, port: int) -> None:
     if (attrs.get("HostConfig") or {}).get("NetworkMode") == "host":
         return
     ports = settings.get("Ports") or {}
-    if any(key.split("/")[0] == str(port) and bindings
-           for key, bindings in ports.items()):
+    bindings = ports.get(f"{port}/tcp") or []
+    if any(str(b.get("HostPort")) == str(port) for b in bindings):
         return
+    # The add-on connects to the same number on the host as the server listens
+    # on inside, so a port published under another number is not reached.
+    others = sorted({str(b.get("HostPort")) for b in bindings})
+    if others:
+        raise Exception(
+            f"Container '{container}' publishes port {port} as "
+            f"{', '.join(others)} on the Docker host, and the add-on connects "
+            f"to port {port} there. Recreate it with '-p {port}:{port}'."
+        )
     raise Exception(
         f"Container '{container}' does not publish port {port} to this "
         f"machine, so the add-on cannot reach the solver inside it. Recreate "
         f"it with '-p {port}:{port}'."
     )
+
+
+_PORTS_FORMAT = (
+    '{"HostConfig":{"NetworkMode":{{json .HostConfig.NetworkMode}}},'
+    '"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+)
+
+
+def _require_published_port_over_ssh(backend, container: str, port: int) -> None:
+    """:func:`_require_published_port` for a container on an SSH host, so both
+    Docker connections hold a container to one rule."""
+    result = backend.exec_command(
+        f"docker container inspect -f {shlex.quote(_PORTS_FORMAT)} "
+        f"{shlex.quote(container)}",
+    )
+    if result["exit_code"] != 0:
+        detail = "\n".join(result["stderr"]).strip()
+        raise Exception(f"Could not read the ports of container '{container}': {detail}")
+    attrs = json.loads("".join(result["stdout"]))
+    _require_published_port(SimpleNamespace(attrs=attrs), container, port)
+
+
+def _require_running_container(backend, container: str) -> None:
+    """Start the container named *container* on *backend*'s host if stopped.
+
+    Asked of that container alone: ``docker ps --filter name=`` matches any
+    container whose name holds the text, so a missing one passed the check
+    whenever another's name contained its.
+    """
+    name = shlex.quote(container)
+    result = backend.exec_command(
+        f"docker container inspect -f '{{{{.State.Running}}}}' {name}",
+    )
+    if result["exit_code"] != 0:
+        detail = "\n".join(result["stderr"]).strip()
+        if "no such container" in detail.lower():
+            raise Exception(f"Container '{container}' does not exist.")
+        raise Exception(f"Error: {detail}")
+    if "\n".join(result["stdout"]).strip() == "true":
+        return
+    start_result = backend.exec_command(f"docker start {name}")
+    # exec_command always returns a dict, so the truth of the dict says
+    # nothing about the command. The exit code is what says whether the
+    # container started.
+    if start_result["exit_code"] != 0:
+        detail = "\n".join(start_result.get("stderr", [])).strip()
+        raise Exception(
+            f"Error starting container '{container}'"
+            + (f": {detail}" if detail else "")
+        )
 
 
 def create_backend(backend_type: str, config: dict) -> ConnectionBackend:
@@ -1732,40 +1991,19 @@ def create_backend(backend_type: str, config: dict) -> ConnectionBackend:
         )
 
         # If there's a Docker container over SSH, verify it's running
-        container = config.get("container", "")
-        if container:
-            result = backend.exec_command(
-                f"docker ps -a --filter 'name={container}' --format '{{{{.Names}}}}'",
-            )
-            if result["exit_code"] != 0:
+        if config.get("container", ""):
+            try:
+                _require_running_container(backend, config["container"])
+                _require_published_port_over_ssh(
+                    backend, config["container"], backend.server_port)
+            except Exception:
                 backend.disconnect()
-                raise Exception(f"Error: {result['stderr']}")
-            if not result["stdout"]:
-                backend.disconnect()
-                raise Exception(f"Container '{container}' does not exist.")
-            result = backend.exec_command(
-                f"docker inspect -f '{{{{.State.Running}}}}' {container}",
-            )
-            if result["exit_code"] != 0:
-                backend.disconnect()
-                raise Exception(f"Error: {result['stderr']}")
-            is_running_str = "\n".join(result["stdout"]).strip()
-            if is_running_str != "true":
-                start_result = backend.exec_command(f"docker start {container}")
-                # exec_command always returns a dict, so the truth of the dict
-                # says nothing about the command. The exit code is what says
-                # whether the container started.
-                if start_result["exit_code"] != 0:
-                    detail = "\n".join(start_result.get("stderr", [])).strip()
-                    backend.disconnect()
-                    raise Exception(
-                        f"Error starting container '{container}'"
-                        + (f": {detail}" if detail else "")
-                    )
+                raise
 
         return backend
 
     elif backend_type == "docker":
+        from . import docker_endpoint
         from .module import import_module
         docker = import_module("docker")
         container = config["container"]
@@ -1779,13 +2017,7 @@ def create_backend(backend_type: str, config: dict) -> ConnectionBackend:
         # names the field to correct. The wording for a missing container is
         # the same sentence the Docker-over-SSH path already produces, so the
         # two Docker modes report the same condition identically.
-        try:
-            client = docker.from_env()
-        except Exception as e:
-            raise Exception(
-                f"Cannot reach the Docker daemon ({e}). Check that Docker is "
-                f"running, and on Linux that your user is in the 'docker' group."
-            ) from e
+        client = docker_endpoint.client(docker)
         try:
             container_instance = client.containers.get(container)
         except docker.errors.NotFound as e:

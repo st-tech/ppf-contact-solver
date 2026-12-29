@@ -205,7 +205,10 @@ def _is_refused(m, s, e):
     if isinstance(e, ev.AbortRequested):
         # Only what is in flight is aborted, and an abort already waited on
         # is not asked again.
-        return not s.busy or s.activity == Act.ABORTING
+        # A build the server runs that the add-on did not start counts.
+        outside = (not s.busy and s.server == st.Server.RUNNING
+                   and s.solver == st.Solver.BUILDING)
+        return not (s.busy or outside) or s.activity == Act.ABORTING
     if isinstance(e, (ev.TerminateRequested, ev.ServerPolled)):
         # Only over a connection.
         return s.phase != st.Phase.ONLINE
@@ -309,8 +312,10 @@ def inv_give_up_drops_owed_build(m, s, e, t, fx):
     ev, st = m.events, m.state
     if _is_refused(m, s, e):
         return None
+    outside = not s.busy and s.solver == st.Solver.BUILDING
     if isinstance(e, ev.AbortRequested) and not (
-            s.server == st.Server.RUNNING and s.activity == st.Activity.BUILDING):
+            s.server == st.Server.RUNNING
+            and (s.activity == st.Activity.BUILDING or outside)):
         # Only a build's cancel is waited on (the server's); with no server
         # running, or another job aborted, the abort is over at once.
         if t.activity != st.Activity.IDLE:

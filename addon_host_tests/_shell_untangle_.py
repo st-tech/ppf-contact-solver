@@ -17,6 +17,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import venv
+
 import numpy as np
 import pytest
 
@@ -578,7 +583,34 @@ def test_pairs_between_held_geometry_are_counted_and_reported(su):
 # ---------------------------------------------------------------------------
 # The run in a child process
 
+@pytest.fixture(scope="module")
+def child_python(tmp_path_factory):
+    """An interpreter whose `-I` can import this one's numpy.
 
+    The child runs `-I`, which reads no user site. Blender's Python carries numpy
+    itself, while a test interpreter may have it from `pip --user`. A virtual
+    environment's own site directory is read under `-I`, so one that names
+    numpy's directory stands for Blender's Python.
+    """
+    root = tmp_path_factory.mktemp("child-python")
+    venv.create(root, with_pip=False, symlinks=os.name != "nt")
+    if os.name == "nt":
+        python, site = root / "Scripts" / "python.exe", root / "Lib" / "site-packages"
+    else:
+        python = root / "bin" / "python"
+        site = root / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+    (site / "numpy.pth").write_text(
+        os.path.dirname(os.path.dirname(np.__file__)) + "\n", encoding="utf-8")
+    subprocess.run([str(python), "-I", "-c", "import numpy"], check=True)
+    return str(python)
+
+
+@pytest.fixture()
+def runs_a_child(child_python, monkeypatch):
+    monkeypatch.setattr("sys.executable", child_python)
+
+
+@pytest.mark.usefixtures("runs_a_child")
 def test_a_run_in_a_child_process_gives_what_a_call_gives(su):
     v0, v1, surfaces = _crossing_pair(su)
     settings = su.Settings(clearance=0.004)
@@ -599,6 +631,7 @@ def test_a_run_in_a_child_process_gives_what_a_call_gives(su):
     assert run.result()[1] is rep
 
 
+@pytest.mark.usefixtures("runs_a_child")
 def test_a_run_canceled_before_it_starts_returns_the_input(su):
     v0, v1, surfaces = _crossing_pair(su)
     run = su.Run(surfaces, su.Settings(clearance=0.004))
@@ -611,6 +644,7 @@ def test_a_run_canceled_before_it_starts_returns_the_input(su):
     assert np.array_equal(out[0], v0) and np.array_equal(out[1], v1)
 
 
+@pytest.mark.usefixtures("runs_a_child")
 def test_a_run_canceled_while_it_works_ends_early(su):
     import time
 
@@ -634,6 +668,7 @@ def test_a_run_canceled_while_it_works_ends_early(su):
     assert len(out) == 2
 
 
+@pytest.mark.usefixtures("runs_a_child")
 def test_an_error_in_the_child_is_raised_by_result(su):
     v0, t0 = _grid(4)
     v0[3, 0] = np.nan
@@ -910,6 +945,7 @@ def test_the_places_of_a_local_solve_are_reported_while_it_runs(su):
     assert any(dict(entry).get("groups") for entry in seen)
 
 
+@pytest.mark.usefixtures("runs_a_child")
 def test_a_run_in_a_child_process_reports_its_place(su):
     scene, strip = _long_strip_with_a_poke(su)
     run = su.Run(scene, su.Settings(clearance=0.004, local_min_triangles=1))

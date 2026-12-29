@@ -224,6 +224,7 @@ def _serialize_map(group, entry, index: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# [node] material
 # [feature] tool:add_material_map
 @group_handler
 def add_material_map(
@@ -246,7 +247,7 @@ def add_material_map(
 
     Args:
         group_uuid: UUID of the group.
-        parameter: Solver key: young-mod, bend, friction, deformation-damping, bending-damping, strain-limit, plasticity, bend-plasticity, bend-recovery, bend-warp, bend-weft.
+        parameter: Solver key: young-mod, bend, friction, deformation-damping, bending-damping, strain-limit, plasticity, bend-plasticity, bend-recovery, bend-warp, bend-weft, warp-scale, weft-scale, shear-ratio, shear-limit, bend-friction, bend-plasticity-share.
         source_type: VERTEX_GROUP (weight paint) or ATTRIBUTE (float attribute of the evaluated mesh, or Hair Curves point attribute).
         source_name: Vertex group or float attribute holding the start-frame weights.
         target_value: Value where weight is 1, in the slider's units.
@@ -277,6 +278,7 @@ def add_material_map(
     }
 
 
+# [node] material
 # [feature] tool:set_material_map
 @group_handler
 def set_material_map(
@@ -344,6 +346,7 @@ def set_material_map(
     }
 
 
+# [node] material
 # [feature] tool:remove_material_map
 @group_handler
 def remove_material_map(group_uuid: str, index: int):
@@ -369,6 +372,7 @@ def remove_material_map(group_uuid: str, index: int):
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_material_maps
 @group_handler
 def list_material_maps(group_uuid: str):
@@ -405,6 +409,7 @@ def list_material_maps(group_uuid: str):
 # ---------------------------------------------------------------------------
 
 
+# [node] material.map_samples
 # [feature] tool:add_material_map_sample
 @group_handler
 def add_material_map_sample(
@@ -469,6 +474,7 @@ def add_material_map_sample(
     }
 
 
+# [node] material.map_samples
 # [feature] tool:remove_material_map_sample
 @group_handler
 def remove_material_map_sample(group_uuid: str, index: int, frame: int):

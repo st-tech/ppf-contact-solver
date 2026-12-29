@@ -30,6 +30,8 @@
 #      next run starts.
 #   I. the_stitch_overlay_is_built_at_once: drawing a snapped pair's stitches
 #      makes their geometry in one call, not one per stitch.
+#   J. the_edit_mode_session_is_put_back: a repair run from Edit Mode leaves
+#      the mesh and puts the object back in Edit Mode, finished or canceled.
 #
 # The same operators run by a script, headless too, are what bl_mesh_cleaning,
 # bl_mcp_merge_and_snap and bl_pin_make_keyframe_writes_fcurves check.
@@ -67,6 +69,7 @@ mod = lambda name: __import__(pkg + "." + name, fromlist=["_"])
 ci = mod("mesh_ops.cleaning_ops")
 so = mod("mesh_ops.snap_ops")
 io = mod("mesh_ops.intersection_ops")
+gco = mod("ui.geometry_cleanup_ops")
 icorr = mod("core.intersection_correction")
 utils = mod("core.utils")
 enc = mod("core.encoder.mesh")
@@ -95,7 +98,8 @@ def override():
 def modals():
     window = bpy.context.window_manager.windows[0]
     return [op for op in window.modal_operators
-            if op is not None and op.bl_idname.startswith("OBJECT_OT_")
+            if op is not None
+            and op.bl_idname.startswith(("OBJECT_OT_", "SSH_OT_"))
             and op.bl_idname != "OBJECT_OT_rig_click"]
 
 
@@ -199,6 +203,9 @@ def inject():
                       "pinned_vertices_for"):
         patch(ci, attribute)
     patch(enc, "detect_isolated_vertices")
+    patch(gco, "degenerate_tessellation_steps", generator=True)
+    patch(gco, "triangulate_degenerate_faces")
+    patch(gco, "_delete_vertices")
     patch(enc, "hanging_stitch_steps", generator=True)
     for attribute in ("duplicate_face_steps", "degenerate_tessellation_steps"):
         patch(utils, attribute, generator=True)
@@ -335,6 +342,7 @@ def keys_state(obj):
 REPAIRS = ("merge_by_distance", "remove_loose_vertices", "dissolve_degenerate",
            "delete_duplicate_faces", "triangulate_for_solver",
            "recalc_normals_outside")
+GEOMETRY = ("remove_isolated_vertices", "triangulate_degenerate_faces")
 CONFIRMED = ("merge_by_distance", "remove_loose_vertices", "dissolve_degenerate")
 
 rig_classes = []
@@ -386,6 +394,41 @@ class Repair:
 
     def state(self):
         return [mesh_state(o) for o in self.objects]
+
+
+def sliver(name):
+    # A quad with one corner a hair off the line between its neighbours (the
+    # shape of issue #144), a plain quad, and a vertex in no face.
+    verts = [(0, 0, 0), (1, 1e-6, 0), (2, 0, 0), (1, -1, 0),
+             (3, 0, 0), (4, 0, 0), (4, 1, 0), (3, 1, 0), (9, 9, 9)]
+    return add_object(name, verts, [(0, 1, 2, 3), (4, 5, 6, 7)])
+
+
+class Geometry:
+    # The two buttons beside the Transfer error: both look at every assigned
+    # mesh of the scene.
+    def build(self):
+        clear()
+        self.objects = [sliver("A"), sliver("B")]
+        make_group("STATIC", self.objects)
+        select(self.objects)
+
+    def state(self):
+        return [mesh_state(o) for o in self.objects]
+
+
+class Isolated(Geometry):
+    name = "remove_isolated_vertices"
+
+    def call(self, how):
+        return bpy.ops.ssh.remove_isolated_vertices(how)
+
+
+class Degenerate(Geometry):
+    name = "triangulate_degenerate_faces"
+
+    def call(self, how):
+        return bpy.ops.ssh.triangulate_degenerate_faces(how)
 
 
 class Scan:
@@ -532,7 +575,8 @@ class Unkey(Keyframe):
 
 
 CASES = ([Scan(), Assign(), Snap(), Resnap(), Keyframe(), Unkey()]
-         + [Repair(name) for name in REPAIRS] + [Resolve()])
+         + [Repair(name) for name in REPAIRS] + [Resolve()]
+         + [Isolated(), Degenerate()])
 # This scenario's share of the operators: every <<SHARD_N>>-th one from
 # <<SHARD_I>> (subtests A to E run per operator).
 CASES = [case for j, case in enumerate(CASES) if j % <<SHARD_N>> == <<SHARD_I>>]
@@ -615,7 +659,7 @@ def script():
             if name in ("snap_to_vertices", "resnap_merge_pair"):
                 at = order.index("_stitch_json_steps") + 1
             elif name in ("add_objects_to_group", "make_pin_keyframe",
-                          "delete_pin_keyframes"):
+                          "delete_pin_keyframes", *GEOMETRY):
                 at = 2
             inject()
             failing[0] = at if kind == "fail" else 0
@@ -633,7 +677,7 @@ def script():
             yield 0.02
             after = case.state()
             released = not stepped.running_label() and not running()
-            if name in REPAIRS:
+            if name in REPAIRS or name in GEOMETRY:
                 # Object by object: repaired as the script repairs it, or as it was.
                 good = all(a in (u, s) for a, u, s in
                            zip(after, untouched, scripted[name]))
@@ -643,7 +687,7 @@ def script():
             else:
                 good = after == untouched
             outcome[name] = bool(released and good)
-            if name in REPAIRS:
+            if name in REPAIRS or name in GEOMETRY:
                 # A repair that changes nothing would prove nothing above.
                 outcome[name] = outcome[name] and untouched != scripted[name]
     dh.record("D_esc_cancels_and_leaves_nothing_half_done",
@@ -728,6 +772,42 @@ def script():
               stitches > 1 and len(batches) == 1
               and calls == {"per_line": 0, "at_once": 1},
               {"stitches": stitches, "calls": calls, "batches": len(batches)})
+
+    # The artist's Edit Mode session is put back when the run ends or is
+    # canceled, as the scripted call puts it back.
+    edit = {}
+    for kind in ("done", "esc"):
+        case = Isolated()
+        case.build()
+        select([case.objects[0]])
+        with override():
+            bpy.ops.object.mode_set(mode="EDIT")
+        del seen[:]
+        inject()
+        returned = yield from start(case)
+        deadline = time.monotonic() + 60
+        while running() and time.monotonic() < deadline:
+            if kind == "esc" and len(seen) >= 2:
+                press_esc()
+            yield 0.001
+        yield from until_done()
+        restore()
+        yield 0.02
+        edit[kind] = {
+            "started": returned == {"RUNNING_MODAL"},
+            "a_is_back_in_edit_mode": case.objects[0].mode == "EDIT",
+            "b_untouched_mode": case.objects[1].mode == "OBJECT",
+            "released": not stepped.running_label(),
+        }
+        with override():
+            bpy.ops.object.mode_set(mode="OBJECT")
+        verts = [len(o.data.vertices) for o in case.objects]
+        edit[kind]["vertices"] = verts
+        edit[kind]["repair_kept_or_not"] = (
+            verts == [8, 8] if kind == "done" else verts != [8, 8])
+    dh.record("J_the_edit_mode_session_is_put_back",
+              all(all(v for k, v in e.items() if k != "vertices")
+                  for e in edit.values()), edit)
 
     # Last: it replaces the file.
     loaded = {}

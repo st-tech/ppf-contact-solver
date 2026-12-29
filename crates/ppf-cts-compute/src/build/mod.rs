@@ -45,3 +45,6 @@ pub mod host;
 // a caller rendering fragments of its own: parallel, and reusing a rendering
 // whose recorded inputs are unchanged.
 pub mod kernelgen;
+
+// The CUDA toolkit probe, one copy for this crate's build script and the solver's.
+pub mod toolkit;

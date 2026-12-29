@@ -7,8 +7,8 @@
 // Bumped exactly when the inner schema changes incompatibly: an old
 // reader sees a higher version and refuses with a typed error rather
 // than silently mis-parsing. Producers and consumers always go through
-// `to_cbor` / `from_cbor`, never raw serde, so the envelope can't be
-// forgotten.
+// `to_cbor_with_version` / `from_cbor_with_version`, never raw serde, so
+// the envelope can't be forgotten.
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -19,16 +19,6 @@ pub struct Envelope<T> {
     pub version: u32,
     pub kind: String,
     pub payload: T,
-}
-
-impl<T> Envelope<T> {
-    pub fn new(kind: impl Into<String>, payload: T) -> Self {
-        Self {
-            version: SCHEMA_VERSION,
-            kind: kind.into(),
-            payload,
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,19 +52,10 @@ impl<E: std::fmt::Debug> From<ciborium::de::Error<E>> for FormatError {
     }
 }
 
-pub fn to_cbor<T: Serialize>(kind: &str, payload: &T) -> Result<Vec<u8>, FormatError> {
-    to_cbor_with_version(SCHEMA_VERSION, kind, payload)
-}
-
-pub fn from_cbor<T: DeserializeOwned>(kind: &str, bytes: &[u8]) -> Result<T, FormatError> {
-    from_cbor_with_version(SCHEMA_VERSION, kind, bytes)
-}
-
-/// Encode a payload under an EXPLICIT envelope version instead of the
-/// shared [`SCHEMA_VERSION`]. Used by payloads that evolve on their own
-/// cadence (e.g. [`crate::status::RunStatus`]) so bumping their layout
-/// does not invalidate every other CBOR file on disk. Cross-language
-/// wire payloads (Scene / Param) keep using [`to_cbor`].
+/// Encode a payload under an EXPLICIT envelope version. Each record kind
+/// (e.g. [`crate::status::RunStatus`]) passes its own, so bumping one
+/// layout does not invalidate every other CBOR file on disk. The scene and
+/// param files the add-on writes carry [`SCHEMA_VERSION`].
 pub fn to_cbor_with_version<T: Serialize>(
     version: u32,
     kind: &str,
@@ -91,8 +72,7 @@ pub fn to_cbor_with_version<T: Serialize>(
 }
 
 /// Decode a payload, refusing any envelope whose version does not match
-/// `expected_version` (the per-kind counterpart of [`from_cbor`]). A
-/// newer-versioned record yields [`FormatError::VersionMismatch`] rather
+/// `expected_version`. A newer-versioned record yields [`FormatError::VersionMismatch`] rather
 /// than a silent mis-parse.
 pub fn from_cbor_with_version<T: DeserializeOwned>(
     expected_version: u32,
@@ -146,16 +126,16 @@ mod tests {
     #[test]
     fn cbor_roundtrip() {
         let v = Demo { a: 7, b: "hi".into() };
-        let bytes = to_cbor("Demo", &v).unwrap();
-        let back: Demo = from_cbor("Demo", &bytes).unwrap();
+        let bytes = to_cbor_with_version(1, "Demo", &v).unwrap();
+        let back: Demo = from_cbor_with_version(1, "Demo", &bytes).unwrap();
         assert_eq!(v, back);
     }
 
     #[test]
     fn rejects_wrong_kind() {
         let v = Demo { a: 1, b: String::new() };
-        let bytes = to_cbor("Demo", &v).unwrap();
-        let err = from_cbor::<Demo>("Other", &bytes).unwrap_err();
+        let bytes = to_cbor_with_version(1, "Demo", &v).unwrap();
+        let err = from_cbor_with_version::<Demo>(1, "Other", &bytes).unwrap_err();
         assert!(matches!(err, FormatError::KindMismatch { .. }));
     }
 }

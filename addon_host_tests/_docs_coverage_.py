@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import re
 import tomllib
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,7 +162,7 @@ def _literal_strings() -> set[str]:
 BLENDER_BUTTONS = {
     "Install from Disk", "OK", "Apply", "Edit Mode", "Object Mode", "Save",
     "Save As", "Install", "Get Extensions", "Add", "Delete", "Allow Access",
-    "Repositories",
+    "Repositories", "New",
 }
 _PRESS = re.compile(r"\b(?:[Cc]lick|[Pp]ress)(?:es|ing)?\s+(?:on\s+)?(?:the\s+)?\*\*([^*\n]+)\*\*")
 
@@ -185,7 +186,8 @@ def _shown(value) -> set[str]:
     if isinstance(value, bool):
         return {"on" if value else "off", str(value)}
     if isinstance(value, (int, float)):
-        return {f"{value:g}", str(value), str(float(value))}
+        # The last is 8e-05 as a page writes it, 0.00008.
+        return {f"{value:g}", str(value), str(float(value)), format(Decimal(str(value)), "f")}
     return {str(value), f'"{value}"'}
 
 
@@ -217,7 +219,10 @@ def wrong_defaults(text: str, defaults: dict[str, list]) -> list[str]:
 
 
 def _links(page: Path) -> list[str]:
-    text = re.sub(r"```(?!\{).*?```|`[^`\n]*`", "", page.read_text(encoding="utf-8"), flags=re.S)
+    # A directive's fence is matched whole and kept: its closing marks would
+    # otherwise open a code block and hide the text up to the next one.
+    text = re.sub(r"```.*?```|`[^`\n]*`", lambda m: m[0] if m[0].startswith("```{") else "",
+                  page.read_text(encoding="utf-8"), flags=re.S)
     return (re.findall(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", text)
             + re.findall(r"(?:\{(?:figure|image)\}|\.\. (?:figure|image)::)\s+(\S+)", text)
             + re.findall(r"<(?:img|source|video)[^>]*?\b(?:src|poster)=\"([^\"]+)\"", text))

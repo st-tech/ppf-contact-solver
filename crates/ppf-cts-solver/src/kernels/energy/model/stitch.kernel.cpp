@@ -66,6 +66,12 @@
 // stiffness a softer spring in absolute terms: the force at an extension `d`
 // is `stiffness * d / l0`.
 //
+// A STITCH MAY CLOSE OVER TIME. `closing` runs from 1 to 0 and the spring aims
+// at `l0 + closing * (start - l0)`, where `start` is how far apart the two
+// points began. The force stays per `l0`, and the cap moves with the aim. Nearer
+// than the aim the stitch is slack, so pieces that fall together are not pushed
+// apart. At 0 the aim is `l0` itself and every value is the one without closing.
+//
 // The caller passes the six per-vertex `ghat` and `offset` values rather than
 // the length cap, so the whole numeric chain from scene data to scattered
 // blocks lives in one body and a fixture cannot certify a transliteration of
@@ -75,6 +81,7 @@
     const float *ghat, const float *offset,
     float stitch_length_factor, float stiffness,
     float rest_length, unsigned has_rest_length,
+    float start, float closing,
     Mat3x6f &gradient,
     Mat18x18f &hessian) {
     // The derived rest length is the mean contact gap over the six slots,
@@ -87,6 +94,7 @@
     }
     const float gap_rest_length = fmath::div(gap_sum, 2.0f);
     const float l0 = has_rest_length != 0u ? rest_length : gap_rest_length;
+    const float aim = fmath::fma(closing, fmath::max(start - l0, 0.0f), l0);
     // The two endpoints' contact offsets, each the LARGEST over that
     // endpoint's three slots. A max rather than a barycentric blend, because
     // the offset is the shell the barrier keeps clear and a blend would let the
@@ -96,7 +104,7 @@
     const float target_offset =
         fmath::max(fmath::max(offset[3], offset[4]), offset[5]);
     const float l_cap =
-        fmath::fma(stitch_length_factor, l0, source_offset) + target_offset;
+        fmath::fma(stitch_length_factor, aim, source_offset) + target_offset;
 
     // The centroid of the six slots, formed first so the differences below stay
     // at slot-separation scale. Differencing two large nearby coordinates
@@ -138,15 +146,17 @@
     for (unsigned k = 0; k < 6; ++k) {
         sw[k] = k < 3 ? w[k] : -w[k];
     }
-    const Vec3f dedt = (fmath::div(l, l0) - 1.0f) * n;
+    const bool slack = l > l0 && l < aim;
+    const float target = slack ? l : aim;
+    const Vec3f dedt = (fmath::div(l, l0) - fmath::div(target, l0)) * n;
     SVecf<18> g;
     for (unsigned k = 0; k < 6; ++k) {
         for (unsigned d = 0; d < 3; ++d) {
             g[3 * k + d] = sw[k] * n[d];
         }
     }
-    const float r = fmath::div(l - l0, l);
-    const float c0 = fmath::div(fmath::max(0.0f, 1.0f - r), l0);
+    const float r = fmath::div(l - target, l);
+    const float c0 = slack ? 0.0f : fmath::div(fmath::max(0.0f, 1.0f - r), l0);
     const float c1 = fmath::max(0.0f, fmath::div(r, l0));
 
     gradient.col(0) = w[0] * dedt;
@@ -209,6 +219,7 @@
     float offset4, float offset5, const float *weight,
     float stitch_length_factor, float stiffness,
     float rest_length, unsigned has_rest_length,
+    float start, float closing,
     Mat3x6f &gradient, Mat18x18f *hessian,
     unsigned element) {
     const Vec3f node[6] = {x0, x1, x2, x3, x4, x5};
@@ -223,15 +234,16 @@
     // space its destination lives in.
     Mat18x18f block;
     stitch_force_hessian(node, share, gap, shell, stitch_length_factor,
-                         stiffness, rest_length, has_rest_length, gradient,
-                         block);
+                         stiffness, rest_length, has_rest_length, start,
+                         closing, gradient, block);
     hessian[element] = block;
 }
 
 // Six positions, six contact gaps and six offsets read THROUGH the stitch's own
 // six-slot index list, the six barycentric weights as this element's own run of
-// the weight array, four per-element scalars (the length factor, the stiffness,
-// the authored rest length and the flag saying whether there is one), the
+// the weight array, six per-element scalars (the length factor, the stiffness,
+// the authored rest length, the flag saying whether there is one, how far apart
+// the stitch began and how much of that is still open), the
 // gradient as a non-const gather and the Hessian as a base pointer with the
 // thread index forwarded beside it.
 [[seam::entry(count, element)]] void stitch_force_hessian_gathered(
@@ -245,6 +257,8 @@
     const float *stiffness,
     const float *rest_length,
     const unsigned *has_rest_length,
+    const float *start,
+    const float *closing,
     Mat3x6f *gradient,
     Mat18x18f *hessian,
     unsigned element,

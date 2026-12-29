@@ -3,7 +3,7 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 
-//! A per-frame copy of the rest shape, so `dataset.bin.gz` can be written once.
+//! The rest shape plasticity has crept, saved beside each checkpoint.
 //!
 //! Nothing here is a new quantity. A `DataSet` always carries the rest shape,
 //! because the elastic kernels read it every Newton iteration: `inv_rest2x2`
@@ -27,52 +27,35 @@
 //! the object's `plasticity` parameter, so the parameter test alone reports
 //! face plasticity on a scene that has no shell face for the pass to run over.
 //!
-//! Those four live inside `DataSet`, so keeping them current at every
-//! checkpoint by re-serializing the dataset would carry the whole struct along
-//! with them: mesh topology, and every property, parameter and constraint
-//! array. On a 450k-tet scene that is roughly half a gigabyte per auto-save,
-//! for four arrays that a scene with no plastic material never changes at all.
+//! Those four live inside `DataSet`, and nothing else of a `DataSet` is saved:
+//! a resume builds it again from the scene, with the authored rest shape. So
+//! the crept one is written on its own, per frame, next to the
+//! `state_<N>.bin.gz` it belongs to, and overwrites those fields at load with
+//! the shape as of that frame. It stores only the arrays whose
+//! elements that differ from the authored shape, which is what has crept: the
+//! rest of each array is NaN, meaning "as the scene authors it now", so an edit
+//! made before a resume reaches every element plasticity never moved. An array
+//! with nothing crept is empty.
 //!
-//! So the rest shape is ALSO written on its own, per frame, next to the
-//! `state_<N>.bin.gz` it belongs to, and `dataset.bin.gz` is written once,
-//! like `meshset.bin.gz`. The dataset keeps its `inv_rest*` and rest-angle
-//! fields, holding the build-time shape; the per-frame file overwrites them at
-//! load with the shape as of that frame. It stores only the arrays whose
-//! kernel is enabled, so a hinge-only scene does not drag the tet rest
-//! matrices along, and a scene with no plasticity writes no file at all.
+//! Every checkpoint writes the file, a scene with no plasticity included, so a
+//! missing one means the checkpoint is incomplete or older than that rule, and
+//! a material that only becomes plastic before a resume finds an empty one.
 //!
 //! Pairing the file with a frame, rather than overwriting a single one, is
 //! what lets a resume from an older retained checkpoint restore the rest shape
-//! of THAT frame. A single file would hold whichever shape was current at the
-//! last save, so resuming from an earlier `state_<N>.bin.gz` would pair those
-//! positions with creep from a later time.
+//! of THAT frame. A single overwritten file would hand a resume from frame 40
+//! the rest shape of frame 200.
 //!
-//! It is also why a missing per-frame file is ambiguous rather than simply
-//! fatal. The dataset always deserializes to SOME rest shape, so there is no
-//! null to detect; the question is only which frame's shape it is, and that
-//! depends on which layout wrote the directory. Under this one the dataset
-//! holds the build-time shape, which belongs to no checkpoint, so a missing
-//! file has to fail. Under a layout that rewrites the dataset at every save it
-//! holds the last-saved shape, which for the newest checkpoint is the right
-//! one and must be left alone. Absence cannot tell those apart, and neither
-//! can looking for other per-frame files: they are pruned with their
-//! checkpoints, so "none present" is equally consistent with "never written"
-//! and "all deleted".
+//! # Resume
 //!
-//! The witness is therefore a directory-level marker, `checkpoint_layout.txt`,
-//! written once beside the dataset and never pruned. It makes the resume rule
-//! exact, with no scan and no dependence on when it runs:
+//! | `plastic_<N>` | scene creeps | resume |
+//! | ------------- | ------------ | ------ |
+//! | present | any | overwrite the crept elements of the rest shape with it |
+//! | absent | yes | error: no frame's rest shape is on disk |
+//! | absent | no | proceed with the authored shape |
 //!
-//! | marker | scene creeps | `plastic_<N>` | resume |
-//! | ------ | ------------ | ------------- | ------ |
-//! | any | any | present | overwrite the dataset's rest shape with it |
-//! | present | yes | absent | error: no frame's rest shape is on disk |
-//! | present | no | absent | proceed, the build-time shape never changed |
-//! | absent | any | absent | proceed, the dataset holds the last-saved shape |
-//!
-//! "Scene creeps" is `PlasticKinds::of(dataset).any()`, read from the loaded
-//! dataset's parameter arrays. Those are build-time constants, so the value at
-//! resume is the same one that decided whether to write the file at save.
+//! "Scene creeps" is `PlasticKinds::of(dataset).any()`, read from the built
+//! dataset's parameter arrays.
 
 use super::data::{
     CREEP_BEND, CREEP_RECOVERY, CREEP_SPEED_LIMIT, CREEP_STRETCH,
@@ -198,10 +181,9 @@ impl PlasticKinds {
     }
 }
 
-/// The evolving rest shape at one checkpoint. Each array is populated only
-/// when its kernel is enabled and is otherwise empty, which is how "write only
-/// what changed" is expressed on the wire: an empty array means "this scene
-/// never touches it, keep the build-time value from `dataset.bin.gz`".
+/// The evolving rest shape at one checkpoint. In a saved state each array is
+/// empty when nothing in it has crept, and otherwise holds the crept elements
+/// with NaN in every other place.
 #[derive(Serialize, Deserialize, Default)]
 pub struct PlasticState {
     /// Per shell face, from `update_face_plasticity`.
@@ -215,11 +197,10 @@ pub struct PlasticState {
 }
 
 impl PlasticState {
-    /// Copy the enabled kernels' rest state out of a dataset whose host arrays
-    /// have just been refreshed from the device.
-    pub fn extract(dataset: &DataSet, kinds: PlasticKinds) -> Self {
-        Self::from_parts(
-            kinds,
+    /// The rest shape of a dataset as the scene authors it, taken before any
+    /// checkpoint is laid over it and before the first step.
+    pub fn authored(dataset: &DataSet) -> Self {
+        Self::whole(
             dataset.inv_rest2x2.as_slice(),
             dataset.inv_rest3x3.as_slice(),
             dataset.prop.hinge.as_slice(),
@@ -227,34 +208,67 @@ impl PlasticState {
         )
     }
 
-    pub fn from_parts(
-        kinds: PlasticKinds,
+    pub fn whole(
         inv_rest2x2: &[Mat2x2f],
         inv_rest3x3: &[Mat3x3f],
         hinge: &[HingeProp],
         vertex: &[VertexProp],
     ) -> Self {
         Self {
-            inv_rest2x2: if kinds.face {
-                inv_rest2x2.to_vec()
-            } else {
-                Vec::new()
-            },
-            inv_rest3x3: if kinds.tet {
-                inv_rest3x3.to_vec()
-            } else {
-                Vec::new()
-            },
-            hinge_rest_angle: if kinds.hinge {
-                hinge.iter().map(|h| h.rest_angle).collect()
-            } else {
-                Vec::new()
-            },
-            vertex_rest_bend_angle: if kinds.rod_bend {
-                vertex.iter().map(|v| v.rest_bend_angle).collect()
-            } else {
-                Vec::new()
-            },
+            inv_rest2x2: inv_rest2x2.to_vec(),
+            inv_rest3x3: inv_rest3x3.to_vec(),
+            hinge_rest_angle: hinge.iter().map(|h| h.rest_angle).collect(),
+            vertex_rest_bend_angle: vertex.iter().map(|v| v.rest_bend_angle).collect(),
+        }
+    }
+
+    /// What of a dataset's host arrays, just refreshed from the device, differs
+    /// from the `authored` shape. An element a resumed checkpoint brought in
+    /// differs too, so it is carried on even once its plasticity is off.
+    pub fn crept(&self, dataset: &DataSet) -> Self {
+        self.crept_parts(&Self::authored(dataset))
+    }
+
+    /// Leave out what a schedule of the scene writes: every inverse rest
+    /// matrix under a keyframed shrink or a streamed rest shape
+    /// (`inv_rest`), and the rest angle of each hinge in `hinges`, an
+    /// animated bending rest shape's. Plasticity is refused beside them, and
+    /// their values are the schedule's, so saved they would be laid over a
+    /// resumed scene whose schedule was edited away.
+    pub fn leave_driven(&mut self, inv_rest: bool, hinges: &[u32]) {
+        if inv_rest {
+            self.inv_rest2x2.clear();
+            self.inv_rest3x3.clear();
+        }
+        for &i in hinges {
+            if let Some(angle) = self.hinge_rest_angle.get_mut(i as usize) {
+                *angle = f32::NAN;
+            }
+        }
+    }
+
+    pub fn crept_parts(&self, current: &Self) -> Self {
+        Self {
+            inv_rest2x2: differing(
+                &current.inv_rest2x2,
+                &self.inv_rest2x2,
+                Mat2x2f::from_element(f32::NAN),
+            ),
+            inv_rest3x3: differing(
+                &current.inv_rest3x3,
+                &self.inv_rest3x3,
+                Mat3x3f::from_element(f32::NAN),
+            ),
+            hinge_rest_angle: differing(
+                &current.hinge_rest_angle,
+                &self.hinge_rest_angle,
+                f32::NAN,
+            ),
+            vertex_rest_bend_angle: differing(
+                &current.vertex_rest_bend_angle,
+                &self.vertex_rest_bend_angle,
+                f32::NAN,
+            ),
         }
     }
 
@@ -281,26 +295,53 @@ impl PlasticState {
         vertex: &mut [VertexProp],
     ) {
         overlay("inv_rest2x2", &self.inv_rest2x2, inv_rest2x2, |d, s| {
-            *d = *s
+            if !s[(0, 0)].is_nan() {
+                *d = *s
+            }
         });
         overlay("inv_rest3x3", &self.inv_rest3x3, inv_rest3x3, |d, s| {
-            *d = *s
+            if !s[(0, 0)].is_nan() {
+                *d = *s
+            }
         });
         overlay("hinge_rest_angle", &self.hinge_rest_angle, hinge, |d, s| {
-            d.rest_angle = *s
+            if !s.is_nan() {
+                d.rest_angle = *s
+            }
         });
         overlay(
             "vertex_rest_bend_angle",
             &self.vertex_rest_bend_angle,
             vertex,
-            |d, s| d.rest_bend_angle = *s,
+            |d, s| {
+                if !s.is_nan() {
+                    d.rest_bend_angle = *s
+                }
+            },
         );
     }
 }
 
+/// `current` where it differs from `authored` and `keep` everywhere else, or
+/// empty when nothing differs.
+fn differing<T: Copy + PartialEq>(current: &[T], authored: &[T], keep: T) -> Vec<T> {
+    assert_eq!(
+        current.len(),
+        authored.len(),
+        "the rest shape changed size during the run"
+    );
+    if current == authored {
+        return Vec::new();
+    }
+    current
+        .iter()
+        .zip(authored)
+        .map(|(c, a)| if c == a { keep } else { *c })
+        .collect()
+}
+
 /// Write a saved array over the matching dataset array. An empty saved array
-/// is the "kernel disabled, nothing was ever mutated" case, and leaves the
-/// destination at its build-time value.
+/// is the "nothing crept" case, and leaves the destination as authored.
 fn overlay<S, D>(name: &str, saved: &[S], dst: &mut [D], set: impl Fn(&mut D, &S)) {
     if saved.is_empty() {
         return;
@@ -468,60 +509,66 @@ mod tests {
     }
 
     #[test]
-    fn extract_carries_only_enabled_kernels() {
-        let hinge = hinges(&[0.25, -0.5]);
-        let vertex = vec![
-            VertexProp {
-                rest_bend_angle: 9.0,
-                ..Default::default()
-            };
-            3
-        ];
-        let saved = PlasticState::from_parts(
-            kinds(0.0, 0.0, 1.0, 0.0),
-            &[Mat2x2f::identity()],
-            &[Mat3x3f::identity()],
-            &hinge,
+    fn a_save_holds_only_what_crept_and_the_rest_takes_the_new_scene() {
+        let vertex = [VertexProp::default(); 2];
+        let inv2 = [Mat2x2f::identity(), Mat2x2f::identity()];
+        let authored = PlasticState::whole(&inv2, &[], &hinges(&[0.25, -0.5]), &vertex);
+        let crept = [Mat2x2f::identity(), Mat2x2f::identity() * 7.0];
+        let saved = authored.crept_parts(&PlasticState::whole(
+            &crept,
+            &[],
+            &hinges(&[0.25, -0.5]),
             &vertex,
-        );
-
-        assert_eq!(saved.hinge_rest_angle, vec![0.25, -0.5]);
-        // Rod bend is off, so its array stays empty even though the source
-        // holds a non-default value.
+        ));
+        assert!(saved.hinge_rest_angle.is_empty());
         assert!(saved.vertex_rest_bend_angle.is_empty());
-        assert!(saved.inv_rest2x2.is_empty());
         assert!(saved.inv_rest3x3.is_empty());
+
+        // The resumed scene authors another rest shape: the element that never
+        // crept takes it, the crept one keeps what it crept to.
+        let mut now = [Mat2x2f::identity() * 2.0, Mat2x2f::identity() * 2.0];
+        let mut hinge = hinges(&[1.0, 1.0]);
+        saved.apply_to_parts(&mut now, &mut [], &mut hinge, &mut []);
+        assert_eq!(now[0], Mat2x2f::identity() * 2.0);
+        assert_eq!(now[1], Mat2x2f::identity() * 7.0);
+        assert_eq!(hinge[0].rest_angle, 1.0);
     }
 
     #[test]
-    fn apply_restores_enabled_and_leaves_disabled_alone() {
-        let saved = PlasticState::from_parts(
-            kinds(0.0, 1.0, 1.0, 0.0),
-            &[Mat2x2f::identity() * 7.0],
-            &[Mat3x3f::identity() * 3.0],
-            &hinges(&[0.25, -0.5]),
-            &[VertexProp::default(); 2],
-        );
+    fn an_angle_that_crept_is_restored_beside_one_that_did_not() {
+        let authored = PlasticState::whole(&[], &[], &hinges(&[0.25, -0.5]), &[]);
+        let saved = authored.crept_parts(&PlasticState::whole(
+            &[],
+            &[],
+            &hinges(&[0.75, -0.5]),
+            &[],
+        ));
+        let mut hinge = hinges(&[0.25, 3.0]);
+        saved.apply_to_parts(&mut [], &mut [], &mut hinge, &mut []);
+        assert_eq!(hinge[0].rest_angle, 0.75);
+        assert_eq!(hinge[1].rest_angle, 3.0);
+    }
 
-        // A fresh build starts from its own build-time rest shape.
-        let mut inv2 = [Mat2x2f::identity() * 11.0];
-        let mut inv3 = [Mat3x3f::identity()];
-        let mut hinge = hinges(&[0.0, 0.0]);
-        let mut vertex = [VertexProp::default(); 2];
-        saved.apply_to_parts(&mut inv2, &mut inv3, &mut hinge, &mut vertex);
-
-        assert_eq!(hinge[0].rest_angle, 0.25);
-        assert_eq!(hinge[1].rest_angle, -0.5);
-        assert_eq!(inv3[0], Mat3x3f::identity() * 3.0);
-        // Face plasticity is off, so inv_rest2x2 was never saved and keeps
-        // whatever the build produced.
-        assert_eq!(inv2[0], Mat2x2f::identity() * 11.0);
+    #[test]
+    fn what_a_schedule_drives_is_not_saved() {
+        let mut saved = PlasticState {
+            inv_rest2x2: vec![Mat2x2f::identity()],
+            inv_rest3x3: vec![Mat3x3f::identity()],
+            hinge_rest_angle: vec![0.25, -0.5],
+            vertex_rest_bend_angle: vec![1.0],
+        };
+        saved.leave_driven(false, &[1]);
+        assert_eq!(saved.inv_rest2x2.len(), 1);
+        assert_eq!(saved.hinge_rest_angle[0], 0.25);
+        assert!(saved.hinge_rest_angle[1].is_nan());
+        saved.leave_driven(true, &[]);
+        assert!(saved.inv_rest2x2.is_empty() && saved.inv_rest3x3.is_empty());
+        assert_eq!(saved.vertex_rest_bend_angle, vec![1.0]);
     }
 
     #[test]
     fn round_trips_through_the_wire_format() {
-        let saved = PlasticState::from_parts(
-            kinds(0.0, 0.0, 1.0, 0.0),
+        let saved = PlasticState::whole(
             &[],
             &[],
             &hinges(&[0.25, -0.5, 1.75]),
@@ -541,8 +588,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "does not belong to this scene")]
     fn apply_rejects_a_checkpoint_from_a_different_scene() {
-        let saved = PlasticState::from_parts(
-            kinds(0.0, 0.0, 1.0, 0.0),
+        let saved = PlasticState::whole(
             &[],
             &[],
             &hinges(&[0.25, -0.5, 1.75]),

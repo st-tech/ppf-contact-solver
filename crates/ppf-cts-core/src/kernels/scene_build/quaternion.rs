@@ -11,6 +11,8 @@
 // dataclasses; that ordering is what `_quat_*` callers in
 // `frontend/_scene_.py` produce and consume.
 
+pub use crate::datamodel::quat::quat_to_mat3;
+
 /// Hamilton product `q1 * q2`.
 pub fn quat_multiply(q1: [f64; 4], q2: [f64; 4]) -> [f64; 4] {
     let (w1, x1, y1, z1) = (q1[0], q1[1], q1[2], q1[3]);
@@ -20,29 +22,6 @@ pub fn quat_multiply(q1: [f64; 4], q2: [f64; 4]) -> [f64; 4] {
         w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
         w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
         w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
-    ]
-}
-
-/// Convert a unit quaternion `(w, x, y, z)` to a row-major 3x3 rotation
-/// matrix (laid out as `[[r00, r01, r02], [r10, ...], ...]`).
-pub fn quat_to_mat3(q: [f64; 4]) -> [[f64; 3]; 3] {
-    let (w, x, y, z) = (q[0], q[1], q[2], q[3]);
-    [
-        [
-            1.0 - 2.0 * (y * y + z * z),
-            2.0 * (x * y - w * z),
-            2.0 * (x * z + w * y),
-        ],
-        [
-            2.0 * (x * y + w * z),
-            1.0 - 2.0 * (x * x + z * z),
-            2.0 * (y * z - w * x),
-        ],
-        [
-            2.0 * (x * z - w * y),
-            2.0 * (y * z + w * x),
-            1.0 - 2.0 * (x * x + y * y),
-        ],
     ]
 }
 

@@ -12,6 +12,7 @@ import contextlib
 import functools
 import hashlib
 import struct
+import time
 import uuid as _uuid
 
 import bpy  # pyright: ignore
@@ -412,13 +413,18 @@ _cache: dict[str, str] = {}  # uuid -> object name (lazy, warm)
 # Marks a UUID several objects of this file carry: asked the slow way.
 _SHARED = object()
 class _ObjectIndex:
-    """What the open ``object_index`` blocks share. Empty outside them, so
-    there is nothing of a file here for a load to forget."""
+    """What the open ``object_index`` blocks share, and how many ``settled``
+    blocks are open. Empty outside them, so there is nothing of a file here
+    for a load to forget."""
 
     def __init__(self):
         self.depth = 0  # nested blocks open
         self.objects: "dict | None" = None  # UUID -> object, once asked
         self.memo: dict = {}  # what ``index_memo`` built
+        self.settled = 0  # nested ``settled`` blocks open
+        # UUIDs of the groups whose pin names a tool has brought up to date
+        # within the ``settled`` blocks now open.
+        self.pins_synced: set = set()
 
 
 _index = _ObjectIndex()
@@ -595,7 +601,7 @@ def _sync_names(names: "dict[str, str]"):
                     pin_item.name = encode_vertex_group_identifier(new_name, vg_name)
         root = get_addon_data(scene)
         if hasattr(root, "state"):
-            for pair in root.state.merge_pairs:
+            for pair in (*root.state.merge_pairs, *root.state.tacks):
                 new_name = names.get(pair.object_a_uuid)
                 if new_name is not None and pair.object_a != new_name:
                     pair.object_a = new_name
@@ -919,6 +925,129 @@ def _data_key():
             bpy.data.filepath)
 
 
+# ---------------------------------------------------------------------------
+# Pin content hashes after a membership edit
+# ---------------------------------------------------------------------------
+#
+# A rename of a pin's vertex group is followed by the hash of its members. An
+# assign or a weight edit changes the members and not the name, so the hash is
+# taken again once the edit has settled: left as it was, a rename after it
+# matched no group and the pin was lost.
+
+# Object UUID -> when Blender last reported its data's geometry changed.
+_edited_members: dict[str, float] = {}
+# How long the data must have been quiet before it is read again, so a drag or
+# a paint stroke is not paying for a walk of the vertices on every step.
+_MEMBERS_QUIET_S = 0.4
+
+
+def _note_edited_members(depsgraph) -> None:
+    edited = {
+        update.id.original for update in depsgraph.updates
+        if update.is_updated_geometry
+        and isinstance(update.id, (bpy.types.Mesh, bpy.types.Curves))
+    }
+    if not edited:
+        return
+    now = time.monotonic()
+    for update in depsgraph.updates:
+        if not isinstance(update.id, bpy.types.Object):
+            continue
+        obj = update.id.original
+        uid = obj.get(_OBJ_UUID_KEY)
+        if uid and obj.data in edited:
+            _edited_members[str(uid)] = now
+
+
+def _member_hash(obj, vg_name: str) -> "int | None":
+    """The content hash of the pin slot *vg_name* of *obj* as it stands, or
+    None when there is no such slot (a rename not followed yet)."""
+    if obj.type == "CURVES":
+        from .hair_curves import pin_exists
+        return compute_vg_hash(obj, vg_name) if pin_exists(obj, vg_name) else None
+    group = obj.vertex_groups.get(vg_name)
+    if group is None:
+        return None
+    if not obj.data.is_editmode:
+        return compute_vg_hash(obj, vg_name)
+    # The mesh data-block is behind the edit session; read the session.
+    import bmesh  # pyright: ignore
+
+    session = bmesh.from_edit_mesh(obj.data)
+    weights = session.verts.layers.deform.active
+    if weights is None:
+        return _hash_indices([])
+    return _hash_indices([
+        index for index, vert in enumerate(session.verts)
+        if group.index in vert[weights]
+    ])
+
+
+def refresh_edited_pin_hashes(quiet_for: float = 0.0) -> None:
+    """Restate the content hash of every pin of an object whose geometry has
+    been quiet for *quiet_for* seconds since it last changed."""
+    from ..models.groups import (
+        decode_vertex_group_identifier,
+        iterate_object_groups,
+    )
+
+    now = time.monotonic()
+    ready = {
+        uid for uid, at in _edited_members.items() if now - at >= quiet_for
+    }
+    if not ready:
+        return
+    for uid in ready:
+        del _edited_members[uid]
+    hashes: dict[tuple[str, str], "int | None"] = {}
+    for scene in bpy.data.scenes:
+        for group in iterate_object_groups(scene):
+            for pin_item in group.pin_vertex_groups:
+                uid = pin_item.object_uuid
+                if uid not in ready:
+                    continue
+                _, vg_name = decode_vertex_group_identifier(pin_item.name)
+                obj = get_object_by_uuid(uid)
+                if obj is None or obj.type not in ("MESH", "CURVES") or not vg_name:
+                    continue
+                key = (uid, vg_name)
+                if key not in hashes:
+                    hashes[key] = _member_hash(obj, vg_name)
+                value = hashes[key]
+                if value is not None and pin_item.vg_hash != str(value):
+                    pin_item.vg_hash = str(value)
+
+
+@contextlib.contextmanager
+def settled():
+    """Run the copy pass once, and not again for each tool call the body makes,
+    and bring each group's pin names up to date once (``pin_names_synced``).
+    Each pass walks every object of the file, and each sync every pin of the
+    group, so a body that calls one tool per object or pin costs N squared
+    without it. Only for a body that copies no object and renames no object or
+    vertex group."""
+    settle_shared_uuids()
+    _index.settled += 1
+    try:
+        yield
+    finally:
+        _index.settled -= 1
+        if not _index.settled:
+            _index.pins_synced.clear()
+
+
+def pin_names_synced(group_uuid: str) -> bool:
+    """Whether the pins of the group need no further sync: True inside a
+    ``settled`` block that has asked before. The first ask answers False, and
+    the caller syncs them."""
+    if not _index.settled:
+        return False
+    if group_uuid in _index.pins_synced:
+        return True
+    _index.pins_synced.add(group_uuid)
+    return False
+
+
 def settle_shared_uuids() -> None:
     """Run the pass that tells a copy from its original, now.
 
@@ -929,9 +1058,12 @@ def settle_shared_uuids() -> None:
     tool call runs this first, so what a tool reads and writes is the file
     as it is; the settle timer runs it for the panel.
     """
+    if _index.settled:
+        return
     _split_shared_uuids()
     _settled_key[0] = _data_key()
     _finish_duplicates()
+    refresh_edited_pin_hashes()
 
 
 _SETTLE_INTERVAL_S = 0.5
@@ -948,6 +1080,7 @@ def _settle_tick():
     try:
         if _data_key() != _settled_key[0]:
             settle_shared_uuids()
+        refresh_edited_pin_hashes(_MEMBERS_QUIET_S)
     except Exception as e:
         from .timer_failures import report_timer_failure
         report_timer_failure("copy settle pass", e)
@@ -997,6 +1130,7 @@ def _on_depsgraph_update(scene, depsgraph):
     if not has_object_update:
         return
 
+    _note_edited_members(depsgraph)
     uuid_index = _split_shared_uuids()
 
     # Prune _prev_names for deleted objects.  The index already contains
@@ -1067,6 +1201,7 @@ def _forget_file_on_load(*_):
     _read_watermark[0] = None
     _settled_key[0] = None
     _duplicate_detected[0] = False
+    _edited_members.clear()
 
 
 @bpy.app.handlers.persistent

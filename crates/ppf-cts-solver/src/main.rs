@@ -3,6 +3,7 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 
+mod angle_map;
 mod args;
 mod backend;
 mod builder;
@@ -16,14 +17,21 @@ mod cosserat;
 // UNGATED: every backend `build.rs` can select links an implementation of the
 // seam for the driver to drive, since the C++ orchestrators are deleted.
 mod driver;
+mod env_options;
 mod cvec;
 mod cvecvec;
 mod data;
+mod fluid_sim;
+mod fluid_sim_frame;
 mod force_field;
+mod join;
 mod mesh;
 mod plastic_state;
 mod raw_vec;
 mod scene;
+mod ease_rest;
+mod seam_bend;
+mod stitch_line;
 #[cfg(unix)]
 mod signal_sidecar;
 mod statistics;
@@ -53,14 +61,6 @@ extern crate nalgebra as na;
 
 extern "C" {
     fn set_log_path(data_dir: *const c_char);
-}
-
-#[no_mangle]
-extern "C" fn print_rust(message: *const libc::c_char) {
-    let message = unsafe { std::ffi::CStr::from_ptr(message) }
-        .to_str()
-        .unwrap();
-    info!("{message}");
 }
 
 /// The exit status of `--probe` when this build has no usable device here. Not
@@ -203,8 +203,7 @@ fn main() {
         }
     };
     // Initialize the logger before emitting any diagnostics. The git
-    // and float info! lines below (and the print_rust FFI bridge)
-    // route to the global NOP logger until log4rs is installed inside
+    // and float info! lines below route to the global NOP logger until log4rs is installed inside
     // setup(), so they are silently dropped if setup() runs later.
     // setup() only reads program_args (load/output, both resolved by
     // the --load block above) and operates on args.output, while
@@ -244,16 +243,37 @@ fn main() {
 
     if program_args.load > 0 {
         let mut param = builder::make_param(&sim_args);
-        info!("Loading dataset...");
-        let mut dataset: DataSet = read(&read_gz(&format!(
-            "{}/{}",
-            program_args.output,
-            ppf_cts_formats::files::DATASET
-        )));
-        // The dataset's rest shape (the `inv_rest*` matrices and rest angles)
-        // is the build-time one, because the dataset is written once. A scene
-        // whose rest shape creeps also writes it per frame, so overwrite those
-        // fields with the frame being resumed (see `plastic_state`).
+        info!("Building the dataset of the scene...");
+        let mut mesh = scene.make_mesh();
+        let mut dataset = build_dataset(&program_args, &sim_args, &scene, &mesh);
+        let mut authored_rest = plastic_state::PlasticState::authored(&dataset);
+        // A checkpoint of after the stitches joined is of the joined scene.
+        let path_joined = format!("{}/{}", program_args.output, ppf_cts_formats::files::JOINED);
+        let mut joins: Vec<join::Joined> = Vec::new();
+        if std::path::Path::new(&path_joined).disk_exists() {
+            let holds = backend::Backend::vertices_of(program_args.load, &program_args.output);
+            let records: Vec<join::Joined> = read(&read_gz(&path_joined));
+            for record in records.into_iter().take_while(|record| record.join.count >= holds) {
+                if record.join.new_of.len() != mesh.vertex.ncols() {
+                    panic!(
+                        "checkpoint {} cannot be resumed: its stitches were joined in a scene of {} vertices and this \
+                         one has {}; run it from the start",
+                        ppf_cts_formats::files::state_filename(program_args.load),
+                        record.join.new_of.len(),
+                        mesh.vertex.ncols()
+                    );
+                }
+                info!("joining the {} stitches the checkpoint has joined", record.rows.len());
+                let after = backend::JoinedScene::new(
+                    &program_args, &sim_args, &mut scene, &mesh, &dataset, &authored_rest, &record,
+                );
+                (mesh, dataset, authored_rest) = (after.mesh, after.dataset, after.authored);
+                joins.push(record);
+            }
+        }
+        // The rest shape just built is the authored one. A scene whose rest
+        // shape creeps writes it per frame, so overwrite those fields with the
+        // frame being resumed (see `plastic_state`).
         let split_layout = std::path::Path::new(&format!(
             "{}/{}",
             program_args.output,
@@ -269,29 +289,58 @@ fn main() {
             info!("Loading plastic rest shape from {path_plastic}...");
             let plastic: plastic_state::PlasticState = read(&read_gz(&path_plastic));
             plastic.apply(&mut dataset);
-        } else if split_layout && plastic_state::PlasticKinds::of(&dataset).any() {
-            // This directory carries the layout marker, so the dataset's rest
-            // shape is the build-time one, which belongs to no checkpoint, and
-            // every checkpoint of a creeping scene was written with its own
-            // per-frame copy. This frame's is not on disk, so its rest shape
-            // exists nowhere and resuming would silently run on a shape from
-            // the wrong time.
+        } else if plastic_state::PlasticKinds::of(&dataset).any() {
+            // Every checkpoint of a creeping scene carries its own rest shape.
+            // Without this frame's copy it exists nowhere, and resuming would
+            // silently run on the authored one. A directory with no layout
+            // marker kept it in the dataset file, which is not read.
+            let older = if split_layout {
+                ""
+            } else {
+                " (the checkpoint was written by a solver that kept it in the dataset file)"
+            };
             panic!(
                 "checkpoint {} has no matching {}: the rest shape for this \
-                 frame is not on disk, so it cannot be resumed",
+                 frame is not on disk, so it cannot be resumed{older}",
                 ppf_cts_formats::files::state_filename(program_args.load),
                 ppf_cts_formats::files::plastic_filename(program_args.load)
             );
         }
-        // Reaching here means either the scene never creeps, so the build-time
-        // rest shape in the dataset is still correct, or the directory carries
-        // no layout marker, where the dataset holds the shape last written into
-        // it. Both want it left as loaded. The two are told apart by that
-        // marker rather than by looking for per-frame files, whose absence is
-        // ambiguous: they are pruned along with their checkpoints, so "none
-        // present" cannot distinguish "never written" from "deleted".
         info!("Loading backend state...");
-        let mut backend = backend::Backend::load_state(program_args.load, &program_args.output);
+        let mut backend =
+            backend::Backend::load_state(program_args.load, &program_args.output, mesh);
+        backend.authored_rest = Some(authored_rest);
+        backend.joined = joins.iter().map(|j| j.join.clone()).reduce(|all, next| all.then(&next));
+        backend.joins = joins;
+        if backend.joined.is_some() && scene.joining().is_none() {
+            // None is left to look at, so no step writes the report again.
+            backend.write_join_report(&program_args, &scene, &Default::default());
+        }
+        let vertices = backend.mesh.vertex.ncols();
+        if backend.state.curr_vertex.ncols() != vertices {
+            panic!(
+                "checkpoint {} holds {} vertices and the scene has {vertices}: it is of another \
+                 scene, so it cannot be resumed; run it from the start",
+                ppf_cts_formats::files::state_filename(program_args.load),
+                backend.state.curr_vertex.ncols()
+            );
+        }
+        // A solver that saved its mesh beside its checkpoints may have numbered
+        // the vertices another way than this scene's build does. The counts
+        // agree and the positions would land on the wrong vertices, unseen.
+        let path_mesh = format!("{}/{}", program_args.output, ppf_cts_formats::files::MESHSET);
+        if std::path::Path::new(&path_mesh).disk_exists() {
+            let saved: mesh::MeshInfo = bincode::deserialize_from(read_gz(&path_mesh).as_slice())
+                .unwrap_or_else(|e| panic!("{path_mesh} cannot be read: {e}; run the scene from the start"));
+            if !scene.has_elements_of(&saved) {
+                panic!(
+                    "checkpoint {} cannot be resumed: its mesh is not the one of the scene as \
+                     built now (an earlier version numbered the vertices differently, or the \
+                     topology changed); run it from the start",
+                    ppf_cts_formats::files::state_filename(program_args.load)
+                );
+            }
+        }
         // THE FRICTION'S MEMORY, written beside every checkpoint of a scene in
         // which some pair can carry friction. A checkpoint of such a scene
         // without one cannot be resumed as it ran: every contact that was
@@ -362,6 +411,28 @@ fn main() {
             info!("Loading timeline-statistics tracking from {path_statstate}...");
             backend.statistics_tracking = Some(read(&read_gz(&path_statstate)));
         }
+        // A CHECKPOINT OF A STEP THAT CROSSED SEVERAL FRAMES holds that step's
+        // end pose under an earlier frame's number, so the later frames of the
+        // step are written again before the first advance, which needs the
+        // step's start time.
+        let path_stepstart = format!(
+            "{}/{}",
+            program_args.output,
+            ppf_cts_formats::files::stepstart_filename(program_args.load)
+        );
+        if std::path::Path::new(&path_stepstart).disk_exists() {
+            backend.step_start = Some(read(&read_gz(&path_stepstart)));
+        } else if backend::frames_owed(&backend.state, sim_args.fps) {
+            panic!(
+                "checkpoint {} holds the pose at {} s, past the next frame's time at {} fps, and \
+                 has no {}, so the frames between cannot be written (the frame rate was changed \
+                 since it was saved, or an earlier solver saved it); run the scene from the start",
+                ppf_cts_formats::files::state_filename(program_args.load),
+                backend.state.time,
+                sim_args.fps,
+                ppf_cts_formats::files::stepstart_filename(program_args.load)
+            );
+        }
         info!("Data loaded successfully");
         param.time = backend.state.time;
         param.time_f32 = param.time as f32;
@@ -371,153 +442,180 @@ fn main() {
             &backend.state.prev_vertex,
             &mut dataset,
         );
-        backend.run(&program_args, &sim_args, dataset, param, scene);
+        run_through(&program_args, &sim_args, backend, dataset, param, scene);
     } else {
         info!("Initializing mesh...");
         let mut backend = backend::Backend::new(scene.make_mesh());
-        let mesh = &backend.mesh;
-        let face_area = triutils::face_areas(&mesh.vertex, &mesh.mesh.mesh.face);
-        let tet_volumes = triutils::tet_volumes(&mesh.vertex, &mesh.mesh.mesh.tet);
-
-        info!("Building material properties...");
-        let mut props = scene.make_props(mesh, &face_area, &tet_volumes);
-
-        info!("Computing constraints and parameters...");
-        let time = backend.state.time;
-        // Standalone snapshot for the param summary, not a step: prev == time,
-        // so every fix pin's step_delta is zero.
-        let temp_constraint = scene.make_constraint(time, time);
-        scene.export_param_summary(&program_args, &props, &face_area, &tet_volumes);
-
-        let mut total_rod_mass = 0.0;
-        let mut total_area_mass = 0.0;
-        let mut total_vol_mass = 0.0;
-
-        for prop in props.face.iter() {
-            total_area_mass += prop.mass;
-        }
-
-        info!("Building edge parameter map...");
-        // Build edge param map for deduplication
-        let mut edge_param_map: HashMap<EdgeParam, u32> = HashMap::new();
-        for (i, param) in props.edge_params.iter().enumerate() {
-            edge_param_map.insert(*param, i as u32);
-        }
-
-        info!("Processing edge properties...");
-        // Process rod edges (sequential, small count)
-        for i in 0..mesh.mesh.mesh.rod_count {
-            let prop = props.edge[i];
-            total_rod_mass += prop.mass;
-        }
-
-        // Process non-rod edges (parallelized)
-        // Step 1: Parallel computation
-        let rod_count = mesh.mesh.mesh.rod_count;
-        let edge_count = mesh.mesh.mesh.edge.ncols();
-        let non_rod_edge_data: Vec<(f32, EdgeParam)> = (rod_count..edge_count)
-            .into_par_iter()
-            .map(|i| {
-                let rod = mesh.mesh.mesh.edge.column(i);
-                let x0 = mesh.vertex.column(rod[0]);
-                let x1 = mesh.vertex.column(rod[1]);
-                let length = (x1 - x0).map(f32::from).norm();
-                let param = builder::averaged_edge_param(
-                    &mesh.mesh.neighbor.edge.face[i],
-                    &props.face,
-                    &props.face_params,
-                    |j, _| face_area[j],
-                );
-                (length, param)
-            })
-            .collect();
-
-        // Step 2: Sequential deduplication
-        let animated_materials = props.animated_materials;
-        for (length, param) in non_rod_edge_data {
-            // Identity indices for an animated scene, matching every other
-            // param table: the per-frame path rewrites these values, and a
-            // deduplicated table would renumber underneath the param_index
-            // stored on each EdgeProp below.
-            let param_idx = if animated_materials {
-                props.edge_params.push(param);
-                (props.edge_params.len() - 1) as u32
-            } else {
-                *edge_param_map.entry(param).or_insert_with(|| {
-                    let new_idx = props.edge_params.len() as u32;
-                    props.edge_params.push(param);
-                    new_idx
-                })
-            };
-            props.edge.push(EdgeProp {
-                length,
-                initial_length: length,
-                mass: 0.0,
-                fixed: false,
-                param_index: param_idx,
-                // Both `fixed` and this are derived in builder::build, which
-                // runs after these face edges have been appended, so it sees
-                // the full edge list.
-                pin_allow_intersection: false,
-            });
-        }
-
-        for prop in props.tet.iter() {
-            total_vol_mass += prop.mass;
-        }
-
-        let mut mass_file = ppf_cts_disk::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(format!("{}/data/total_mass.out", program_args.output).as_str())
-            .unwrap();
-        writeln!(
-            mass_file,
-            "{total_rod_mass} {total_area_mass} {total_vol_mass}"
-        )
-        .unwrap();
-        let velocity = scene.get_initial_velocity();
-
-        info!("Building dataset (this may take a while)...");
-        let pdrd_data = builder::PdrdSceneData {
-            body_rows: scene.pdrd_body_rows(),
-            vert_index: scene.pdrd_vert_index(),
-            vert_list: scene.pdrd_vert_list(),
-            rest_centered: scene.pdrd_rest_centered(),
-        };
-        let lock_data = builder::LockSceneData {
-            translation_axes: scene.translation_locks(),
-            translation_modes: scene.translation_lock_modes(),
-            rotation_axes: scene.rotation_locks(),
-            rotation_modes: scene.rotation_lock_modes(),
-            lock_group: scene.lock_groups(),
-            vert_dmap: scene.vert_dmap(),
-        };
-        let cosserat_data = builder::CosseratSceneData {
-            edge: scene.cosserat_edge(),
-            tilt: scene.cosserat_tilt(),
-        };
-        let mut dataset = builder::build(
-            &sim_args,
-            mesh,
-            &velocity,
-            &mut props,
-            temp_constraint,
-            pdrd_data,
-            lock_data,
-            cosserat_data,
-        );
-        {
-            let (vertex, ind, w) = scene.ties();
-            dataset.tie_vertex = cvec::CVec::from(vertex);
-            dataset.tie_ctrl = cvec::CVec::from(ind);
-            dataset.tie_weight = cvec::CVec::from(w);
-        }
-        info!("Dataset built successfully");
+        let dataset = build_dataset(&program_args, &sim_args, &scene, &backend.mesh);
+        backend.authored_rest = Some(plastic_state::PlasticState::authored(&dataset));
 
         let param = builder::make_param(&sim_args);
-        backend.run(&program_args, &sim_args, dataset, param, scene);
+        run_through(&program_args, &sim_args, backend, dataset, param, scene);
     }
+}
+
+/// Run to the end, going on with the joined scene where stitches join.
+fn run_through(
+    program_args: &ProgramArgs,
+    sim_args: &SimArgs,
+    backend: backend::Backend,
+    dataset: DataSet,
+    param: ParamSet,
+    scene: Scene,
+) {
+    let mut next = Some((backend, dataset, param, scene));
+    while let Some((mut backend, dataset, param, scene)) = next {
+        next = backend.run(program_args, sim_args, dataset, param, scene);
+    }
+}
+
+/// The dataset of `scene` over `mesh`, as a run starts from it. A resume builds
+/// it the same way and lays its checkpoint over it, so a parameter edited since
+/// the run began is the one the resumed steps read.
+fn build_dataset(
+    program_args: &ProgramArgs,
+    sim_args: &SimArgs,
+    scene: &Scene,
+    mesh: &MeshSet,
+) -> DataSet {
+    let face_area = builder::material_face_areas(mesh);
+    let tet_volumes = triutils::tet_volumes(&mesh.vertex, &mesh.mesh.mesh.tet);
+
+    info!("Building material properties...");
+    let mut props = scene.make_props(mesh, &face_area, &tet_volumes);
+
+    info!("Computing constraints and parameters...");
+    let time = 0.0;
+    // Standalone snapshot for the param summary, not a step: prev == time,
+    // so every fix pin's step_delta is zero.
+    let temp_constraint = scene.make_constraint(time, time);
+    scene.export_param_summary(program_args, &props, &face_area, &tet_volumes);
+
+    let mut total_rod_mass = 0.0;
+    let mut total_area_mass = 0.0;
+    let mut total_vol_mass = 0.0;
+
+    for prop in props.face.iter() {
+        total_area_mass += prop.mass;
+    }
+
+    info!("Building edge parameter map...");
+    // Build edge param map for deduplication
+    let mut edge_param_map: HashMap<EdgeParam, u32> = HashMap::new();
+    for (i, param) in props.edge_params.iter().enumerate() {
+        edge_param_map.insert(*param, i as u32);
+    }
+
+    info!("Processing edge properties...");
+    // Process rod edges (sequential, small count)
+    for i in 0..mesh.mesh.mesh.rod_count {
+        let prop = props.edge[i];
+        total_rod_mass += prop.mass;
+    }
+
+    // Process non-rod edges (parallelized)
+    // Step 1: Parallel computation
+    let rod_count = mesh.mesh.mesh.rod_count;
+    let edge_count = mesh.mesh.mesh.edge.ncols();
+    let non_rod_edge_data: Vec<(f32, EdgeParam)> = (rod_count..edge_count)
+        .into_par_iter()
+        .map(|i| {
+            let rod = mesh.mesh.mesh.edge.column(i);
+            let x0 = mesh.vertex.column(rod[0]);
+            let x1 = mesh.vertex.column(rod[1]);
+            let length = (x1 - x0).map(f32::from).norm();
+            let param = builder::averaged_edge_param(
+                &mesh.mesh.neighbor.edge.face[i],
+                &props.face,
+                &props.face_params,
+                |j, _| face_area[j],
+            );
+            (length, param)
+        })
+        .collect();
+
+    // Step 2: Sequential deduplication
+    let animated_materials = props.animated_materials;
+    for (length, param) in non_rod_edge_data {
+        // Identity indices for an animated scene, matching every other
+        // param table: the per-frame path rewrites these values, and a
+        // deduplicated table would renumber underneath the param_index
+        // stored on each EdgeProp below.
+        let param_idx = if animated_materials {
+            props.edge_params.push(param);
+            (props.edge_params.len() - 1) as u32
+        } else {
+            *edge_param_map.entry(param).or_insert_with(|| {
+                let new_idx = props.edge_params.len() as u32;
+                props.edge_params.push(param);
+                new_idx
+            })
+        };
+        props.edge.push(EdgeProp {
+            length,
+            initial_length: length,
+            mass: 0.0,
+            fixed: false,
+            param_index: param_idx,
+            // Both `fixed` and this are derived in builder::build, which
+            // runs after these face edges have been appended, so it sees
+            // the full edge list.
+            pin_allow_intersection: false,
+        });
+    }
+
+    for prop in props.tet.iter() {
+        total_vol_mass += prop.mass;
+    }
+
+    // Written over: a resume states the masses of the scene it now runs.
+    ppf_cts_disk::write(
+        format!("{}/data/total_mass.out", program_args.output).as_str(),
+        format!("{total_rod_mass} {total_area_mass} {total_vol_mass}\n"),
+    )
+    .unwrap();
+    let velocity = scene.get_initial_velocity();
+
+    info!("Building dataset (this may take a while)...");
+    let pdrd_data = builder::PdrdSceneData {
+        body_rows: scene.pdrd_body_rows(),
+        vert_index: scene.pdrd_vert_index(),
+        vert_list: scene.pdrd_vert_list(),
+        rest_centered: scene.pdrd_rest_centered(),
+    };
+    let lock_data = builder::LockSceneData {
+        translation_axes: scene.translation_locks(),
+        translation_modes: scene.translation_lock_modes(),
+        rotation_axes: scene.rotation_locks(),
+        rotation_modes: scene.rotation_lock_modes(),
+        lock_group: scene.lock_groups(),
+        vert_dmap: scene.vert_dmap(),
+    };
+    let cosserat_data = builder::CosseratSceneData {
+        edge: scene.cosserat_edge(),
+        tilt: scene.cosserat_tilt(),
+    };
+    let mut dataset = builder::build(
+        sim_args,
+        mesh,
+        &velocity,
+        &mut props,
+        temp_constraint,
+        pdrd_data,
+        lock_data,
+        cosserat_data,
+        &scene.stitch_lines,
+    );
+    builder::apply_fold_lines(&mesh.mesh, &scene.fold_lines, dataset.prop.hinge.as_mut_slice());
+    scene.angle_map.apply_constant(&mesh.mesh, dataset.prop.hinge.as_mut_slice());
+    {
+        let (vertex, ind, w) = scene.ties();
+        dataset.tie_vertex = cvec::CVec::from(vertex);
+        dataset.tie_ctrl = cvec::CVec::from(ind);
+        dataset.tie_weight = cvec::CVec::from(w);
+    }
+    info!("Dataset built successfully");
+    dataset
 }
 
 /// Remove a file the caller just saw. Already gone is the state asked for;
@@ -561,11 +659,13 @@ fn remove_old_files(dirpath: &str, prefix: &str, suffix: &str, keep_number: i32,
 }
 
 /// The files written beside each `state_<N>.bin.gz`, that loading it needs.
-const CHECKPOINT_COMPANIONS: [(&str, &str); 4] = [
+const CHECKPOINT_COMPANIONS: [(&str, &str); 6] = [
     (ppf_cts_formats::files::PLASTIC_PREFIX, ppf_cts_formats::files::PLASTIC_SUFFIX),
     (ppf_cts_formats::files::FRICTION_PREFIX, ppf_cts_formats::files::FRICTION_SUFFIX),
     (ppf_cts_formats::files::RUNSTATE_PREFIX, ppf_cts_formats::files::RUNSTATE_SUFFIX),
     (ppf_cts_formats::files::STATSTATE_PREFIX, ppf_cts_formats::files::STATSTATE_SUFFIX),
+    (ppf_cts_formats::files::STEPSTART_PREFIX, ppf_cts_formats::files::STEPSTART_SUFFIX),
+    (ppf_cts_formats::files::FLUIDSTATE_PREFIX, ppf_cts_formats::files::FLUIDSTATE_SUFFIX),
 ];
 
 /// The frames N of the files `<prefix>N<suffix>` in `dirpath`, N a run of
@@ -616,16 +716,14 @@ fn prune_checkpoints(dirpath: &str, keep_number: i32) {
     }
 }
 
+/// Remove every `<base>_<N>.<ext>` past the resume point. Listed, not counted
+/// up from it: under `keep-verts` the frames on disk have gaps below them.
 fn remove_files(dirpath: &str, base: &str, ext: &str, load: i32) {
-    let mut count = load + 1;
-    loop {
-        let path = format!("{dirpath}/{base}_{count}.{ext}");
-        if std::path::Path::new(&path).disk_exists() {
-            remove_existing(&path);
-        } else {
-            break;
+    let (prefix, suffix) = (format!("{base}_"), format!(".{ext}"));
+    for n in frames_on_disk(dirpath, &prefix, &suffix) {
+        if n > load {
+            remove_existing(&format!("{dirpath}/{prefix}{n}{suffix}"));
         }
-        count += 1;
     }
 }
 
@@ -737,7 +835,7 @@ fn prune_out_streams(output: &str, load: i32) {
             Some(name) => name,
             None => continue,
         };
-        let frame_keyed = name == "time_per_frame.out" || name == "frame_to_time.out";
+        let frame_keyed = ["time_per_frame.out", "frame_to_time.out", "stitch_gap.out", "stitch_gap_vertex.out"].contains(&name);
         // A time-keyed stream with no checkpoint time to prune it against
         // would keep the rows of the frames about to be simulated again.
         if !frame_keyed && loaded_time.is_none() {
@@ -781,6 +879,8 @@ fn prune_out_streams(output: &str, load: i32) {
 pub(crate) fn discard_after_resume_point(program_args: &ProgramArgs) {
     remove_files(&program_args.output, "vert", "bin", program_args.load);
     remove_files(&program_args.output, "display_pin", "bin", program_args.load);
+    remove_files(&program_args.output, "fluid", "bin", program_args.load);
+    remove_files(&program_args.output, "fold", "bin", program_args.load);
     remove_files(
         &program_args.output,
         "statistics",
@@ -889,7 +989,7 @@ fn setup(program_args: &ProgramArgs) {
     // TWO WRITERS SHARE THIS STDOUT STREAM, AND ONLY ONE OF THEM IS TIMESTAMPED.
     // This pattern prefixes every `::log::` record, which is the whole of the
     // solver's Rust-side output. The other writer is `driver::log`, which
-    // reproduces `src/kernels/simplelog/SimpleLog.cpp` and prints with
+    // prints with
     // `println!` and no prefix at all: the mark lines (`* iter: 199`), the
     // phase lines (`> linsolve...7 msec`) and the section brackets
     // (`====== advance ======`). A solve's transcript therefore carries
@@ -920,7 +1020,7 @@ fn setup(program_args: &ProgramArgs) {
         // An unparseable value is reported rather than silently ignored: a
         // typo in `RUST_LOG` that quietly gave the default would be read as
         // the diagnostic having gone missing.
-        match std::env::var("RUST_LOG") {
+        match crate::env_options::rust_log() {
             Ok(text) => match text.trim().parse::<LevelFilter>() {
                 Ok(level) => level,
                 Err(_) => {
@@ -995,8 +1095,8 @@ fn save<T: serde::Serialize>(obj: &T, path: &str) {
         // order either way, so the file decompresses to the same checkpoint
         // (`a_gathered_save_holds_the_bytes_an_ungathered_one_does`); the
         // compressed bytes themselves differ by a few. Measured on
-        // large-animals (L40S host): `dataset.bin.gz` (235 MB) 98.4 s -> 32.6 s,
-        // `meshset.bin.gz` 32 s -> 15.1 s, a state checkpoint 0.96 s -> 0.34 s.
+        // large-animals (L40S host): a 235 MB file 98.4 s -> 32.6 s, a 32 s one
+        // to 15.1 s, a state checkpoint 0.96 s -> 0.34 s.
         serialize_gathered(&mut encoder, obj);
         let buf_writer = encoder.finish().unwrap();
         let file = buf_writer.into_inner().unwrap();
@@ -1088,10 +1188,28 @@ fn read<'de, T: serde::Deserialize<'de>>(data: &'de [u8]) -> T {
             "Failed to deserialize a checkpoint of type {type_name}: {e}.\n\
              This usually means it was written by a build with a different \
              in-memory layout for {type_name}, which bincode cannot migrate. \
-             Rebuild the scene to produce a fresh session directory; an \
-             existing dataset.bin.gz cannot be upgraded in place."
+             Run the scene from the start; an existing checkpoint cannot \
+             be upgraded in place."
         )
     })
+}
+
+/// A test build compiled for speed still has what a debug build checks.
+#[cfg(all(test, debug_assertions))]
+mod checks_of_a_test_build {
+    use std::hint::black_box;
+
+    #[test]
+    #[should_panic(expected = "a debug assertion")]
+    fn debug_assertions_are_on() {
+        debug_assert!(black_box(false), "a debug assertion");
+    }
+
+    #[test]
+    #[should_panic(expected = "attempt to add with overflow")]
+    fn overflow_checks_are_on() {
+        black_box(black_box(u32::MAX) + 1);
+    }
 }
 
 #[cfg(test)]
@@ -1119,6 +1237,21 @@ mod tests {
             assert!(out.join(name).disk_exists(), "{name} was wiped");
         }
         assert!(!gone.disk_exists());
+    }
+
+    // A resume removes the frames past its point also over the gap that
+    // keep-verts leaves below the ones it kept.
+    #[test]
+    fn a_resume_removes_outputs_past_a_gap() {
+        use ppf_cts_disk::PathExt as _;
+        let root = tempfile::tempdir().unwrap();
+        for n in [10, 99, 100] {
+            ppf_cts_disk::write(root.path().join(format!("vert_{n}.bin")), b"frame").unwrap();
+        }
+        super::remove_files(&root.path().to_string_lossy(), "vert", "bin", 10);
+        assert!(root.path().join("vert_10.bin").disk_exists());
+        assert!(!root.path().join("vert_99.bin").disk_exists());
+        assert!(!root.path().join("vert_100.bin").disk_exists());
     }
 
     // A fresh run (`--load 0`) started while a live solver of its session
@@ -1355,7 +1488,8 @@ mod tests {
         // A resume prunes the output's data streams too; this run wrote none.
         ppf_cts_disk::create_dir_all(format!("{out}/data")).unwrap();
         let names = |n: i32| [state_filename(n), plastic_filename(n), friction_filename(n),
-                              runstate_filename(n), statstate_filename(n)];
+                              runstate_filename(n), statstate_filename(n), stepstart_filename(n),
+                              fluidstate_filename(n)];
         let write = |n: i32, with_state: bool| {
             for name in names(n).iter().skip(if with_state { 0 } else { 1 }) {
                 ppf_cts_disk::write(format!("{out}/{name}"), b"x").unwrap();

@@ -9,9 +9,9 @@
 #include "../../common.hpp"
 // THE VOCABULARY, NOT `data.hpp`. This header names exactly three spellings,
 // `Vec3f`, `Vec3f` and `Mat3x3f`, and they live in the type-alias header that
-// `data.hpp` itself includes. Naming `data.hpp` here dragged in `vec/vec.hpp`
-// and with it `<cassert>`, which the Metal shader compiler cannot open, so an
-// entry harness reaching this file failed on a header it does not use.
+// `data.hpp` itself includes. `data.hpp` is not named here, because the
+// Metal shader compiler cannot read it, so an entry harness reaching this file
+// would fail on a header it does not use.
 #include "../../linalg/type_aliases.hpp"
 
 // THE ADDRESS-SPACE MACRO, guarded exactly as `contact/accd.hpp` guards it. A

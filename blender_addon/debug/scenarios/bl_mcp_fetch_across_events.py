@@ -15,6 +15,10 @@
 #   C. a_command_of_the_earlier_connection_reports_nothing: a shell command
 #      in flight when the connection is dropped and made again is not
 #      reported as the new connection's result.
+#   D. unfetched_count_is_of_the_scenes_own_project: a run's frames not
+#      fetched are not counted against another scene's project (which blocked
+#      its export with a Fetch All that is greyed there), and still are
+#      against the scene that fetched some of them.
 
 from __future__ import annotations
 
@@ -169,6 +173,33 @@ try:
               sent.get("status") == "success" and shell.get("exit_code") is None
               and shell.get("stdout") is None and shell.get("busy") is False,
               {"sent": sent, "result": shell})
+
+    # ----- D: the run's frame count is of the connection's project only
+    dh.settle_idle()
+    dh.force_frame_query(expected_frames=9)
+    dh.wait_not_busy(timeout=30.0)
+    root.state.clear_fetched_frames()
+    own = tool("get_fetch_status")
+    first = bpy.context.scene
+    second = bpy.data.scenes.new("Second")
+    groups_mod = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])
+    groups_mod.get_addon_data(second).state.project_name = "another_project"
+    bpy.context.window.scene = second
+    other = tool("get_fetch_status")
+    bpy.context.window.scene = first
+    # A scene holding some of the project's frames counts the rest of them
+    # even while its name field names no project the connection can follow.
+    root.state.add_fetched_frame(1)
+    root.state.project_name = ""
+    unnamed = tool("get_fetch_status")
+    root.state.project_name = PROJECT
+    dh.record("D_unfetched_count_is_of_the_scenes_own_project",
+              own["unfetched_count"] == 9
+              and own["export_ready"] is False
+              and other["unfetched_count"] == 0
+              and "Unfetched" not in (other["export_blocked_reason"] or "")
+              and unnamed["unfetched_count"] == 8,
+              {"own": own, "other": other, "unnamed": unnamed})
 
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))

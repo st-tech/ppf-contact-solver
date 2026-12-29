@@ -164,6 +164,7 @@ try:
     runner._count_remote_frames = lambda root: 5
     runner._ensure_anim_map = lambda root: None
     runner._anim_statistics_manifest = b"manifest"
+    runner._ensure_fluid_scene = lambda *_: b""
     runner._do_fetch_frames("/tmp/_rig_abort", 5, runner._fetched, False)
     worker_end = [e for e in sink.events
                   if type(e).__name__ in ("FetchComplete", "FetchFailed")]
@@ -209,6 +210,7 @@ try:
     runner_f._project_name = "rig-abort"
     runner_f._count_remote_frames = lambda root: 2
     runner_f._ensure_anim_map = lambda root: None
+    runner_f._ensure_fluid_scene = lambda *_: b""
 
     class _Engine:
         def dispatch(self, event):

@@ -32,7 +32,7 @@
 // does not.
 // THE TRAVERSAL, because the fused passes below ARE its visitors. A kernel body
 // brings no header of its own, so a rendering compiled ALONE, which is what
-// `--features cuda-abi` hands nvcc, sees only what this file includes.
+// the CUDA build hands nvcc, sees only what this file includes.
 #include "aabb_traversal.kernel.cpp"
 #include "distance.hpp"
 
@@ -45,6 +45,21 @@
 #include "contact_statistics.kernel.cpp"
 #include "pair_filter.kernel.cpp"
 #include "friction_memory.kernel.cpp"
+
+// Whether the dynamic side belongs to a body with a restitution. Such a pair
+// keeps pushing while it leaves the band, so it is also kept when only its
+// start pose is within reach (the visitors below), and the assembly's boxes
+// cover the motion between the two poses (`aabb_point_contact_query`).
+template <unsigned N>
+[[seam::device_fn]] inline bool collider_pair_has_restitution(
+    const VertexProp *vertex_prop, const unsigned *index) {
+    for (unsigned i = 0; i < N; ++i) {
+        if (vertex_prop[index[i]].restitution > 0.0f) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // One collision-mesh contact's extended force and Hessian over the N DYNAMIC
 // vertices its weights name.
@@ -75,7 +90,10 @@ template <unsigned N>
     // iteration (`friction_load_prepare`), and the substep it is divided by.
     const float *friction_load, const float *friction_cone, float dt, const unsigned *index,
     const SVecf<N> &weight,
-    const Vec3f &separation, float ghat, float offset,
+    const Vec3f &separation,
+    // The pair's distance at the step's START pose, read only for a body with
+    // a restitution.
+    float start_distance, float ghat, float offset,
     float friction, unsigned left, unsigned right,
     // THREAD SPACE, NOT STAGING. The pair form copies these into its own slot
     // and a fused traversal deposits them straight into the force and the
@@ -119,7 +137,7 @@ template <unsigned N>
     // normalize, so the pair carries no usable force: it contributes nothing
     // and is REPORTED rather than asserted, for the reason `embed_contact`
     // gives (an assert differs by build; a record the host reads does not).
-    // Mirrors the three `accd::report_contact_overlap` sites in `contact.cu`
+    // Mirrors the reference's three `accd::report_contact_overlap` sites
     // (kinds 7, 8, 9), whose lengths are world units.
     // THE SAME TEST AS `embed_contact`, the reference's `!(d2 > offset^2)`,
     // which fires on a pair exactly touching; see the note there for why the
@@ -147,6 +165,36 @@ template <unsigned N>
     const float signed_distance = (separation - projected).dot(normal);
     Vec3f force = stiffness * push_gradient(signed_distance, normal, ghat);
     Mat3x3f hessian = stiffness * push_hessian(signed_distance, normal, ghat);
+    // AND THE STIFFNESS'S OWN SLOPE (`contact_stiffness_slope`).
+    hessian += contact_stiffness_slope<N>(weight, mass, separation.norm() - offset) *
+               push_gradient(signed_distance, normal, ghat).norm() *
+               normal * normal.transpose();
+    // A BODY WITH A RESTITUTION is pushed by the barrier's secant over the
+    // step and with its whole body's mass, as at a floor
+    // (`vertex_constraint_embed`) and in self-contact (`embed_contact`). The
+    // push at the iterate alone takes energy in while the body closes and does
+    // not give it back while it leaves, so how high the body came back
+    // depended on where in its steps the impact fell.
+    if (collider_pair_has_restitution<N>(vertex_prop, index)) {
+        SVecf<N> body_mass;
+        for (unsigned i = 0; i < N; ++i) {
+            const VertexProp side = vertex_prop[index[i]];
+            body_mass[i] =
+                side.body_vertex_count > 0u
+                    ? side.mass * static_cast<float>(side.body_vertex_count)
+                    : side.mass;
+        }
+        float elastic;
+        float inertial_mass;
+        contact_stiffness_parts<N>(local_hessian, weight, body_mass, separation,
+                                   elastic, inertial_mass);
+        float curvature;
+        const float mean = floor_secant_push(
+            start_distance - offset, fmath::sqrt(d2) - offset, ghat,
+            inertial_mass, elastic, curvature);
+        force = -mean * normal;
+        hessian = curvature * normal * normal.transpose();
+    }
     // THE FRICTION IS APPLIED BY THE FROZEN PASS from the record the step's
     // first iteration writes (`friction_memory.kernel.cpp`, "THE RECORD IS ALSO
     // THE STEP'S FRICTION"), so this pass evaluates it only to record it, and
@@ -367,11 +415,22 @@ template <unsigned N>
     const float friction = combine_friction_values(
         vparam.friction, fparam.friction, friction_mode);
     const float reach = ghat + offset;
-    if (!(separation.squaredNorm() < reach * reach)) {
-        return false;
-    }
     unsigned index[1];
     index[0] = vertex_index;
+    float start_distance = reach;
+    if (collider_pair_has_restitution<1>(vertex_prop, index)) {
+        const Vec3f p_start = x0[vertex_index];
+        const Vec3f c0 =
+            proximity::point_triangle_distance_coeff_unclassified<float, float>(
+                p_start, t0, t1, t2);
+        const Vec3f start = c0[0] * (p_start - t0) + c0[1] * (p_start - t1) +
+                            c0[2] * (p_start - t2);
+        start_distance = start.norm();
+    }
+    if (!(separation.squaredNorm() < reach * reach) &&
+        !(start_distance < reach)) {
+        return false;
+    }
     out_slot[0] = index[0];
     SVecf<1> weight;
     weight[0] = 1.0f;
@@ -379,7 +438,7 @@ template <unsigned N>
         x0, x, vertex_prop, fixed_index, fixed_offset, fixed_value, row_count,
         friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity,
         // The collision mesh is one surface to a vertex sliding over it.
-        FRICTION_KIND_MESH_TO_COLLIDER, vertex_index, 0u, friction_load, friction_cone, dt, index, weight, separation, ghat, offset, friction,
+        FRICTION_KIND_MESH_TO_COLLIDER, vertex_index, 0u, friction_load, friction_cone, dt, index, weight, separation, start_distance, ghat, offset, friction,
         vertex_index, face_index, out_local_force, out_local_hessian, out_overlap, diag);
     if (out_overlap.flagged != 0u) {
         // Kind 7: the reference names this pair as (vertex_index, fc[0]); the
@@ -388,7 +447,7 @@ template <unsigned N>
         out_overlap.elem0 = vertex_index;
         out_overlap.elem1 = fc[0];
     }
-    // Counted at the ACCEPTED exit, where `contact.cu:960` records it.
+    // Counted at the ACCEPTED exit, where the reference records it.
     if (accepted) {
         statistics_record_dynamic_static_contact(
             statistics_contact_count, statistics_contact_count_size,
@@ -471,13 +530,26 @@ template <unsigned N>
     const float friction = combine_friction_values(
         fparam.friction, vparam.friction, friction_mode);
     const float reach = ghat + offset;
-    if (!(separation.squaredNorm() < reach * reach)) {
-        return false;
-    }
     unsigned index[3];
     index[0] = fc[0];
     index[1] = fc[1];
     index[2] = fc[2];
+    float start_distance = reach;
+    if (collider_pair_has_restitution<3>(vertex_prop, index)) {
+        const Vec3f t0_start = x0[fc[0]];
+        const Vec3f t1_start = x0[fc[1]];
+        const Vec3f t2_start = x0[fc[2]];
+        const Vec3f c0 =
+            proximity::point_triangle_distance_coeff_unclassified<float, float>(
+                y, t0_start, t1_start, t2_start);
+        const Vec3f start = c0[0] * (t0_start - y) + c0[1] * (t1_start - y) +
+                            c0[2] * (t2_start - y);
+        start_distance = start.norm();
+    }
+    if (!(separation.squaredNorm() < reach * reach) &&
+        !(start_distance < reach)) {
+        return false;
+    }
     for (unsigned i = 0; i < 3; ++i) {
         out_slot[i] = index[i];
     }
@@ -490,7 +562,7 @@ template <unsigned N>
         friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity,
         // A collider vertex slides across the faces of one object.
         FRICTION_KIND_COLLIDER_TO_MESH, vertex_index,
-        vertex_prop[fc[0]].object_index, friction_load, friction_cone, dt, index, weight, separation, ghat, offset, friction, fc[0],
+        vertex_prop[fc[0]].object_index, friction_load, friction_cone, dt, index, weight, separation, start_distance, ghat, offset, friction, fc[0],
         vertex_index, out_local_force, out_local_hessian, out_overlap, diag);
     if (out_overlap.flagged != 0u) {
         // Kind 8: the reference names this pair as (fc[0], vertex_index); the
@@ -499,7 +571,7 @@ template <unsigned N>
         out_overlap.elem0 = fc[0];
         out_overlap.elem1 = vertex_index;
     }
-    // Counted at the ACCEPTED exit, where `contact.cu:960` records it.
+    // Counted at the ACCEPTED exit, where the reference records it.
     if (accepted) {
         statistics_record_dynamic_static_contact(
             statistics_contact_count, statistics_contact_count_size,
@@ -595,12 +667,26 @@ template <unsigned N>
     const float friction = combine_friction_values(
         eparam.friction, sparam.friction, friction_mode);
     const float reach = ghat + offset;
-    if (!(separation.squaredNorm() < reach * reach)) {
-        return false;
-    }
     unsigned index[2];
     index[0] = me[0];
     index[1] = me[1];
+    float start_distance = reach;
+    if (collider_pair_has_restitution<2>(vertex_prop, index)) {
+        const Vec3f p0_start = x0[me[0]];
+        const Vec3f p1_start = x0[me[1]];
+        const Vec3f p0c_start = p0_start - cog;
+        const Vec3f p1c_start = p1_start - cog;
+        const Vec4f c0 = proximity::edge_edge_distance_coeff<float, float>(
+            p0c_start, p1c_start, q0c, q1c);
+        const Vec3f left_start = c0[0] * p0c_start + c0[1] * p1c_start;
+        const Vec3f right_start = c0[2] * q0c + c0[3] * q1c;
+        const Vec3f start = left_start - right_start;
+        start_distance = start.norm();
+    }
+    if (!(separation.squaredNorm() < reach * reach) &&
+        !(start_distance < reach)) {
+        return false;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         out_slot[i] = index[i];
     }
@@ -611,7 +697,7 @@ template <unsigned N>
         x0, x, vertex_prop, fixed_index, fixed_offset, fixed_value, row_count,
         friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity,
         // An edge slides along the collision mesh's edges.
-        FRICTION_KIND_EDGE_COLLIDER_EDGE, edge_index, 0u, friction_load, friction_cone, dt, index, weight, separation, ghat, offset, friction,
+        FRICTION_KIND_EDGE_COLLIDER_EDGE, edge_index, 0u, friction_load, friction_cone, dt, index, weight, separation, start_distance, ghat, offset, friction,
         edge_index, other_index, out_local_force, out_local_hessian, out_overlap, diag);
     if (out_overlap.flagged != 0u) {
         // Kind 9: the reference names this pair as (me[0], ce[0]); the
@@ -620,7 +706,7 @@ template <unsigned N>
         out_overlap.elem0 = me[0];
         out_overlap.elem1 = ce[0];
     }
-    // Counted at the ACCEPTED exit, where `contact.cu:960` records it.
+    // Counted at the ACCEPTED exit, where the reference records it.
     if (accepted) {
         statistics_record_dynamic_static_contact(
             statistics_contact_count, statistics_contact_count_size,
@@ -644,7 +730,7 @@ template <unsigned N>
 // A dynamic vertex against every collider face its box overlaps.
 //
 // THE FUSED FORM: the broad phase and the narrow phase are one dispatch, which
-// is the reference's shape. `contact.cu` invokes its per-hit functor from
+// is the reference's shape. The reference invokes its per-hit functor from
 // inside the traversal and never builds a pair list, so nothing here is read
 // back to the host between finding a candidate and depositing it.
 struct CollisionPointFaceM2cEmbed {
@@ -707,7 +793,7 @@ struct CollisionPointFaceM2cEmbed {
 
     // BOTH METHODS CARRY THE EXECUTION SPACE, for the reason `AabbPairCollect`
     // states: a member with no annotation is a HOST function to nvcc, and only
-    // `--features cuda-abi` catches it.
+    // a CUDA build catches it.
     [[seam::device_fn]] bool test(const AABB &box,
                                   const AABB &q) const {
         return aabb_overlap(box, q);
@@ -749,7 +835,7 @@ struct CollisionPointFaceM2cEmbed {
 // A collider vertex against every dynamic face its box overlaps.
 //
 // THE FUSED FORM: the broad phase and the narrow phase are one dispatch, which
-// is the reference's shape. `contact.cu` invokes its per-hit functor from
+// is the reference's shape. The reference invokes its per-hit functor from
 // inside the traversal and never builds a pair list, so nothing here is read
 // back to the host between finding a candidate and depositing it.
 struct CollisionPointFaceC2mEmbed {
@@ -813,7 +899,7 @@ struct CollisionPointFaceC2mEmbed {
 
     // BOTH METHODS CARRY THE EXECUTION SPACE, for the reason `AabbPairCollect`
     // states: a member with no annotation is a HOST function to nvcc, and only
-    // `--features cuda-abi` catches it.
+    // a CUDA build catches it.
     [[seam::device_fn]] bool test(const AABB &box,
                                   const AABB &q) const {
         return aabb_overlap(box, q);
@@ -857,7 +943,7 @@ struct CollisionPointFaceC2mEmbed {
 // A dynamic edge against every collider edge its box overlaps.
 //
 // THE FUSED FORM: the broad phase and the narrow phase are one dispatch, which
-// is the reference's shape. `contact.cu` invokes its per-hit functor from
+// is the reference's shape. The reference invokes its per-hit functor from
 // inside the traversal and never builds a pair list, so nothing here is read
 // back to the host between finding a candidate and depositing it.
 struct CollisionEdgeEdgeEmbed {
@@ -922,7 +1008,7 @@ struct CollisionEdgeEdgeEmbed {
 
     // BOTH METHODS CARRY THE EXECUTION SPACE, for the reason `AabbPairCollect`
     // states: a member with no annotation is a HOST function to nvcc, and only
-    // `--features cuda-abi` catches it.
+    // a CUDA build catches it.
     [[seam::device_fn]] bool test(const AABB &box,
                                   const AABB &q) const {
         return aabb_overlap(box, q);
@@ -963,7 +1049,7 @@ struct CollisionEdgeEdgeEmbed {
     }
 };
 
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void collision_point_face_m2c_traverse(
     const Vec3f *x0, const Vec3f *x,
     const VertexProp *vertex_prop,
@@ -997,18 +1083,19 @@ struct CollisionEdgeEdgeEmbed {
     unsigned statistics_object_index_size,
     const unsigned *statistics_static_object_index,
     unsigned statistics_static_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
     const AABB *query,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
-    unsigned element) {
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
     if (!box.active) {
         return;
     }
     CollisionPointFaceM2cEmbed embed{x0, x, vertex_prop, start_link_index, start_link_offset, has_start_link, vertex_param, static_x, static_face, static_face_prop, static_face_param, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, statistics_static_object_index, statistics_static_object_index_size, out_overlap, element, diag, 0u, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
+    aabb_query(tree_aabb, node_count, embed, box, diag);
     if (embed.count > 0u) {
         compute::atomic_add(assembled, embed.count);
     }
@@ -1054,8 +1141,7 @@ struct CollisionEdgeEdgeEmbed {
     unsigned statistics_object_index_size,
     const unsigned *statistics_static_object_index,
     unsigned statistics_static_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
+    const TreeNode *tree_aabb, unsigned node_count,
     const AABB *query,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
@@ -1065,7 +1151,7 @@ struct CollisionEdgeEdgeEmbed {
         return;
     }
     CollisionPointFaceC2mEmbed embed{x0, x, face, vertex_prop, start_link_index, start_link_offset, has_start_link, face_prop, face_param, static_x, static_vertex_prop, static_vertex_param, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, statistics_static_object_index, statistics_static_object_index_size, out_overlap, element, diag, 0u, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
+    aabb_query(tree_aabb, node_count, embed, box, diag);
     if (embed.count > 0u) {
         compute::atomic_add(assembled, embed.count);
     }
@@ -1076,7 +1162,7 @@ struct CollisionEdgeEdgeEmbed {
     }
 }
 
-[[seam::entry(element)]]
+[[seam::entry(leaf)]]
 [[seam::device_fn]] inline void collision_edge_edge_traverse(
     const Vec3f *x0, const Vec3f *x,
     const Vec2u *edge,
@@ -1112,18 +1198,19 @@ struct CollisionEdgeEdgeEmbed {
     unsigned statistics_object_index_size,
     const unsigned *statistics_static_object_index,
     unsigned statistics_static_object_index_size,
-    const unsigned *node, unsigned node_count,
-    const AABB *tree_aabb, unsigned root,
+    const unsigned *order,
+    const TreeNode *tree_aabb, unsigned node_count,
     const AABB *query,
     compute::atomic_uint_t *assembled,
     CcdOverlapRecord *out_overlap, DiagHandle diag,
-    unsigned element) {
+    unsigned leaf) {
+    const unsigned element = query_of_leaf(order, leaf);
     const AABB box = query[element];
     if (!box.active) {
         return;
     }
     CollisionEdgeEdgeEmbed embed{x0, x, edge, vertex_prop, start_link_index, start_link_offset, has_start_link, edge_prop, edge_param, static_x, static_edge, static_edge_prop, static_edge_param, fixed_index, fixed_offset, fixed_value, row_count, friction_mode, friction_eps, memory_word0, memory_word1, memory_slip, memory_count, record_word0, record_word1, record_vertex, record_float, record_count, record_capacity, friction_load, friction_cone, dt, out_vertex_force, out_fixed_value, dyn_claim, dyn_row, dyn_column, dyn_block, dyn_capacity, statistics_contact_count, statistics_contact_count_size, statistics_object_index, statistics_object_index_size, statistics_static_object_index, statistics_static_object_index_size, out_overlap, element, diag, 0u, 0u};
-    aabb_query(node, node_count, tree_aabb, root, embed, box, diag);
+    aabb_query(tree_aabb, node_count, embed, box, diag);
     if (embed.count > 0u) {
         compute::atomic_add(assembled, embed.count);
     }

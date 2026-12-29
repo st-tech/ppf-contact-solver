@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A body's address spaces must match how its entry hands the buffers over.
 
-ONLY THE SHADER COMPILER CAN TELL, AND ONLY ON A MAC AT RUN TIME. Metal is the
+ONLY THE SHADER COMPILER CAN TELL, AND ONLY ON A MAC. Metal is the
 one target with more than one address space, so a parameter marked
 `[[seam::thread]]` that the entry hands a device pointer compiles clean under
 nvcc and under a host C++ compiler and fails the Metal shader compile with `no
@@ -195,7 +195,7 @@ def main():
                             f"[[seam::{space}]]. Metal is the only target with "
                             f"more than one address space, so this builds clean "
                             f"on CUDA and on the host and fails the shader "
-                            f"compile at run time.")
+                            f"compile.")
 
     print(f"checked {checked} pointer and reference bindings across "
           f"{len(list(KERNELS.rglob('*.kernel.cpp')))} neutral sources")

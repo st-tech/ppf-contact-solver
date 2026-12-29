@@ -53,15 +53,7 @@
 //! **THE SERIAL PASS IS THE KERNEL TABLE'S DECLARATION, NOT A LOOP HERE.**
 //! Each force scatter is one `Scatter::Atomic` row in `super::kernels`, which is
 //! what stops the backend cutting its range, and this module hands it one
-//! dispatch covering the whole pass. A dispatch covers a contiguous range and an
-//! active list is a subset of one, so the active elements are gathered into an
-//! ascending run first and the dispatch walks that run: the fold reaches the
-//! elements in ascending element index either way, which is what the fp32
-//! running sum in `force` depends on. It is the shape `super::contact` and
-//! `super::collider` scatter through as well. The one layer whose EVALUATION is
-//! over a subset too is the rod stretch, for a reason stated on `rod_stretch`
-//! itself, and there each active rod is a one-element dispatch inside a single
-//! region.
+//! dispatch covering the whole pass.
 //!
 //! **THE SHELL MEMBRANE IS ONE DISPATCH THAT EVALUATES AND SCATTERS, and is
 //! where the split above does NOT apply.** The shell face body holds a
@@ -83,7 +75,7 @@ use ppf_cts_compute::{Device, EncoderExt, Fault};
 use super::fixedcsr::FixedCsr;
 use super::kernels::{VecFillArgs,
     ElementAddScaledArgs,             FaceElasticEmbedFromRecordsArgs, TorqueGroupFrameArgs,
-    FaceDeformationGradientArgs, HingeLiveEmbedForceArgs, 
+    FaceDeformationGradientArgs, 
     
     MomentumEmbedArgs,
     ShellBendEmbedArgs,
@@ -97,9 +89,6 @@ use super::kernels::{VecFillArgs,
         ShellStrainEmbedArgs,
         ShellStrainToiFromRecordsArgs,
     ShellStretchTermsArgs, StitchAtomicEmbedForceArgs, StitchForceHessianGatheredArgs, Svd3x2Args,
-    Svd3x3RvArgs,
-    TetConvertForceArgs, TetSpectralConvertHessianArgs, TetDampingArgs, TetDeformationGradientArgs, TetMaterialDiffTableArgs,
-    TetSpectralForceArgs,
 };
 // THE NAMES ONLY THE TEST MODULE BELOW REACHES. It opens with `use super::*`,
 // so an import here is what puts them in its scope; keeping them out of the
@@ -108,7 +97,7 @@ use super::kernels::{VecFillArgs,
 use crate::data::Model;
 #[cfg(test)]
 use super::kernels::{
-    FaceMaterialDiffTableArgs, RodStrainValueArgs, ShellBendArealDensityFromRecordsArgs,
+    RodStrainValueArgs, ShellBendArealDensityFromRecordsArgs,
     ShellBendStiffnessAndDampingArgs, ShellMaxStrainArgs,
 };
 use super::scene::{self, Fatal, FatalResult};
@@ -149,12 +138,12 @@ extern "C" {
     /// `the_rod_bending_hessian_is_the_angle_gradient_outer_product_at_the_rest_angle`
     /// and
     /// `the_bending_stiffness_halves_when_the_segment_length_and_lumped_mass_double`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn rod_bend_segment_average_abi(first: f32, second: f32) -> f32;
 }
 
 /// A0 of the assembly: inertia, the aerodynamic term, the pull springs, the
-/// isotropic drag and the `fix-xz` drag, per free vertex.
+/// isotropic drag and the `fix-xz` hold, per free vertex.
 ///
 /// ONE DISPATCH OVER THE WHOLE VERTEX RANGE. The body reads a vertex's incident
 /// faces through the neighbor table and writes only that vertex's force and
@@ -163,10 +152,9 @@ extern "C" {
 /// decision to make off that declaration.
 ///
 /// # Safety
-/// `data` and `param` must be live, and `state`'s buffers sized for the scene.
+/// `param` must be live, and `state`'s buffers sized for the scene.
 pub unsafe fn momentum<D: Device>(
     device: &mut D,
-    data: &DataSet,
     param: *const ParamSet,
     state: &mut SolverState,
     dt: f32,
@@ -198,15 +186,11 @@ pub unsafe fn momentum<D: Device>(
         };
         device.launch("assemble.torque.frame", &frame_args, torque_groups as u32)?;
     }
-    let _neighbor = &data.mesh.neighbor.vertex.face;
-    // WHETHER THE SCENE HAS A VERTEX-FACE TABLE IS THE DRIVER'S TO SAY, which
-    // is the same question `compute_vertex_normal` asks. It crosses as a flag
-    // rather than a null pointer, because a body cannot ask whether a buffer is
-    // null on a target where a buffer cannot be null; the buffers beside a
-    // zero flag name nothing and the body never reads them.
-    // THE VERTEX-FACE ADJACENCY IS THE STATE'S, staged once at allocate. An
-    // absent table is `Handle::NONE` beside a zero flag, which is the same
-    // "names nothing" the null pointer spelled, said the one way a handle can.
+    // WHETHER THE SCENE HAS A VERTEX-FACE TABLE IS THE DRIVER'S TO SAY. It
+    // crosses as a flag rather than a null pointer, because a body cannot ask
+    // whether a buffer is null on a target where a buffer cannot be null. The
+    // adjacency is the state's, staged once at allocate; an absent table is a
+    // zero-length handle beside a zero flag, and the body never reads it.
     let has_neighbor = u32::from(state.neighbor_vertex_face_offset.len() != 0);
     let neighbor_index = super::state::adjacency_handle(&state.neighbor_vertex_face_index);
     let neighbor_offset = super::state::adjacency_handle(&state.neighbor_vertex_face_offset);
@@ -218,13 +202,15 @@ pub unsafe fn momentum<D: Device>(
     let args = MomentumEmbedArgs {
         eval_x: state.eval_x.handle(),
         current: state.positions.handle(),
+        previous: state.positions_prev.handle(),
+        previous_dt: (*param).prev_dt,
         target: state.target.handle(),
         prop: state.prop_vertex.handle(),
         pull: state.pull.handle(),
         pull_count: state.pull.len() as u32,
-        // THE MEMBER ARRAY IS SCANNED WHOLE, as the pin array above is: a
-        // vertex can be named by more than one group and every match
-        // contributes, so there is no per-vertex run to hand it instead.
+        // THE MEMBER ARRAY IS SCANNED WHOLE: a vertex can be named by more than
+        // one group and every match contributes, so there is no per-vertex run
+        // to hand it instead.
         torque_vertex: state.torque_vertex.handle(),
         torque_vertex_count: state.torque_vertex.len() as u32,
         torque_result: state.torque_result.handle(),
@@ -240,11 +226,15 @@ pub unsafe fn momentum<D: Device>(
         wind_y: wind[1],
         wind_z: wind[2],
         air_density: (*param).air_density,
+        air_drag_coefficient: (*param).air_drag_coefficient,
+        air_drag_low_speed: (*param).air_drag_low_speed,
         air_friction: (*param).air_friction,
         isotropic_air_friction: (*param).isotropic_air_friction,
         fix_xz: (*param).fix_xz,
         field_air_velocity,
         has_field_air: u32::from(has_field_air),
+        air_coupled: state.air.coupled(),
+        has_air_coupled: u32::from(!state.air.is_empty()),
         force: state.force.handle(),
         diagonal: state.diagonal.handle(),
         count: vertices as u32,
@@ -281,9 +271,10 @@ pub unsafe fn momentum<D: Device>(
     Ok(())
 }
 
-/// The tet elastic force and Hessian, staged over all active tets.
+/// The tet elastic force and Hessian over all active tets.
 ///
-/// Eleven passes over the active tets. The
+/// Two passes over the whole tet range: the material gather, then the fused
+/// element embed. The
 /// gate is `!fixed && !rest_excluded` from the dispatch plus `mu > 0` from the
 /// body, and both halves matter: `fixed` and `rest_excluded` say the element
 /// carries no energy this step, and `mu == 0` is how a PDRD element and a
@@ -352,19 +343,16 @@ pub unsafe fn tet_elastic<D: Device>(
         }
     }
 
-    // THE STAGES RUN OVER THE WHOLE TET RANGE, not over the active list, and
-    // the scatter at the end runs over the active list only. Ranging the
-    // arithmetic over every tet keeps each call one contiguous span, which is
-    // what the shim's chunk shape is for; an inactive tet's intermediates are
-    // computed and then never scattered, so they cost time and change nothing.
-    // An inactive tet carries the inert seed written above, so every stage is
-    // well defined on it.
+    // BOTH PASSES RUN OVER THE WHOLE TET RANGE, which keeps each call one
+    // contiguous span, what the shim's chunk shape is for; an inactive tet
+    // carries the inert
+    // seed the material pass writes, and the embed's gate leaves it out.
     let count = tets as u32;
     let inv_rest = state.inv_rest3x3.handle();
 
     // THE MATERIAL PASS, which replaces those four uploads and the host gather
     // that filled them. It writes the inert seed for every gated-out tet, so
-    // the stages below stay total over the whole range.
+    // the embed below stays total over the whole range.
     let material_args = TetMaterialFromRecordsArgs {
         prop: state.prop_tet.handle(),
         tet_param: state.param_tet.handle(),
@@ -380,9 +368,7 @@ pub unsafe fn tet_elastic<D: Device>(
     unsafe { device.launch("assemble.tet.material", &material_args, count) }?;
 
     // ONE KERNEL. It computes a tet's force and Hessian and pushes both from
-    // inside the element's own thread; the staged path below writes a 12x12
-    // through device memory and pushes it in a second pass, which is eight
-    // dispatches instead of one.
+    // inside the element's own thread.
     //
     // THE CONSTRAINT A FUSED TET LAYER IS JUDGED AGAINST IS SPD-BY-ASSEMBLY.
     // Every block that can be indefinite is PSD-projected in the thread that
@@ -391,318 +377,39 @@ pub unsafe fn tet_elastic<D: Device>(
     // wrong number. `examples/cards` is the scene that exercises it and
     // completes with `shape=pass` on this path.
     //
-    // `examples/plastic` FAILS ABOUT A QUARTER OF ITS RUNS, AND SO DOES THE
-    // STAGED PATH: **thirty-six PAIRED runs across two boxes say 25 of 36
-    // against 27 of 36**, which is no difference at all. That scene does not
-    // always complete, and this measurement is that property rather than a
-    // defect in either path. Three runs a side is too few to see it, and
-    // suggested the opposite. The staged chain stays reachable under
-    // `PPF_TET_SPLIT=1`, which is the lever that answers the question again in
-    // one run if a future scene disagrees.
+    // `examples/plastic` FAILS ABOUT A QUARTER OF ITS RUNS, and did so on the
+    // staged eight-dispatch chain this replaced too: thirty-six PAIRED runs
+    // across two boxes said 25 of 36 against 27 of 36, which is no difference
+    // at all. That scene does not always complete, and this measurement is
+    // that property rather than a defect in either path.
     //
-    // WHAT IT BUYS: `trapped` falls from 114.98 s to 106.48 and
-    // `matrix_assembly` from 11,057 ms to 3,654.
-    if std::env::var_os("PPF_TET_SPLIT").is_none() {
-        let (index, offset, value, row_count) = fixed.device_push_refs();
-        let embed_args = TetElasticEmbedArgs {
-            x: state.eval_x.handle(),
-            current: state.positions.handle(),
-            tet: state.mesh_tet.handle(),
-            vertex_count: state.sizes.vertices as u32,
-            tet_vertex: state.mesh_tet.handle(),
-            inverse_rest: inv_rest,
-            model: state.tet.model.handle(),
-            mu: state.tet.mu.handle(),
-            lambda: state.tet.lambda.handle(),
-            mass: state.tet.mass.handle(),
-            deform_damping: state.tet.damping.handle(),
-            dt,
-            eigenanalysis_eps: eiganalysis_eps,
-            force: state.force.handle(),
-            index,
-            offset,
-            value,
-            row_count,
-            count,
-            seam_arena_count: 0,
-        };
-        unsafe { device.launch("assemble.tet.elastic_embed", &embed_args, count) }?;
-        return Ok(());
-    }
-
-    let deformation_args = TetDeformationGradientArgs {
-        x: state.eval_x.handle(),
-        tet: state.mesh_tet.handle(),
-        // The bound the entry point checks the tet's four slots against, which
-        // the record carries because a slot is data rather than the thread
-        // index and the count guard says nothing about it.
-        vertex_count: state.sizes.vertices as u32,
-        inverse_rest: inv_rest,
-        deformation: state.tet.deformation.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("assemble.tet.deformation_gradient", &deformation_args, count)?;
-    let svd_args = Svd3x3RvArgs {
-        input: state.tet.deformation.handle(),
-        u: state.tet.svd_u.handle(),
-        sigma: state.tet.svd_sigma.handle(),
-        vt: state.tet.svd_vt.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("assemble.tet.svd3x3_rv", &svd_args, count)?;
-    let table_args = TetMaterialDiffTableArgs {
-        model: state.tet.model.handle(),
-        sigma: state.tet.svd_sigma.handle(),
-        mu: state.tet.mu.handle(),
-        lambda: state.tet.lambda.handle(),
-        gradient_sigma: state.tet.gradient_sigma.handle(),
-        hessian_sigma: state.tet.hessian_sigma.handle(),
-        accepted: state.tet.accepted.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("assemble.tet.material_diff_table", &table_args, count)?;
-    // THE VERDICT IS NOT READ BACK, AND THE HOST ALREADY KNOWS IT. The body
-    // returns a code saying whether it had an arm for the element's model id,
-    // and that code is a pure function of `model`, which the host builds out of
-    // the scene's material table. `super::refusal::material_defects` asks the
-    // question once at `initialize()` and refuses the scene by name and count.
-    // Asking the device instead would cost a download inside every Newton
-    // iteration, which on a queued backend is a wait for the queue to drain,
-    // for an answer the host settled before the first frame.
-    //
-    // THE SINK IS THE SHAPE OF THE ENTRY POINT. A generated entry over a
-    // value-returning body must carry a `[[seam::scatter]]` destination for
-    // that value, and the body returns the verdict for a reason of its own: it
-    // is what stops an unrecognized id from falling through to SNHk for every
-    // caller of the shared body. The tests below read each code straight off
-    // the kernel, so the vocabulary the gate mirrors cannot drift from it.
-    let force_args = TetSpectralForceArgs {
-        gradient_sigma: state.tet.gradient_sigma.handle(),
-        u: state.tet.svd_u.handle(),
-        vt: state.tet.svd_vt.handle(),
-        force: state.tet.gradient_f.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    let rest_ref = inv_rest;
-    // THE SPECTRAL HESSIAN AND ITS CONVERSION IN ONE DISPATCH. The pair this
-    // replaces wrote the 9x9 to `hessian_f` and read all 81 floats of it back
-    // to build the 12x12; the composition keeps it in the thread's registers
-    // and calls the same two bodies in the same order.
-    let hessian_args = TetSpectralConvertHessianArgs {
-        gradient_sigma: state.tet.gradient_sigma.handle(),
-        hessian_sigma: state.tet.hessian_sigma.handle(),
-        u: state.tet.svd_u.handle(),
-        sigma: state.tet.svd_sigma.handle(),
-        vt: state.tet.svd_vt.handle(),
-        inverse_rest: rest_ref,
-        mass: state.tet.mass.handle(),
-        eigenanalysis_eps: eiganalysis_eps,
-        hessian: state.tet.hessian_x.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    // The two converters write into `gradient_f` / `hessian_f`'s successors,
-    // and the mass scale accumulates into a destination that opens at zero.
-    // `dedx` and `d2edx2` are `Zero()` at the top of the device body, and this
-    // is that zero.
-    // THE SEED, on the device: this array opens at zero and the scale
-    // below accumulates into it.
-    let gradient_seed = VecFillArgs {
-        array: state.tet.gradient_x.handle(),
-        value: 0.0,
-        count: state.tet.gradient_x.len() as u32,
-        seam_arena_count: 0,
-    };
-    let gradient_seed_count = state.tet.gradient_x.len() as u32;
-    // THE SEED, on the device: this array opens at zero and the scale
-    // below accumulates into it.
-    let _hessian_seed = VecFillArgs {
-        array: state.tet.hessian_x.handle(),
-        value: 0.0,
-        count: state.tet.hessian_x.len() as u32,
-        seam_arena_count: 0,
-    };
-    let _hessian_seed_count = state.tet.hessian_x.len() as u32;
-    // `inv_rest_ptr` is the host's own `DataSet` array, which arrives as a
-    // pointer rather than as a slice: nine floats per tet.
-    let convert_force_args = TetConvertForceArgs {
-        gradient_f: state.tet.gradient_f.handle(),
-        inverse_rest: rest_ref,
-        mass: state.tet.mass.handle(),
-        force: state.tet.gradient_x.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    // SIX DISPATCHES, ONE BOUNDARY. `Device::launch` is `run` around a single
-    // `elements`, and a backend SYNCHRONIZES at the end of every submit, so six
-    // launches are six host round trips where the work between them is only
-    // building the next record. Consecutive entries of one region are ordered
-    // with a full barrier between them on every backend, which is the property
-    // `driver/pcg.rs` already relies on for its seed phase, so this is the same
-    // sequence with five stalls removed rather than a reordering.
-    //
-    // MEASURED: the end-of-submit wait is 75.3 percent of this tree's device
-    // API time, at 36,714 waits over ten frames of `drape`, and per-launch
-    // submits are where they come from.
-    device.run("assemble.tet.spectral", |encoder| {
-        encoder.elements(&force_args, count)?;
-        encoder.elements(&hessian_args, count)?;
-        encoder.elements(&gradient_seed, gradient_seed_count)?;
-        encoder.elements(&convert_force_args, count)
-    })?;
-    // THE MASS SCALE IS NOT A PASS OF ITS OWN: the two converters above apply
-    // it as they write. Scaling afterwards would be two more dispatches over
-    // the materialized packs, 12 floats a tet and 144, read in full only to be
-    // multiplied.
-    // Rayleigh stiffness damping, which reads the iterate and the START of the
-    // step. Passing the same array twice makes it identically zero, which is a
-    // silent no-op rather than an error, so the two must not be confused.
-    let damping_args = TetDampingArgs {
+    // WHAT IT BOUGHT over the staged chain: `trapped` fell from 114.98 s to
+    // 106.48 and `matrix_assembly` from 11,057 ms to 3,654.
+    let (index, offset, value, row_count) = fixed.device_push_refs();
+    let embed_args = TetElasticEmbedArgs {
         x: state.eval_x.handle(),
         current: state.positions.handle(),
         tet: state.mesh_tet.handle(),
-        // The bound the entry point checks the tet's four slots against, which
-        // the record carries because a slot is data rather than the thread
-        // index and the count guard says nothing about it. Both position
-        // buffers are read at those slots, so one bound serves them.
         vertex_count: state.sizes.vertices as u32,
-        beta: state.tet.damping.handle(),
+        tet_vertex: state.mesh_tet.handle(),
+        inverse_rest: inv_rest,
+        model: state.tet.model.handle(),
+        mu: state.tet.mu.handle(),
+        lambda: state.tet.lambda.handle(),
+        mass: state.tet.mass.handle(),
+        deform_damping: state.tet.damping.handle(),
         dt,
-        gradient: state.tet.gradient_x.handle(),
-        hessian: state.tet.hessian_x.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("assemble.tet.damping", &damping_args, count)?;
-
-    // THE SCATTER, serial and in ascending tet index. The force goes to the
-    // four vertices through the arity-4 embed the hinge scatter provides, and
-    // the Hessian's sixteen blocks go to the CSR through `push_blocks`.
-    //
-    // THE ACTIVE TETS ARE GATHERED INTO ONE ASCENDING RUN FIRST, because the
-    // scatter is one dispatch over a contiguous range and the active list is a
-    // subset of the tet range. The gather is in ascending tet index, so the fold
-    // reaches the four-vertex embeds in that order, which is what the fp32
-    // running sum in `force` depends on; the kernel's `Scatter::Atomic` row is
-    // what keeps the pass serial.
-    // THE MIRROR, before the scatter reads it. Every writer of this array
-    // has run by here, and `host()` refuses between a handle and a
-    // download rather than folding the previous iteration's values.
-    // OVER THE ACTIVE LIST ON THE DEVICE; `hinge_active_embed_force` states
-    // the argument in full: the Hessian half of this pass already runs that
-    // way, and the order is unchanged because `active` is ascending and the
-    // slot is the thread index.
-    // GATED IN THE THREAD ON THE TET'S OWN `mu`, which the material pass wrote
-    // and which is zero for exactly the tets a host-built list would omit. The
-    // order is the same either way: the gate skips the same elements and the
-    // survivors are visited in the same ascending sequence.
-    let scatter_args = HingeLiveEmbedForceArgs {
-        live: state.tet.mu.handle(),
-        hinge: state.mesh_tet.handle(),
-        gradient: state.tet.gradient_x.handle(),
+        eigenanalysis_eps: eiganalysis_eps,
         force: state.force.handle(),
+        index,
+        offset,
+        value,
+        row_count,
         count,
         seam_arena_count: 0,
     };
-    device.launch("assemble.tet.scatter_force", &scatter_args, count)?;
-    push_tet_hessians(device, mesh, state, fixed)
-}
-
-/// Fold every active tet's 12x12 Hessian into the fixed matrix.
-///
-/// ROW-MAJOR OVER THE SIXTEEN BLOCKS, which is `atomic_embed_hessian<4>`'s own
-/// `(ii, jj)` order. The block at `(ii, jj)` is the 3x3 sub-block of the 12x12
-/// at rows `3 * ii` and columns `3 * jj`, and `Mat12x12f` is column-major, so
-/// the extraction below reads column `3 * jj + c`, row `3 * ii + r`.
-fn push_tet_hessians<D: Device>(
-
-    device: &mut D,
-    _mesh: &[crate::data::Vec4u],
-    state: &mut SolverState,
-    fixed: &mut FixedCsr<'_>,
-) -> FatalResult<()> {
-    // ON THE DEVICE, in the element's own thread, and the RUN IS DECIDED THERE
-    // TOO: the gate is the tet's own `mu`, which the material pass wrote and
-    // which is zero for exactly the tets a host active list would omit.
-    let count = state.sizes.tets;
-    if count == 0 {
-        return Ok(());
-    }
-    let live = state.tet.mu.handle();
-    let index = state.mesh_tet.handle();
-    let hessian = state.tet.hessian_x.handle();
-    // THE TWO ARMS OF THE SLOT LOOKUP: replay the precomputed slot when the
-    // scene carries the table, search the row when `PPF_SLOT_REPLAY=0` asked
-    // for the A/B arm.
-    if state.tet_hess_slots.len() > 0 {
-        let slots = state.tet_hess_slots.handle();
-        // Safety: every handle names a live allocation and outlives the dispatch.
-        return unsafe {
-            fixed.push_element_blocks_gated_at(device, live, slots, hessian, 4, count as u32)
-        };
-    }
-    // Safety: every handle names a live allocation and outlives the dispatch.
-    unsafe {
-        fixed.push_element_blocks_gated(
-            device,
-            &mut state.push,
-            live,
-            index,
-            hessian,
-            4,
-            count as u32,
-            "tet",
-        )
-    }
-}
-
-/// The face verdicts `face_material_diff_table` returns, mirrored from the
-/// `FACE_TABLE_*` enumerators beside that body in
-/// `src/kernels/energy/model/material_diff_table.kernel.cpp`.
-///
-/// Four-valued rather than a boolean because four shell models exist and the
-/// diff table carries three of them. A body that reported a BaraffWitkin face
-/// as merely "accepted" would hand it a zero table under a name that says the
-/// table is its material.
-///
-/// READ ONLY BY THE TESTS. The assembly takes no branch on a verdict, because a
-/// verdict is a function of the element's material and
-/// `super::refusal::material_defects` settles it at `initialize()`. What these
-/// codes are for is the pairing: the tests below read each one straight off the
-/// kernel, so the vocabulary that gate mirrors is checked against the body that
-/// defines it rather than assumed to agree with it.
-#[cfg(test)]
-mod face_verdict {
-    /// The model id is not one any backend implements.
-    pub const UNKNOWN: u32 = 0;
-    /// The diff table carries this face's material.
-    pub const DIFF_TABLE: u32 = 1;
-    /// BaraffWitkin: the material comes from `face_baraffwitkin_entry`.
-    pub const BARAFF_WITKIN: u32 = 2;
-    /// A recognized model with no elastic energy (`Model::Pdrd`).
-    pub const NO_ENERGY: u32 = 3;
-}
-
-/// The tet verdicts `tet_material_diff_table` returns, mirrored from the
-/// `TET_TABLE_*` enumerators beside that body in
-/// `src/kernels/energy/model/material_diff_table.kernel.cpp`.
-///
-/// TWO-VALUED WHERE THE FACE SET IS FOUR-VALUED, and the difference is the
-/// shell model set's rather than this file's: a tet has no BaraffWitkin form
-/// and no second material family, so the only question a solid's dispatch
-/// answers is whether the id was one it knows.
-///
-/// READ ONLY BY THE TESTS, on the grounds [`face_verdict`] states.
-#[cfg(test)]
-mod tet_verdict {
-    /// The model id is not one the solid table has an arm for.
-    pub const UNKNOWN: u32 = 0;
-    /// The table carries this tet's material, or the model has no energy.
-    pub const ACCEPTED: u32 = 1;
+    unsafe { device.launch("assemble.tet.elastic_embed", &embed_args, count) }?;
+    Ok(())
 }
 
 /// The shell membrane force and Hessian, in ONE dispatch over the shell prefix.
@@ -834,13 +541,10 @@ pub unsafe fn shell_membrane<D: Device>(
         )));
     }
 
-    // WHICH FACES ARE IN. Rebuilt every iteration because `fixed` is rebuilt
+    // WHETHER ANY FACE IS IN. Asked every iteration because `fixed` is rebuilt
     // every step by `update_constraint` and `rest_excluded` by
-    // `update_rest_shape`. Gathering the material constants in the same pass
-    // keeps the param indirection out of the dispatch below, which then reads
-    // contiguous arrays.
-    let f = &mut state.face;
-    f.active.clear();
+    // `update_rest_shape`.
+    let mut any_active = false;
     // NO MATERIAL SEEDING, AND NO SIX STAGED ARRAYS. The dispatch below is
     // `FaceElasticEmbedFromRecordsArgs` and reads the face's own `FaceProp` and
     // `FaceParam` off the device, so a host gather would fill arrays nothing
@@ -848,8 +552,8 @@ pub unsafe fn shell_membrane<D: Device>(
     // every face every Newton iteration and reach the kernel not at all, which
     // is silent in both directions.
     //
-    // WHAT THIS LOOP STILL DOES IS THE ACTIVE LIST AND THE TWO REFUSALS, which
-    // are not dead: the emptiness test below skips the whole pass, and the
+    // WHAT THIS LOOP DOES IS THAT ANSWER AND THE TWO REFUSALS, which are not
+    // dead: the emptiness test below skips the whole pass, and the
     // material and vertex-bound checks name a bad `DataSet` where an
     // out-of-range read on Metal would silently return zero.
     for (index, prop) in props[..faces].iter().enumerate() {
@@ -887,11 +591,11 @@ pub unsafe fn shell_membrane<D: Device>(
         // THE MATERIAL IS NOT COPIED ANYWHERE. The body reads `model`, `mu`,
         // `lambda`, the mass and the damping off the face's own records, and
         // applies the same `mu > 0` and `pressure > 0` gates as two sibling
-        // blocks. What is wanted from this iteration is the membership, and the
-        // two refusals above.
-        f.active.push(index as u32);
+        // blocks. What is wanted from this iteration is that the face is in, and
+        // the two refusals above, so the loop visits every face.
+        any_active = true;
     }
-    if f.active.is_empty() {
+    if !any_active {
         return Ok(());
     }
 
@@ -1002,7 +706,7 @@ pub unsafe fn shell_membrane<D: Device>(
 /// reader to work out why.
 fn hinge_degenerate(fault: Fault, mesh: &[crate::data::Vec4u], pose: &str) -> Fatal {
     match fault {
-        Fault::Device { diag, .. } => {
+        Fault::Device { region: "assemble.hinge.embed", diag } => {
             let named = diag.first.as_ref().map_or(String::new(), |first| {
                 // The first parameter is the hinge index, which names the four
                 // vertices the scene author has to look at.
@@ -1076,10 +780,8 @@ pub unsafe fn shell_bending<D: Device>(
     }
 
     let h = &mut state.hinge;
-    // WHICH HINGES ARE IN, in two parts, because the second half of the gate is
-    // a value the shared bodies produce. This pass applies the three flag tests
-    // and gathers the material; the `stiff_k > 0` half is applied after the
-    // stiffness range below.
+    // WHICH HINGES ARE IN, in two parts, because the second half of the gate,
+    // `stiff_k > 0`, is a value the shared bodies produce on the device.
     //
     // THE LOOP WRITES NOTHING. It applies the three flag tests only to decide
     // which hinges the authoring checks below apply to; the stiffness itself is
@@ -1222,6 +924,7 @@ pub unsafe fn shell_bending<D: Device>(
         quad: state.hinge.remapped.handle(),
         prop: state.prop_hinge.handle(),
         hinge_param: state.param_hinge.handle(),
+        slider: state.bend_friction.hinge.handle(),
         vertex_prop: state.prop_vertex.handle(),
         kind: state.hinge_kind.handle(),
         dt,
@@ -1241,7 +944,7 @@ pub unsafe fn shell_bending<D: Device>(
     // the separate evaluation: a zero triangle normal or a zero shared edge
     // leaves the dihedral angle undefined, and the diagnostic names which.
     device
-        .run("assemble.hinge.embed", |encoder| {
+        .run_and_wait("assemble.hinge.embed", |encoder| {
             // Safety: every array is borrowed for the whole call.
             unsafe { encoder.elements(&embed_args, count) }
         })
@@ -1289,8 +992,8 @@ fn material_of<'a>(
 /// and `mass` non-negative and `voronoi` positive, so a positive stiffness is
 /// exactly a positive `bend` and a positive `mass`. A site the dispatch
 /// excludes is seeded with a zero `bend` AND a zero `mass`, which no material
-/// can revive, so the active list is `{ s : stiffness[s] > 0 }` and the two
-/// halves cannot drift apart.
+/// can revive, so the sites that assemble are `{ s : stiffness[s] > 0 }` and
+/// the two halves cannot drift apart.
 ///
 /// THERE IS NO DIRECTIONAL ANALOGUE. `bend-warp` and `bend-weft` are shell
 /// parameters read in the hinge's UV material frame; a rod carries no material
@@ -1300,7 +1003,6 @@ fn material_of<'a>(
 /// `data` must be live and `state` sized for the scene.
 pub unsafe fn rod_bend<D: Device>(
     device: &mut D,
-    data: &DataSet,
     state: &mut SolverState,
     fixed: &mut FixedCsr<'_>,
     dt: f32,
@@ -1309,7 +1011,6 @@ pub unsafe fn rod_bend<D: Device>(
     if sites == 0 {
         return Ok(());
     }
-    let _ = data;
     let vertices = state.sizes.vertices;
     let count = sites as u32;
     let (fixed_index, fixed_offset, fixed_value, row_count) = fixed.device_push_refs();
@@ -1349,6 +1050,28 @@ pub unsafe fn rod_bend<D: Device>(
     fixed.report_refusals(device, &mut state.push, "rod bend")
 }
 
+/// The edge index records, props and params the rods are read from,
+/// refused unless the first two cover the `rods` the scene declares.
+///
+/// # Safety
+/// `data` must be live.
+unsafe fn rod_prefix<'a>(
+    data: &DataSet,
+    rods: usize,
+) -> FatalResult<(&'a [crate::data::Vec2u], &'a [EdgeProp], &'a [EdgeParam])> {
+    let mesh: &[crate::data::Vec2u] = scene::slice(&data.mesh.mesh.edge);
+    let props: &[EdgeProp] = scene::slice(&data.prop.edge);
+    let params: &[EdgeParam] = scene::slice(&data.param_arrays.edge);
+    if props.len() < rods || mesh.len() < rods {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the scene declares {rods} rods, with {} edge props and {} edge index \
+             records. The rods are a PREFIX of the edge array, so both must cover it",
+            props.len(),
+            mesh.len()
+        )));
+    }
+    Ok((mesh, props, params))
+}
 
 /// The rod stretch force and Hessian, over every active rod.
 ///
@@ -1369,13 +1092,6 @@ pub unsafe fn rod_bend<D: Device>(
 /// strain limiter measures against `EdgeProp::initial_length`. A `length-factor`
 /// of 1.0 makes them equal, which is what hides an exchange of the two.
 ///
-/// THE EVALUATION IS OVER THE ACTIVE LIST, not over the whole prefix, and this
-/// is the one place this backend's element layers differ in shape.
-/// `hook::make_diff_table` divides by the segment's CURRENT length, which is
-/// not a value the caller can seed: an inactive tet is given a zero mass and
-/// every stage stays well defined on it, and there is no equivalent here. The
-/// body is therefore never evaluated outside the gate on any backend.
-///
 /// # Safety
 /// `data` must be live and `state` sized for the scene.
 pub unsafe fn rod_stretch<D: Device>(
@@ -1390,22 +1106,12 @@ pub unsafe fn rod_stretch<D: Device>(
         return Ok(());
     }
     let vertices = state.sizes.vertices;
-    let mesh: &[crate::data::Vec2u] = scene::slice(&data.mesh.mesh.edge);
-    let props: &[EdgeProp] = scene::slice(&data.prop.edge);
-    let params: &[EdgeParam] = scene::slice(&data.param_arrays.edge);
-    if props.len() < rods || mesh.len() < rods {
-        return Err(Fatal::invariant(format!(
-            "solver driver: the scene declares {rods} rods, with {} edge props and {} edge index \
-             records. The rods are a PREFIX of the edge array, so both must cover it",
-            props.len(),
-            mesh.len()
-        )));
-    }
+    let (mesh, props, params) = rod_prefix(data, rods)?;
 
     // WHAT THE HOST STILL CHECKS, and why it is not a readback. `props` is the
     // scene's own host-resident array, so this loop reads no device memory and
     // costs no transfer; what it buys is a LOUD failure on a divisor the shared
-    // body does not guard. `rod_stretch_diff_table` divides by the rest length,
+    // body does not guard. `hook::make_diff_table` divides by the rest length,
     // and a zero writes a non-finite gradient that no later multiply recovers,
     // so a scene that reached here without `scene.rs`'s positive-length
     // assertion, or with a `length-factor` of zero, must be named rather than
@@ -1505,9 +1211,8 @@ pub unsafe fn rod_stretch<D: Device>(
 /// The dispatch covers the whole stitch array with no test, and the
 /// body answers a zero stiffness with a zero gradient and a zero Hessian, so a
 /// stitch with no stiffness contributes nothing through the same path rather
-/// than through a branch. The active-list shape the elastic layers use would
-/// change nothing here, and would put a gate in this file that the body already
-/// answers.
+/// than through a branch. A host-side gate would change nothing here, and would
+/// put in this file a test the body already answers.
 ///
 /// # The Hessian is PSD by construction, and this walk cannot lose that
 ///
@@ -1525,6 +1230,7 @@ pub unsafe fn stitch<D: Device>(
     device: &mut D,
     data: &DataSet,
     stitch_length_factor: f32,
+    stitch_closing: f32,
     state: &mut SolverState,
     fixed: &mut FixedCsr<'_>,
 ) -> FatalResult<()> {
@@ -1554,6 +1260,7 @@ pub unsafe fn stitch<D: Device>(
     // material that is not there. Checked rather than indexed, so the failure
     // names the stitch and the slot instead of reporting a line number.
     state.stitch.length_factor.at().fill(stitch_length_factor);
+    state.stitch.closing.at().fill(stitch_closing);
     for element in 0..stitches {
         for slot in 0..6usize {
             let vertex = state.stitch.index.host()[6 * element + slot] as usize;
@@ -1580,6 +1287,7 @@ pub unsafe fn stitch<D: Device>(
     // `handle()` refuses a dirty staged buffer, so a gather that returned
     // early leaves the host copy for the next one rather than dispatching it.
     state.stitch.length_factor.upload(device)?;
+    state.stitch.closing.upload(device)?;
     state.stitch.vertex_ghat.upload(device)?;
     state.stitch.vertex_offset.upload(device)?;
 
@@ -1601,6 +1309,8 @@ pub unsafe fn stitch<D: Device>(
         stiffness: state.stitch.stiffness.handle(),
         rest_length: state.stitch.rest_length.handle(),
         has_rest_length: state.stitch.has_rest_length.handle(),
+        start: state.stitch.start.handle(),
+        closing: state.stitch.closing.handle(),
         gradient: state.stitch.gradient.handle(),
         hessian: state.stitch.hessian.handle(),
         count,
@@ -1651,6 +1361,212 @@ pub unsafe fn stitch<D: Device>(
     device.launch("assemble.stitch.scatter_force", &scatter_args, count)?;
     push_stitch_hessians(device, state, fixed)
 }
+
+/// Bending across the seams whose stitches ask for it (`crate::seam_bend`).
+///
+/// Formed on the host: a seam has few hinges beside the mesh's own, and the
+/// force scatter and the block push are the stitch layer's. The stiffness is
+/// the shell hinge's, from the two faces' rest areas, masses and materials,
+/// and the Hessian is the Gauss-Newton form, positive semidefinite by
+/// construction.
+///
+/// # Safety
+/// As [`stitch`].
+pub unsafe fn seam_bend<D: Device>(
+    device: &mut D,
+    data: &DataSet,
+    state: &mut SolverState,
+    fixed: &mut FixedCsr<'_>,
+) -> FatalResult<()> {
+    if state.seam_bend.rows.is_empty() {
+        return Ok(());
+    }
+    let faces: &[crate::data::Vec3u] = scene::slice(&data.mesh.mesh.face);
+    let face_props: &[crate::data::FaceProp] = scene::slice(&data.prop.face);
+    // The staged table, which keyframes stream into.
+    let face_params: &[crate::data::FaceParam] = state.param_face.host();
+    if !state.seam_bend.built {
+        let triangles: Vec<[u32; 3]> = faces.iter().map(|f| [f[0], f[1], f[2]]).collect();
+        let (rows, area) = (&state.seam_bend.rows, |f: usize| face_props[f].area);
+        let hinges = match &state.seam_bend.unwelded {
+            Some(own) => own.hinges(rows, &triangles, area),
+            None => crate::seam_bend::hinges(rows, &triangles, area, |v| v),
+        };
+        let some_joined = state.seam_bend.unwelded.as_ref().is_some_and(|own| !own.joined.is_empty());
+        if hinges.is_empty() && some_joined {
+            // What is left has no edge to bend with: plain stitches.
+            state.seam_bend.rows.clear();
+            return Ok(());
+        }
+        // A seam asked to bend as one sheet that cannot is not left soft.
+        if hinges.is_empty() {
+            return Err(Fatal::invariant(
+                "solver driver: stitches ask to bend as one sheet, and no shell boundary edge \
+                 with both ends stitched lies along them. Stitch every vertex of a boundary run, \
+                 or turn Weld off"
+                    .to_string(),
+            ));
+        }
+        let n = hinges.len();
+        let s = &mut state.seam_bend;
+        s.index.size(device, 12 * n, ppf_cts_compute::AllocLabel("seam_bend.index"))?;
+        s.gradient.size(device, 36 * n, ppf_cts_compute::AllocLabel("seam_bend.gradient"))?;
+        for (element, hinge) in hinges.iter().enumerate() {
+            for slot in 0..12 {
+                s.index.at()[12 * element + slot] = if slot < hinge.count {
+                    hinge.vertex[slot]
+                } else {
+                    hinge.vertex[0]
+                };
+            }
+        }
+        s.index.upload(device)?;
+        s.hinges = hinges;
+        s.built = true;
+    }
+
+    state.eval_x.download(device)?;
+    state.positions.download(device)?;
+    let hinges = state.seam_bend.hinges.len();
+    state.seam_bend.bend.clear();
+    for hinge in &state.seam_bend.hinges {
+        let faces = hinge.face.map(|f| &face_props[f as usize]);
+        let mean = |of: fn(&crate::data::FaceParam) -> f32| {
+            0.5 * faces.iter().map(|p| of(&face_params[p.param_index as usize])).sum::<f32>()
+        };
+        state.seam_bend.bend.push(super::bend_friction::SeamFriction::new(
+            mean(|p| p.bend_friction),
+            mean(|p| p.bend_friction_range),
+            hinge,
+            faces.iter().map(|p| p.area).sum(),
+        ));
+    }
+    let slider = &mut state.bend_friction.seam;
+    if !state.seam_bend.bend.iter().any(|b| b.kept > 0.0) {
+        slider.clear();
+    } else if slider.is_empty() {
+        let start = state.positions.host();
+        slider.extend(state.seam_bend.hinges.iter().map(|hinge| {
+            crate::seam_bend::angle(seam_point(hinge, start)).map_or(0.0, |(theta, _)| theta)
+        }));
+    } else if slider.len() != hinges {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the checkpoint's bending friction covers {} seam hinges and the scene \
+             has {hinges}; it was written for another scene",
+            slider.len()
+        )));
+    }
+    let mut gradient = vec![0.0f32; 36 * hinges];
+    let (mut rows, mut columns, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
+    for (element, hinge) in state.seam_bend.hinges.iter().enumerate() {
+        let weight =
+            crate::seam_bend::closed_weight(hinge, |v| point_of(state.positions.host(), v));
+        if weight <= 0.0 {
+            continue;
+        }
+        let point = seam_point(hinge, state.eval_x.host());
+        // A triangle without area has no angle, as for a mesh hinge.
+        let Some((theta, angle_gradient)) = crate::seam_bend::angle(point) else {
+            continue;
+        };
+        let mut deviation = crate::seam_bend::deviation(hinge, theta);
+        let (mut bend, mut area, mut density) = (0.0f32, 0.0f32, 0.0f32);
+        for &f in &hinge.face {
+            let prop = &face_props[f as usize];
+            let param = &face_params[prop.param_index as usize];
+            bend += 0.5 * (param.bend + 0.5 * (param.bend_warp + param.bend_weft));
+            area += prop.area;
+            density += 0.5 * prop.mass / prop.area;
+        }
+        let mut stiffness =
+            weight * SEAM_BEND_SCALE * bend * hinge.length * hinge.length / area * density;
+        let friction = state.seam_bend.bend[element];
+        if friction.kept > 0.0 {
+            // As `shell_bend_embed` joins the two springs.
+            let stretch =
+                super::bend_friction::slider_stretch(theta, state.bend_friction.seam[element]);
+            let ratio = friction.ratio(stretch);
+            deviation = (deviation + ratio * stretch) / (1.0 + ratio);
+            stiffness *= 1.0 + ratio;
+        }
+        if !(stiffness.is_finite() && stiffness >= 0.0) {
+            return Err(Fatal::device_assert(format!(
+                "solver driver: seam hinge {element} has the bending stiffness {stiffness}"
+            )));
+        }
+        let mut slope = [[0.0f32; 3]; crate::seam_bend::MAX_VERTICES];
+        for slot in 0..hinge.count {
+            for (k, g) in angle_gradient.iter().enumerate() {
+                for d in 0..3 {
+                    slope[slot][d] += hinge.weight[k][slot] * g[d];
+                }
+            }
+            for d in 0..3 {
+                gradient[36 * element + 3 * slot + d] = stiffness * deviation * slope[slot][d];
+            }
+        }
+        for i in 0..hinge.count {
+            for j in 0..hinge.count {
+                rows.push(hinge.vertex[i]);
+                columns.push(hinge.vertex[j]);
+                // Column-major, as the fixed matrix's blocks are pushed.
+                for c in 0..3 {
+                    for r in 0..3 {
+                        blocks.push(stiffness * slope[i][r] * slope[j][c]);
+                    }
+                }
+            }
+        }
+    }
+    state.seam_bend.gradient.at()[..].copy_from_slice(&gradient);
+    state.seam_bend.gradient.upload(device)?;
+    let count = 2 * hinges as u32;
+    let scatter_args = StitchAtomicEmbedForceArgs {
+        index: state.seam_bend.index.handle(),
+        gradient: state.seam_bend.gradient.handle(),
+        force: state.force.handle(),
+        count,
+        seam_arena_count: 0,
+    };
+    device.launch("assemble.seam_bend.scatter_force", &scatter_args, count)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut stored = vec![0u32; rows.len()];
+    fixed.push_blocks(device, &mut state.push, &rows, &columns, &blocks, &mut stored)?;
+    for k in 0..rows.len() {
+        if stored[k] == 0 && rows[k] <= columns[k] {
+            return Err(Fatal::invariant(format!(
+                "solver driver: the fixed sparsity has no slot for the seam hinge block ({}, {})",
+                rows[k], columns[k]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Vertex `v` of a flat position array.
+pub(super) fn point_of(pose: &[f32], v: u32) -> [f32; 3] {
+    let v = 3 * v as usize;
+    [pose[v], pose[v + 1], pose[v + 2]]
+}
+
+/// The four points of a seam hinge in the pose.
+pub(super) fn seam_point(hinge: &crate::seam_bend::SeamHinge, pose: &[f32]) -> [[f32; 3]; 4] {
+    let mut point = [[0.0f32; 3]; 4];
+    for (k, p) in point.iter_mut().enumerate() {
+        for slot in 0..hinge.count {
+            let x = point_of(pose, hinge.vertex[slot]);
+            for d in 0..3 {
+                p[d] += hinge.weight[k][slot] * x[d];
+            }
+        }
+    }
+    point
+}
+
+/// The shell hinge's `BEND_SCALE` (`shell_bend_stiffness.kernel.cpp`).
+const SEAM_BEND_SCALE: f32 = 1.28e-5;
 
 /// Fold every stitch's 18x18 Hessian into the fixed matrix.
 ///
@@ -1743,9 +1659,8 @@ fn push_stitch_hessians<D: Device>(
 /// past the limit it was authored with.
 ///
 /// A SECOND HALF OF THE GATE IS A VALUE THE SVD PRODUCES, the largest SHIFTED
-/// singular value being positive, so the active list is built in two passes as
-/// the rod bending layer's is. The line search does NOT apply that second
-/// half.
+/// singular value being positive, so it is decided in the element's own
+/// thread, after the SVD. The line search does NOT apply that second half.
 ///
 /// # The stiffness reads the start-of-step pose
 ///
@@ -1799,8 +1714,6 @@ pub unsafe fn shell_strain<D: Device>(
     }
 
     let count = faces as u32;
-    let _inv_rest = state.inv_rest2x2.handle();
-    let _pattern = reference.pattern();
 
     // ONE KERNEL RUNS THE WHOLE LIMITER: one dispatch over the shell face
     // count carrying the gate, the deformation gradient, the SVD, the diff
@@ -1888,17 +1801,7 @@ pub unsafe fn rod_strain<D: Device>(
         return Ok(());
     }
     let vertices = state.sizes.vertices;
-    let mesh: &[crate::data::Vec2u] = scene::slice(&data.mesh.mesh.edge);
-    let props: &[EdgeProp] = scene::slice(&data.prop.edge);
-    let params: &[EdgeParam] = scene::slice(&data.param_arrays.edge);
-    if props.len() < rods || mesh.len() < rods {
-        return Err(Fatal::invariant(format!(
-            "solver driver: the scene declares {rods} rods, with {} edge props and {} edge index \
-             records. The rods are a PREFIX of the edge array, so both must cover it",
-            props.len(),
-            mesh.len()
-        )));
-    }
+    let (mesh, props, params) = rod_prefix(data, rods)?;
 
     // WHICH RODS ARE IN, part one: the dispatch's gate plus its rest-length
     // test, shared with the line search below, which applies the identical
@@ -1997,14 +1900,7 @@ pub unsafe fn rod_strain<D: Device>(
     };
     device.launch("assemble.rod_strain.stiffness_scale_hessian", &scale_args_12, count * 36)?;
 
-    // THE SCATTER, serial and in ascending rod index.
-    // THE MIRROR, before the scatter reads it. Every writer of this array
-    // has run by here, and `host()` refuses between a handle and a
-    // download rather than folding the previous iteration's values.
-    // OVER THE ACTIVE LIST ON THE DEVICE; `hinge_active_embed_force` states
-    // the argument in full: the Hessian half of this pass already runs that
-    // way, and the order is unchanged because `active` is ascending and the
-    // slot is the thread index.
+    // THE SCATTER, serial and in ascending rod index,
     // OVER EVERY ROD WITH THE RUN DECIDED IN THE KERNEL, which is the shape the
     // hinge, membrane and shell strain layers already take. The gate skips
     // exactly the rods a compacted run would omit and the survivors are visited
@@ -2020,7 +1916,7 @@ pub unsafe fn rod_strain<D: Device>(
         seam_arena_count: 0,
     };
     device.launch("assemble.rod_strain.scatter_force", &scatter_args, count)?;
-    push_rod_strain_hessians(device, mesh, state, fixed)
+    push_rod_strain_hessians(device,state, fixed)
 }
 
 /// Fold every active rod's 6x6 strain-limit Hessian into the fixed matrix.
@@ -2031,14 +1927,12 @@ pub unsafe fn rod_strain<D: Device>(
 fn push_rod_strain_hessians<D: Device>(
 
     device: &mut D,
-    _mesh: &[crate::data::Vec2u],
     state: &mut SolverState,
     fixed: &mut FixedCsr<'_>,
 ) -> FatalResult<()> {
     // ON THE DEVICE, in the element's own thread, OVER EVERY ROD WITH THE RUN
-    // DECIDED IN THE KERNEL. This took an active list the host had compacted
-    // out of a downloaded verdict and uploaded again; the verdict never leaves
-    // the device now, so the gated form reads it directly.
+    // DECIDED IN THE KERNEL: the verdict never leaves the device, so the gated
+    // form reads it there.
     //
     // THE GATE IS LOAD-BEARING, as it is for the hinge: a rod outside the run
     // has a Hessian the stiffness left at zero, and adding 0.0f is exact, so
@@ -2150,7 +2044,6 @@ unsafe fn gather_rod_strain_gate(
     let rods = state.sizes.rods;
     let r = &mut state.rod_strain;
     r.candidate.clear();
-    r.active.clear();
     for index in 0..rods {
         r.limit.at()[index] = 0.0;
         r.rest_length.at()[index] = 0.0;
@@ -2376,8 +2269,6 @@ pub unsafe fn stretch_indicator<D: Device>(
     if faces > 0 {
         let mesh: &[crate::data::Vec3u] = scene::slice(&data.mesh.mesh.face);
         let props: &[FaceProp] = scene::slice(&data.prop.face);
-        let _params: &[FaceParam] = scene::slice(&data.param_arrays.face);
-        let _vertex_props: &[VertexProp] = state.prop_vertex.host();
         let inv_rest: &[crate::data::Mat2x2f] = scene::slice(&data.inv_rest2x2);
         if props.len() < faces || mesh.len() < faces || inv_rest.len() < faces {
             return Err(Fatal::invariant(format!(
@@ -2496,7 +2387,7 @@ pub(crate) mod tests {
     use crate::cvec::CVec;
     use crate::cvecvec::CVecVec;
     use crate::data::{
-        FaceParam, HingeParam, Mat2x2f, Stitch, TetParam, TorqueGroup, TorqueVertex, Vec2u, Vec3u,
+        FaceParam, HingeParam, Mat2x2f, Stitch, TetParam, TorqueGroup, TorqueVertex, Vec2u, Vec3f, Vec3u,
         Vec4u, Vec6f, Vec6u,
     };
 
@@ -2514,7 +2405,7 @@ pub(crate) mod tests {
     ///
     /// THE REST SHAPE IS THE UNIT RIGHT TRIANGLE IN THE XY PLANE, so
     /// `inv_rest2x2` is the identity, `F` is exactly the pair of deformed edge
-    /// vectors, and `convert_force`'s three material gradients are
+    /// vectors, and `face_convert_force`'s three material gradients are
     /// `(-1, -1)`, `(1, 0)` and `(0, 1)`. That is what makes an expected value
     /// derivable here rather than recorded from a run.
     struct Membrane {
@@ -2580,8 +2471,8 @@ pub(crate) mod tests {
     /// THIS FIXTURE EXISTS BECAUSE NOTHING CALLED `tet_elastic` AT ALL. Section
     /// 180b measured that: making the tet deposit a no-op left every solver
     /// test passing, so the layer's composition was checked only by a scene.
-    /// The four tet tests that predate this one all reach `tet_dispatch_of` or
-    /// `refusal::material_defects` and never the driver.
+    /// The tet tests that predate this one reach `refusal::material_defects`
+    /// and never the driver.
     struct Solid {
         scene: TestScene,
         state: SolverState,
@@ -2650,46 +2541,6 @@ pub(crate) mod tests {
             };
             Ok(Assembled { force, dense, width: 12 })
         }
-    }
-
-    #[test]
-    fn the_tet_slot_replay_deposit_agrees_with_the_row_search() {
-        // THE ARM PRODUCTION TAKES. `builder.rs` ships `tet_hess_slots` by
-        // default, so a real scene deposits through `push_element_blocks_at`,
-        // while every tet fixture builds its `DataSet` directly and leaves the
-        // table empty. Measured before this test existed: making that deposit
-        // a no-op left all 453 tests passing.
-        //
-        // A tet's off-diagonal 3x3 blocks are asymmetric, so this case also
-        // discriminates a transposed or permuted slot index, which the rod
-        // stretch case structurally cannot.
-        let material = TetParam { model: Model::Arap, mu: 1000.0, lambda: 500.0,
-                                  ..TetParam::default() };
-        let mut search = Solid::unit_tet(material, 0.5);
-        search.stretch_to(1.25);
-        let by_search = search.assemble(0.01).expect("the search path assembles");
-
-        let mut replay = Solid::unit_tet(material, 0.5);
-        install_tet_hess_slots(&mut replay.scene.data, 4, &[Vec4u::new(0, 1, 2, 3)]);
-        replay.state = SolverState::default();
-        // Safety: the scene lives in its box for the whole test.
-        unsafe { replay.state.allocate(&mut replay.device, &replay.scene.data) }
-            .expect("the fixture scene reallocates");
-        replay.stretch_to(1.25);
-        let by_replay = replay.assemble(0.01).expect("the replay path assembles");
-
-        for v in 0..4 {
-            assert_close(by_replay.vertex_force(v), by_search.vertex_force(v),
-                         "the tet slot replay force");
-        }
-        assert_eq!(by_replay.dense.len(), by_search.dense.len());
-        let mut wrote = false;
-        for (k, (a, b)) in by_replay.dense.iter().zip(by_search.dense.iter()).enumerate() {
-            assert!((a - b).abs() <= 1e-4 * b.abs().max(1.0),
-                    "slot {k}: replay {a} against search {b}");
-            wrote = wrote || a.abs() > 0.0;
-        }
-        assert!(wrote, "the replay deposit wrote no block at all");
     }
 
     #[test]
@@ -2804,7 +2655,7 @@ pub(crate) mod tests {
 
     /// The rod bending slot table `builder.rs` would ship, KEYED BY VERTEX.
     ///
-    /// THE KEY IS THE WHOLE POINT OF THIS HELPER. `builder.rs:1559` allocates
+    /// THE KEY IS THE WHOLE POINT OF THIS HELPER. `builder::build` allocates
     /// `9 * surface_vert_count` entries and fills the nine for vertex `i` only
     /// when `i` is an interior rod vertex, leaving every other vertex
     /// all-sentinel, because rod bending is dispatched over every surface
@@ -2847,38 +2698,6 @@ pub(crate) mod tests {
             }
         }
         data.rod_bend_hess_slots = CVec::from(&slots[..]);
-    }
-
-    /// The tet slot table `builder.rs` would ship, sixteen per tet.
-    ///
-    /// KEYED BY TET, which is the element index the dispatch walks, so unlike
-    /// the rod bending table this one needs no repack. It is here because the
-    /// slot arm is what PRODUCTION takes and no fixture reached it: measured,
-    /// removing the tet slot deposit entirely left every solver test passing.
-    fn install_tet_hess_slots(
-        data: &mut crate::data::DataSet,
-        vertices: usize,
-        tets: &[Vec4u],
-    ) {
-        const SENTINEL: u32 = 0xFFFF_FFFF;
-        let mut row_offset = vec![0u32; vertices + 1];
-        for i in 0..vertices {
-            row_offset[i + 1] = row_offset[i] + (vertices - i) as u32;
-        }
-        let mut slots = Vec::with_capacity(16 * tets.len());
-        for tet in tets {
-            for ii in 0..4usize {
-                for jj in 0..4usize {
-                    let (row, column) = (tet[ii], tet[jj]);
-                    slots.push(if row > column {
-                        SENTINEL
-                    } else {
-                        row_offset[row as usize] + (column - row)
-                    });
-                }
-            }
-        }
-        data.tet_hess_slots = CVec::from(&slots[..]);
     }
 
     /// The hinge slot table `builder.rs` would ship, sixteen per hinge.
@@ -3019,6 +2838,9 @@ pub(crate) mod tests {
             model,
             mu,
             lambda,
+            warp_scale: 1.0,
+            weft_scale: 1.0,
+            shear_scale: 1.0,
             ..FaceParam::default()
         }
     }
@@ -3060,7 +2882,11 @@ pub(crate) mod tests {
 
     impl Seam {
         fn new(vertices: usize, ghat: f32, offset: f32, record: Stitch) -> Self {
-            let mut scene = TestScene::new(vertices);
+            Self::of(TestScene::new(vertices), ghat, offset, &[record])
+        }
+
+        fn of(mut scene: TestScene, ghat: f32, offset: f32, records: &[Stitch]) -> Self {
+            let vertices = scene.vertex_props().len();
             scene.data.param_arrays.vertex = CVec::from(
                 &[VertexParam {
                     ghat,
@@ -3068,7 +2894,7 @@ pub(crate) mod tests {
                     friction: 0.0,
                 }][..],
             );
-            scene.data.constraint.stitch = CVec::from(&[record][..]);
+            scene.data.constraint.stitch = CVec::from(records);
             install_pattern(&mut scene.data, vertices);
             let mut state = SolverState::default();
             // Safety: the scene lives in its box for the whole test.
@@ -3076,7 +2902,7 @@ pub(crate) mod tests {
             unsafe { state.allocate(&mut device, &scene.data) }
                 .expect("the fixture scene allocates");
             state
-                .stash_stitches(&mut device, &[record])
+                .stash_stitches(&mut device, records)
                 .expect("the fixture's stitch set is the one the scene was built with");
             Self { scene, state, device }
         }
@@ -3086,6 +2912,15 @@ pub(crate) mod tests {
         }
 
         fn assemble(&mut self, length_factor: f32, gathered: usize) -> FatalResult<Assembled> {
+            self.assemble_closing(length_factor, 0.0, gathered)
+        }
+
+        fn assemble_closing(
+            &mut self,
+            length_factor: f32,
+            closing: f32,
+            gathered: usize,
+        ) -> FatalResult<Assembled> {
             let Seam { scene, state, device } = self;
             clear_force(device, state);
             // `positions` IS the start-of-step pose, so it tracks the scene at
@@ -3119,7 +2954,7 @@ pub(crate) mod tests {
                     .seed(device, pose)
                     .expect("the fixture seeds the iterate");
                 let mut fixed = FixedCsr::adopt_from_dataset(device, state.fixed_pattern_refs(), &scene.data, Default::default())?;
-                stitch(device, &scene.data, length_factor, state, &mut fixed)?;
+                stitch(device, &scene.data, length_factor, closing, state, &mut fixed)?;
                 // THE MATRIX IS DEVICE-RESIDENT, so the dense reference below reads
                 // the mirror and the mirror is stale the moment the assembly
                 // dispatch names the buffer. The download costs a copy and buys
@@ -3164,6 +2999,9 @@ pub(crate) mod tests {
             stiffness,
             rest_length: 0.0,
             has_rest_length: 0,
+            start: 0.0,
+            bend: 0,
+            bend_angle: 0.0,
         }
     }
 
@@ -3227,6 +3065,29 @@ pub(crate) mod tests {
         expect(3, 0, -6.0);
         expect(3, 3, 6.0);
         expect(0, 1, 0.0);
+    }
+
+    /// Half of the first gap still to close: the stitch pulls toward that
+    /// length, per its rest length, is slack below it, and presses only below
+    /// its rest length.
+    #[test]
+    fn a_closing_stitch_pulls_down_to_its_aim_and_is_slack_below_it() {
+        let force = |apart: f32, closing: f32, start: f32| {
+            let mut record = degenerate(0, 1, 1.0);
+            record.start = start;
+            let mut fixture = Seam::new(2, 0.2, 0.0, record);
+            fixture.place(0, 0.0, 0.0, 0.0);
+            fixture.place(1, apart, 0.0, 0.0);
+            let out = fixture.assemble_closing(10.0, closing, 2).expect("the stitch assembles");
+            (out.vertex_force(1)[0], out.dense.iter().fold(0.0f32, |m, x| m.max(x.abs())))
+        };
+        // The rest length is 0.2, so half open the aim is 0.2 + 0.5 * 0.8 = 0.6.
+        assert!((force(0.8, 0.5, 1.0).0 - (0.8 - 0.6) / 0.2).abs() < 1e-5);
+        assert_eq!(force(0.4, 0.5, 1.0), (0.0, 0.0));
+        assert!(force(0.1, 0.5, 1.0).0 < 0.0);
+        // Closed, or begun nearer than the rest length: today's spring.
+        assert_eq!(force(0.8, 0.0, 1.0), force(0.8, 0.0, 0.0));
+        assert_eq!(force(0.8, 0.5, 0.1), force(0.8, 0.0, 0.0));
     }
 
     #[test]
@@ -3326,6 +3187,181 @@ pub(crate) mod tests {
         }
     }
 
+    /// Stitches between a rigid body and a shell, through the reduction the
+    /// rigid solve runs in: the body feels each one as a force and a torque,
+    /// and the reduced operator is `P^T H P` of the assembled matrix, symmetric
+    /// and positive semidefinite, with the body-shell coupling in it.
+    #[test]
+    fn a_stitch_on_a_rigid_body_acts_on_its_six_degrees_of_freedom() {
+        // The body is vertices 1 to 4, between two of the shell's (0, 5, 6).
+        let body = [1usize, 2, 3, 4];
+        let at: [[f32; 3]; 7] = [
+            [0.0, 2.0, 0.0],
+            [-0.5, 0.1, -0.4],
+            [0.7, -0.2, -0.3],
+            [0.1, 0.0, 0.8],
+            [0.0, 0.9, 0.1],
+            [1.5, 2.1, 0.2],
+            [0.3, 1.9, 1.4],
+        ];
+        let mut scene = TestScene::new(7);
+        for v in body {
+            scene.vertex_props_mut()[v].pdrd_body_index = 1;
+        }
+        scene.data.prop.pdrd_body = CVec::from(&[crate::data::PdrdBodyProp::default()][..]);
+        for (v, p) in at.iter().enumerate() {
+            scene.place(v, p[0], p[1], p[2]);
+        }
+        // One tack at a vertex and one inside a face, off the centroid.
+        let records = [
+            with_rest_length(seam([4, 4, 4, 0, 5, 6], [1.0, 0.0, 0.0, 0.6, 0.3, 0.1], 3.0), 0.5),
+            with_rest_length(seam([2, 3, 4, 5, 5, 5], [0.7, 0.2, 0.1, 1.0, 0.0, 0.0], 2.0), 0.9),
+        ];
+        let mut fixture = Seam::of(scene, 0.5, 0.0, &records);
+        let assembled = fixture.assemble(10.0, 7).expect("the stitches assemble");
+
+        // `P`, dense: a free vertex keeps its own three rows, a body vertex
+        // moves by `dx - p x dtheta` about the centroid.
+        let mut centroid = [0.0f64; 3];
+        for v in body {
+            for k in 0..3 {
+                centroid[k] += f64::from(at[v][k]) / 4.0;
+            }
+        }
+        let arm = |v: usize| -> [f64; 3] { std::array::from_fn(|k| f64::from(at[v][k]) - centroid[k]) };
+        let free = [0usize, 5, 6];
+        let (rows, dim) = (21usize, 15usize);
+        let mut p = nalgebra::DMatrix::<f64>::zeros(rows, dim);
+        for (slot, v) in free.into_iter().enumerate() {
+            for k in 0..3 {
+                p[(3 * v + k, 3 * slot + k)] = 1.0;
+            }
+        }
+        for v in body {
+            let a = arm(v);
+            let minus_skew = [[0.0, a[2], -a[1]], [-a[2], 0.0, a[0]], [a[1], -a[0], 0.0]];
+            for r in 0..3 {
+                p[(3 * v + r, 9 + r)] = 1.0;
+                for c in 0..3 {
+                    p[(3 * v + r, 12 + c)] = minus_skew[r][c];
+                }
+            }
+        }
+        let h = nalgebra::DMatrix::<f64>::from_fn(rows, rows, |r, c| {
+            f64::from(assembled.dense[assembled.width * r + c])
+        });
+        let reference = p.transpose() * &h * &p;
+        let largest = reference.amax();
+        assert!((&reference - reference.transpose()).amax() < 1e-5 * largest);
+        let lowest = nalgebra::SymmetricEigen::new(0.5 * (&reference + reference.transpose()))
+            .eigenvalues
+            .min();
+        assert!(lowest > -1e-5 * largest, "the reduced matrix has the eigenvalue {lowest}");
+        let coupling = reference.view((0, 9), (9, 6)).amax();
+        assert!(coupling > 0.1 * largest, "the shell and the body are not coupled");
+
+        // The production map and operator against that reference.
+        let Seam { scene, state, device } = &mut fixture;
+        let mut prot = vec![0.0f32; rows];
+        for v in body {
+            for k in 0..3 {
+                prot[3 * v + k] = arm(v)[k] as f32;
+            }
+        }
+        state.rigid_staged.prot.write(device, 0, &prot).unwrap();
+        let pattern = state.fixed_pattern_refs();
+        let mut buffer = |count: usize| {
+            let mut out: ppf_cts_compute::Buffer<f32> = Default::default();
+            out.size(device, count, ppf_cts_compute::AllocLabel("test.reduced")).unwrap();
+            out.write(device, 0, &vec![0.0f32; count]).unwrap();
+            out
+        };
+        let (mut u, x, y, back) = (buffer(dim), buffer(rows), buffer(rows), buffer(dim));
+        let (diagonal, absolute, curvature) = (buffer(9 * 7), buffer(7), buffer(7));
+        let zero = vec![0.0f32; dim];
+        // Safety: the scene is live and every handle names an allocation of the
+        // length its call states.
+        unsafe {
+            let mut fixed =
+                FixedCsr::adopt_from_dataset(device, pattern, &scene.data, Default::default())
+                    .unwrap();
+            super::push_stitch_hessians(device, state, &mut fixed).unwrap();
+            let operator = crate::driver::operator::Operator {
+                dynamic: None,
+                fixed: fixed.view(),
+                diagonal: diagonal.handle(),
+                removed: crate::driver::operator::nothing_removed(device, 7),
+                difference: None,
+                tie: None,
+            };
+            let SolverState { rigid, rigid_staged, force, .. } = state;
+            assert_eq!((rigid.dim, rigid.body_base), (dim, 9));
+            let mut reduction = crate::driver::pdrd::Reduction { map: rigid, staged: rigid_staged };
+            let mut out = vec![0.0f32; dim];
+            for column in 0..dim {
+                let mut unit = vec![0.0f32; dim];
+                unit[column] = 1.0;
+                u.write(device, 0, &unit).unwrap();
+                reduction.prolong(device, u.handle(), x.handle()).unwrap();
+                operator
+                    .apply(device, x.handle(), y.handle(), absolute.handle(), curvature.handle())
+                    .unwrap();
+                reduction.restrict(device, y.handle(), back.handle(), &zero).unwrap();
+                back.read(device, 0, &mut out).unwrap();
+                for row in 0..dim {
+                    let expected = reference[(row, column)];
+                    assert!(
+                        (f64::from(out[row]) - expected).abs() < 1e-5 * largest,
+                        "reduced entry ({row}, {column}) is {} and the reference is {expected}",
+                        out[row]
+                    );
+                }
+            }
+
+            // The wrench. A stitch pulls its two points along the line between
+            // them, so body and shell together feel no force and no torque.
+            reduction.restrict(device, force.handle(), back.handle(), &zero).unwrap();
+            back.read(device, 0, &mut out).unwrap();
+            let mut total = [0.0f64; 6];
+            for (v, position) in at.iter().enumerate() {
+                let f = assembled.vertex_force(v).map(f64::from);
+                let a: [f64; 3] = std::array::from_fn(|k| f64::from(position[k]) - centroid[k]);
+                let torque = [
+                    a[1] * f[2] - a[2] * f[1],
+                    a[2] * f[0] - a[0] * f[2],
+                    a[0] * f[1] - a[1] * f[0],
+                ];
+                if body.contains(&v) {
+                    for k in 0..3 {
+                        total[k] += f[k];
+                        total[3 + k] += torque[k];
+                    }
+                }
+            }
+            let size = total.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+            assert!(size > 0.1, "the stitches pull with nothing: {total:?}");
+            let mut shell = [0.0f64; 6];
+            for (slot, v) in free.into_iter().enumerate() {
+                let f: [f64; 3] = std::array::from_fn(|k| f64::from(out[3 * slot + k]));
+                let a = arm(v);
+                let torque = [
+                    a[1] * f[2] - a[2] * f[1],
+                    a[2] * f[0] - a[0] * f[2],
+                    a[0] * f[1] - a[1] * f[0],
+                ];
+                for k in 0..3 {
+                    shell[k] += f[k];
+                    shell[3 + k] += torque[k];
+                }
+            }
+            for k in 0..6 {
+                let felt = f64::from(out[9 + k]);
+                assert!((felt - total[k]).abs() < 1e-5 * size, "body row {k}: {felt}, not {}", total[k]);
+                assert!((felt + shell[k]).abs() < 1e-5 * size, "row {k} does not balance the shell's");
+            }
+        }
+    }
+
     #[test]
     fn a_stitch_naming_a_vertex_the_scene_does_not_have_stops_the_step() {
         // The gather runs over the six slots before anything is evaluated, so
@@ -3400,7 +3436,7 @@ pub(crate) mod tests {
                     .expect("the fixture seeds the iterate");
             let mut fixed =
                 FixedCsr::adopt_from_dataset(&mut device, state.fixed_pattern_refs(), &scene.data, Default::default()).expect("a diagonal matrix");
-            stitch(&mut device, &scene.data, 4.0, &mut state, &mut fixed)
+            stitch(&mut device, &scene.data, 4.0, 0.0, &mut state, &mut fixed)
                 .expect_err("a dropped coupling must stop the step")
         };
         let text = format!("{failure:?}");
@@ -3755,10 +3791,9 @@ pub(crate) mod tests {
     /// The body runs `mu > 0` and `pressure > 0` as sibling blocks, so the
     /// two terms are independent and a stiffness-free membrane is a supported
     /// scene rather than a degenerate one. THE FAILURE THIS GUARDS IS SILENT:
-    /// an active-face list admitting only `mu > 0` leaves such a face computing
-    /// a correct pressure gradient into a slot that no scatter reads, so every
-    /// kernel is right, every buffer holds the right bytes, and the face does
-    /// not move.
+    /// a host test admitting only `mu > 0` finds no face in a scene of such
+    /// faces and skips the whole pass, so every kernel is right and the face
+    /// does not move.
     #[test]
     fn an_inflated_face_with_no_stiffness_still_assembles_its_pressure() {
         let mut limp = material(Model::Arap, 0.0, 0.0);
@@ -4145,127 +4180,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The three verdicts, read straight off the kernel.
-    ///
-    /// AT THE KERNEL AND NOT THROUGH A SCENE, because an unrecognized model id
-    /// cannot be spelled in Rust: `Model` is a `repr(C)` enum and writing a
-    /// discriminant outside its five variants is undefined. The record takes a
-    /// raw `u32` array, which is exactly the surface a scene built by something
-    /// other than this frontend would arrive on.
-    fn dispatch_of(model: u32) -> (u32, [f32; 2], [f32; 4]) {
-        // THE THREE MATERIAL CONSTANTS ARE DEVICE ALLOCATIONS, so this stages
-        // them exactly as the driver does rather than pointing the record at
-        // its own stack. The device therefore has to outlive the launch, which
-        // is why it is a binding here and was a temporary before.
-        let mut device = host_device();
-        let mut models = one_element_buffer(&mut device, "test.model", &[model]);
-        let mut mu = one_element_buffer(&mut device, "test.mu", &[100.0f32]);
-        let mut lambda = one_element_buffer(&mut device, "test.lambda", &[50.0f32]);
-        // sigma well away from (1, 1), so a table that was written carries
-        // nonzero entries and "zero" means "not written".
-        let sigma = [1.5f32, 0.75];
-        let mut sigma_in = one_element_buffer(&mut device, "test.sigma", &sigma);
-        // THE TABLE'S OWN OUTPUTS ARE DEVICE ALLOCATIONS TOO, and they are
-        // staged with a nonzero fill on purpose: every caller of this helper
-        // asserts that an unrecognized model leaves the pair ZERO, and a
-        // destination that started at zero cannot tell "the kernel wrote zero"
-        // from "the kernel wrote nothing".
-        let mut gradient_out = one_element_buffer(&mut device, "test.gradient", &[f32::NAN; 2]);
-        let mut hessian_out = one_element_buffer(&mut device, "test.hessian", &[f32::NAN; 4]);
-        // THE VERDICT IS A DEVICE ALLOCATION TOO, and seeded with a sentinel
-        // for the reason the pair above is: the assertions below read it as the
-        // kernel's answer, and a destination starting at a real code could not
-        // tell that answer from the kernel writing nothing.
-        let mut verdict = one_element_buffer(&mut device, "test.verdict", &[255u32]);
-        let args = FaceMaterialDiffTableArgs {
-            model: models.handle(),
-            sigma: sigma_in.handle(),
-            mu: mu.handle(),
-            lambda: lambda.handle(),
-            gradient_sigma: gradient_out.handle(),
-            hessian_sigma: hessian_out.handle(),
-            dispatch: verdict.handle(),
-            count: 1,
-            seam_arena_count: 0,
-        };
-        // Safety: every array is one element wide and the extent is one element.
-        unsafe { device.launch("test.face_material_diff_table", &args, 1) }
-            .expect("the material table runs");
-        let mut gradient = [0.0f32; 2];
-        let mut hessian = [0.0f32; 4];
-        gradient_out
-            .read(&mut device, 0, &mut gradient)
-            .expect("the gradient reads back");
-        hessian_out
-            .read(&mut device, 0, &mut hessian)
-            .expect("the Hessian reads back");
-        let code = verdict
-            .read_one(&mut device, 0)
-            .expect("the verdict reads back");
-        models.free(&mut device).expect("the model buffer frees");
-        mu.free(&mut device).expect("the shear modulus buffer frees");
-        lambda.free(&mut device).expect("the Lame buffer frees");
-        gradient_out.free(&mut device).expect("the gradient buffer frees");
-        hessian_out.free(&mut device).expect("the Hessian buffer frees");
-        verdict.free(&mut device).expect("the verdict buffer frees");
-        sigma_in.free(&mut device).expect("the sigma buffer frees");
-        (code, gradient, hessian)
-    }
-
-    /// The solid verdict, read straight off the kernel.
-    ///
-    /// The tet counterpart of [`dispatch_of`], and it exists for the same
-    /// reason: an unrecognized model id cannot be spelled in Rust, and the
-    /// record takes a raw `u32`, which is the surface a scene built by
-    /// something other than this frontend would arrive on.
-    fn tet_dispatch_of(model: u32) -> (u32, [f32; 3], [f32; 9]) {
-        let mut device = host_device();
-        let mut models = one_element_buffer(&mut device, "test.tet_model", &[model]);
-        let mut mu = one_element_buffer(&mut device, "test.tet_mu", &[100.0f32]);
-        let mut lambda = one_element_buffer(&mut device, "test.tet_lambda", &[50.0f32]);
-        // Well away from (1, 1, 1), so a table that was written is nonzero and
-        // "zero" means "not written"; the destinations open at NaN for the same
-        // reason the face helper's do.
-        let sigma = [1.5f32, 0.75, 1.25];
-        let mut sigma_in = one_element_buffer(&mut device, "test.tet_sigma", &sigma);
-        let mut gradient_out = one_element_buffer(&mut device, "test.tet_gradient", &[f32::NAN; 3]);
-        let mut hessian_out = one_element_buffer(&mut device, "test.tet_hessian", &[f32::NAN; 9]);
-        let mut verdict = one_element_buffer(&mut device, "test.tet_verdict", &[255u32]);
-        let args = TetMaterialDiffTableArgs {
-            model: models.handle(),
-            sigma: sigma_in.handle(),
-            mu: mu.handle(),
-            lambda: lambda.handle(),
-            gradient_sigma: gradient_out.handle(),
-            hessian_sigma: hessian_out.handle(),
-            accepted: verdict.handle(),
-            count: 1,
-            seam_arena_count: 0,
-        };
-        // Safety: every array is one element wide and the extent is one element.
-        unsafe { device.launch("test.tet_material_diff_table", &args, 1) }
-            .expect("the material table runs");
-        let mut gradient = [0.0f32; 3];
-        let mut hessian = [0.0f32; 9];
-        gradient_out
-            .read(&mut device, 0, &mut gradient)
-            .expect("the gradient reads back");
-        hessian_out
-            .read(&mut device, 0, &mut hessian)
-            .expect("the Hessian reads back");
-        let code = verdict
-            .read_one(&mut device, 0)
-            .expect("the verdict reads back");
-        models.free(&mut device).expect("the model buffer frees");
-        mu.free(&mut device).expect("the shear modulus buffer frees");
-        lambda.free(&mut device).expect("the Lame buffer frees");
-        sigma_in.free(&mut device).expect("the sigma buffer frees");
-        gradient_out.free(&mut device).expect("the gradient buffer frees");
-        hessian_out.free(&mut device).expect("the Hessian buffer frees");
-        verdict.free(&mut device).expect("the verdict buffer frees");
-        (code, gradient, hessian)
-    }
-
     /// A one-element device allocation holding `values`.
     ///
     /// A test's own staging, and deliberately a plain [`Buffer`] rather than a
@@ -4391,7 +4305,7 @@ pub(crate) mod tests {
             // torque term the only thing acting.
             let param = unsafe { std::mem::zeroed::<ParamSet>() };
             // Safety: the scene is live and the state was allocated for it.
-            unsafe { momentum(device, &scene.data, &param, state, dt) }?;
+            unsafe { momentum(device, &param, state, dt) }?;
             Ok(force_of(device, state))
         }
     }
@@ -4631,171 +4545,6 @@ pub(crate) mod tests {
             .expect("the test allocation succeeds");
         buffer.write(device, 0, values).expect("the test upload succeeds");
         buffer
-    }
-
-    #[test]
-    fn an_unrecognized_face_model_is_refused_rather_than_assembled_as_snhk() {
-        // The usual dispatch shape (`if ARAP ... else if StVK ... else SNHk`)
-        // turns a bad id into a silently wrong MATERIAL, which runs to
-        // completion and reads as a physics disagreement rather than a defect.
-        let (verdict, gradient, hessian) = dispatch_of(9);
-        assert_eq!(verdict, face_verdict::UNKNOWN);
-        assert_eq!(gradient, [0.0, 0.0]);
-        assert_eq!(hessian, [0.0; 4]);
-    }
-
-    #[test]
-    fn a_pdrd_face_is_admitted_by_the_table_with_no_elastic_energy() {
-        // THE MODEL ID IS NOT VALIDATED: the whole term is guarded on
-        // `mu > 0`, and a PDRD face carries `mu == 0` because its shape is held
-        // by the reduced rigid solve. A table that validated ids would have to
-        // admit a non-elastic model anyway, or it would refuse a scene the
-        // solver supports.
-        let (verdict, gradient, hessian) = dispatch_of(Model::Pdrd as u32);
-        assert_eq!(verdict, face_verdict::NO_ENERGY);
-        assert_eq!(gradient, [0.0, 0.0]);
-        assert_eq!(hessian, [0.0; 4]);
-    }
-
-    #[test]
-    fn baraffwitkin_reports_that_the_table_is_not_its_material() {
-        // The verdict that makes the two-family split checkable. A boolean
-        // here would have to call this face "accepted" while handing it a zero
-        // table, so a caller that skipped the BaraffWitkin range would assemble
-        // a cloth with no membrane and nothing in the output would say so.
-        let (verdict, gradient, hessian) = dispatch_of(Model::BaraffWitkin as u32);
-        assert_eq!(verdict, face_verdict::BARAFF_WITKIN);
-        assert_eq!(gradient, [0.0, 0.0]);
-        assert_eq!(hessian, [0.0; 4]);
-
-        // While the three models the table does carry report the other code and
-        // a table that was actually written.
-        for model in [Model::Arap, Model::StVK, Model::SNHk] {
-            let (verdict, gradient, _) = dispatch_of(model as u32);
-            assert_eq!(verdict, face_verdict::DIFF_TABLE, "{model:?}");
-            assert!(
-                gradient.iter().any(|value| *value != 0.0),
-                "{model:?} must write a table at a deformed sigma"
-            );
-        }
-    }
-
-    #[test]
-    fn an_unrecognized_tet_model_is_refused_rather_than_assembled_as_snhk() {
-        // The solid half of the same rule, and it had no case of its own until
-        // the gate at `initialize()` began mirroring this verdict: a table the
-        // dispatch did not write holds the zero fill, which is not a zero
-        // CONTRIBUTION but an unknown material.
-        let (verdict, gradient, hessian) = tet_dispatch_of(9);
-        assert_eq!(verdict, tet_verdict::UNKNOWN);
-        assert_eq!(gradient, [0.0; 3]);
-        assert_eq!(hessian, [0.0; 9]);
-    }
-
-    #[test]
-    fn baraffwitkin_has_no_solid_form_and_the_tet_table_says_so() {
-        // A MEMBRANE MODEL MAPS TWO MATERIAL DIRECTIONS INTO SPACE, so the
-        // solid dispatch has three arms where the face's has four and this id
-        // reaches the same refusal an id no backend knows does. It is the one
-        // `Model` variant the solid table has no answer for, which is what
-        // `super::super::refusal::material_defects` counts over the tets.
-        let (verdict, gradient, hessian) = tet_dispatch_of(Model::BaraffWitkin as u32);
-        assert_eq!(verdict, tet_verdict::UNKNOWN);
-        assert_eq!(gradient, [0.0; 3]);
-        assert_eq!(hessian, [0.0; 9]);
-
-        // While the three the table does carry report the other code and a
-        // table that was actually written.
-        for model in [Model::Arap, Model::StVK, Model::SNHk] {
-            let (verdict, gradient, _) = tet_dispatch_of(model as u32);
-            assert_eq!(verdict, tet_verdict::ACCEPTED, "{model:?}");
-            assert!(
-                gradient.iter().any(|value| *value != 0.0),
-                "{model:?} must write a table"
-            );
-        }
-    }
-
-    #[test]
-    fn a_pdrd_tet_is_admitted_by_the_table_with_no_elastic_energy() {
-        // The solid counterpart of the face case: a rigid body's tets carry
-        // model id 4 because their shape is held by the reduced rigid solve,
-        // and the id is not validated, so a table that validated it would have
-        // to admit a non-elastic model anyway. Zero is the correct energy for
-        // an element that has none.
-        let (verdict, gradient, hessian) = tet_dispatch_of(Model::Pdrd as u32);
-        assert_eq!(verdict, tet_verdict::ACCEPTED);
-        assert_eq!(gradient, [0.0; 3]);
-        assert_eq!(hessian, [0.0; 9]);
-    }
-
-    /// The five `Model` variants, and the gate stops exactly the ones the
-    /// kernel has no answer for.
-    ///
-    /// TWO LISTS ARE THE DEFECT THIS EXISTS AGAINST. The assembly takes no
-    /// branch on a verdict, because the verdict is a function of the element's
-    /// material and `super::super::refusal::material_defects` settles it at
-    /// `initialize()`. That leaves two enumerations of the same vocabulary, one
-    /// in the neutral body and one in the gate, and they can disagree in two
-    /// directions: a scene refused that the backend could assemble is loud and
-    /// merely annoying, and a scene assembled that the kernel has no arm for
-    /// writes a zero table under a material the scene did not ask for. Reading
-    /// both answers here and comparing them makes the second impossible rather
-    /// than unlikely.
-    #[test]
-    fn the_material_gate_stops_exactly_what_the_face_dispatch_cannot_assemble() {
-        for model in [
-            Model::Arap,
-            Model::StVK,
-            Model::BaraffWitkin,
-            Model::SNHk,
-            Model::Pdrd,
-        ] {
-            // `mu` matches the helper's, so the two answers are taken about the
-            // same element: a face with a positive shear modulus, which is what
-            // puts it in the elastic pass at all.
-            let (verdict, _, _) = dispatch_of(model as u32);
-            let kernel_stops =
-                verdict == face_verdict::UNKNOWN || verdict == face_verdict::NO_ENERGY;
-            let mut scene = TestScene::new(3).with_faces(&[Vec3u::new(0, 1, 2)]);
-            scene.data.param_arrays.face = CVec::from(&[material(model, 100.0, 50.0)][..]);
-            let stopped = !crate::driver::refusal::material_defects(&scene.data).is_empty();
-            assert_eq!(
-                stopped, kernel_stops,
-                "the gate and the face dispatch disagree about {model:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_material_gate_stops_exactly_what_the_tet_dispatch_cannot_assemble() {
-        // The solid half, and it is a separate case rather than a parameter:
-        // the two dispatches recognize different sets, BaraffWitkin being a
-        // shell material and PDRD reaching a different code on each side.
-        for model in [
-            Model::Arap,
-            Model::StVK,
-            Model::BaraffWitkin,
-            Model::SNHk,
-            Model::Pdrd,
-        ] {
-            let (verdict, _, _) = tet_dispatch_of(model as u32);
-            let kernel_stops = verdict == tet_verdict::UNKNOWN;
-            let mut scene = TestScene::new(4).with_tets(&[Vec4u::new(0, 1, 2, 3)]);
-            scene.data.param_arrays.tet = CVec::from(
-                &[TetParam {
-                    model,
-                    mu: 100.0,
-                    lambda: 50.0,
-                    ..TetParam::default()
-                }][..],
-            );
-            let stopped = !crate::driver::refusal::material_defects(&scene.data).is_empty();
-            assert_eq!(
-                stopped, kernel_stops,
-                "the gate and the solid dispatch disagree about {model:?}"
-            );
-        }
     }
 
     // ------------------------------------------------------------------
@@ -5108,6 +4857,30 @@ pub(crate) mod tests {
         (0..12).map(|k| f64::from(assembled.force[k])).collect()
     }
 
+    /// A fold resting near half a turn and pressed past it reads as folded the
+    /// other way. It must be pushed back over half a turn, as one equally far
+    /// from its rest angle without the jump is, not opened all the way round.
+    #[test]
+    fn a_fold_pressed_past_half_a_turn_comes_back() {
+        let mut fixture = Bending::book(FLAP_B_BENT, hinge_material(1.0e5));
+        let pose = fixture.start_of_step();
+        let angle = fixture.angle_at(&pose) as f32;
+        assert!(angle.abs() > 0.5, "the fixture must be bent, got {angle} rad");
+        let turn = std::f32::consts::TAU.copysign(angle);
+        let off = 0.25f32.copysign(angle);
+        // One pose, equally far from both rest angles: `angle` and
+        // `angle - turn` are the same fold.
+        fixture.hinge_prop_mut().rest_angle = angle - off;
+        let near = force_vector(&fixture.assemble(0.01).expect("the hinge assembles"));
+        fixture.hinge_prop_mut().rest_angle = angle - turn - off;
+        let past = force_vector(&fixture.assemble(0.01).expect("the hinge assembles"));
+        let size = near.iter().fold(0.0f64, |m, f| m.max(f.abs()));
+        assert!(size > 0.0);
+        for (a, b) in near.iter().zip(&past) {
+            assert!((a - b).abs() < 1e-4 * size, "{near:?} against {past:?}");
+        }
+    }
+
     #[test]
     fn a_hinge_at_its_rest_angle_carries_no_force() {
         // The force is `k (theta - theta0) grad(theta)`, so a hinge held at its
@@ -5260,6 +5033,193 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    // ----- the bending friction (`driver/bend_friction.rs`)
+
+    /// Friction as stiff and as strong as the elastic spring, or far more so.
+    const FRICTIONS: [(f32, f32); 3] = [(0.3, 0.1), (0.2, 0.4), (5.0, 0.02)];
+
+    /// The bent book with the friction `(kept, range)`; its `area / length` is
+    /// 1, so both are its angles too.
+    fn rubbing(friction: (f32, f32)) -> Bending {
+        Bending::book(
+            FLAP_B_BENT,
+            HingeParam {
+                bend_friction: friction.0,
+                bend_friction_range: friction.1,
+                ..hinge_material(1.0e5)
+            },
+        )
+    }
+
+    /// The friction's energy over the elastic stiffness: quadratic within the
+    /// range, linear past it.
+    fn friction_energy(stretch: f64, (kept, range): (f32, f32)) -> f64 {
+        let (kept, range) = (f64::from(kept), f64::from(range));
+        if stretch.abs() <= range {
+            0.5 * kept / range * stretch * stretch
+        } else {
+            kept * (stretch.abs() - 0.5 * range)
+        }
+    }
+
+    #[test]
+    fn the_force_with_friction_is_the_gradient_of_both_energies() {
+        for friction in FRICTIONS {
+            // Within the range and well past it, either way.
+            for share in [-6.0f64, -0.5, 0.4, 3.0] {
+                let mut fixture = rubbing(friction);
+                let base = fixture.start_of_step();
+                let slider = fixture.angle_at(&base) - share * f64::from(friction.1);
+                let Bending { state, device, .. } = &mut fixture;
+                state.bend_friction.hinge.seed(device, &[slider as f32]).unwrap();
+                let assembled = fixture.assemble_at(&base, 0.01).expect("the hinge assembles");
+                let stiffness = fixture.stiffness();
+                let energy = |fixture: &Bending, x: &[f32]| {
+                    fixture.energy_at(x, stiffness, 0.0)
+                        + stiffness * friction_energy(fixture.angle_at(x) - slider, friction)
+                };
+                let analytic = force_vector(&assembled);
+                let scale = analytic.iter().fold(0.0f64, |m, f| m.max(f.abs()));
+                assert!(scale > 0.0);
+                let mut probe = base.clone();
+                for dof in 0..12 {
+                    probe[dof] = base[dof] + FD_STEP;
+                    let forward = energy(&fixture, &probe);
+                    probe[dof] = base[dof] - FD_STEP;
+                    let backward = energy(&fixture, &probe);
+                    probe[dof] = base[dof];
+                    let derivative = (forward - backward) / (2.0 * FD_STEP_F64);
+                    assert!(
+                        (analytic[dof] - derivative).abs() <= 2.0e-2 * scale,
+                        "{friction:?} {share} dof {dof}: {} against {derivative}",
+                        analytic[dof]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_friction_moment_stops_at_its_limit() {
+        let friction = (0.3f32, 0.1f32);
+        // At its rest angle the elastic spring is silent, and off it by one
+        // radian it shows what a unit of angle pulls with.
+        let mut elastic = Bending::book(FLAP_B_BENT, hinge_material(1.0e5));
+        let angle = elastic.angle_at(&elastic.start_of_step()) as f32;
+        elastic.hinge_prop_mut().rest_angle = angle - 1.0;
+        let unit = force_vector(&elastic.assemble(0.01).unwrap());
+        let mut fixture = rubbing(friction);
+        fixture.hinge_prop_mut().rest_angle = angle;
+        for stretch in [0.0f32, 0.02, -0.05, 0.1, -0.11, 0.5, -1.5, 3.0] {
+            let Bending { state, device, .. } = &mut fixture;
+            state.bend_friction.hinge.seed(device, &[angle - stretch]).unwrap();
+            let force = force_vector(&fixture.assemble(0.01).unwrap());
+            let asked = f64::from(friction.0 * (stretch / friction.1).clamp(-1.0, 1.0));
+            let size = unit.iter().fold(0.0f64, |m, f| m.max(f.abs()));
+            for (f, u) in force.iter().zip(&unit) {
+                assert!((f - asked * u).abs() < 1e-4 * size, "{stretch}: {f} against {}", asked * u);
+            }
+        }
+    }
+
+    #[test]
+    fn the_hinge_hessian_with_friction_is_positive_semidefinite() {
+        for friction in FRICTIONS {
+            for slider in [-3.0f32, -0.7, 0.0, 0.9, 2.9] {
+                let mut fixture = rubbing(friction);
+                fixture.hinge_prop_mut().rest_angle = 2.5;
+                let Bending { state, device, .. } = &mut fixture;
+                state.bend_friction.hinge.seed(device, &[slider]).unwrap();
+                let assembled = fixture.assemble(0.01).unwrap();
+                let dense = na::DMatrix::from_fn(12, 12, |r, c| f64::from(assembled.dense[12 * r + c]));
+                let values = (0.5 * (&dense + dense.transpose())).symmetric_eigen().eigenvalues;
+                assert!(values.max() > 0.0);
+                assert!(values.min() > -1e-5 * values.max(), "{friction:?} {slider}: {values}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hinge_without_friction_reads_no_slider() {
+        // The range alone does nothing, and a slider that is no number reaches
+        // no bit of the force or the Hessian, damped or not.
+        let material = HingeParam { bend_damping: 0.01, ..hinge_material(1.0e5) };
+        let mut plain = Bending::book(FLAP_B_BENT, material);
+        let mut other =
+            Bending::book(FLAP_B_BENT, HingeParam { bend_friction_range: 10.0, ..material });
+        let Bending { state, device, .. } = &mut other;
+        state.bend_friction.hinge.seed(device, &[f32::NAN]).unwrap();
+        let moved: Vec<f32> = plain.start_of_step().iter().map(|x| x * 1.01).collect();
+        let (a, b) = (plain.assemble_at(&moved, 0.01).unwrap(), other.assemble_at(&moved, 0.01).unwrap());
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&a.force), bits(&b.force));
+        assert_eq!(bits(&a.dense), bits(&b.dense));
+    }
+
+    #[test]
+    fn the_slider_starts_at_the_pose_follows_past_the_range_and_only_dissipates() {
+        use crate::driver::bend_friction;
+        let friction = (0.3f32, 0.1f32);
+        let law = |hinge: &mut Bending| {
+            let Bending { state, device, .. } = hinge;
+            bend_friction::snapshot(device, state).unwrap().hinge[0]
+        };
+        let mut fixture = rubbing(friction);
+        // The hinge turned to each of these angles in turn, past half a turn too.
+        let turned = |fixture: &mut Bending, turn: f32| {
+            let mut pose = fixture.start_of_step();
+            // Flap b swung about the shared edge.
+            let (o, e) = (na::Vector3::from(SHARED_A), na::Vector3::from(SHARED_B));
+            let axis = na::Unit::new_normalize(e - o);
+            let arm = na::Rotation3::from_axis_angle(&axis, turn) * (na::Vector3::from(FLAP_B_BENT) - o) + o;
+            pose[9..].copy_from_slice(arm.as_slice());
+            let Bending { state, device, .. } = &mut *fixture;
+            state.positions.seed(device, &pose).unwrap();
+            fixture.angle_at(&pose) as f32
+        };
+        let start = turned(&mut fixture, 0.4);
+        {
+            let Bending { state, device, .. } = &mut fixture;
+            assert!(bend_friction::snapshot(device, state).unwrap().hinge.is_empty());
+            bend_friction::open(device, state).unwrap();
+        }
+        let mut slider = law(&mut fixture);
+        assert_eq!(slider, start);
+        let mut slid = 0;
+        for k in 0..400 {
+            let angle = turned(&mut fixture, 0.4 + 3.0 * (0.05 * k as f32).sin());
+            let Bending { state, device, .. } = &mut fixture;
+            bend_friction::open(device, state).unwrap();
+            bend_friction::commit(device, state).unwrap();
+            let after = law(&mut fixture);
+            let stretch = bend_friction::slider_stretch(angle, after);
+            let moved = bend_friction::slider_stretch(after, slider);
+            assert!(stretch.abs() <= friction.1 + 1e-5, "step {k}: {stretch}");
+            // The slider moves only at the limit, and the way it is pulled.
+            assert!(moved == 0.0 || (stretch.abs() > friction.1 - 1e-5 && moved * stretch > 0.0), "step {k}");
+            slid += usize::from(moved != 0.0);
+            slider = after;
+        }
+        assert!(slid > 200 && slid < 400, "slid in {slid} of 400 steps");
+        // Friction turned off lets go, and turned on again starts anew.
+        let angle = turned(&mut fixture, 1.0);
+        for (kept, expected) in [(0.0f32, None), (0.3, Some(angle))] {
+            let Bending { state, device, .. } = &mut fixture;
+            state.param_hinge.at()[0].bend_friction = kept;
+            state.param_hinge.upload(device).unwrap();
+            bend_friction::open(device, state).unwrap();
+            assert_eq!(bend_friction::snapshot(device, state).unwrap().hinge.first().copied(), expected);
+        }
+        // What a checkpoint holds comes back, and another scene's does not.
+        let Bending { state, device, .. } = &mut fixture;
+        let saved = bend_friction::Slider { hinge: vec![0.25], seam: vec![0.5, 0.75] };
+        bend_friction::restore(device, state, &saved).unwrap();
+        bend_friction::open(device, state).unwrap();
+        assert_eq!(bend_friction::snapshot(device, state).unwrap(), saved);
+        let foreign = bend_friction::Slider { hinge: vec![0.0; 2], seam: Vec::new() };
+        assert!(bend_friction::restore(device, state, &foreign).is_err());
     }
 
     #[test]
@@ -5917,6 +5877,90 @@ pub(crate) mod tests {
         }
     }
 
+    /// Two stitch lines that cross at vertex 1, off their rest lengths and rest
+    /// angles: the force is the slope of the springs' and the bends' energy.
+    #[test]
+    fn stitch_lines_that_cross_follow_the_slope_of_their_energy() {
+        use crate::stitch_line::{sites, LineEdge};
+        let line = |a, b, line| LineEdge { vertex: [a, b], line, stretch: 0.0, bend: 0.0, shorten: 0.0 };
+        let lines = [line(0, 1, 3), line(1, 2, 3), line(4, 1, 8), line(1, 3, 8)];
+        let (stretch, bend) = ([40.0f32, 40.0, 25.0, 25.0], [3.0e5f32, 3.0e5, 7.0e5, 7.0e5]);
+        let (rest, weight) = ([0.9f32, 1.1, 1.0, 0.8], 0.25f32);
+        let (mass, angle) = ([0.3f32, 0.2], [2.6f32, std::f32::consts::PI]);
+        let place = [[-1.0, 0.0, 0.25], [0.0, 0.0, 0.0], [1.0, 0.5, 0.0], [0.0, 1.0, 0.5], [0.25, -1.0, 0.0]];
+
+        let mut scene = TestScene::new(5);
+        for (v, [x, y, z]) in place.into_iter().enumerate() {
+            scene.place(v, x, y, z);
+        }
+        let found = sites(&lines);
+        assert_eq!(found.iter().map(|s| s.layer).collect::<Vec<_>>(), [0, 1]);
+        let vec2 = |v: Vec<[u32; 2]>| v.into_iter().map(Vec2u::from).collect::<Vec<_>>();
+        scene.data.line_edge = CVec::from(&vec2(lines.iter().map(|e| e.vertex).collect())[..]);
+        scene.data.line_prop = CVec::from(
+            &(0..4)
+                .map(|i| EdgeProp { length: rest[i], mass: weight, param_index: i as u32, ..Default::default() })
+                .collect::<Vec<_>>()[..],
+        );
+        scene.data.line_param = CVec::from(
+            &(0..4)
+                .map(|i| EdgeParam { stiffness: stretch[i], bend: bend[i], ..Default::default() })
+                .collect::<Vec<_>>()[..],
+        );
+        scene.data.line_node =
+            CVec::from(&found.iter().map(|s| Vec3u::from(s.node)).collect::<Vec<_>>()[..]);
+        scene.data.line_site_edge = CVec::from(&vec2(found.iter().map(|s| s.edge).collect())[..]);
+        scene.data.line_layer = CVec::from(&[0u32, 1][..]);
+        scene.data.line_site_mass = CVec::from(&mass[..]);
+        scene.data.line_site_angle = CVec::from(&angle[..]);
+        install_pattern(&mut scene.data, 5);
+        let mut state = SolverState::default();
+        let mut device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe { state.allocate(&mut device, &scene.data) }.expect("the fixture allocates");
+        clear_force(&mut device, &mut state);
+        let iterate = positions_of(&scene);
+        crate::driver::state::reseed_positions(&mut device, &mut state, &scene.data);
+        crate::driver::state::reseed_committed(&mut device, &mut state, &scene.data);
+        crate::driver::state::reseed_pattern(&mut device, &mut state, &scene.data);
+        state.eval_x.seed(&mut device, &iterate).expect("the fixture seeds the buffer");
+        // Safety: as above, and the matrix borrows the scene's own pattern.
+        unsafe {
+            let mut fixed = FixedCsr::adopt_from_dataset(
+                &mut device, state.fixed_pattern_refs(), &scene.data, Default::default()).unwrap();
+            crate::driver::stitch_line::State::assemble(&mut state, &mut device, &mut fixed, 0.01).unwrap();
+        }
+        let force = force_of(&mut device, &mut state);
+
+        let energy = |x: &[f64]| -> f64 {
+            let at = |v: u32| na::Vector3::from_column_slice(&x[3 * v as usize..3 * v as usize + 3]);
+            let mut sum = 0.0;
+            for (i, e) in lines.iter().enumerate() {
+                let l0 = f64::from(rest[i]);
+                let l = (at(e.vertex[1]) - at(e.vertex[0])).norm();
+                sum += 0.5 * f64::from(stretch[i] * weight) * (l - l0).powi(2) / l0;
+            }
+            for (s, site) in found.iter().enumerate() {
+                let (a, b) = (at(site.node[0]) - at(site.node[1]), at(site.node[2]) - at(site.node[1]));
+                let turn = a.cross(&b).norm().atan2(a.dot(&b)) - f64::from(angle[s]);
+                let half = 0.5 * f64::from(rest[site.edge[0] as usize] + rest[site.edge[1] as usize]);
+                let stiffness = f64::from(bend[site.edge[0] as usize] * mass[s]) * 1e-4 / (half * half);
+                sum += 0.5 * stiffness * turn * turn;
+            }
+            sum
+        };
+        let x: Vec<f64> = iterate.iter().map(|&v| f64::from(v)).collect();
+        for k in 0..15 {
+            let shifted = |h: f64| { let mut y = x.clone(); y[k] += h; energy(&y) };
+            let slope = (shifted(1e-5) - shifted(-1e-5)) / 2e-5;
+            assert!(
+                (f64::from(force[k]) - slope).abs() < 1e-4 * (1.0 + slope.abs()),
+                "coordinate {k}: {} against {slope}", force[k]
+            );
+        }
+        assert!(force.iter().any(|f| f.abs() > 0.1));
+    }
+
     #[test]
     fn a_rod_at_its_rest_length_carries_no_stretch_force() {
         // `l == l0` makes the extension exactly zero, so the force is zero
@@ -6033,8 +6077,8 @@ pub(crate) mod tests {
     fn the_slot_replay_deposit_agrees_with_the_row_search() {
         // THE DEFAULT DEPOSIT AGAINST ITS OWN A/B ARM.
         // `builder.rs` precomputes one CSR slot per stored block and the
-        // deposit uses it; `PPF_SLOT_REPLAY=0` ships an empty
-        // table and the row search runs instead. Both must land the same
+        // deposit uses it; a fixture that ships no
+        // table runs the row search instead. Both must land the same
         // Hessian, which is what makes the table an optimization of the lookup
         // rather than a second opinion about the matrix.
         //
@@ -6503,7 +6547,7 @@ pub(crate) mod tests {
             // matrix borrows the scene's own pattern tables.
             let (force, dense) = unsafe {
                 let mut fixed = FixedCsr::adopt_from_dataset(device, state.fixed_pattern_refs(), &scene.data, Default::default())?;
-                rod_bend(device, &scene.data, state, &mut fixed, dt)?;
+                rod_bend(device,state, &mut fixed, dt)?;
                 // The dense reference reads the mirror, which the assembly
                 // dispatch above invalidated. Download before reading.
                 fixed.download(device)?;
@@ -7070,7 +7114,7 @@ pub(crate) mod tests {
     ///
     /// THE REST SHAPE IS THE UNIT RIGHT TRIANGLE IN THE XY PLANE, as the
     /// membrane fixture's is, so `inv_rest2x2` is the identity, `F` is exactly
-    /// the pair of deformed edge vectors and `convert_force`'s three material
+    /// the pair of deformed edge vectors and `face_convert_force`'s three material
     /// gradients are `(-1, -1)`, `(1, 0)` and `(0, 1)`. A stretch along x then
     /// puts `F` at `diag(a, 1)`, whose SVD is exact, and every expected value
     /// below follows by hand.
@@ -7525,7 +7569,7 @@ pub(crate) mod tests {
         //
         // ANNIHILATING A TRANSLATION is the structural one. The energy is a
         // function of the deformation gradient alone, which is translation
-        // invariant, and `convert_hessian`'s three material gradients sum to
+        // invariant, and `face_convert_hessian`'s three material gradients sum to
         // zero, so a uniform shift of all three vertices is exactly in the null
         // space. A block written to the wrong pair of vertices breaks that while
         // leaving the matrix symmetric and PSD.
@@ -8031,7 +8075,7 @@ pub(crate) mod tests {
     /// DEFAULTS.
     ///
     /// IT TAKES TWO FACES, AND ONE WOULD NOT DO. With one
-    /// face, excluding it leaves the active list EMPTY and `shell_membrane`
+    /// face, excluding it leaves NO face in and `shell_membrane`
     /// returns before dispatching anything, so the assertion would hold with the
     /// gate deleted. The second face keeps the dispatch alive; vertex 0 belongs to
     /// the excluded face alone and vertex 3 to the other, so one asserts the
@@ -8368,6 +8412,185 @@ pub(crate) mod tests {
                      {measured}, over a largest entry of {scale}"
                 );
             }
+        }
+    }
+
+    /// The force and the diagonal block `momentum` puts on the vertices of one
+    /// triangle that goes from `start` to `end` in a step of `dt`, each vertex
+    /// with this area and mass. The inertia target is the start pose.
+    fn momentum_row(dt: f32, param: &ParamSet, area: f32, mass: f32, start: &[f32], end: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut scene = TestScene::new(3).with_faces(&[Vec3u::new(0, 1, 2)]);
+        let incident: Vec<Vec<u32>> = vec![vec![0]; 3];
+        scene.data.mesh.neighbor.vertex.face = CVecVec::from(&incident[..]);
+        for prop in scene.vertex_props_mut() {
+            prop.area = area;
+            prop.mass = mass;
+        }
+        let mut state = SolverState::default();
+        let mut device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe { state.allocate(&mut device, &scene.data) }.expect("the scene allocates");
+        // A step stages these every time, empty or not.
+        state.stash_pins(&mut device, &[], &[]).expect("no pins");
+        state.stash_torque(&mut device, &[], &[]).expect("no torque");
+        state.positions.seed(&mut device, start).expect("start pose");
+        // The step before moved as this one does, over `prev_dt`.
+        let before: Vec<f32> = start.iter().zip(end).map(|(a, b)| a - (b - a) * param.prev_dt / dt).collect();
+        state.positions_prev.seed(&mut device, &before).expect("pose before");
+        state.target.seed(&mut device, start).expect("target");
+        state.eval_x.seed(&mut device, end).expect("iterate");
+        state.force.seed(&mut device, &[0.0; 9]).expect("force");
+        state.diagonal.write(&mut device, 0, &[0.0; 27]).expect("diagonal");
+        // Safety: the state was sized for this scene, and `param` is live.
+        unsafe { momentum(&mut device, param, &mut state, dt) }.expect("the row assembles");
+        state.force.download(&mut device).expect("force reads back");
+        let mut diagonal = vec![0.0f32; 27];
+        state.diagonal.read(&mut device, 0, &mut diagonal).expect("diagonal reads back");
+        (state.force.host()[..9].to_vec(), diagonal)
+    }
+
+    /// What the air alone puts on massless vertices moving at `velocity`.
+    fn drag(dt: f32, velocity: [f32; 3], wind: Vec3f, vertex_damping: f32) -> (Vec<f32>, Vec<f32>) {
+        let start: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let end: Vec<f32> = start.iter().enumerate().map(|(k, x)| x + dt * velocity[k % 3]).collect();
+        // Safety: `ParamSet` is a repr(C) record of floats, integers, bools and
+        // C-like enums whose first variant is zero.
+        let mut param: ParamSet = unsafe { std::mem::zeroed() };
+        param.wind = wind;
+        param.air_density = 1e-3;
+        param.air_friction = 0.2;
+        param.isotropic_air_friction = vertex_damping;
+        momentum_row(dt, &param, 0.5, 0.0, &start, &end)
+    }
+
+    #[test]
+    fn the_drag_of_a_moving_sheet_does_not_depend_on_the_step() {
+        // The drag once grew as 1 / dt: a quarter of the step gave four times
+        // the force at the same velocity. The expected values are the ones the
+        // step of 0.01 s has always had: per vertex, area 0.5 times density
+        // 1e-3 over 0.01 s, at 0.2 of that along the surface, and the vertex
+        // damping over 0.01 s in every direction.
+        let velocity = [2.0f32, 0.0, 3.0];
+        let near = |got: f32, want: f32| (got - want).abs() <= 2e-3 * want.abs().max(1e-3);
+        for damping in [0.0f32, 1e-3] {
+            for dt in [0.01f32, 0.0025, 0.001] {
+                let (force, diagonal) = drag(dt, velocity, Vec3f::zeros(), damping);
+                let across = 0.05 + damping / 0.01;
+                let along = 0.2 * 0.05 + damping / 0.01;
+                for vertex in 0..3 {
+                    let f = &force[3 * vertex..3 * vertex + 3];
+                    assert!(
+                        near(f[0], along * velocity[0]) && near(f[1], 0.0) && near(f[2], across * velocity[2]),
+                        "dt {dt}, damping {damping}, vertex {vertex}: {f:?}"
+                    );
+                    // The derivative of the force in the end position: 1 / dt
+                    // times its derivative in the velocity.
+                    let h = &diagonal[9 * vertex..9 * vertex + 9];
+                    assert!(
+                        near(h[0] * dt, along) && near(h[4] * dt, along) && near(h[8] * dt, across),
+                        "dt {dt}, damping {damping}, vertex {vertex}: {h:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_coefficient_makes_the_drag_that_of_real_air() {
+        // 1/2 density coefficient speed^2 on a surface facing the flow, at any
+        // step, also after a step of another length; the speed is the one
+        // relative to the wind.
+        let (density, coefficient, area) = (1.2f32, 1.1f32, 0.5f32);
+        for (speed, wind) in [(0.5f32, 0.0f32), (2.0, 0.0), (0.0, -3.0), (2.0, -1.0)] {
+            for (dt, before) in [(0.01f32, 0.01f32), (0.0025, 0.01), (0.01, 0.0025)] {
+                let start: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                let end: Vec<f32> =
+                    start.iter().enumerate().map(|(k, x)| if k % 3 == 2 { x + dt * speed } else { *x }).collect();
+                // Safety: as in `drag`.
+                let mut param: ParamSet = unsafe { std::mem::zeroed() };
+                param.prev_dt = before;
+                // The gust is at three quarters and an eighth at time 0.
+                param.wind = Vec3f::new(0.0, 0.0, wind / 0.875);
+                param.air_density = density;
+                param.air_drag_coefficient = coefficient;
+                param.air_friction = 0.2;
+                let (force, _) = momentum_row(dt, &param, area, 0.0, &start, &end);
+                let want = 0.5 * density * coefficient * area * (speed - wind) * (speed - wind);
+                assert!((force[2] - want).abs() < 1e-2 * want, "speed {speed}, wind {wind}, dt {dt}: {} for {want}", force[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_low_speed_drag_adds_to_either_law() {
+        let (low, area, dt) = (0.65f32, 0.5f32, 0.01f32);
+        for (density, coefficient) in [(0.0f32, 0.0f32), (0.007, 0.0), (1.2, 1.2), (0.0, 1.2)] {
+            for speed in [0.02f32, 1.5] {
+                let start: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                let end: Vec<f32> =
+                    start.iter().enumerate().map(|(k, x)| if k % 3 == 2 { x + dt * speed } else { *x }).collect();
+                let push = |low: f32| {
+                    // Safety: as in `drag`.
+                    let mut param: ParamSet = unsafe { std::mem::zeroed() };
+                    param.prev_dt = dt;
+                    param.air_density = density;
+                    param.air_drag_coefficient = coefficient;
+                    param.air_drag_low_speed = low;
+                    momentum_row(dt, &param, area, 0.0, &start, &end).0[2]
+                };
+                let (more, want) = (push(low) - push(0.0), low * area * speed);
+                assert!((more - want).abs() < 1e-2 * want, "density {density}, speed {speed}: {more} for {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fix_xz_hessian_is_the_derivative_of_its_force() {
+        // The hessian once multiplied by dt^2 where the force divides by it, so
+        // the system carried next to none of the hold's stiffness. The force is
+        // linear in x and z at a fixed height, so a wide difference has no
+        // truncation error. One vertex is in the ramp and two are above it.
+        let start: [f32; 9] = [0.0, 1.5, 0.0, 1.0, 3.0, 0.0, 0.0, 4.0, 1.0];
+        let mass = 0.25f32;
+        // Safety: as in `drag`.
+        let mut param: ParamSet = unsafe { std::mem::zeroed() };
+        param.fix_xz = 1.0;
+        for dt in [0.01f32, 0.0025] {
+            let row = |end: &[f32]| momentum_row(dt, &param, 0.0, mass, &start, end);
+            let (_, diagonal) = row(&start);
+            for (vertex, ramp) in [(0, 0.5f32), (1, 1.0), (2, 1.0)] {
+                for axis in [0, 2] {
+                    let reach = 0.125f32;
+                    let (mut ahead, mut behind) = (start, start);
+                    ahead[3 * vertex + axis] += reach;
+                    behind[3 * vertex + axis] -= reach;
+                    let (ahead, behind) = (row(&ahead).0, row(&behind).0);
+                    for along in 0..3 {
+                        let slope = (ahead[3 * vertex + along] - behind[3 * vertex + along]) / (2.0 * reach);
+                        let held = diagonal[9 * vertex + 3 * axis + along];
+                        let scale = mass / (dt * dt);
+                        assert!(
+                            (slope - held).abs() <= 1e-3 * scale,
+                            "dt {dt}, vertex {vertex}, d force {along} / d {axis}: {slope} against {held}"
+                        );
+                        // Inertia and the hold, both over dt^2.
+                        let want = if along == axis { (1.0 + ramp) * scale } else { 0.0 };
+                        assert!((slope - want).abs() <= 1e-3 * scale, "dt {dt}, vertex {vertex}: {slope}, {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sheet_moving_with_the_wind_has_no_drag_at_any_step() {
+        // At time 0 the gust stands at 7/8 of the wind.
+        let wind = Vec3f::new(1.0, 0.0, 4.0);
+        for dt in [0.01f32, 0.0025] {
+            let (force, _) = drag(dt, [0.875, 0.0, 3.5], wind, 0.0);
+            assert!(force.iter().all(|f| f.abs() < 1e-5), "dt {dt}: {force:?}");
+            let (force, _) = drag(dt, [0.0; 3], wind, 0.0);
+            assert!((force[2] + 0.05 * 3.5).abs() < 1e-4, "dt {dt}: {force:?}");
         }
     }
 }

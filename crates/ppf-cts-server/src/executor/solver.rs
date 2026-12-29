@@ -534,14 +534,17 @@ async fn running_solver(
     use ppf_cts_formats::status::lock;
     let asked_to_stop = || output_dir.join(TERMINATE_REQUEST).disk_try_exists();
     // A run that wrote its outcome is ending, whoever holds the lock now. One
-    // whose record the launch removed is ending while a solver it saw then
-    // still runs, and no longer: held for the whole grace, a run started
-    // outside after that solver exited read as the ending one and was killed.
-    // With none seen (the lock's holder not named as the project's), which
-    // run holds it is not known, and it stays the ending one, as before.
+    // whose record the launch removed stays the ending one until a solver of
+    // the project that the launch did not see appears: that one is a run
+    // started outside since, and following it kills nothing. That the seen
+    // solver is gone from the scan shows nothing of the kind: an exiting
+    // process stops being named as the project's (on Windows its command line
+    // can no longer be read) while it still holds the lock, and read as a
+    // live run it was followed, so a resume sent right after Save and Quit
+    // started no solver and reported that run's exit as a crash.
     let ended = || {
         record_ended(output_dir)
-            || ending.is_some_and(|seen| seen.is_empty() || own_solvers(root).iter().any(|p| seen.contains(p)))
+            || ending.is_some_and(|seen| own_solvers(root).iter().all(|p| seen.contains(p)))
     };
     let deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
     loop {
@@ -573,6 +576,11 @@ fn remove_sentinel(path: &std::path::Path) -> std::io::Result<()> {
         _ => Ok(()),
     }
 }
+
+/// The environment variable cmd.exe reads the run script's path from.
+#[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
+use ppf_cts_formats::files::LAUNCHER_ENV;
 
 /// Spawn the solver subprocess. Build a shell command from the
 /// per-project `command.sh` (or `command.bat` on Windows), run it
@@ -608,7 +616,7 @@ pub(super) async fn launch_solver(
     let end = |error: String| async {
         let (now, now_epoch) = engine.state_and_epoch();
         if in_run(&now, now_epoch) {
-            end_unlaunched_run(engine, epoch, state.resumable, error).await;
+            end_unlaunched_run(engine, &root, epoch, state.resumable, error).await;
         }
     };
     if root.is_empty() {
@@ -761,6 +769,12 @@ pub(super) async fn launch_solver(
         // nor a launch that dies before the solver wipes its output removes
         // them, so that crash would carry the earlier run's positions.
         INTERSECTION_RECORDS_JSON,
+        // A resumed run that still eases writes its own report again.
+        ppf_cts_formats::files::REST_EASING,
+        // So does a run with stitches.
+        ppf_cts_formats::files::STITCH_GAP,
+        // And one resumed from after its stitches joined.
+        ppf_cts_formats::files::STITCH_JOIN,
     ] {
         // One that cannot be removed stays for the monitor to read as this
         // run's: the launch is refused instead.
@@ -812,37 +826,26 @@ pub(super) async fn launch_solver(
         return LaunchOutcome::NotStarted;
     }
 
-    // Build the command. On Windows the run script is a .bat file cmd.exe runs
-    // by its name RELATIVE to the project root, the child's working directory,
-    // so no part of the user's path is on cmd.exe's command line. A full path
-    // there is read again by cmd, which drops the quotes around one holding
-    // `&`, `(`, `)` or `^` (`C:\Program Files (x86)\...`, a folder named
-    // `ppf (1)`), and the standard library refuses to start a batch file whose
-    // path holds `%` or `^`. The script itself names everything by full path.
-    // The switches are the ones the standard library starts a batch file with:
-    // extensions on, delayed expansion off (a `!` stays a `!`), no AutoRun. On
-    // Unix the script goes to bash, so it doesn't need its execute bit set.
+    // Build the command. On Windows the run script is a .bat file that cmd.exe
+    // takes from the environment variable `LAUNCHER_ENV`, so no part of the
+    // user's path is on its command line. A full path there is read again by
+    // cmd, which drops the quotes around one holding `&`, `(`, `)` or `^`
+    // (`C:\Program Files (x86)\...`, a folder named `ppf (1)`), and the
+    // standard library refuses to start a batch file whose path holds `%` or
+    // `^`. A name relative to the working directory does not work either: cmd
+    // cannot have a network (`\\server\share`) working directory and moves to
+    // the Windows folder. The variable is expanded once, inside quotes, and
+    // `/s` keeps those quotes; `raw_args` below is that part. The switches are
+    // the ones the standard library starts a batch file with: extensions on,
+    // delayed expansion off (a `!` stays a `!`), no AutoRun. The script itself
+    // names everything by full path. On Unix the script goes to bash, so it
+    // doesn't need its execute bit set.
     #[cfg(target_os = "windows")]
     let (program, args, cmd_path): (std::ffi::OsString, Vec<String>, PathBuf) = {
         let cmd_path = session_dir.join(ppf_cts_formats::files::COMMAND_BAT);
         (
             "cmd.exe".into(),
-            vec![
-                "/e:ON".into(),
-                "/v:OFF".into(),
-                "/d".into(),
-                "/c".into(),
-                format!(
-                    "{}\\{}",
-                    ppf_cts_formats::files::SESSION_DIR,
-                    ppf_cts_formats::files::COMMAND_BAT
-                ),
-                // Use ``--load=N`` (single token) instead of two
-                // separate args: the solver's clap parser treats a
-                // bare ``-1`` as a flag and rejects it ("Found
-                // argument '-1' which wasn't expected").
-                format!("--load={}", load),
-            ],
+            ["/e:ON", "/v:OFF", "/d", "/s", "/c"].map(String::from).into(),
             cmd_path,
         )
     };
@@ -892,8 +895,12 @@ pub(super) async fn launch_solver(
     } else {
         cmd.env(ppf_cts_formats::status::RESUMED_FROM_ENV, &resumed_from);
     }
-    cmd.args(&args)
-        .current_dir(&root)
+    cmd.args(&args);
+    // Use ``--load=N`` (single token) here as on Unix above.
+    #[cfg(target_os = "windows")]
+    cmd.env(LAUNCHER_ENV, &cmd_path)
+        .raw_arg(format!("\"\"%{LAUNCHER_ENV}%\" --load={load}\""));
+    cmd.current_dir(&root)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(stdout_file))
         .stderr(std::process::Stdio::from(stderr_file));
@@ -1003,13 +1010,14 @@ pub(super) async fn launch_solver_supervised(
         let state = state.clone();
         tokio::spawn(async move { launch_solver(&engine, &state, epoch, resume_from).await })
     };
-    supervised_outcome(engine, epoch, state.resumable, task).await
+    supervised_outcome(engine, &state.root, epoch, state.resumable, task).await
 }
 
 /// The outcome of the launch `task`, or, for one that ended without one,
 /// its run ended with why.
 async fn supervised_outcome(
     engine: &ServerEngine,
+    root: &str,
     epoch: u64,
     resumable: bool,
     task: tokio::task::JoinHandle<LaunchOutcome>,
@@ -1032,6 +1040,7 @@ async fn supervised_outcome(
     };
     end_unlaunched_run(
         engine,
+        root,
         epoch,
         resumable,
         format!("The solver's launch stopped without an outcome ({why}); start again."),
@@ -1040,7 +1049,7 @@ async fn supervised_outcome(
     LaunchOutcome::NotStarted
 }
 
-async fn end_unlaunched_run(engine: &ServerEngine, epoch: u64, resumable: bool, error: String) {
+async fn end_unlaunched_run(engine: &ServerEngine, root: &str, epoch: u64, resumable: bool, error: String) {
     log::error!(target: "ppf::solver", "DoLaunchSolver: {error}");
     // The error and the end of the run, as one step: dispatched apart, a
     // Terminate between them ended the run first, the end was then dropped
@@ -1049,6 +1058,43 @@ async fn end_unlaunched_run(engine: &ServerEngine, epoch: u64, resumable: bool, 
         .dispatch_all_in_epoch(vec![Event::ErrorOccurred { error }, Event::SolverFinished { resumable }], epoch)
         .unwrap_or_default();
     super::execute_re_entrant(engine, effects).await;
+    // A Save and Quit taken for this run has no run to read it, and would stay
+    // for the next one started outside. Left where a solver holds the session:
+    // the request may be that run's.
+    let output = ppf_cts_formats::files::session_output_dir(std::path::Path::new(root));
+    match ppf_cts_formats::status::lock::is_held_by_other(&output) {
+        Ok(false) => super::session::forget_save_request(engine, std::path::Path::new(root)).await,
+        Ok(true) => {}
+        Err(e) => log::error!(
+            target: "ppf::solver",
+            "whether a run holds {} is not known, so its save request is left: {e}",
+            output.display()
+        ),
+    }
+}
+
+/// Copy the shell to `bin`, a solver's name, and say whether it can be run.
+///
+/// A program and not a script, because macOS reports a script as its
+/// interpreter. There `/bin/sh` runs another shell in its place, so bash is
+/// copied, and the copy is signed again: macOS kills a copy of one of its own
+/// programs at once. Copied by a child, so this process never holds the file
+/// open for writing when another test forks.
+#[cfg(all(test, unix))]
+fn copy_shell_as_solver(bin: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mac = cfg!(target_os = "macos");
+    let ran = |program: &str, args: &[&std::ffi::OsStr]| {
+        std::process::Command::new(program).args(args).status().is_ok_and(|s| s.success())
+    };
+    let shell = if mac { "/bin/bash" } else { "/bin/sh" };
+    ran("cp", &[shell.as_ref(), bin.as_ref()])
+        && ppf_cts_disk::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).is_ok()
+        && (!mac
+            || ran(
+                "/usr/bin/codesign",
+                &["--force".as_ref(), "--sign".as_ref(), "-".as_ref(), bin.as_ref()],
+            ))
 }
 
 /// A process the solver scan takes for a running solver of the project whose
@@ -1061,19 +1107,15 @@ async fn end_unlaunched_run(engine: &ServerEngine, epoch: u64, resumable: bool, 
 pub(crate) fn test_solver(
     output: &std::path::Path,
 ) -> Option<(tempfile::TempDir, std::process::Child)> {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
+    crate::engine::keep_test_scans_in_their_process_tree();
     let dir = tempfile::tempdir().ok()?;
     let bin = dir.path().join("ppf-contact-test");
-    let written = Command::new("sh")
-        .arg("-c")
-        .arg(format!("printf '#!/bin/sh\\nread line\\n' > '{}'", bin.display()))
-        .status();
-    if !written.is_ok_and(|s| s.success()) {
+    if !copy_shell_as_solver(&bin) {
         return None;
     }
-    ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).ok()?;
     let mut child = Command::new(&bin)
+        .args(["-c", "read line", "solver"])
         .arg("--output")
         .arg(output)
         .stdin(Stdio::piped())
@@ -1100,21 +1142,15 @@ pub(crate) fn test_solver(
 /// ([`kill_test_process`]).
 #[cfg(all(test, unix))]
 pub(crate) fn outside_test_solver(output: &std::path::Path) -> Option<(tempfile::TempDir, u32)> {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     let dir = tempfile::tempdir().ok()?;
     let bin = dir.path().join("ppf-contact-test");
-    let written = Command::new("sh")
-        .arg("-c")
-        .arg(format!("printf '#!/bin/sh\\ni=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done\\n' > '{}'", bin.display()))
-        .status();
-    if !written.is_ok_and(|s| s.success()) {
+    if !copy_shell_as_solver(&bin) {
         return None;
     }
-    ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).ok()?;
     let started = Command::new("sh")
         .arg("-c")
-        .arg(r#""$0" --output "$1" </dev/null >/dev/null 2>&1 & echo $!"#)
+        .arg(r#""$0" -c 'i=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done' solver --output "$1" </dev/null >/dev/null 2>&1 & echo $!"#)
         .arg(&bin)
         .arg(output)
         .output()
@@ -1296,17 +1332,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = launching_engine(dir.path());
         let (_, epoch) = engine.state_and_epoch();
+        // A save taken for the run that never started goes with it.
+        let output = ppf_cts_formats::files::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&output).unwrap();
+        let request = output.join(ppf_cts_formats::files::SAVE_AND_QUIT);
+        ppf_cts_disk::write(&request, "").unwrap();
         let task = tokio::spawn(async { panic!("rig: the launch panicked") });
-        let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
+        let outcome = super::supervised_outcome(&engine, dir.path().to_str().unwrap(), epoch, false, task).await;
         assert_eq!(outcome, LaunchOutcome::NotStarted);
         let s = engine.state();
         assert!(!running(&s, 0), "{s:?}");
         assert!(s.error.contains("rig: the launch panicked"), "{}", s.error);
+        assert!(!request.disk_exists(), "the save request of a run that never started stayed");
 
         let engine = launching_engine(dir.path());
         let (_, epoch) = engine.state_and_epoch();
         let task = tokio::spawn(async { LaunchOutcome::Spawned });
-        let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
+        let outcome = super::supervised_outcome(&engine, dir.path().to_str().unwrap(), epoch, false, task).await;
         assert_eq!(outcome, LaunchOutcome::Spawned);
         assert!(running(&engine.state(), 0));
     }
@@ -1410,5 +1452,37 @@ mod tests {
         super::kill_test_process(pid);
         assert!(matches!(after_exit, super::Running::ThisProject), "the outside run was read as ending");
         assert!(matches!(still_ending, super::Running::Dying));
+    }
+
+    // The ending solver is no longer named as the project's while it still
+    // holds the session (an exiting process), and the scan still sees it, a
+    // child of this server: the session is still the ending one's, not a live
+    // run to follow. Here a child solver that names another session stands in
+    // for the one the scan can no longer attribute.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ending_solver_gone_from_the_scan_is_not_followed() {
+        use ppf_cts_formats::status::lock;
+        let _slot = super::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = super::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let bin = dir.path().join("ppf-contact-test");
+        if !super::copy_shell_as_solver(&bin) {
+            return;
+        }
+        let mut child = std::process::Command::new(&bin)
+            .arg("-c")
+            .arg("i=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done")
+            .spawn()
+            .unwrap();
+        let held = lock::acquire(&out).unwrap();
+        let exiting = [u32::MAX - 7];
+        let running = super::running_solver(&root, &out, Some(&exiting)).await.unwrap();
+        drop(held);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(matches!(running, super::Running::Dying), "an exiting solver was read as a live run");
     }
 }

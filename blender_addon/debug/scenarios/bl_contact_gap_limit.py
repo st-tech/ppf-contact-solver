@@ -14,10 +14,11 @@
 # stiffens against bending, which Gomez-Nogales et al., "Unlocking Thickness
 # Modeling for Codimensional Contact Simulation" (arXiv:2510.10256), name
 # contact locking. "Local Gap Limit" on a group is the percentage of that
-# room the gap may take. Every type with a mesh carries it: on a STATIC
-# collider and a PDRD body, which form no pairs among their own faces, it
-# keeps a gap taken from a large bounding box at the scale of the mesh. The frontend applies it at
-# build, on the mesh the solver ingests (`frontend/_contact_gap_limit_.py`).
+# room the gap may take. A STATIC collider carries it too, where it keeps a gap
+# taken from a large bounding box at the scale of the mesh. A PDRD body has no
+# limit: it has no contact with itself, and a finely meshed one keeps the gap
+# it asks for. The frontend applies the limit at build, on the mesh the solver
+# ingests (`frontend/_contact_gap_limit_.py`).
 #
 # The scene is a SHELL group holding a triangulated sheet whose cells grow by
 # half from one corner to the other and a two-triangle plane, a ROD group
@@ -30,8 +31,8 @@
 #         a new group's limit is 25 percent, and a SOLID, a SHELL and a ROD
 #         group each encode `contact-gap-limit` as 0.25.
 #   B. colliders_and_rigid_bodies_send_it
-#         a STATIC and a PDRD group start at 25 percent and encode
-#         `contact-gap-limit` as 0.25 too.
+#         a STATIC group starts at 25 percent and encodes `contact-gap-limit`
+#         as 0.25 too; a PDRD group sends 0, no limit.
 #   C. the_setting_reaches_the_wire
 #         10 percent encodes as 0.1 and moves the param hash.
 #   D. the_range_is_one_to_fifty
@@ -42,8 +43,8 @@
 #   F. profile_round_trip
 #         a material profile carries it out and back in.
 #   G. panel_row_follows_the_group_type
-#         the contact box draws the limit for SOLID, SHELL, ROD, STATIC and
-#         PDRD, and a ROD draws the absolute pair.
+#         the contact box draws the limit for SOLID, SHELL, ROD and STATIC,
+#         not PDRD, and a ROD draws the absolute pair.
 #   H. session_gaps_are_lowered_per_triangle
 #         after a real build, the session's per-triangle `contact-gap` is the
 #         smaller of the authored gap and a quarter of each triangle's room,
@@ -53,8 +54,9 @@
 #         the same for the chain: the short segment and the two it touches
 #         are lowered, the rest keep the authored gap.
 #   J. colliders_are_lowered_per_face
-#         the STATIC plane's and the PDRD cube's faces are solved at a quarter
-#         of each face's room, below the gap their bounding-box ratio gives.
+#         the STATIC plane's faces are solved at a quarter of each face's room,
+#         below the gap its bounding-box ratio gives, and the PDRD cube's at
+#         that gap itself.
 
 from __future__ import annotations
 
@@ -284,8 +286,8 @@ try:
     dh.record(
         "B_colliders_and_rigid_bodies_send_it",
         all(v == 25.0 for v in collider_defaults.values())
-        and all(v is not None and close(v, 0.25)
-                for v in collider_sent.values()),
+        and collider_sent["STATIC"] is not None and close(collider_sent["STATIC"], 0.25)
+        and collider_sent["PDRD"] == 0.0,
         {"property": collider_defaults, "encoded": collider_sent},
     )
 
@@ -364,7 +366,8 @@ try:
     dh.record(
         "G_panel_row_follows_the_group_type",
         all("contact_gap_limit_percent" in drawn[k]
-            for k in ("SHELL", "ROD", "SOLID", "STATIC", "PDRD"))
+            for k in ("SHELL", "ROD", "SOLID", "STATIC"))
+        and "contact_gap_limit_percent" not in drawn["PDRD"]
         and all("use_group_bounding_box_diagonal" in drawn[k]
                 and "contact_gap_rat" in drawn[k]
                 for k in ("STATIC", "PDRD"))
@@ -400,7 +403,7 @@ try:
     body_faces = sum(len(p.vertices) - 2 for p in body.data.polygons)
     body_authored = COLLIDER_GAP_RAT * math.sqrt(3.0) * CUBE_SIZE * scale
     body_bound = 0.25 * CUBE_SIZE / math.sqrt(2.0) * scale
-    expected_tri += [min(body_authored, body_bound)] * body_faces
+    expected_tri += [body_authored] * body_faces
     floor_authored = COLLIDER_GAP_RAT * math.sqrt(2.0) * 4.0 * scale
     expected_static = [min(floor_authored, 0.25 * room * scale)
                        for room in room_per_element(floor, 0.0)]
@@ -455,7 +458,7 @@ try:
         same_values(static_gap, expected_static)
         and all(g < floor_authored for g in expected_static)
         and body_bound < body_authored
-        and sum(close(g, body_bound) for g in tri_gap) == body_faces,
+        and sum(close(g, body_authored) for g in tri_gap) == body_faces,
         {"static_contact_gap": static_gap, "expected": expected_static,
          "floor_authored": floor_authored, "body_bound": body_bound,
          "body_authored": body_authored, "body_faces": body_faces},

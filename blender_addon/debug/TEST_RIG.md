@@ -369,8 +369,8 @@ device, so it can be unit tested with a plain C++ compiler with no nvcc
 rig, which drives the pipeline around the solver rather than the solver
 math itself.
 
-PDRD exact-rigid polar fit (``rigid_polar_quat`` in
-``crates/ppf-cts-solver/src/kernels/energy/model/pdrd_polar.hpp``):
+PDRD exact-rigid polar fit (``pdrd_polar_quat`` in
+``crates/ppf-cts-solver/src/kernels/energy/model/pdrd_rigid.kernel.cpp``):
 
 ```sh
 make -C crates/ppf-cts-compute/cpu/tests test

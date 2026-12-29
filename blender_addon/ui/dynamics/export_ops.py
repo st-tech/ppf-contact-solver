@@ -49,6 +49,7 @@ from ...i18n.text import iface_, join
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
 from ...core.replace_file import replacing
+from ...core.frame_mark import frame_mark, restore_mark
 from ...core.pc2 import (
     MODIFIER_NAME,
     get_pc2_path,
@@ -258,7 +259,7 @@ class _ExportSimCacheBase(ExportHelper):
         # --- snapshot every piece of state we are about to touch ---
         saved_start = scene.frame_start
         saved_end = scene.frame_end
-        saved_current = scene.frame_current
+        saved_mark = frame_mark(scene)
         saved_step = scene.frame_step
         saved_sel = [(obj, obj.select_get()) for obj in vl.objects]
         saved_active = vl.objects.active
@@ -269,6 +270,7 @@ class _ExportSimCacheBase(ExportHelper):
                 obj.hide_viewport,
                 obj.hide_get(),
                 mod.show_viewport if mod is not None else True,
+                obj.hide_select,
             )
 
         if window is not None:
@@ -287,6 +289,7 @@ class _ExportSimCacheBase(ExportHelper):
                 try:
                     obj.hide_viewport = False
                     obj.hide_set(False)
+                    obj.hide_select = False
                     mod = obj.modifiers.get(MODIFIER_NAME)
                     if mod is not None:
                         mod.show_viewport = True
@@ -311,6 +314,17 @@ class _ExportSimCacheBase(ExportHelper):
             scene.frame_end = export_end
             scene.frame_step = 1
             try:
+                # The exporter writes the selected objects, and selecting one
+                # whose collection forbids selection does nothing.
+                unselected = [
+                    obj.name for obj in objs
+                    if obj.name not in invisible and not obj.select_get()
+                ]
+                if unselected:
+                    raise RuntimeError(iface_(
+                        "Selection is disabled by a collection for: {names}. "
+                        "Allow selecting them, then export again."
+                    ).format(names=", ".join(unselected)))
                 # The exporter writes beside the destination: given the file
                 # itself, one that fails has already emptied or deleted it.
                 with replacing(destination) as staged:
@@ -342,16 +356,17 @@ class _ExportSimCacheBase(ExportHelper):
                 vl.objects.active = saved_active
             except (RuntimeError, ReferenceError):
                 pass
-            for obj, (hide_vp, hide_set, show_vp) in saved_vis.items():
+            for obj, (hide_vp, hide_set, show_vp, hide_select) in saved_vis.items():
                 try:
                     obj.hide_viewport = hide_vp
                     obj.hide_set(hide_set)
+                    obj.hide_select = hide_select
                     mod = obj.modifiers.get(MODIFIER_NAME)
                     if mod is not None:
                         mod.show_viewport = show_vp
                 except (RuntimeError, ReferenceError):
                     pass
-            scene.frame_set(saved_current)
+            restore_mark(scene, saved_mark)
 
         if export_error is not None:
             self.report({"ERROR"}, iface_("Export failed: {error}").format(error=export_error))
@@ -417,6 +432,7 @@ class _ExportSimCacheBase(ExportHelper):
 _USD_EXTS = (".usdc", ".usda", ".usd", ".usdz")
 
 
+# [node] action.export_usd
 # [feature] op:solver.export_usd
 class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
     """Export the simulated mesh sequence as a USD cache.
@@ -478,6 +494,7 @@ class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
         )
 
 
+# [node] action.export_alembic
 # [feature] op:solver.export_alembic
 class SOLVER_OT_ExportAlembic(Operator, _ExportSimCacheBase):
     """Export the simulated mesh sequence as an Alembic (ABC) cache.

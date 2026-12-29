@@ -11,6 +11,8 @@
 import os
 import signal
 import subprocess
+import sys
+import types
 
 import pytest
 
@@ -53,3 +55,41 @@ def test_a_kill_that_can_look_and_finds_nobody_is_clean(monkeypatch):
     report = SK.kill_local_server(9)
     assert report.checked and not report.error and not report.survivors
     assert report.killed == (4242,)
+
+
+def test_a_windows_kill_that_fails_is_reported_not_raised(monkeypatch):
+    def refused(pid):
+        raise OSError("[WinError 5] Access is denied.")
+
+    monkeypatch.setattr(SK, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(SK, "_windows_kill_tree", refused)
+    monkeypatch.setattr(SK, "find_local_listener_pids", lambda port: [4242])
+    report = SK.kill_local_server(9)
+    assert "kill pid 4242" in report.error
+    assert report.survivors == (4242,)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process calls")
+def test_a_windows_kill_ends_the_process_and_what_it_started():
+    """The listener's solver child goes with it, without a taskkill."""
+    parent = subprocess.Popen(
+        [sys.executable, "-c",
+         "import subprocess, sys, time\n"
+         "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+         "print(c.pid, flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE, encoding="utf-8")
+    try:
+        child = int(parent.stdout.readline())
+        assert child in SK._windows_process_tree(parent.pid)
+        assert SK._windows_kill_tree(parent.pid) == []
+        assert parent.wait(timeout=5) == 1
+        assert SK._windows_creation_time(child) is None or child not in _running()
+    finally:
+        parent.kill()
+        parent.stdout.close()
+
+
+def _running():
+    out = subprocess.run(["tasklist", "/NH", "/FO", "CSV"], capture_output=True,
+                         encoding="oem", errors="replace", check=True).stdout
+    return {int(row.split('","')[1]) for row in out.splitlines() if '","' in row}

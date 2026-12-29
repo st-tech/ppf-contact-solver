@@ -53,6 +53,8 @@ class Stitch:
         self.has_w = False
         self.drawable = False
         self.row_count = 0
+        # The layers of cloth over each row of a pleated seam, else None.
+        self.layers = None
         self.shape = "empty"
         self._rows = None
         self._rows_error = None
@@ -137,6 +139,8 @@ def facts_steps(data):
     facts.has_w = "w" in data
     facts.drawable = bool(ind) and bool(w)
     facts.row_count = _length(ind)
+    if isinstance(data.get("layers"), list):
+        facts.layers = np.array(data["layers"], dtype=np.int64)
     if ind and w:
         facts.shape = _shape(ind, w)
         yield

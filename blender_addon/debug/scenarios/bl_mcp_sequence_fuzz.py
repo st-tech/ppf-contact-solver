@@ -36,6 +36,7 @@ NEEDS_EVENT_LOOP = True
 PLATFORMS = ("linux", "win32")
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 # The gate's seeds: fixed, so a failure is the same on every machine.
 GATE_SEEDS = tuple(range(11, 23))

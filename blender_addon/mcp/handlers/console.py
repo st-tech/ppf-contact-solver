@@ -10,6 +10,7 @@ from ..decorators import (
 )
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_console_lines
 @mcp_handler
 def get_console_lines():
@@ -23,9 +24,14 @@ def get_console_lines():
     # making its text block would write the file.
     console_text = bpy.data.texts.get(console.console_name)
     lines = [] if console_text is None else [line.body for line in console_text.lines]
+    # Every message ends with a newline, so the text's last line is the empty
+    # one the cursor is on, not a line of the console.
+    if lines and not lines[-1]:
+        lines.pop()
     return {"console_lines": lines, "line_count": len(lines)}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_latest_error
 @mcp_handler
 def get_latest_error():
@@ -33,16 +39,22 @@ def get_latest_error():
 
     `local_error` is the add-on's error (such as a failed connection).
     `remote_error` is the server's (such as a refused Transfer or solver
-    crash). Each is null when none; `has_errors` is true if either is set.
-    get_remote_status adds `violations` and crash kind.
+    crash). `prepare_refusal` is why the latest Transfer, Update Params, Run
+    or Resume sent nothing because preparing the scene was refused; it stays
+    until the next one. Each is null when none; `has_errors` is true if any
+    is set. get_remote_status adds `violations` and crash kind.
     """
+    from ...core import encode_progress
+
     local_error = com.error
     remote_error = com.server_error
+    refusal = encode_progress.last_refusal()
 
     return {
         "local_error": local_error if local_error else None,
         "remote_error": remote_error if remote_error else None,
-        "has_errors": bool(local_error or remote_error),
+        "prepare_refusal": refusal or None,
+        "has_errors": bool(local_error or remote_error or refusal),
     }
 
 

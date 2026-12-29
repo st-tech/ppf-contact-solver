@@ -43,6 +43,7 @@ NEEDS_BLENDER = True
 # headless-ok: the driver runs synchronously when there is no event loop.
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 
 def _build_driver(ctx: r.ScenarioContext) -> str:

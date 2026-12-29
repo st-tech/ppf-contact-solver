@@ -15,14 +15,24 @@ from mathutils import Vector, kdtree  # pyright: ignore
 from ..core import stitch_cache
 from ..models.collection_utils import find_merge_pair_index
 from ..models.groups import get_addon_data, iterate_active_object_groups, pair_supports_cross_stitch
+from ..core.uuid_registry import with_object_index
 from ..ui.state import get_snap_objects
 from ..core.availability import refuse_when_unavailable
 from ..core.selection import active_object
 from ..core.stepped import Job, drain
+from ..core.op_reports import told
 from ..core.stepped_op import SteppedOperator
+
+# How far a vertex may be from its partner to join a welded seam, as a fraction
+# of its shortest edge: the reach the scene build welds within (WELD_REACH in
+# frontend/_weld_.py).
+_WELD_REACH = 0.25
 
 # Vertices a Python loop handles between two yields, a few milliseconds of work.
 _CHUNK = 2000
+# Points anchored on the target's triangles between two yields: each takes
+# tens of microseconds in Python.
+_ANCHOR_CHUNK = 500
 
 
 def _get_group_type_by_obj(scene, obj):
@@ -73,15 +83,7 @@ def _shipped_world_point_steps(scene, obj):
     the vertex buffer the solver receives and the base mesh's edges and
     triangles.
     """
-    from ..core.pc2 import display_only_modifier_names
-    from ..core.utils import eval_deform_local_positions
-
-    local = eval_deform_local_positions(
-        obj, bpy.context,
-        exclude_modifier_names=display_only_modifier_names(
-            obj, _get_group_type_by_obj(scene, obj),
-        ),
-    )
+    local = _shipped_local_positions(scene, obj)
     mat = obj.matrix_world
     points = []
     if local is None:
@@ -95,6 +97,43 @@ def _shipped_world_point_steps(scene, obj):
         yield
         points.extend(mat @ Vector(co) for co in local[start:start + _CHUNK])
     return points
+
+
+def _shipped_local_positions(scene, obj):
+    """``(N, 3)`` local positions of the pose the encoder ships, or None where
+    no evaluation keeps the vertex count (then the rest positions stand)."""
+    from ..core.pc2 import display_only_modifier_names
+    from ..core.utils import eval_deform_local_positions
+
+    return eval_deform_local_positions(
+        obj, bpy.context,
+        exclude_modifier_names=display_only_modifier_names(
+            obj, _get_group_type_by_obj(scene, obj),
+        ),
+    )
+
+
+def _shipped_world_array(scene, obj):
+    """``_shipped_world_points`` of a mesh as an ``(N, 3)`` float64 array,
+    computed with numpy, bit for bit what ``matrix_world @ co`` gives: the
+    products in float32, the sum in float64, the result rounded to float32."""
+    import numpy as np
+
+    local = _shipped_local_positions(scene, obj)
+    if local is None:
+        vertices = obj.data.vertices
+        local = np.empty(len(vertices) * 3, dtype=np.float32)
+        vertices.foreach_get("co", local)
+    co = np.asarray(local, dtype=np.float32).reshape(-1, 3)
+    mat = np.array(obj.matrix_world, dtype=np.float32)
+    out = np.empty(co.shape, dtype=np.float64)
+    for row in range(3):
+        acc = (mat[row, 0] * co[:, 0]).astype(np.float64)
+        acc += mat[row, 1] * co[:, 1]
+        acc += mat[row, 2] * co[:, 2]
+        acc += float(mat[row, 3])
+        out[:, row] = acc.astype(np.float32)
+    return out
 
 
 def _get_pair_contact_gaps(scene, obj_a, obj_b):
@@ -261,6 +300,79 @@ def _closest_pair_steps(scene, source_points, target_obj, target_type):
             best_src = src
             best_tgt = loc
     return best_src, best_tgt, best_dist
+
+
+def _vertex_tree_steps(points):
+    tree = kdtree.KDTree(len(points))
+    for i, point in enumerate(points):
+        if not i % _CHUNK:
+            yield
+        tree.insert(point, i)
+    tree.balance()
+    return tree
+
+
+def _closest_vertices_steps(source_points, target_points):
+    """The closest vertex of each side and their distance, as
+    :func:`_closest_pair_steps` returns its pair: a weld joins vertex to
+    vertex, so it is the vertices that must meet."""
+    tree = yield from _vertex_tree_steps(target_points)
+    best = (None, None, float("inf"))
+    for n, point in enumerate(source_points):
+        if not n % _CHUNK:
+            yield
+        found, _index, dist = tree.find(point)
+        if found is not None and dist < best[2]:
+            best = (point, found, dist)
+    return best
+
+
+def _weld_seam_steps(scene, obj_a, obj_b):
+    """The stitch of a welded pair: every vertex of *obj_a* that stands on a
+    vertex of *obj_b*, one to one, in the layout of
+    :func:`_cross_stitch_steps`. None when no vertex does."""
+    from ..core.numpy_mesh_utils import edge_vertex_indices
+    from ..core.uuid_registry import get_or_create_object_uuid
+
+    source_points = yield from _snap_point_steps(scene, obj_a)
+    target_points = yield from _snap_point_steps(scene, obj_b)
+    yield
+    at = np.array(source_points, dtype=np.float64).reshape(-1, 3)
+    edges = edge_vertex_indices(obj_a.data)
+    length = np.linalg.norm(at[edges[:, 0]] - at[edges[:, 1]], axis=1)
+    shortest = np.full(len(at), np.inf)
+    np.minimum.at(shortest, edges[:, 0], length)
+    np.minimum.at(shortest, edges[:, 1], length)
+    tree = yield from _vertex_tree_steps(target_points)
+    taken = {}
+    for si, point in enumerate(source_points):
+        if not si % _CHUNK:
+            yield
+        if not np.isfinite(shortest[si]):
+            continue
+        _found, ti, dist = tree.find(point)
+        if ti is None or dist > _WELD_REACH * shortest[si]:
+            continue
+        if ti not in taken or dist < taken[ti][0]:
+            taken[ti] = (dist, si)
+    rows = sorted((si, ti) for ti, (_dist, si) in taken.items())
+    if not rows:
+        return None
+    src_uid = get_or_create_object_uuid(obj_a)
+    tgt_uid = get_or_create_object_uuid(obj_b)
+    if not src_uid or not tgt_uid:
+        return None
+    ind = [[si, si, si, ti, ti, ti] for si, ti in rows]
+    sources = yield from _point_list_steps(source_points, ind, 0)
+    targets = yield from _point_list_steps(target_points, ind, 3)
+    return {
+        "source_uuid": src_uid,
+        "target_uuid": tgt_uid,
+        "ind": ind,
+        "w": [[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]] * len(ind),
+        "source_points": sources,
+        "target_points": targets,
+    }
 
 
 def _resolve_stitch_source_target(scene, obj_a, obj_b):
@@ -471,7 +583,7 @@ def _cross_stitch_steps(scene, obj_a, obj_b, threshold):
     w = []
     target_positions = []
     for si, source_point in enumerate(source_points):
-        if not si % _CHUNK:
+        if not si % _ANCHOR_CHUNK:
             yield
         _loc, _normal, idx, dist = bvh.find_nearest(source_point, threshold)
         if idx is None or dist > threshold:
@@ -510,7 +622,7 @@ def _cross_stitch_steps(scene, obj_a, obj_b, threshold):
 
 
 def _snap_pair(operator, context, obj_a, obj_b) -> set:
-    """:func:`_snap_pair_steps` in one call, for an MCP tool."""
+    """:func:`_snap_pair_steps` in one call."""
     return drain(_snap_pair_steps(operator, context, obj_a, obj_b, Job("")))
 
 
@@ -529,7 +641,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
 
     if not obj_a or not obj_b:
         # [feature] msg:_snap_pair_steps.one_or_both_objects_not_found
-        operator.report({"ERROR"}, iface_("One or both objects not found"))
+        told(operator).report({"ERROR"}, iface_("One or both objects not found"))
         return {"CANCELLED"}
 
     # A capture, a bake and Render Animation walk the current frame, so where
@@ -537,7 +649,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     # object the snap moves, and a Resolve run moves both.
     refusal = snap_refusal()
     if refusal:
-        operator.report({"ERROR"}, refusal)
+        told(operator).report({"ERROR"}, refusal)
         return {"CANCELLED"}
 
     # Blender does not evaluate an object disabled in viewports or excluded
@@ -548,11 +660,34 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     for obj in (obj_a, obj_b):
         if not obj.evaluated_get(depsgraph).is_evaluated:
             # [feature] msg:_snap_pair_steps.is_disabled_in_viewports_or_excluded
-            operator.report({"ERROR"}, iface_(
+            told(operator).report({"ERROR"}, iface_(
                 "'{name}' is disabled in viewports or excluded from the view "
                 "layer, so where it is cannot be read. Enable it first."
             ).format(name=obj.name))
             return {"CANCELLED"}
+
+    # A pair with tailored seams is rebuilt from them: the stitch follows the
+    # seams, nothing moves, and no nearest-point search runs.
+    from ..core.uuid_registry import get_object_uuid
+    from .seam_ops import read_seams, rebuild_pair
+
+    seam_pair_index = find_merge_pair_index(
+        state.merge_pairs, get_object_uuid(obj_a), get_object_uuid(obj_b),
+    )
+    if seam_pair_index >= 0 and read_seams(state.merge_pairs[seam_pair_index]):
+        seam_pair = state.merge_pairs[seam_pair_index]
+        try:
+            rebuild_pair(context.scene, seam_pair)
+        except ValueError as exc:
+            told(operator).report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        job.wrote = True
+        # [feature] msg:_snap_pair_steps.rebuilt_the_stitch_of_and_from
+        told(operator).report({"INFO"}, iface_(
+            "Rebuilt the stitch of {object_a} and {object_b} from {count} seams"
+        ).format(object_a=obj_a.name, object_b=obj_b.name,
+                 count=len(read_seams(seam_pair))))
+        return {"FINISHED"}
 
     frame = context.scene.frame_current
     try:
@@ -563,12 +698,12 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         job.progress = 0.3
         yield
     except ValueError as exc:
-        operator.report({"ERROR"}, str(exc))
+        told(operator).report({"ERROR"}, str(exc))
         return {"CANCELLED"}
 
     if not points_a or not points_b:
         # [feature] msg:_snap_pair_steps.could_not_find_snap_points_on
-        operator.report({"ERROR"}, iface_("Could not find snap points on one or both objects"))
+        told(operator).report({"ERROR"}, iface_("Could not find snap points on one or both objects"))
         return {"CANCELLED"}
 
     # Soft stitch (NOT a weld): find the SOURCE object's vertex whose closest
@@ -584,24 +719,31 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     )
     if source_obj is None:
         # [feature] msg:_snap_pair_steps.this_object_pair_does_not_support
-        operator.report(
+        told(operator).report(
             {"ERROR"}, iface_("This object pair does not support stitching"),
         )
         return {"CANCELLED"}
 
+    welds = _pair_welds(context.scene, obj_a, obj_b)
+
     # Nothing has moved since points_a / points_b were read, so the source's
     # points are one of them rather than a second evaluation of its mesh.
-    source_point, target_point, min_distance = yield from _closest_pair_steps(
-        context.scene,
-        points_a if source_obj is obj_a else points_b,
-        target_obj,
-        target_type,
-    )
+    if welds:
+        source_point, target_point, min_distance = yield from _closest_vertices_steps(
+            points_a, points_b,
+        )
+    else:
+        source_point, target_point, min_distance = yield from _closest_pair_steps(
+            context.scene,
+            points_a if source_obj is obj_a else points_b,
+            target_obj,
+            target_type,
+        )
     job.progress = 0.55
     yield
     if source_point is None or target_point is None:
         # [feature] msg:_snap_pair_steps.could_not_find_a_closest_source
-        operator.report({"ERROR"}, iface_("Could not find a closest source/target feature"))
+        told(operator).report({"ERROR"}, iface_("Could not find a closest source/target feature"))
         return {"CANCELLED"}
 
     gap_a, gap_b = _get_pair_contact_gaps(context.scene, obj_a, obj_b)
@@ -611,7 +753,9 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     # above the barrier activation band even when contact_gap is ~0 (so it never
     # trips the dist > offset assert), and the 1e-5 floor avoids exact
     # coincidence when an object has no contact params.
-    keep = (gap_a + gap_b) * 1.1 + 1e-5
+    # A welded seam closes: its two sides become one vertex row, which has no
+    # contact with itself.
+    keep = 0.0 if welds else (gap_a + gap_b) * 1.1 + 1e-5
 
     # Decide which object to translate. Normally obj_a (the "Object A moves"
     # convention), but a STATIC collider must NEVER be moved: the encoder
@@ -633,7 +777,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     # positions read so far are of the frame the run began on.
     if context.scene.frame_current != frame:
         # [feature] msg:_snap_pair_steps.the_frame_changed_nothing_was_moved
-        operator.report({"ERROR"}, iface_("The frame changed; nothing was moved"))
+        told(operator).report({"ERROR"}, iface_("The frame changed; nothing was moved"))
         return {"CANCELLED"}
     before = move_obj.location.copy()
     if approach_len > 1e-9:
@@ -660,8 +804,11 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         # guards the degenerate case where contact params are ~0 (so ``keep``
         # collapses to ~1e-5); it is far below any real seam spacing.
         threshold = max(2.5 * keep, 1e-4)
-        explicit_cross_stitch = yield from _cross_stitch_steps(
-            context.scene, obj_a, obj_b, threshold=threshold,
+        explicit_cross_stitch = yield from (
+            _weld_seam_steps(context.scene, obj_a, obj_b) if welds
+            else _cross_stitch_steps(
+                context.scene, obj_a, obj_b, threshold=threshold,
+            )
         )
         stitch_json = ""
         if explicit_cross_stitch:
@@ -685,7 +832,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         if not uuid_a or not uuid_b:
             written = True
             # [feature] msg:_snap_pair_steps.cannot_snap_one_or_both_objects
-            operator.report(
+            told(operator).report(
                 {"ERROR"},
                 iface_("Cannot snap: one or both objects are library-linked (unwritable)"),
             )
@@ -695,11 +842,13 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
             pair_item = state.merge_pairs[pair_index]
         else:
             pair_item = state.merge_pairs.add()
-            pair_item.object_a = obj_a.name
-            pair_item.object_b = obj_b.name
-            pair_item.object_a_uuid = uuid_a
-            pair_item.object_b_uuid = uuid_b
             state.merge_pairs_index = len(state.merge_pairs) - 1
+        # A pair found in the other order takes this snap's: the vertex counts
+        # stamped in the stitch are read as A's and B's.
+        pair_item.object_a = obj_a.name
+        pair_item.object_b = obj_b.name
+        pair_item.object_a_uuid = uuid_a
+        pair_item.object_b_uuid = uuid_b
         pair_item.cross_stitch_json = stitch_json
         if stitch_json:
             stitch_cache.keep(
@@ -714,7 +863,14 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
 
     apply_object_overlays()
 
-    if approach_len > 1e-9:
+    if welds:
+        message = iface_(
+            "Closed the seam of {object_a} and {object_b} ({count} vertices to weld)"
+        ).format(
+            object_a=obj_a.name, object_b=obj_b.name,
+            count=len(explicit_cross_stitch["ind"]) if explicit_cross_stitch else 0,
+        )
+    elif approach_len > 1e-9:
         message = iface_(
             "Stitched {object_a} to {object_b} (was {distance:.4f} apart, positioned at gap {gap:.4g})"
         ).format(object_a=obj_a.name, object_b=obj_b.name, distance=min_distance, gap=keep)
@@ -724,8 +880,21 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         message = iface_(
             "Stitched {object_a} to {object_b} without moving either: the closest points coincide"
         ).format(object_a=obj_a.name, object_b=obj_b.name)
-    operator.report({"INFO"}, message)
+    told(operator).report({"INFO"}, message)
     return {"FINISHED"}
+
+
+def _pair_welds(scene, obj_a, obj_b) -> bool:
+    """Whether the merge pair these two objects already form is welded."""
+    from ..core.uuid_registry import get_object_uuid
+    from .merge_ops import pair_welds
+
+    pairs = get_addon_data(scene).state.merge_pairs
+    uuid_a, uuid_b = get_object_uuid(obj_a), get_object_uuid(obj_b)
+    if not uuid_a or not uuid_b:
+        return False
+    index = find_merge_pair_index(pairs, uuid_a, uuid_b)
+    return index >= 0 and pair_welds(scene, pairs[index])
 
 
 def snap_refusal() -> str:
@@ -750,6 +919,7 @@ def _frame_job_running(cls) -> bool:
     return bool(refusal)
 
 
+# [node] merge.snap
 # [feature] op:object.snap_to_vertices
 @refuse_when_unavailable
 class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
@@ -759,7 +929,10 @@ class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
     bl_label = "Snap A to B"
     bl_options = {"REGISTER", "UNDO"}
 
+    # Each pulldown read lists every object, and Blender polls a button three
+    # times a press: in one ``object_index`` block the reads share one walk.
     @classmethod
+    @with_object_index
     def poll(cls, context):
         if _frame_job_running(cls):
             return False
@@ -771,15 +944,17 @@ class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
         )
 
     def steps(self, context, job):
-        from ..core.uuid_registry import get_object_by_uuid
+        from ..core.uuid_registry import get_object_by_uuid, object_index
 
         state = get_addon_data(context.scene).state
         # Dropdown identifiers are UUIDs (see ui/state.py::get_snap_objects).
-        obj_a = get_object_by_uuid(state.snap_object_a)
-        obj_b = get_object_by_uuid(state.snap_object_b)
+        with object_index():
+            obj_a = get_object_by_uuid(state.snap_object_a)
+            obj_b = get_object_by_uuid(state.snap_object_b)
         return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
+# [node] action.resnap_merge_pair
 # [feature] op:object.resnap_merge_pair
 @refuse_when_unavailable
 class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
@@ -809,7 +984,7 @@ class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
         idx = state.merge_pairs_index
         if not (0 <= idx < len(state.merge_pairs)):
             # [feature] msg:OBJECT_OT_ResnapMergePair.no_merge_pair_selected
-            self.report({"ERROR"}, iface_("No merge pair selected"))
+            told(self).report({"ERROR"}, iface_("No merge pair selected"))
             return {"CANCELLED"}
         pair = state.merge_pairs[idx]
         obj_a = get_object_by_uuid(pair.object_a_uuid)
@@ -817,6 +992,7 @@ class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
         return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
+# [node] merge.a, merge.b
 # [feature] op:object.pick_snap_object
 @refuse_when_unavailable
 class OBJECT_OT_PickSnapObject(Operator):
@@ -834,6 +1010,7 @@ class OBJECT_OT_PickSnapObject(Operator):
         return active_object(context) is not None
 
     def execute(self, context):
+        from ..core.utils import drawn_only_refusal
         from ..core.uuid_registry import get_object_uuid, get_or_create_object_uuid
 
         obj = active_object(context)
@@ -842,6 +1019,10 @@ class OBJECT_OT_PickSnapObject(Operator):
         # and lists every mesh that has one: a mesh is eligible before it is
         # given one, and nothing is stamped on an object that is refused.
         valid = {item[0] for item in get_snap_objects(state, context)}
+        refusal = drawn_only_refusal(obj)
+        if refusal:
+            self.report({"WARNING"}, refusal)
+            return {"CANCELLED"}
         if obj.type != "MESH" and get_object_uuid(obj) not in valid:
             # [feature] msg:OBJECT_OT_PickSnapObject.is_not_a_snap_eligible_object
             self.report({"WARNING"}, iface_("'{name}' is not a snap-eligible object").format(name=obj.name))

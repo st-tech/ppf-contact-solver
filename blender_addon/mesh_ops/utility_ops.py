@@ -21,6 +21,7 @@ from ..core.availability import refuse_when_unavailable
 from ..core.selection import selected_objects, mode as context_mode
 
 
+# [node] action.symmetric_triangulate
 # [feature] op:object.symmetric_triangulate
 @refuse_when_unavailable
 class OBJECT_OT_SymmetricTriangulate(Operator):

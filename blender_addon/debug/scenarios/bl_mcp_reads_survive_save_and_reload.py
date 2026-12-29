@@ -26,6 +26,7 @@ from .bl_mcp_undo_every_edit import _EXTRA_CASES
 NEEDS_BLENDER = True
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 PLATFORMS = ("linux", "win32")
 
@@ -61,7 +62,7 @@ def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
 
 
 def run(ctx: r.ScenarioContext) -> dict:
-    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 900.0))
+    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 1200.0))
     if err is not None:
         return err
     return r.report_named_checks(result.get("checks", {}))

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import os
-import pickle
 import posixpath
 import shlex
 import threading
@@ -30,7 +29,8 @@ from ..i18n.text import iface_
 from ..models.console import console
 from . import remote_shell
 from .backends import (
-    ConnectionBackend, create_backend, last_query_closed, last_query_unreachable)
+    BUILD_CHECKED_BACKEND_CLASSES, REMOTE_BACKEND_CLASSES, ConnectionBackend,
+    create_backend, last_query_closed, last_query_unreachable)
 from .connection import NATIVE_BACKENDS, remote_target_dir
 from .derived import is_sim_running_from_response
 from .gpu_devices import AUTOMATIC, describe_launch, shell_prefix
@@ -319,6 +319,11 @@ class EffectRunner:
         # land. The holder of the current ticket is that one.
         self._connect_lock = threading.Lock()
         self._connect_epoch: int = 0
+        # The ticket of the attempt whose report was last queued: a stop that
+        # follows it at once leaves the add-on CONNECTING with that report
+        # still unprocessed, and a restart must not take it for an abandoned
+        # attempt.
+        self._reported_epoch: int = -1
         # The ticket the last ``stop`` took, or None. While it is still the
         # current one no attempt has started since, and an attempt the stop
         # abandoned is reported failed by ``restart``.
@@ -340,6 +345,18 @@ class EffectRunner:
         # they outlive the dataset they describe; see
         # ``_drop_stale_session_artifacts``.
         self._anim_upload_id: str | None = None
+        # The session's fluid_sim.toml: b"" when the scene has no Fluid
+        # Simulator, None before it was asked for.
+        self._anim_fluid_scene: bytes | None = None
+        # The triangles that block its air (fluid_surface.Surfaces), read once
+        # per upload.
+        self._anim_fluid_surfaces = None
+        # The queued frames' air, by solver frame, already written to files
+        # (fluid_cache.stage); taken as the frame is applied.
+        self._anim_fluid: dict = {}
+        # The folder they go to, for the fetch worker, which cannot read
+        # Blender. Set on the main thread as a fetch is queued.
+        self._fluid_target: str | None = None
         # (solver frame, vertices, statistics blobs, display pins). The last
         # is ``(active, positions)`` parsed from ``display_pin_<N>.bin``, or
         # None when the session writes no display pins.
@@ -428,6 +445,7 @@ class EffectRunner:
         abandoned = None
         with self._connect_lock:
             if (self._stop_ticket == self._connect_epoch
+                    and self._reported_epoch != self._stop_ticket - 1
                     and self._engine.state.phase == Phase.CONNECTING):
                 self._engine.dispatch(ConnectionFailed(
                     error="The add-on was disabled while connecting."))
@@ -488,13 +506,15 @@ class EffectRunner:
                 sid = new_session_id()
                 saved = self._last_saved_session_id()
                 saved_run = self._saved_record_run()
+                saved_upload = self._saved_record_upload()
                 # ON ITS OWN THREAD, NOT ON THE I/O WORKER. See ``_do_connect``
                 # for why: a handshake against a host that does not answer
                 # would hold the one thread every later operation queues onto.
                 epoch = self._take_connect_ticket()
                 threading.Thread(
                     target=self._do_connect,
-                    args=(bt, cfg_copy, sid, saved, saved_run, epoch),
+                    args=(bt, cfg_copy, sid, saved, saved_run, saved_upload,
+                          epoch),
                     name="ppf-connect-attempt",
                     daemon=True,
                 ).start()
@@ -557,6 +577,7 @@ class EffectRunner:
                 # Always use self._fetched — set by facade.fetch() from
                 # Blender-side applied frames. This matches the old
                 # Communicator._fetch() which used self._fetched directly.
+                self._note_fluid_target()
                 self._submit_cmd(self._do_fetch_frames, r, fc, self._fetched, ol, f,
                                  self.animation_epoch)
 
@@ -584,6 +605,7 @@ class EffectRunner:
                     self._anim_epoch += 1
                     self._live_fetch_waiting = None
                     self._anim_frames.clear()
+                    self._drop_staged_fluid()
                     # The first live frame carries the statistics' rest
                     # values; cleared before it was applied, they are gone,
                     # and the generation that says they were sent must go
@@ -623,6 +645,7 @@ class EffectRunner:
                     self._anim_epoch += 1
                     self._live_fetch_waiting = None
                     self._anim_frames.clear()
+                    self._drop_staged_fluid()
                     self._anim_total = 0
                     self._anim_applied = 0
                     self._anim_map = {}
@@ -630,6 +653,8 @@ class EffectRunner:
                     self._anim_display_pin_map = {}
                     self._anim_statistics_manifest = None
                     self._anim_statistics_zero_generation = None
+                    self._anim_fluid_scene = None
+                    self._anim_fluid_surfaces = None
                     self._anim_upload_id = None
 
             # -- Terminate / Save-and-quit (commands) --
@@ -685,6 +710,7 @@ class EffectRunner:
             epoch = self._anim_epoch
         if waiting is not None:
             root, frame_count = waiting
+            self._note_fluid_target()
             self._submit_cmd(
                 self._do_fetch_frames, root, frame_count, self._fetched, True,
                 0, epoch)
@@ -727,11 +753,34 @@ class EffectRunner:
             self._anim_epoch += 1
             self._live_fetch_waiting = None
             self._anim_frames.clear()
+            self._drop_staged_fluid()
             # As DoClearAnimation: a dropped first frame took the rest values.
             self._anim_statistics_zero_generation = None
             self._anim_total = 0
             self._anim_applied = 0
             return dropped
+
+    def _note_fluid_target(self) -> None:
+        """Read for the fetch worker, on the main thread, where a frame's air
+        goes."""
+        from . import fluid_cache
+        self._fluid_target = fluid_cache.directory()
+
+    def take_fluid_frame(self, frame: int):
+        """The staged air of the solver *frame* being applied (main thread),
+        or None when the run has no Fluid Simulator."""
+        with self._anim_lock:
+            return self._anim_fluid.pop(frame, None)
+
+    def _drop_staged_fluid(self) -> None:
+        """Remove the files of the queued frames' air, as the queue is emptied
+        (``_anim_lock`` held)."""
+        if not self._anim_fluid:
+            return
+        from . import fluid_cache
+        for staged in self._anim_fluid.values():
+            fluid_cache.discard(staged)
+        self._anim_fluid = {}
 
     def return_animation_frame(self, frame: tuple) -> None:
         """Put a frame taken and not recorded back to be applied next."""
@@ -1118,9 +1167,12 @@ class EffectRunner:
         self._clear_other_scenes_records(scene)
         if scene is not None and has_addon_data(scene):
             get_addon_data(scene).state.clear_fetched_frames()
-            # The statistics of the frames the record held go with it.
+            # The statistics and the air of the frames the record held go
+            # with it.
+            from .fluid_cache import clear_fluid_cache
             from .statistics_cache import clear_statistics_cache
             clear_statistics_cache()
+            clear_fluid_cache()
 
     def _drop_scene_fetched_after(self, upto: int) -> None:
         """Drop the frames after *upto* from the active scene's record of
@@ -1139,9 +1191,11 @@ class EffectRunner:
         for i in reversed(range(len(record))):
             if record[i].value > upto:
                 record.remove(i)
-        # The statistics of the frames the record drops go with them.
-        from .statistics_cache import drop_frames_after
-        drop_frames_after(upto)
+        # The statistics and the air of the frames the record drops go with
+        # them.
+        from . import fluid_cache, statistics_cache
+        statistics_cache.drop_frames_after(upto)
+        fluid_cache.drop_frames_after(upto)
 
     def _keep_scene_fetched_up_to(self, upto: int, run: str) -> list[int]:
         """Drop the frames after *upto* from the active scene's record of
@@ -1160,9 +1214,11 @@ class EffectRunner:
         state = get_addon_data(scene).state
         kept = [f for f in state.convert_fetched_frames_to_list() if f <= upto]
         record = state.fetched_frame
-        # The statistics of the frames the record drops go with them.
-        from .statistics_cache import drop_frames_after
-        drop_frames_after(upto)
+        # The statistics and the air of the frames the record drops go with
+        # them.
+        from . import fluid_cache, statistics_cache
+        statistics_cache.drop_frames_after(upto)
+        fluid_cache.drop_frames_after(upto)
         if not kept:
             record.clear()
             return []
@@ -1194,8 +1250,16 @@ class EffectRunner:
             return ""
 
     def _saved_record_run(self) -> str:
-        """The run the active scene's record of fetched frames is of, or ""
-        when it is empty, belongs to another project, or names no run.
+        """The run the active scene's record of fetched frames is of, or ""."""
+        return self._saved_record_stamp("run")
+
+    def _saved_record_upload(self) -> str:
+        """The upload that record was taken under, or ""."""
+        return self._saved_record_stamp("upload")
+
+    def _saved_record_stamp(self, name: str) -> str:
+        """The stamp *name* of the active scene's record of fetched frames, or
+        "" when it is empty, belongs to another project, or names none.
 
         Reads ``bpy`` state on the main thread, as ``_last_saved_session_id``.
         """
@@ -1211,9 +1275,9 @@ class EffectRunner:
             state = get_addon_data(scene).state
             if not state.convert_fetched_frames_to_list():
                 return ""
-            return state.fetched_frame[0].run
+            return getattr(state.fetched_frame[0], name)
         except Exception as e:
-            console.write(f"fetched-record run read failed: {e}")
+            console.write(f"fetched-record {name} read failed: {e}")
             return ""
 
     # -- connection attempts --
@@ -1267,6 +1331,7 @@ class EffectRunner:
         with self._connect_lock:
             if epoch != self._connect_epoch:
                 return False
+            self._reported_epoch = epoch
             self._engine.dispatch(event)
             return True
 
@@ -1285,6 +1350,7 @@ class EffectRunner:
         session_id: str,
         saved_session_id: str,
         saved_run_id: str,
+        saved_upload_id: str,
         epoch: int,
     ) -> None:
         """Open a connection, on a thread this attempt owns.
@@ -1340,6 +1406,7 @@ class EffectRunner:
             session_id=session_id,
             saved_session_id=saved_session_id,
             saved_run_id=saved_run_id,
+            saved_upload_id=saved_upload_id,
         )):
             # A cancel landed while the solver host was being probed, which is
             # two command round trips long. Reporting a connection now would
@@ -1597,8 +1664,11 @@ class EffectRunner:
             self._anim_display_pin_map = {}
             self._anim_statistics_manifest = None
             self._anim_statistics_zero_generation = None
+            self._anim_fluid_scene = None
+            self._anim_fluid_surfaces = None
             self._anim_upload_id = None
             self._anim_frames.clear()
+            self._drop_staged_fluid()
             self._anim_total = 0
             self._anim_applied = 0
             # The frame the pump is part way through writing is the old
@@ -1680,10 +1750,11 @@ class EffectRunner:
             return
         probed = remote_builds.normalize_root(directory)
         if not remote_holds_any_server(probed, remote_builds.cached_builds()):
-            from .connection import remote_not_found_message
+            from .connection import remote_not_found_message, remote_path_field
             self._report(ErrorOccurred(
                 error=remote_not_found_message(
-                    probed, remote_builds.cached_builds()
+                    probed, remote_builds.cached_builds(),
+                    path_field=remote_path_field(self._backend),
                 ),
                 source="validate_path",
             ))
@@ -1701,17 +1772,27 @@ class EffectRunner:
         # and only Disconnect ended it. It is reported whatever the server
         # was, with ``transport_dead``.
         transport_alive = alive or self._backend.is_alive()
+        # Whether someone waits on this exchange: a request, or Update Status,
+        # whose request is a plain poll (it is shown EXECUTING with no command
+        # id, and any answer to a poll ends it).
+        state = self._engine.state
+        waited = bool(request) or (
+            state.activity == Activity.EXECUTING and not state.command_id)
+        request = request or {}
+        if alive and self._refuse_other_build_answer(
+                response, request, command_id, query_failed=waited):
+            return
         if alive:
             # Mirrored into the cache with the event, in one step (see
             # ``_report``).
             self._report(ServerPolled(
                 response=response,
-                answers_start=(request or {}).get("request") in ("start", "resume"),
-                answers_build=(request or {}).get("request") == "build",
+                answers_start=request.get("request") in ("start", "resume"),
+                answers_build=request.get("request") == "build",
                 command_id=command_id,
             ), response=response)
-        elif request and transport_alive and not (last_query_unreachable() or last_query_closed()):
-            # A user-initiated query (a non-empty request payload) reached a
+        elif waited and transport_alive and not (last_query_unreachable() or last_query_closed()):
+            # A user's request, or Update Status, reached a
             # server that accepted the connection and gave no usable answer,
             # typically a stall past the channel timeout while it finalizes a
             # run. A server that accepts is not known to be gone, so this is
@@ -1728,7 +1809,7 @@ class EffectRunner:
                 answers_cancel=request.get("request") == "cancel_build",
                 query_failed=True, command_id=command_id,
             ))
-        elif (request or not transport_alive
+        elif (waited or not transport_alive
               or (self._engine.state.server == Server.RUNNING
                   and (last_query_unreachable() or last_query_closed()))):
             # The server could not be reached. A user-initiated query always
@@ -1755,12 +1836,54 @@ class EffectRunner:
                 from . import force_field
                 force_field.abandon_check("the connection was lost")
             self._report(ServerLost(
-                answers_start=(request or {}).get("request") in ("start", "resume"),
-                answers_build=(request or {}).get("request") == "build",
+                answers_start=request.get("request") in ("start", "resume"),
+                answers_build=request.get("request") == "build",
                 unsent=bool(request) and last_query_unreachable(),
                 transport_dead=not transport_alive,
                 command_id=command_id,
             ))
+
+    def _refuse_other_build_answer(
+        self, response: dict, request: dict, command_id: int = 0,
+        query_failed: bool = False,
+    ) -> bool:
+        """True when *response* came from a server of another build, which is
+        then not taken for this connection's server.
+
+        A native Connect and Start Server refuse such a server, but the status
+        poll also finds one that appears later, or one left on an SSH or Docker
+        solver host, and taken, it was shown running
+        (erasing Start Server's refusal within a second) and every solve used
+        its build. It is reported as no server, with the refusal as the error,
+        once: the heartbeat goes on asking and stays quiet while nothing
+        changes. A request someone waits on (*query_failed*, Update Status
+        included) is answered with it every time.
+        """
+        if not isinstance(self._backend, BUILD_CHECKED_BACKEND_CLASSES):
+            return False
+        reason = self._backend.other_build_refusal(response)
+        if not reason:
+            return False
+        state = self._engine.state
+        # A stop under way is settled by its own report: an error set here by
+        # a poll ahead of it would stand over the server it then ends.
+        unsaid = state.server != Server.STOPPING and (
+            state.server == Server.RUNNING or state.error != reason)
+        if request or query_failed or unsaid:
+            asked = request["request"] if request and "request" in request else ""
+            self._report(ServerLost(
+                answers_start=asked in ("start", "resume"),
+                answers_build=asked == "build",
+                command_id=command_id,
+            ))
+            self._report(ErrorOccurred(
+                error=reason, source="query",
+                answers_start=asked in ("start", "resume"),
+                answers_build=asked == "build",
+                answers_cancel=asked == "cancel_build",
+                query_failed=query_failed, command_id=command_id,
+            ))
+        return True
 
     def _launch_device(self, device: str = "") -> str:
         """The Compute Device this launch runs on.
@@ -1793,6 +1916,7 @@ class EffectRunner:
             DEVICE_GPU,
             GPU_BACKEND_AUTO,
             remote_not_found_message,
+            remote_path_field,
             remote_server_binary,
         )
 
@@ -1819,7 +1943,9 @@ class EffectRunner:
         found = remote_server_binary(directory, listing, device, gpu_backend)
         if found is None:
             raise FileNotFoundError(
-                remote_not_found_message(directory, listing, device, gpu_backend)
+                remote_not_found_message(
+                    directory, listing, device, gpu_backend,
+                    remote_path_field(self._backend))
             )
         return found
 
@@ -1855,27 +1981,11 @@ class EffectRunner:
         port = backend.server_port
         directory = backend.current_directory
 
-        # Check Docker port exposure on the SSH host (not inside container).
-        # Only meaningful for SSH+container backends, where Blender runs on
-        # the user's machine and reaches the container through an SSH tunnel
-        # to the docker host. For plain DOCKER backend, Blender talks to the
-        # local docker daemon directly via the Container API and the
-        # _instance object has no exec_command.
-        if (backend.backend_type == "ssh"
-                and hasattr(backend, '_container')
-                and backend._container):
-            container = backend._container
-            if hasattr(backend, '_instance') and backend._instance:
-                # Run docker port directly on the SSH host
-                _stdin, stdout, stderr = backend._instance.exec_command(
-                    f"docker port {container} {port}"
-                )
-                exit_code = stdout.channel.recv_exit_status()
-                if exit_code != 0:
-                    raise ConnectionError(
-                        f"Docker port {port} is not exposed on container '{container}'. "
-                        f"Please expose the port with '-p {port}:{port}' when starting the container."
-                    )
+        # The published port again, since a container recreated after Connect may
+        # publish another. Over SSH only: Docker (Local) has no host shell.
+        if backend.backend_type == "ssh" and backend.container:
+            from .backends import _require_published_port_over_ssh
+            _require_published_port_over_ssh(backend, backend.container, port)
 
         # Paths constructed here are sent to a Linux remote over SSH/Docker
         # (this branch never runs for a native backend, see the early
@@ -1912,6 +2022,23 @@ class EffectRunner:
         # launched at all, since `build-linux-native/bundle.sh` ships
         # `target/<backend>/release` and no `target/release`.
         rust_bin = self._remote_server_binary(directory, device, gpu_backend)
+        # The selection the server is from now held to (``other_build_refusal``),
+        # and a server already there is judged by it before one is launched
+        # beside it: the port is its, so a launch could only fail.
+        is_remote = isinstance(backend, REMOTE_BACKEND_CLASSES)
+        if is_remote:
+            backend._device = self._launch_device(device)
+            backend._gpu_backend = gpu_backend or backend._gpu_backend
+        if is_remote and self._project_name:
+            response, alive = backend.query(
+                {}, self._project_name, self._chunk_size)
+            if alive:
+                reason = backend.other_build_refusal(response)
+                if reason:
+                    raise RuntimeError(reason)
+                console.write(describe_launch(cuda_device, False, cuda_device_uuid))
+                self._report(ServerLaunched())
+                return
         # A CPU RUN NAMES NO GPU, and dropping the selection here is not tidiness.
         # `CUDA_VISIBLE_DEVICES` in front of a binary with no CUDA in it changes
         # nothing about the run, and `describe_launch` would then write a console
@@ -1975,7 +2102,7 @@ class EffectRunner:
         result = backend.exec_command(f"bash -c {shlex.quote(script)}", shell=True)
         if result["exit_code"] != 0:
             raise FileNotFoundError("Failed to launch server")
-        console.write(describe_launch(gpu_index, True, gpu_uuid))
+        console.write(describe_launch(gpu_index, True, gpu_uuid, on_cpu))
 
         # Monitor startup. We keep looping until the client can actually
         # reach the server through whatever transport the backend uses
@@ -2147,7 +2274,10 @@ class EffectRunner:
                 source="launch_server", ends_launch=True,
             ))
             return
-        if kind == "mac_native":
+        from .connection import DEVICE_CPU
+
+        on_cpu = backend._device == DEVICE_CPU
+        if kind == "mac_native" and not (on_cpu and launched):
             console.write(
                 "Solver server started on the system default Metal device."
                 if launched else
@@ -2155,7 +2285,8 @@ class EffectRunner:
                 "it keeps the Metal device it started with."
             )
         else:
-            console.write(describe_launch(cuda_device, launched, cuda_device_uuid))
+            console.write(describe_launch(
+                cuda_device, launched, cuda_device_uuid, on_cpu))
         self._report(ServerLaunched())
 
     def _wait_for_native_server(
@@ -2495,7 +2626,10 @@ class EffectRunner:
             self._anim_display_pin_map = {}
             self._anim_statistics_manifest = None
             self._anim_statistics_zero_generation = None
+            self._anim_fluid_scene = None
+            self._anim_fluid_surfaces = None
             self._anim_frames.clear()
+            self._drop_staged_fluid()
             self._anim_total = 0
             self._anim_applied = 0
             return self._anim_epoch if current else epoch
@@ -2509,12 +2643,10 @@ class EffectRunner:
             return
         map_path = _server_join(self._backend, root, "session", "map.pickle")
         map_data = self._backend.receive_data(map_path, self._project_name, chunk_size=self._chunk_size)
-        # Format-sniff between pickle (first byte 0x80) and CBOR map
-        # (first byte 0xa0-0xb7). Producer: ``frontend/_scene_.py:export_fixed``.
-        if map_data and map_data[0] != 0x80:
-            anim_map = _decode_vertex_map_cbor(map_data)
-        else:
-            anim_map = pickle.loads(map_data)
+        # CBOR, as ``frontend/_scene_.py:export_fixed`` writes it. These bytes
+        # come from the server, so they are never unpickled: unpickling runs
+        # whatever code the sender put in them.
+        anim_map = _decode_vertex_map_cbor(map_data)
 
         # The session carries a surface map only when it has a tetrahedralized
         # object (``export_fixed``): "File not found" is the one answer that
@@ -2533,10 +2665,7 @@ class EffectRunner:
                 ) from e
             smap_data = None
         if smap_data is not None:
-            if smap_data and smap_data[0] != 0x80:
-                payload = _decode_surface_map_cbor(smap_data)
-            else:
-                payload = pickle.loads(smap_data)
+            payload = _decode_surface_map_cbor(smap_data)
             # Require wire format v2: {"version": 2, "maps": {uuid: (tri_indices, coefs, surf_tri)}}.
             # Anything else is rejected so the client cannot apply the wrong reconstruction math.
             if (
@@ -2573,6 +2702,68 @@ class EffectRunner:
             self._anim_map = anim_map
             self._anim_surface_map = surface_map
             self._anim_display_pin_map = display_pin_map
+
+    def _receive_scene_file(self, root: str, *name: str) -> bytes | None:
+        """The file *name*, by its parts, of the session's ``bin`` folder, or None where the
+        session has none."""
+        path = _server_join(self._backend, root, "session", "bin", *name)
+        try:
+            return self._backend.receive_data(
+                path, self._project_name, chunk_size=self._chunk_size)
+        except Exception as e:
+            # As for surface_map.pickle: this one answer means there is none.
+            if str(e) not in ("Server error: File not found",
+                              f"File not found: {path}"):
+                raise RuntimeError(
+                    f"{name[-1]} could not be read from the session: {e}"
+                ) from e
+            return None
+
+    def _ensure_fluid_surfaces(self, root: str, scene: bytes, fetched: list[int], epoch: int):
+        """What blocks the air of the simulators *scene* lists, likewise."""
+        from . import fluid_surface
+
+        with self._anim_lock:
+            if self._anim_fluid_surfaces is not None:
+                return self._anim_fluid_surfaces
+        found = fluid_surface.collect(
+            scene, lambda *name: self._receive_scene_file(root, *name))
+        with self._anim_lock:
+            if not self._fetch_context_moved(fetched, epoch):
+                self._anim_fluid_surfaces = found
+        return found
+
+    def _ensure_fluid_scene(self, root: str, fetched: list[int], epoch: int) -> bytes:
+        """The session's ``fluid_sim.toml``, or b"" when the uploaded scene
+        has no Fluid Simulator; downloaded once per upload. A job whose frames
+        are no longer wanted does not record what it read."""
+        with self._anim_lock:
+            if self._anim_fluid_scene is not None:
+                return self._anim_fluid_scene
+        blob = self._receive_scene_file(root, "fluid_sim", "fluid_sim.toml") or b""
+        with self._anim_lock:
+            if not self._fetch_context_moved(fetched, epoch):
+                self._anim_fluid_scene = blob
+        return blob
+
+    def _stage_fluid_frame(self, root: str, frame: int, scene: bytes, epoch: int,
+                           interrupt_cb, surfaces=None, vert=None):
+        """Download the air of *frame* and write its files on this thread; the
+        solver writes it before the frame's vertices, so a missing one is an
+        error."""
+        from . import fluid_cache
+        if self._fluid_target is None:
+            raise RuntimeError("no folder was chosen for the Fluid Simulator's frames")
+        path = _server_join(self._backend, root, "session", "output", f"fluid_{frame}.bin")
+        try:
+            blob = self._backend.receive_data(
+                path, self._project_name, chunk_size=self._chunk_size,
+                interrupt_cb=interrupt_cb)
+        except Exception as e:
+            raise RuntimeError(
+                f"fluid_{frame}.bin of the Fluid Simulator could not be read: {e}") from e
+        return fluid_cache.stage(
+            self._fluid_target, frame, epoch, scene, blob, surfaces, vert)
 
     def _do_fetch_map(self, root: str, fetch_id: int = 0,
                       epoch: int | None = None) -> None:
@@ -2716,6 +2907,11 @@ class EffectRunner:
                         return
                     self._anim_statistics_manifest = statistics_manifest
 
+            fluid_scene = self._ensure_fluid_scene(root, fetched, epoch)
+            fluid_surfaces = None
+            if fluid_scene:
+                fluid_surfaces = self._ensure_fluid_surfaces(root, fluid_scene, fetched, epoch)
+
             if only_latest:
                 start_frame = max(1, frame_count)
                 if fetched and start_frame < max(fetched):
@@ -2846,6 +3042,10 @@ class EffectRunner:
                         chunk_size=self._chunk_size,
                         interrupt_cb=interrupt_cb,
                     ))
+                fluid = None
+                if fluid_scene:
+                    fluid = self._stage_fluid_frame(
+                        root, i, fluid_scene, epoch, interrupt_cb, fluid_surfaces, vert)
                 # Re-check the context inside the lock that gates every
                 # ``_anim_frames`` mutation. ``clear_fetched_frames`` /
                 # ``set_fetched_frames`` take the same lock, so once we
@@ -2853,6 +3053,9 @@ class EffectRunner:
                 # can land before the append completes.
                 with self._anim_lock:
                     if self._fetch_context_moved(fetched, epoch):
+                        if fluid is not None:
+                            from . import fluid_cache
+                            fluid_cache.discard(fluid)
                         if only_latest:
                             return
                         self._report(FetchFailed(
@@ -2862,6 +3065,8 @@ class EffectRunner:
                     self._anim_frames.append(
                         (i, vert, statistics_data, display_pin_frame)
                     )
+                    if fluid is not None:
+                        self._anim_fluid[i] = fluid
                     if includes_statistics_zero:
                         self._anim_statistics_zero_generation = zero_generation
                     self._fetched.append(i)
@@ -2929,6 +3134,10 @@ class EffectRunner:
                 error=f"Terminate was refused: {response['error']}", source="terminate",
                 answers_cancel=True))
             return
+        # A request whose channel did not open never reached the server. When
+        # nothing listens any more the polls below say so; when they are
+        # answered with the run still at work, the Terminate was lost.
+        undelivered = not alive
         # Wait for simulation to stop
         for _ in range(20):
             response, alive = self._backend.query({}, self._project_name, self._chunk_size)
@@ -2942,6 +3151,13 @@ class EffectRunner:
             self._report(ErrorOccurred(error=_NO_ANSWER, source="terminate",
                                        answers_cancel=True))
             return
+        if self._refuse_other_build_answer(response, {"request": "terminate"}):
+            return
+        if undelivered and alive and is_sim_running_from_response(response):
+            self._report(ErrorOccurred(
+                error="Terminate was not delivered to the server", source="terminate",
+                answers_cancel=True))
+            return
         self._report(ServerPolled(response=response), response=response)
 
     def _do_save_and_quit(self) -> None:
@@ -2952,6 +3168,9 @@ class EffectRunner:
         # Reported without ending anything in flight: the run goes on.
         if not alive:
             self._report(LocalError(error="Save and Quit was not delivered to the server"))
+        elif response.get("request_refused"):
+            self._report(LocalError(
+                error=f"Save and Quit was refused: {response['request_refused']}"))
         elif not response.get("status") and response.get("error"):
             self._report(LocalError(error=f"Save and Quit was refused: {response['error']}"))
 

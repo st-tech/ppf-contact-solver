@@ -30,9 +30,90 @@
 // tests/test_bend_aniso.cpp compiles it with a plain C++ compiler and no
 // data.hpp. The include below, seam/seam.hpp, is what supplies the `fmath::`
 // arithmetic, which is the whole of what these three bodies need beyond float.
-// The Metal backend resolves the include itself, splicing the segments it needs
-// in dependency order and supplying `fmath::` from its own prologue.
+// Under MSL the prologue supplies `fmath::` and seam.hpp selects no table.
 #include "../../seam/seam.hpp"
+
+// How far a hinge's angle is from its rest angle.
+//
+// The angle comes from atan2, known up to a full turn. A hinge resting near
+// half a turn and pressed a little past it reads as folded the other way, and
+// the plain difference would unfold it all the way round. So the jump sits
+// between the two: at half a turn from flat for a hinge that rests flat, and a
+// quarter turn on the far side of flat for one that rests at half a turn. Short
+// of the jump this is the plain difference, bit for bit. A seam's hinge follows
+// the same rule (`deviation` in seam_bend.rs).
+[[seam::device_fn]] inline float
+bend_angle_deviation(float angle, float rest_angle) {
+    const float half_turn = 3.14159265358979323846f;
+    if (rest_angle < 0.0f) {
+        if (angle > 0.5f * rest_angle + half_turn) {
+            angle -= 2.0f * half_turn;
+        }
+    } else if (angle < 0.5f * rest_angle - half_turn) {
+        angle += 2.0f * half_turn;
+    }
+    return angle - rest_angle;
+}
+
+// THE BENDING FRICTION, a spring in parallel with the elastic one whose moment
+// is capped, so it holds a bend up to a limit and slides past it.
+//
+// A hinge spans the strip `area / length` across its edge (half the two
+// triangles' heights together), so a curvature bends it by the curvature times
+// that. The friction is stated in curvatures, the most the cloth keeps (`kept`,
+// HB / B of a KES-B test) and the change over which the friction builds up
+// (`range`), and this turns them into angles. The moment per edge length is
+// then stiffness times `kept`, whatever the mesh.
+[[seam::device_fn]] inline float
+bend_curvature_to_angle(float curvature, float length, float area) {
+    return length > 0.0f ? curvature * fmath::div(area, length) : 0.0f;
+}
+
+// The angle over which the friction builds up. A quarter turn at most: over
+// more a hinge of a coarse mesh would pass half a turn, where its angle jumps,
+// before its friction slides.
+[[seam::device_fn]] inline float
+bend_friction_reach(float range, float length, float area) {
+    return fmath::min(bend_curvature_to_angle(range, length, area),
+                      0.5f * 3.14159265358979323846f);
+}
+
+// How far the angle is from the slider, the short way round. A step never turns
+// a hinge by half a turn, and the slider follows within `reach`.
+[[seam::device_fn]] inline float bend_slider_stretch(float angle, float slider) {
+    const float half_turn = 3.14159265358979323846f;
+    const float stretch = angle - slider;
+    if (stretch > half_turn) {
+        return stretch - 2.0f * half_turn;
+    }
+    if (stretch < -half_turn) {
+        return stretch + 2.0f * half_turn;
+    }
+    return stretch;
+}
+
+// The friction's stiffness as a multiple of the elastic one: the moment, which
+// is `kept * min(|stretch| / reach, 1)`, over the stretch. The energy of the
+// step is quadratic within `reach` and linear past it, and the quadratic of
+// this stiffness touches it at the iterate and lies above it elsewhere. So the
+// force is exact, the Hessian is positive, and a Newton step without a line
+// search never raises the energy; the tangent of the linear part, zero, would
+// step across and back for ever wherever the friction is the stiffer spring.
+[[seam::device_fn]] inline float bend_friction_ratio(float stretch, float kept,
+                                                     float reach) {
+    return fmath::div(kept, fmath::max(reach, fmath::abs(stretch)));
+}
+
+// Where the slider is after a step that ends at `angle`: left alone within
+// `reach`, dragged along past it.
+[[seam::device_fn]] inline float bend_slider_after(float angle, float slider,
+                                                   float reach) {
+    const float stretch = bend_slider_stretch(angle, slider);
+    if (fmath::abs(stretch) <= reach) {
+        return slider;
+    }
+    return stretch > 0.0f ? angle - reach : angle + reach;
+}
 
 // A hinge's dimensionless bending stiffness, as the isotropic value plus
 // whatever the two directional ones contribute at this edge's orientation:

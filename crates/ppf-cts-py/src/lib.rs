@@ -81,8 +81,11 @@ fn _ppf_cts_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Utils (check_gpu / busy / terminate / fast_check)
     m.add_function(wrap_pyfunction!(utils_py::check_gpu, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::solver_busy, m)?)?;
+    m.add_function(wrap_pyfunction!(utils_py::solver_busy_descendants_only, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::terminate_solver, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::other_solver_pids, m)?)?;
+    m.add_function(wrap_pyfunction!(utils_py::project_solver_pids, m)?)?;
+    m.add_function(wrap_pyfunction!(utils_py::terminate_project_solvers, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::build_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::terminate_solver_pids, m)?)?;
     m.add_function(wrap_pyfunction!(utils_py::is_fast_check, m)?)?;

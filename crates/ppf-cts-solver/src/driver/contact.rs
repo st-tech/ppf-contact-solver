@@ -61,9 +61,11 @@
 use crate::data::{DataSet, ParamSet};
 
 use super::ccd::{self, Filter};
-use ppf_cts_compute::{AllocLabel, Device, EncoderExt, Fault, Pod, ReadbackBuffer, StagedBuffer};
+use ppf_cts_compute::{AllocLabel, Device, EncoderExt, Fault, ReadbackBuffer, StagedBuffer};
+#[cfg(test)]
+use ppf_cts_compute::Pod;
 use super::kernels::OverlapFirstFlaggedLeafArgs;
-use super::dyncsr::DynCsrMat;
+use super::dyncsr::{DeviceStaging, DynCsrMat, BLOCKS_PER_PAIR};
 use super::fixedcsr::FixedCsr;
 use super::intersection::{self, Report};
 use super::kernels::{
@@ -76,8 +78,10 @@ use super::kernels::{
     CollisionEdgeEdgeTraverseArgs,
     CollisionPointFaceC2mTraverseArgs,
     CollisionPointFaceM2cTraverseArgs,
-    ContactEdgeEdgeCollectArgs, ContactEdgeEdgeReplayArgs,
-    ContactEdgeEdgeTraverseArgs, ContactPointEdgeTraverseArgs, ContactPointFaceTraverseArgs, ContactPointPointTraverseArgs,
+    ContactEdgeEdgeCollectArgs, ContactEdgeEdgeGatherArgs, ContactEdgeEdgeListArgs,
+    ContactEdgeEdgePairsArgs, ContactPointEdgeListArgs, ContactPointEdgePairsArgs,
+    ContactPointFaceListArgs, ContactPointFacePairsArgs, ContactPointPointListArgs,
+    ContactPointPointPairsArgs,
     EdgeCentroidArgs, FaceCentroidArgs, VecFillArgs, VecFillU32Args,
     VertexCentroidArgs};
 use super::lbvh::{self, Aabb, Tree};
@@ -95,6 +99,57 @@ enum Kind {
     PointEdge,
     PointPoint,
     EdgeEdge,
+}
+
+/// The record of a pass that deposits contacts: the fields every contact embed
+/// (`Contact*PairsArgs`) and collision-mesh pass (`Collision*TraverseArgs`) fills the
+/// same way from its inputs `a`, its force and fixed-value outputs, its dynamic
+/// slab and its pair or query count, followed by the pass's own fields.
+macro_rules! traverse_record {
+    ($ty:ident, $a:ident, $force:ident, $out_fixed_value:ident, $dyn_stage:ident, $queries:ident;
+     $($field:ident $(: $value:expr)?),* $(,)?) => {
+        $ty {
+            x0: $a.x0,
+            x: $a.x,
+            vertex_prop: $a.vertex_prop,
+            start_link_index: $a.start_link.index,
+            start_link_offset: $a.start_link.offset,
+            has_start_link: $a.start_link.present,
+            fixed_index: $a.fixed_index,
+            fixed_offset: $a.fixed_offset,
+            fixed_value: $a.fixed_value,
+            row_count: $a.row_count,
+            friction_mode: $a.friction_mode,
+            friction_eps: $a.friction_eps,
+            memory_word0: $a.memory.memory_word0,
+            memory_word1: $a.memory.memory_word1,
+            memory_slip: $a.memory.memory_slip,
+            memory_count: $a.memory.memory_count,
+            record_word0: $a.memory.record_word0,
+            record_word1: $a.memory.record_word1,
+            record_vertex: $a.memory.record_vertex,
+            record_float: $a.memory.record_float,
+            record_count: $a.memory.record_count,
+            record_capacity: $a.memory.record_capacity,
+            friction_load: $a.memory.friction_load,
+            friction_cone: $a.memory.friction_cone,
+            dt: $a.dt,
+            out_vertex_force: $force,
+            out_fixed_value: $out_fixed_value,
+            dyn_claim: $dyn_stage.claim,
+            dyn_row: $dyn_stage.row,
+            dyn_column: $dyn_stage.column,
+            dyn_block: $dyn_stage.block,
+            dyn_capacity: $dyn_stage.capacity,
+            statistics_contact_count: $a.statistics.contact_count,
+            statistics_contact_count_size: $a.statistics.contact_count_size,
+            statistics_object_index: $a.statistics.object_index,
+            statistics_object_index_size: $a.statistics.object_index_size,
+            count: $queries as u32,
+            seam_arena_count: 0,
+            $($field $(: $value)?),*
+        }
+    };
 }
 
 impl Kind {
@@ -165,19 +220,56 @@ pub struct MeshRefs {
     pub has_edge_face: u32,
     /// Allow Existing Intersections' link table; see [`StartLinkRefs`].
     pub start_link: StartLinkRefs,
+    /// Whether any vertex material, and any edge material, carries a contact
+    /// offset. The final gate's two proximity walks compare a distance against
+    /// the sum of two offsets, so with none they can report nothing. Read off
+    /// the live tables, since materials may be animated.
+    pub vertex_offset: bool,
+    pub edge_offset: bool,
 }
 
 // Credit: keqingsdog proposed reusing the edge-edge contact geometry so the
 // CPU's ordered pass only deposits (GitHub issue #175).
 /// The pairs one query's edge-edge cache holds. A query that finds more walks
-/// the tree again in the replay, which is correct and only slower, so this is
+/// the tree again in the gather, which is correct and only slower, so this is
 /// a cost knob and not a limit.
 const EDGE_EDGE_CACHE_PAIRS: usize = 16;
 
 /// Queries per chunk of the edge-edge cache, which bounds its memory at
-/// `EDGE_EDGE_CACHE_CHUNK * EDGE_EDGE_CACHE_PAIRS * 9` words (36 MiB) whatever
-/// the scene.
+/// `EDGE_EDGE_CACHE_CHUNK * (EDGE_EDGE_CACHE_PAIRS + 1)` words whatever the
+/// scene.
 const EDGE_EDGE_CACHE_CHUNK: usize = 65_536;
+
+/// The smallest contact gap among each tree's leaves: what every leaf box is
+/// known to reach past its primitive, and so what a sweep's query box need not
+/// (`ccd_query_margin`).
+struct TreeGaps {
+    face: f32,
+    edge: f32,
+    vertex: f32,
+    collider_face: f32,
+    collider_edge: f32,
+}
+
+impl TreeGaps {
+    fn of(data: &DataSet) -> Self {
+        fn least(gaps: impl Iterator<Item = f32>) -> f32 {
+            gaps.reduce(f32::min).unwrap_or(0.0)
+        }
+        let own = &data.param_arrays;
+        let collider = &data.constraint.mesh.param_arrays;
+        // Safety: both array sets belong to the live `DataSet`.
+        unsafe {
+            TreeGaps {
+                face: least(super::scene::slice(&own.face).iter().map(|p| p.ghat)),
+                edge: least(super::scene::slice(&own.edge).iter().map(|p| p.ghat)),
+                vertex: least(super::scene::slice(&own.vertex).iter().map(|p| p.ghat)),
+                collider_face: least(super::scene::slice(&collider.face).iter().map(|p| p.ghat)),
+                collider_edge: least(super::scene::slice(&collider.edge).iter().map(|p| p.ghat)),
+            }
+        }
+    }
+}
 
 pub struct Contact {
     /// The device fold's levels; see [`super::reduce::DeviceFold`]. The line
@@ -260,26 +352,33 @@ pub struct Contact {
     /// `u32::MAX` as its arena. The `has_active` flag beside it is what the
     /// body reads; this only has to be resolvable.
     empty_mask: ppf_cts_compute::Buffer<u32>,
+    /// The compact pair lists, one a contact kind.
+    pairs: PairLists,
     /// THE EDGE-EDGE PAIR CACHE, for a device that takes the staged form of
-    /// the edge-edge pass (`Device::launch_or_staged`): per query of one
+    /// the edge-edge list (`Device::launch_or_staged`): per query of one
     /// chunk, how many pairs the collect pass found, and the first
-    /// `EDGE_EDGE_CACHE_PAIRS` of them as the found edge and eight weights.
-    /// Sized on first use, so a device that never stages holds none.
+    /// `EDGE_EDGE_CACHE_PAIRS` of them. Sized on first use, so a device that
+    /// never stages holds none.
     edge_cache_count: ppf_cts_compute::Buffer<u32>,
     edge_cache_other: ppf_cts_compute::Buffer<u32>,
-    edge_cache_weight: ppf_cts_compute::Buffer<f32>,
     /// The surface vertices that belong to no edge, which the line search's
     /// point-edge sweep queries (`ccd_point_edge`). Listed once at
     /// `initialize()` because the topology never changes; a scene with no
     /// such vertex holds a real zero-length allocation and dispatches nothing.
     edgeless_vertex: ppf_cts_compute::Buffer<u32>,
     edgeless_vertices: usize,
+    /// How many edges are rods, the only ones that carry a mass of their own
+    /// and the only ones the final gate's edge-edge walk is about.
+    rod_edges: usize,
     vertices: usize,
     surface_vertices: usize,
     faces: usize,
     edges: usize,
-    /// How many contact pairs the last assembly deposited.
-    pub assembled: u64,
+    /// How many self-contact pairs the last assembly deposited.
+    assembled: u64,
+    /// How many collision-mesh pairs the last assembly deposited, a count of
+    /// its own because the self-contact assembly runs after it.
+    collider_assembled: u64,
     /// One tally per self-contact kind, downloaded together after all passes.
     /// The host widens each count before summing, preserving the u64 total.
     assembled_device: ReadbackBuffer<u32>,
@@ -320,6 +419,91 @@ pub struct Contact {
     collider_edges: usize,
 }
 
+/// The pairs each contact kind's walk found, two words each (the query and the
+/// primitive it met), and the counters the walks claim slots from. Kept across
+/// steps, and grown only.
+///
+/// ONE READBACK FOR THE FOUR COUNTS, once every walk has run: a wait for the
+/// device a kind is most of the assembly's time in a scene of few contacts.
+#[derive(Default)]
+struct PairLists {
+    claim: ReadbackBuffer<u32>,
+    pair: [ppf_cts_compute::Buffer<u32>; Kind::ORDER.len()],
+}
+
+impl PairLists {
+    /// The most pairs one list may hold, two words each in one allocation.
+    const MOST: usize = ppf_cts_compute::MAX_ALLOCATION_BYTES / (2 * std::mem::size_of::<u32>());
+
+    /// Zero the four counts, so a kind that walks nothing has found nothing.
+    fn start<D: Device>(&mut self, device: &mut D) -> FatalResult<()> {
+        let kinds = self.pair.len();
+        if self.claim.len() < kinds {
+            self.claim.size(device, kinds, AllocLabel("contact.pair_claim"))?;
+        }
+        device.fill_zero(self.claim.handle(), kinds * std::mem::size_of::<u32>())?;
+        Ok(())
+    }
+
+    /// What the walk of `kind` over `queries` queries writes: its counter, its
+    /// list, and how many pairs the list holds.
+    fn open<D: Device>(
+        &mut self,
+        device: &mut D,
+        kind: Kind,
+        queries: usize,
+    ) -> FatalResult<(ppf_cts_compute::Handle, ppf_cts_compute::Handle, u32)> {
+        let list = &mut self.pair[kind as usize];
+        if list.len() < 2 * queries {
+            list.size(device, 2 * queries, AllocLabel("contact.pair_list"))?;
+        }
+        Ok((self.claim.span(kind as usize, 1), list.handle(), (list.len() / 2) as u32))
+    }
+
+    /// Read the counts back. A walk that found more than its list holds has
+    /// embedded nothing: its list grows to the count, and there is no answer
+    /// until the walks have run again. The walk counts every pair, held or not,
+    /// so the second walk of the same positions fits. More than `most` pairs of
+    /// a kind is fatal.
+    fn settle<D: Device>(
+        &mut self,
+        device: &mut D,
+        most: usize,
+    ) -> FatalResult<Option<[usize; Kind::ORDER.len()]>> {
+        self.claim.download(device)?;
+        let mut found = [0; Kind::ORDER.len()];
+        let mut short = false;
+        for ((found, &claimed), list) in
+            found.iter_mut().zip(self.claim.host()).zip(&mut self.pair)
+        {
+            *found = claimed as usize;
+            if *found > most {
+                return Err(Fatal::out_of_memory(format!(
+                    "solver driver: {found} contact pairs of one kind are in reach in this step, \
+                     but one allocation holds at most {most}"
+                )));
+            }
+            if *found > list.len() / 2 {
+                let label = AllocLabel("contact.pair_list");
+                list.size(device, 2 * *found, label)?;
+                // The spare a growth allocates is offered too, or each contact
+                // more than the last count would cost another walk.
+                list.size(device, list.handle().allocated as usize, label)?;
+                short = true;
+            }
+        }
+        Ok((!short).then_some(found))
+    }
+}
+
+/// The pairs one embed dispatch takes from its kind's list.
+struct PairSpan {
+    first: usize,
+    count: usize,
+    /// Every pair the kind listed.
+    found: usize,
+}
+
 /// The mirror sibling of [`staged`], for an array the KERNEL writes and a test
 /// reads back.
 ///
@@ -330,7 +514,7 @@ pub struct Contact {
 /// `a_vertex_over_a_collider_triangle_is_pushed_off_it`, which checks the push
 /// barrier's magnitude at a 1 mm gap, and
 /// `a_vertex_clear_of_the_collider_contributes_nothing`.
-#[allow(dead_code)]
+#[cfg(test)]
 fn readback<T: Pod + Default>(
     device: &mut impl Device,
     count: usize,
@@ -341,6 +525,21 @@ fn readback<T: Pod + Default>(
     Ok(buffer)
 }
 
+/// The scene's contact-vertex count, refused when that prefix is longer than
+/// the vertex array.
+pub(super) fn surface_vertex_count(data: &DataSet) -> FatalResult<usize> {
+    let vertices = data.vertex.curr.size as usize;
+    let surface_vertices = data.surface_vert_count as usize;
+    if surface_vertices > vertices {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the scene declares {surface_vertices} contact vertices over a \
+             vertex array of {vertices}. The contact vertices are a PREFIX of that array, \
+             so a longer prefix does not describe this mesh"
+        )));
+    }
+    Ok(surface_vertices)
+}
+
 impl Contact {
     /// Size every buffer for this scene, once, at `initialize()`.
     ///
@@ -348,16 +547,9 @@ impl Contact {
     /// `data` must address a live `DataSet`.
     pub unsafe fn allocate<D: Device>(device: &mut D, data: &DataSet) -> FatalResult<Self> {
         let vertices = data.vertex.curr.size as usize;
-        let surface_vertices = data.surface_vert_count as usize;
+        let surface_vertices = surface_vertex_count(data)?;
         let faces = data.mesh.mesh.face.size as usize;
         let edges = data.mesh.mesh.edge.size as usize;
-        if surface_vertices > vertices {
-            return Err(Fatal::invariant(format!(
-                "solver driver: the scene declares {surface_vertices} contact vertices over a \
-                 vertex array of {vertices}. The contact vertices are a PREFIX of that array, \
-                 so a longer prefix does not describe this mesh"
-            )));
-        }
         let collider_vertices = data.constraint.mesh.vertex.size as usize;
         let collider_faces = data.constraint.mesh.face.size as usize;
         let collider_edges = data.constraint.mesh.edge.size as usize;
@@ -398,16 +590,21 @@ impl Contact {
             overlap_vertex: ReadbackBuffer::default(),
             overlap_edge: ReadbackBuffer::default(),
             empty_mask: ppf_cts_compute::Buffer::none(),
+            pairs: PairLists::default(),
             edge_cache_count: ppf_cts_compute::Buffer::none(),
             edge_cache_other: ppf_cts_compute::Buffer::none(),
-            edge_cache_weight: ppf_cts_compute::Buffer::none(),
             edgeless_vertex: ppf_cts_compute::Buffer::none(),
             edgeless_vertices: 0,
+            rod_edges: super::scene::slice(&data.prop.edge)
+                .iter()
+                .filter(|edge| edge.mass > 0.0)
+                .count(),
             vertices,
             surface_vertices,
             faces,
             edges,
             assembled: 0,
+            collider_assembled: 0,
             collider_face_tree: Tree::default(),
             collider_edge_tree: Tree::default(),
             collider_point_query: ppf_cts_compute::Buffer::none(),
@@ -605,6 +802,7 @@ impl Contact {
                 face,
                 self.collider_face_prop.handle(),
                 self.collider_face_param.handle(),
+                false,
             )?;
             lbvh::propagate(device, &mut self.collider_face_tree)?;
         }
@@ -682,12 +880,10 @@ impl Contact {
     /// pose it was authored in.
     ///
     /// # Safety
-    /// `data` must address a live `DataSet` and `positions` its `3 * vertices`
-    /// position components.
+    /// `positions` must hold its `3 * vertices` position components.
     pub unsafe fn rebuild_trees<D: Device>(
         &mut self,
         device: &mut D,
-        data: &DataSet,
         mesh: MeshRefs,
         positions: ppf_cts_compute::Handle,
         windows: Windows,
@@ -790,18 +986,17 @@ impl Contact {
                 &mut self.vertex_tree,
             )?;
         }
-        self.refresh_leaves(device, data, mesh, positions, positions, 1.0, windows)
+        self.refresh_leaves(device, mesh, positions, positions, 1.0, windows)
     }
 
     /// Refresh every leaf box against a swept motion, re-merge, and apply the
     /// collision windows.
     ///
     /// # Safety
-    /// `data` must be live and both position arrays `3 * vertices` long.
+    /// Both position arrays must be `3 * vertices` long.
     pub unsafe fn refresh_leaves<D: Device>(
         &mut self,
         device: &mut D,
-        _data: &DataSet,
         mesh: MeshRefs,
         x0: ppf_cts_compute::Handle,
         x1: ppf_cts_compute::Handle,
@@ -825,6 +1020,7 @@ impl Contact {
                 face,
                 mesh.face_prop,
                 mesh.face_param,
+                false,
             )?;
             set_leaf_active(device, &mut self.face_tree, windows.face)?;
             lbvh::propagate(device, &mut self.face_tree)?;
@@ -859,6 +1055,78 @@ impl Contact {
         Ok(())
     }
 
+    /// Refresh the trees [`Contact::check_intersection`] walks, at the pose it
+    /// is about to judge, and only those.
+    ///
+    /// The faces take the gate's own box, which has no contact margin. The two
+    /// proximity trees keep the margin, which is their reach, and are left
+    /// alone when their walk is not run.
+    ///
+    /// # Safety
+    /// As [`Contact::refresh_leaves`].
+    pub unsafe fn refresh_gate_leaves<D: Device>(
+        &mut self,
+        device: &mut D,
+        mesh: MeshRefs,
+        pose: ppf_cts_compute::Handle,
+        windows: Windows,
+    ) -> FatalResult<()> {
+        if self.faces > 0 {
+            lbvh::refresh_face_leaves(
+                device,
+                &mut self.face_tree,
+                pose,
+                pose,
+                1.0,
+                mesh.face,
+                mesh.face_prop,
+                mesh.face_param,
+                true,
+            )?;
+            set_leaf_active(device, &mut self.face_tree, windows.face)?;
+            lbvh::propagate(device, &mut self.face_tree)?;
+        }
+        if self.gate_walks_edges(mesh) {
+            lbvh::refresh_edge_leaves(
+                device,
+                &mut self.edge_tree,
+                pose,
+                pose,
+                1.0,
+                mesh.edge,
+                mesh.edge_prop,
+                mesh.edge_param,
+            )?;
+            set_leaf_active(device, &mut self.edge_tree, windows.edge)?;
+            lbvh::propagate(device, &mut self.edge_tree)?;
+        }
+        if self.gate_walks_points(mesh) {
+            lbvh::refresh_vertex_leaves(
+                device,
+                &mut self.vertex_tree,
+                pose,
+                pose,
+                1.0,
+                mesh.vertex_prop,
+                mesh.vertex_param,
+            )?;
+            set_leaf_active(device, &mut self.vertex_tree, windows.vertex)?;
+            lbvh::propagate(device, &mut self.vertex_tree)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the gate's edge-edge walk can report anything: it needs a rod on
+    /// one side of the pair and an offset on either.
+    fn gate_walks_edges(&self, mesh: MeshRefs) -> bool {
+        self.rod_edges > 0 && mesh.edge_offset
+    }
+
+    /// Whether the gate's point-point walk can report anything.
+    fn gate_walks_points(&self, mesh: MeshRefs) -> bool {
+        self.surface_vertices > 0 && mesh.vertex_offset
+    }
+
     /// One Newton iteration's contact assembly.
     ///
     /// `reference` is the ELASTIC SNAPSHOT the dynamic stiffness reads, which is
@@ -867,7 +1135,7 @@ impl Contact {
     /// has no slot for.
     ///
     /// # Safety
-    /// `data` and `param` must be live and every slice sized for the scene.
+    /// `param` must be live and every slice sized for the scene.
     #[allow(clippy::too_many_arguments)]
     /// The three per-vertex friction accumulators, uploaded for the integrate.
     ///
@@ -879,7 +1147,6 @@ impl Contact {
     pub unsafe fn assemble_prepared<D: Device>(
         &mut self,
         device: &mut D,
-        data: &DataSet,
         mesh: MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -887,7 +1154,6 @@ impl Contact {
         reference: &mut FixedCsr<'_>,
         fixed: &mut FixedCsr<'_>,
         force: ppf_cts_compute::Handle,
-        _staging: &mut super::state::PushStaging,
         grain_omega: ppf_cts_compute::Handle,
         // THE THREE PER-VERTEX FRICTION ACCUMULATORS, owned by `SolverState`.
         // Held here they did not exist under `disable-contact`, which is the
@@ -924,34 +1190,22 @@ impl Contact {
         }
         let inputs =
             self.narrow_phase_inputs(
-                data, mesh, param, x0, x, reference, grain_omega,
-                grain_torque, grain_stiffness, grain_normal, statistics,
-                memory,
+                mesh, param, x0, x, reference, grain_omega, grain_torque, grain_stiffness,
+                grain_normal, statistics, memory,
             );
-        for kind in Kind::ORDER {
-            // ALL FOUR TRAVERSE AND EMBED IN ONE PASS. Each invokes its
-            // narrow phase as a per-hit device functor and builds no pair list,
-            // so nothing here walks a tree into one and nothing reads a pair
-            // list back to evaluate it in chunks.
-            match kind {
-                Kind::PointFace => {
-                    self.traverse_and_embed_point_face(device, &inputs, fixed, force)?;
-                    continue;
-                }
-                Kind::PointEdge => {
-                    self.traverse_and_embed_point_edge(device, &inputs, fixed, force)?;
-                    continue;
-                }
-                Kind::EdgeEdge => {
-                    self.traverse_and_embed_edge_edge(device, &inputs, fixed, force)?;
-                    continue;
-                }
-                Kind::PointPoint => {
-                    self.traverse_and_embed_point_point(device, &inputs, fixed, force)?;
-                    continue;
-                }
+        // THE FOUR WALKS, THEN THE FOUR EMBEDS, with one wait for the device
+        // after each group. A walk reads positions alone, so none of them
+        // depends on what another kind deposited.
+        let found = loop {
+            self.pairs.start(device)?;
+            for kind in Kind::ORDER {
+                self.list_pairs(device, kind, &inputs)?;
             }
-        }
+            if let Some(found) = self.pairs.settle(device, PairLists::MOST)? {
+                break found;
+            }
+        };
+        self.embed_pairs(device, &inputs, fixed, force, found)?;
         // THE STEP'S FRICTION, from the record the step's first iteration
         // wrote (`driver/friction_memory.rs`), after the four passes and into
         // the same matrix, so its blocks outside the fixed pattern land in this
@@ -976,13 +1230,12 @@ impl Contact {
     /// Newton iterate and inflated by the same margin the leaves carry.
     ///
     /// # Safety
-    /// `data` must be live and `x` its `3 * vertices` position components.
+    /// `x` must hold its `3 * vertices` position components.
     /// Prepare iterate boxes for both assembly passes. Swept CCD boxes are
     /// separate and cannot satisfy this preparation.
     pub unsafe fn refresh_contact_queries<D: Device>(
         &mut self,
         device: &mut D,
-        _data: &DataSet,
         mesh: MeshRefs,
         x: ppf_cts_compute::Handle,
         // The step's start pose and whether to sweep the boxes from it to `x`
@@ -1072,57 +1325,113 @@ impl Contact {
         Ok(())
     }
 
-    /// The candidate pairs of one contact type, from the broad phase.
-    ///
-    /// THE WALK IS A DISPATCH, so this takes a device and the query boxes go by
-    /// handle rather than by `host()`. The trees are device-resident for the
-    /// same reason.
-    /// Point-face contact, traversed and embedded in ONE pass.
-    ///
-    /// THE PAIR LIST NEVER EXISTS. The embed functor is handed to the BVH
-    /// traversal: a thread owns a query vertex, the traversal hands it each
-    /// overlapping face, and the narrow-phase core runs on the pair in place.
-    /// A staged form would walk the tree into a candidate list, download it and
-    /// evaluate it in chunks, which is two whole-array transfers per pass.
+    /// The walk of one kind, which lists the pairs in reach
+    /// (`contact_narrow.kernel.cpp`, "The narrow phase IN TWO PASSES A KIND").
     ///
     /// # Safety
-    /// Every handle the record names must outlive the dispatch.
-    unsafe fn traverse_and_embed_point_face<D: Device>(
+    /// Every handle `inputs` names must outlive the dispatch.
+    unsafe fn list_pairs<D: Device>(
+        &mut self,
+        device: &mut D,
+        kind: Kind,
+        inputs: &NarrowPhaseInputs,
+    ) -> FatalResult<()> {
+        // Safety: the caller's.
+        match kind {
+            Kind::PointFace => unsafe { self.list_point_face(device, inputs) },
+            Kind::PointEdge => unsafe { self.list_point_edge(device, inputs) },
+            Kind::PointPoint => unsafe { self.list_point_point(device, inputs) },
+            Kind::EdgeEdge => unsafe { self.list_edge_edge(device, inputs) },
+        }
+    }
+
+    /// Embed the listed pairs of the four kinds, one thread a pair.
+    ///
+    /// ONE RESERVE FOR ALL OF THEM, read back once, unless it does not fit in
+    /// one allocation (`DynCsrMat::staging_batch`): then a reserve serves the
+    /// pairs it holds, is read back, and the next one opens. The blocks need
+    /// real dynamic slots: a point-face or an edge-edge pair couples vertices
+    /// of two elements, which the fixed pattern does not hold.
+    ///
+    /// # Safety
+    /// Every handle `inputs` names must outlive the dispatches.
+    unsafe fn embed_pairs<D: Device>(
         &mut self,
         device: &mut D,
         inputs: &NarrowPhaseInputs,
         fixed: &mut FixedCsr<'_>,
         force: ppf_cts_compute::Handle,
+        found: [usize; Kind::ORDER.len()],
+    ) -> FatalResult<()> {
+        let mut left: usize = found.iter().sum();
+        // The open reserve and the pairs it still takes.
+        let mut open: Option<(DeviceStaging, usize)> = None;
+        for kind in Kind::ORDER {
+            let found = found[kind as usize];
+            let mut first = 0;
+            while first < found {
+                if open.as_ref().is_some_and(|(_, room)| *room == 0) {
+                    self.close_reserve(device, open.take())?;
+                }
+                if open.is_none() {
+                    let room = self.matrix.staging_batch(left, BLOCKS_PER_PAIR)?;
+                    let capacity = BLOCKS_PER_PAIR * room;
+                    self.matrix.reserve_device_staging(device, capacity)?;
+                    open = Some((self.matrix.device_staging(device, capacity)?, room));
+                }
+                let Some((stage, room)) = open.as_mut() else { unreachable!("opened above") };
+                let count = (*room).min(found - first);
+                (*room, left) = (*room - count, left - count);
+                let span = PairSpan { first, count, found };
+                // Safety: the caller's.
+                match kind {
+                    Kind::PointFace => unsafe {
+                        self.embed_point_face(device, inputs, fixed, force, stage, span)
+                    }?,
+                    Kind::PointEdge => unsafe {
+                        self.embed_point_edge(device, inputs, fixed, force, stage, span)
+                    }?,
+                    Kind::PointPoint => unsafe {
+                        self.embed_point_point(device, inputs, fixed, force, stage, span)
+                    }?,
+                    Kind::EdgeEdge => unsafe {
+                        self.embed_edge_edge(device, inputs, fixed, force, stage, span)
+                    }?,
+                }
+                first += count;
+            }
+        }
+        self.close_reserve(device, open)
+    }
+
+    /// Read back what the embeds staged into a reserve, if one is open.
+    fn close_reserve<D: Device>(
+        &mut self,
+        device: &mut D,
+        open: Option<(DeviceStaging, usize)>,
+    ) -> FatalResult<()> {
+        match open {
+            Some((stage, _)) => self.matrix.take_device_staged(device, stage.capacity as usize),
+            None => Ok(()),
+        }
+    }
+
+    /// The point-face walk: every pair in reach, into the kind's list.
+    ///
+    /// # Safety
+    /// Every handle the record names must outlive the dispatch.
+    unsafe fn list_point_face<D: Device>(
+        &mut self,
+        device: &mut D,
+        inputs: &NarrowPhaseInputs,
     ) -> FatalResult<()> {
         let queries = self.point_query.len();
         if queries == 0 || self.face_tree.node_count == 0 {
             return Ok(());
         }
         let a = inputs;
-        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        // REAL DYNAMIC SLOTS, because a point-face pair NEEDS them: the vertex
-        // and the face it touches share no element, so their block is outside
-        // the fixed pattern by construction and the dynamic matrix is where it
-        // belongs. Zero capacity here is not a stricter rule, it is a dropped
-        // coupling.
-        //
-        // SIZED FROM THE QUERY COUNT, not from a constant. A fused pass has
-        // no chunks to reserve against, so its slab must cover the whole pass.
-        // Sixteen blocks a QUERY is the worst case expressed against what this
-        // pass actually dispatches, bounded by the scene rather than by the
-        // candidate count, which is what asked for 4.3 GB once; a fixed
-        // per-chunk bound has no meaning here, and measured, edge-edge on
-        // `drape` staged more than one in a single pass and stopped on the
-        // overflow fatal.
-        //
-        // An overflow is the loud fatal below rather than a silent drop, and
-        // `reserve_device_staging` is what stops the handles being
-        // `Handle::NONE`: an unallocated buffer spans to `u32::MAX` and the
-        // generated entry's arena assert fires inside a file nobody wrote.
-        let capacity = 16 * queries;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let args = ContactPointFaceTraverseArgs {
+        let (claim, pair, capacity) = self.pairs.open(device, Kind::PointFace, queries)?;
+        let list = ContactPointFaceListArgs {
             x0: a.x0,
             x: a.x,
             face: a.face,
@@ -1133,57 +1442,51 @@ impl Contact {
             face_prop: a.face_prop,
             vertex_param: a.vertex_param,
             face_param: a.face_param,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
-            barrier_id: a.barrier_id,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
-            node: self.face_tree.node.handle(),
+            order: self.vertex_tree.node.handle(),
             node_count: self.face_tree.node_count,
             tree_aabb: self.face_tree.aabb.span(0, self.face_tree.aabb.len()),
-            root: self.face_tree.root,
             query: self.point_query.handle(),
-            assembled: self.assembled_device.span(0, 1),
-            out_overlap: self.overlap_vertex.handle(),
+            claim,
+            pair,
+            capacity,
             count: queries as u32,
             seam_arena_count: 0,
         };
+        // Safety: every buffer the record names is borrowed for the call.
+        unsafe { device.launch("contact.point_face.list", &list, queries as u32) }?;
+        Ok(())
+    }
+
+    /// The point-face embed over `pairs` of the kind's list.
+    ///
+    /// # Safety
+    /// Every handle the record names must outlive the dispatch.
+    unsafe fn embed_point_face<D: Device>(
+        &mut self,
+        device: &mut D,
+        inputs: &NarrowPhaseInputs,
+        fixed: &mut FixedCsr<'_>,
+        force: ppf_cts_compute::Handle,
+        dyn_stage: &DeviceStaging,
+        pairs: PairSpan,
+    ) -> FatalResult<()> {
+        let a = inputs;
+        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
+        let count = pairs.count;
+        let record = traverse_record!(ContactPointFacePairsArgs, a, force, out_fixed_value, dyn_stage, count;
+            face: a.face,
+            face_prop: a.face_prop,
+            vertex_param: a.vertex_param,
+            face_param: a.face_param,
+            barrier_id: a.barrier_id,
+            assembled: self.assembled_device.span(0, 1),
+            out_overlap: self.overlap_vertex.handle(),
+            pair: self.pairs.pair[Kind::PointFace as usize].span(2 * pairs.first, 2 * count),
+            claim: self.pairs.claim.span(Kind::PointFace as usize, 1),
+            found: pairs.found as u32,
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
-        unsafe { device.launch("contact.point_face.traverse", &args, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(format!(
-                "solver driver: the fused point-face traversal staged more than the {capacity} \
-                 dynamic blocks reserved for it. Every block past the offer was DROPPED, which \
-                 is a lost Hessian coupling; the reserve is one pass wide and needs raising"
-            ))
-        })?;
+        unsafe { device.launch("contact.point_face.pairs", &record, count as u32) }?;
         Ok(())
     }
 
@@ -1208,84 +1511,94 @@ impl Contact {
             return Ok(());
         }
         let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        // The upper triangle of a pair of four vertices is ten blocks.
-        let capacity = 10 * entries;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        // Safety: every buffer named is borrowed for the whole call.
-        unsafe {
-            super::friction_memory::launch_frozen(
-                device,
-                &a.memory,
-                a.x0,
-                a.x,
-                a.friction_eps,
-                (a.fixed_index, a.fixed_offset, out_fixed_value, a.row_count),
-                force,
-                diagonal,
-                &dyn_stage,
-            )
-        }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(format!(
-                "solver driver: the frozen friction pass staged more than the {capacity} \
-                 dynamic blocks reserved for it, ten for each recorded pair; every block past \
-                 the offer was DROPPED, which is a lost Hessian coupling"
-            ))
-        })?;
+        // One dispatch wherever its reserve fits, as in the contact passes.
+        let mut first = 0;
+        while first < entries {
+            let batch = self.matrix.staging_batch(entries - first, BLOCKS_PER_PAIR)?;
+            let capacity = BLOCKS_PER_PAIR * batch;
+            self.matrix.reserve_device_staging(device, capacity)?;
+            let dyn_stage = self.matrix.device_staging(device, capacity)?;
+            // Safety: every buffer named is borrowed for the whole call.
+            unsafe {
+                super::friction_memory::launch_frozen(
+                    device,
+                    &a.memory,
+                    a.x0,
+                    a.x,
+                    a.friction_eps,
+                    (a.fixed_index, a.fixed_offset, out_fixed_value, a.row_count),
+                    force,
+                    diagonal,
+                    &dyn_stage,
+                    (first as u32, batch as u32),
+                )
+            }?;
+            self.matrix.take_device_staged(device, capacity)?;
+            first += batch;
+        }
         Ok(())
     }
 
-    /// point-edge contact, traversed and embedded in ONE pass.
-    ///
-    /// The same fusion as [`Self::traverse_and_embed_point_face`], for this
-    /// kind; see it for why no pair list exists in this path.
+    /// The point-edge walk: every pair in reach, into the kind's list.
     ///
     /// # Safety
     /// Every handle the record names must outlive the dispatch.
-    unsafe fn traverse_and_embed_point_edge<D: Device>(
+    unsafe fn list_point_edge<D: Device>(
         &mut self,
         device: &mut D,
         inputs: &NarrowPhaseInputs,
-        fixed: &mut FixedCsr<'_>,
-        force: ppf_cts_compute::Handle,
     ) -> FatalResult<()> {
         let queries = self.point_query.len();
         if queries == 0 || self.edge_tree.node_count == 0 {
             return Ok(());
         }
         let a = inputs;
-        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        // SIZED FROM THE QUERY COUNT, not from a constant. A fused pass has
-        // no chunks to reserve against, so its slab must cover the whole pass.
-        // Sixteen blocks a QUERY is the worst case expressed against what this
-        // pass actually dispatches, bounded by the scene rather than by the
-        // candidate count, which is what asked for 4.3 GB once; a fixed
-        // per-chunk bound has no meaning here, and measured, edge-edge on
-        // `drape` staged more than one in a single pass and stopped on the
-        // overflow fatal.
-        //
-        // An overflow is the loud fatal below rather than a silent drop, and
-        // `reserve_device_staging` is what stops the handles being
-        // `Handle::NONE`: an unallocated buffer spans to `u32::MAX` and the
-        // generated entry's arena assert fires inside a file nobody wrote.
-        let capacity = 16 * queries;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let record = ContactPointEdgeTraverseArgs {
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
+        let (claim, pair, capacity) = self.pairs.open(device, Kind::PointEdge, queries)?;
+        let list = ContactPointEdgeListArgs {
             x0: a.x0,
             x: a.x,
-            face: a.face,
             edge: a.edge,
             vertex_prop: a.vertex_prop,
             start_link_index: a.start_link.index,
             start_link_offset: a.start_link.offset,
             has_start_link: a.start_link.present,
+            edge_prop: a.edge_prop,
+            vertex_param: a.vertex_param,
+            edge_param: a.edge_param,
+            order: self.vertex_tree.node.handle(),
+            node_count: self.edge_tree.node_count,
+            tree_aabb: self.edge_tree.aabb.span(0, self.edge_tree.aabb.len()),
+            query: self.point_query.handle(),
+            claim,
+            pair,
+            capacity,
+            count: queries as u32,
+            seam_arena_count: 0,
+        };
+        // Safety: every buffer the record names is borrowed for the call.
+        unsafe { device.launch("contact.point_edge.list", &list, queries as u32) }?;
+        Ok(())
+    }
+
+    /// The point-edge embed over `pairs` of the kind's list.
+    ///
+    /// # Safety
+    /// Every handle the record names must outlive the dispatch.
+    unsafe fn embed_point_edge<D: Device>(
+        &mut self,
+        device: &mut D,
+        inputs: &NarrowPhaseInputs,
+        fixed: &mut FixedCsr<'_>,
+        force: ppf_cts_compute::Handle,
+        dyn_stage: &DeviceStaging,
+        pairs: PairSpan,
+    ) -> FatalResult<()> {
+        let a = inputs;
+        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
+        let count = pairs.count;
+        let record = traverse_record!(ContactPointEdgePairsArgs, a, force, out_fixed_value, dyn_stage, count;
+            face: a.face,
+            edge: a.edge,
             edge_prop: a.edge_prop,
             vertex_param: a.vertex_param,
             edge_param: a.edge_param,
@@ -1293,96 +1606,34 @@ impl Contact {
             edge_face_index: a.edge_face_index,
             edge_face_offset: a.edge_face_offset,
             has_edge_face: a.has_edge_face,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
             barrier_id: a.barrier_id,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            node: self.edge_tree.node.handle(),
-            node_count: self.edge_tree.node_count,
-            tree_aabb: self.edge_tree.aabb.span(0, self.edge_tree.aabb.len()),
-            root: self.edge_tree.root,
-            query: self.point_query.handle(),
             assembled: self.assembled_device.span(1, 1),
             out_overlap: self.overlap_vertex.handle(),
-            count: queries as u32,
-            seam_arena_count: 0,
-        };
+            pair: self.pairs.pair[Kind::PointEdge as usize].span(2 * pairs.first, 2 * count),
+            claim: self.pairs.claim.span(Kind::PointEdge as usize, 1),
+            found: pairs.found as u32,
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
-        unsafe { device.launch("contact.point_edge.traverse", &record, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(format!(
-                "solver driver: the fused point-edge traversal staged more than \
-                 the {capacity} dynamic blocks reserved for it; the reserve needs raising"
-            ))
-        })?;
+        unsafe { device.launch("contact.point_edge.pairs", &record, count as u32) }?;
         Ok(())
     }
 
-    /// edge-edge contact, traversed and embedded in ONE pass.
-    ///
-    /// The same fusion as [`Self::traverse_and_embed_point_face`], for this
-    /// kind; see it for why no pair list exists in this path.
+    /// The edge-edge walk: every pair in reach, into the kind's list.
     ///
     /// # Safety
     /// Every handle the record names must outlive the dispatch.
-    unsafe fn traverse_and_embed_edge_edge<D: Device>(
+    unsafe fn list_edge_edge<D: Device>(
         &mut self,
         device: &mut D,
         inputs: &NarrowPhaseInputs,
-        fixed: &mut FixedCsr<'_>,
-        force: ppf_cts_compute::Handle,
     ) -> FatalResult<()> {
         let queries = self.edge_query.len();
         if queries == 0 || self.edge_tree.node_count == 0 {
             return Ok(());
         }
         let a = inputs;
-        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        // SIZED FROM THE QUERY COUNT, not from a constant. A fused pass has
-        // no chunks to reserve against, so its slab must cover the whole pass.
-        // Sixteen blocks a QUERY is the worst case expressed against what this
-        // pass actually dispatches, bounded by the scene rather than by the
-        // candidate count, which is what asked for 4.3 GB once; a fixed
-        // per-chunk bound has no meaning here, and measured, edge-edge on
-        // `drape` staged more than one in a single pass and stopped on the
-        // overflow fatal.
-        //
-        // An overflow is the loud fatal below rather than a silent drop, and
-        // `reserve_device_staging` is what stops the handles being
-        // `Handle::NONE`: an unallocated buffer spans to `u32::MAX` and the
-        // generated entry's arena assert fires inside a file nobody wrote.
-        let capacity = 16 * queries;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let record = ContactEdgeEdgeTraverseArgs {
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
+        let (claim, pair, capacity) = self.pairs.open(device, Kind::EdgeEdge, queries)?;
+        let list = ContactEdgeEdgeListArgs {
             x0: a.x0,
             x: a.x,
             edge: a.edge,
@@ -1392,214 +1643,179 @@ impl Contact {
             has_start_link: a.start_link.present,
             edge_prop: a.edge_prop,
             edge_param: a.edge_param,
-            edge_slot: a.memory.frames.edge_slot,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
-            barrier_id: a.barrier_id,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            node: self.edge_tree.node.handle(),
+            order: self.edge_tree.node.handle(),
             node_count: self.edge_tree.node_count,
             tree_aabb: self.edge_tree.aabb.span(0, self.edge_tree.aabb.len()),
-            root: self.edge_tree.root,
             query: self.edge_query.handle(),
-            assembled: self.assembled_device.span(2, 1),
-            out_overlap: self.overlap_edge.handle(),
+            claim,
+            pair,
+            capacity,
             count: queries as u32,
             seam_arena_count: 0,
         };
-        // THE STAGED FORM, which a device that orders its deposits takes
-        // instead of the one dispatch: per chunk of queries, a collect pass
-        // that walks the tree and keeps the geometry half's answers, then a
-        // replay that hands them to the same writer in ascending query order.
-        // Both read the same inputs and deposit the same pairs through the
-        // same writer in the same order, so the outputs are the fused pass's
-        // bit for bit; see `contact_edge_edge_collect`.
-        //
-        // CHUNKED so the cache is bounded by a constant rather than by the
-        // scene. A chunk's replay runs before the next chunk's collect, and
-        // chunks run in ascending order, so the deposit order is still the
-        // fused pass's.
-        let cache_count = &mut self.edge_cache_count;
-        let cache_other = &mut self.edge_cache_other;
-        let cache_weight = &mut self.edge_cache_weight;
+        let (cache_count, cache_other) = (&mut self.edge_cache_count, &mut self.edge_cache_other);
         let staged = |device: &mut D| -> Result<(), Fault> {
-            let chunk = queries.min(EDGE_EDGE_CACHE_CHUNK);
-            let slots = chunk * EDGE_EDGE_CACHE_PAIRS;
+            let chunk = EDGE_EDGE_CACHE_CHUNK.min(queries);
             if cache_count.len() < chunk {
                 cache_count.size(device, chunk, AllocLabel("contact.edge_cache_count"))?;
+                cache_other.size(
+                    device,
+                    chunk * EDGE_EDGE_CACHE_PAIRS,
+                    AllocLabel("contact.edge_cache_other"),
+                )?;
             }
-            if cache_other.len() < slots {
-                cache_other.size(device, slots, AllocLabel("contact.edge_cache_other"))?;
-            }
-            if cache_weight.len() < 8 * slots {
-                cache_weight.size(device, 8 * slots, AllocLabel("contact.edge_cache_weight"))?;
-            }
-            let mut base = 0usize;
-            while base < queries {
-                let n = (queries - base).min(chunk);
+            for first in (0..queries).step_by(chunk) {
+                let count = chunk.min(queries - first);
                 let collect = ContactEdgeEdgeCollectArgs {
-                    x0: record.x0,
-                    x: record.x,
-                    edge: record.edge,
-                    vertex_prop: record.vertex_prop,
-                    start_link_index: record.start_link_index,
-                    start_link_offset: record.start_link_offset,
-                    has_start_link: record.has_start_link,
-                    edge_prop: record.edge_prop,
-                    edge_param: record.edge_param,
-                    node: record.node,
-                    node_count: record.node_count,
-                    tree_aabb: record.tree_aabb,
-                    root: record.root,
-                    query: record.query,
-                    query_base: base as u32,
+                    x0: list.x0,
+                    x: list.x,
+                    edge: list.edge,
+                    vertex_prop: list.vertex_prop,
+                    start_link_index: list.start_link_index,
+                    start_link_offset: list.start_link_offset,
+                    has_start_link: list.has_start_link,
+                    edge_prop: list.edge_prop,
+                    edge_param: list.edge_param,
+                    order: list.order,
+                    node_count: list.node_count,
+                    tree_aabb: list.tree_aabb,
+                    query: list.query,
+                    query_base: first as u32,
                     cache_count: cache_count.handle(),
                     cache_other: cache_other.handle(),
-                    cache_weight: cache_weight.handle(),
                     cache_capacity: EDGE_EDGE_CACHE_PAIRS as u32,
-                    count: n as u32,
+                    count: count as u32,
                     seam_arena_count: 0,
                 };
-                // Safety: every buffer the record names is borrowed for the call.
-                unsafe { device.launch("contact.edge_edge.collect", &collect, n as u32) }?;
-                let replay = ContactEdgeEdgeReplayArgs {
-                    statistics_contact_count: record.statistics_contact_count,
-                    statistics_contact_count_size: record.statistics_contact_count_size,
-                    statistics_object_index: record.statistics_object_index,
-                    statistics_object_index_size: record.statistics_object_index_size,
-                    x0: record.x0,
-                    x: record.x,
-                    edge: record.edge,
-                    vertex_prop: record.vertex_prop,
-                    start_link_index: record.start_link_index,
-                    start_link_offset: record.start_link_offset,
-                    has_start_link: record.has_start_link,
-                    edge_prop: record.edge_prop,
-                    edge_param: record.edge_param,
-                    edge_slot: record.edge_slot,
-                    fixed_index: record.fixed_index,
-                    fixed_offset: record.fixed_offset,
-                    fixed_value: record.fixed_value,
-                    row_count: record.row_count,
-                    friction_mode: record.friction_mode,
-                    barrier_id: record.barrier_id,
-                    friction_eps: record.friction_eps,
-                    memory_word0: record.memory_word0,
-                    memory_word1: record.memory_word1,
-                    memory_slip: record.memory_slip,
-                    memory_count: record.memory_count,
-                    record_word0: record.record_word0,
-                    record_word1: record.record_word1,
-                    record_vertex: record.record_vertex,
-                    record_float: record.record_float,
-                    record_count: record.record_count,
-                    record_capacity: record.record_capacity,
-                    friction_load: record.friction_load,
-                    friction_cone: record.friction_cone,
-                    dt: record.dt,
-                    out_vertex_force: record.out_vertex_force,
-                    out_fixed_value: record.out_fixed_value,
-                    dyn_claim: record.dyn_claim,
-                    dyn_row: record.dyn_row,
-                    dyn_column: record.dyn_column,
-                    dyn_block: record.dyn_block,
-                    dyn_capacity: record.dyn_capacity,
-                    node: record.node,
-                    node_count: record.node_count,
-                    tree_aabb: record.tree_aabb,
-                    root: record.root,
-                    query: record.query,
-                    query_base: base as u32,
+                let gather = ContactEdgeEdgeGatherArgs {
+                    x0: list.x0,
+                    x: list.x,
+                    edge: list.edge,
+                    vertex_prop: list.vertex_prop,
+                    start_link_index: list.start_link_index,
+                    start_link_offset: list.start_link_offset,
+                    has_start_link: list.has_start_link,
+                    edge_prop: list.edge_prop,
+                    edge_param: list.edge_param,
+                    order: list.order,
+                    node_count: list.node_count,
+                    tree_aabb: list.tree_aabb,
+                    query: list.query,
+                    query_base: first as u32,
                     cache_count: cache_count.handle(),
                     cache_other: cache_other.handle(),
-                    cache_weight: cache_weight.handle(),
                     cache_capacity: EDGE_EDGE_CACHE_PAIRS as u32,
-                    assembled: record.assembled,
-                    out_overlap: record.out_overlap,
-                    count: n as u32,
+                    claim: list.claim,
+                    pair: list.pair,
+                    capacity: list.capacity,
+                    count: count as u32,
                     seam_arena_count: 0,
                 };
-                // Safety: as above.
-                unsafe { device.launch("contact.edge_edge.replay", &replay, n as u32) }?;
-                base += n;
+                // Safety: every buffer the records name is borrowed for the call.
+                unsafe {
+                    device.launch("contact.edge_edge.collect", &collect, count as u32)?;
+                    device.launch("contact.edge_edge.gather", &gather, count as u32)?;
+                }
             }
             Ok(())
         };
-        // Safety: every buffer the record names is borrowed for the whole call.
-        unsafe {
-            device.launch_or_staged("contact.edge_edge.traverse", &record, queries as u32, staged)
-        }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(format!(
-                "solver driver: the fused edge-edge traversal staged more than \
-                 the {capacity} dynamic blocks reserved for it; the reserve needs raising"
-            ))
-        })?;
+        // Safety: every buffer the record names is borrowed for the call.
+        unsafe { device.launch_or_staged("contact.edge_edge.list", &list, queries as u32, staged) }?;
         Ok(())
     }
 
-    /// point-point contact, traversed and embedded in ONE pass.
-    ///
-    /// THE LAST OF THE FOUR. Its SAND grain triple is accumulated into the
-    /// per-vertex arrays with atomics, which is the only shape a fused pass can
-    /// take: a host fold would need per-pair slots, and a fused pass is
-    /// precisely one that never materializes them.
+    /// The edge-edge embed over `pairs` of the kind's list.
     ///
     /// # Safety
     /// Every handle the record names must outlive the dispatch.
-    unsafe fn traverse_and_embed_point_point<D: Device>(
+    unsafe fn embed_edge_edge<D: Device>(
         &mut self,
         device: &mut D,
         inputs: &NarrowPhaseInputs,
         fixed: &mut FixedCsr<'_>,
         force: ppf_cts_compute::Handle,
+        dyn_stage: &DeviceStaging,
+        pairs: PairSpan,
+    ) -> FatalResult<()> {
+        let a = inputs;
+        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
+        let count = pairs.count;
+        let record = traverse_record!(ContactEdgeEdgePairsArgs, a, force, out_fixed_value, dyn_stage, count;
+            edge: a.edge,
+            edge_prop: a.edge_prop,
+            edge_param: a.edge_param,
+            edge_slot: a.memory.frames.edge_slot,
+            barrier_id: a.barrier_id,
+            assembled: self.assembled_device.span(2, 1),
+            out_overlap: self.overlap_edge.handle(),
+            pair: self.pairs.pair[Kind::EdgeEdge as usize].span(2 * pairs.first, 2 * count),
+            claim: self.pairs.claim.span(Kind::EdgeEdge as usize, 1),
+            found: pairs.found as u32,
+        );
+        // Safety: every buffer the record names is borrowed for the whole call.
+        unsafe { device.launch("contact.edge_edge.pairs", &record, count as u32) }?;
+        Ok(())
+    }
+
+    /// The point-point walk: every pair in reach, into the kind's list.
+    ///
+    /// # Safety
+    /// Every handle the record names must outlive the dispatch.
+    unsafe fn list_point_point<D: Device>(
+        &mut self,
+        device: &mut D,
+        inputs: &NarrowPhaseInputs,
     ) -> FatalResult<()> {
         let queries = self.point_query.len();
         if queries == 0 || self.vertex_tree.node_count == 0 {
             return Ok(());
         }
         let a = inputs;
-        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        let capacity = 16 * queries;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let record = ContactPointPointTraverseArgs {
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
+        let (claim, pair, capacity) = self.pairs.open(device, Kind::PointPoint, queries)?;
+        let list = ContactPointPointListArgs {
             x0: a.x0,
             x: a.x,
-            face: a.face,
-            edge: a.edge,
             vertex_prop: a.vertex_prop,
             start_link_index: a.start_link.index,
             start_link_offset: a.start_link.offset,
             has_start_link: a.start_link.present,
+            vertex_param: a.vertex_param,
+            order: self.vertex_tree.node.handle(),
+            node_count: self.vertex_tree.node_count,
+            tree_aabb: self.vertex_tree.aabb.span(0, self.vertex_tree.aabb.len()),
+            query: self.point_query.handle(),
+            claim,
+            pair,
+            capacity,
+            count: queries as u32,
+            seam_arena_count: 0,
+        };
+        // Safety: every buffer the record names is borrowed for the call.
+        unsafe { device.launch("contact.point_point.list", &list, queries as u32) }?;
+        Ok(())
+    }
+
+    /// The point-point embed over `pairs` of the kind's list.
+    /// It adds each sand grain's torque, stiffness and normal to the per-vertex
+    /// arrays with atomics.
+    ///
+    /// # Safety
+    /// Every handle the record names must outlive the dispatch.
+    unsafe fn embed_point_point<D: Device>(
+        &mut self,
+        device: &mut D,
+        inputs: &NarrowPhaseInputs,
+        fixed: &mut FixedCsr<'_>,
+        force: ppf_cts_compute::Handle,
+        dyn_stage: &DeviceStaging,
+        pairs: PairSpan,
+    ) -> FatalResult<()> {
+        let a = inputs;
+        let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
+        let count = pairs.count;
+        let record = traverse_record!(ContactPointPointPairsArgs, a, force, out_fixed_value, dyn_stage, count;
+            face: a.face,
+            edge: a.edge,
             vertex_param: a.vertex_param,
             vertex_edge_index: a.vertex_edge_index,
             vertex_edge_offset: a.vertex_edge_offset,
@@ -1607,57 +1823,21 @@ impl Contact {
             vertex_face_index: a.vertex_face_index,
             vertex_face_offset: a.vertex_face_offset,
             has_vertex_face: a.has_vertex_face,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
             barrier_id: a.barrier_id,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
             grain_inv_inertia: a.grain_inv_inertia,
             grain_omega: a.grain_omega,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
             grain_torque_vertex: a.grain_torque,
             grain_stiffness_vertex: a.grain_stiffness,
             grain_normal_vertex: a.grain_normal,
             grains_present: u32::from(self.grains > 0),
-            node: self.vertex_tree.node.handle(),
-            node_count: self.vertex_tree.node_count,
-            tree_aabb: self.vertex_tree.aabb.span(0, self.vertex_tree.aabb.len()),
-            root: self.vertex_tree.root,
-            query: self.point_query.handle(),
             assembled: self.assembled_device.span(3, 1),
             out_overlap: self.overlap_vertex.handle(),
-            count: queries as u32,
-            seam_arena_count: 0,
-        };
+            pair: self.pairs.pair[Kind::PointPoint as usize].span(2 * pairs.first, 2 * count),
+            claim: self.pairs.claim.span(Kind::PointPoint as usize, 1),
+            found: pairs.found as u32,
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
-        unsafe { device.launch("contact.point_point.traverse", &record, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|_| {
-            Fatal::invariant(format!(
-                "solver driver: the fused point-point traversal staged more than the \
-                 {capacity} dynamic blocks reserved for it; the reserve needs raising"
-            ))
-        })?;
+        unsafe { device.launch("contact.point_point.pairs", &record, count as u32) }?;
         Ok(())
     }
 
@@ -1687,18 +1867,13 @@ impl Contact {
     /// spins forever on a state that cannot resolve.
     ///
     /// # Safety
-    /// `data` and `param` must be live, both position arrays `3 * vertices`
+    /// `param` must be live, both position arrays `3 * vertices`
     /// long, and the leaves refreshed against this same sweep.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn line_search<D: Device>(
         &mut self,
         device: &mut D,
-        // NAMED AND UNREAD, as `refresh_leaves` names it: every array the six
-        // sweeps touch reaches them through `mesh` or through a buffer this
-        // struct owns, and the `DataSet` stays in the signature because the two
-        // call sites hand it to every phase and a phase that stopped taking it
-        // would be the odd one out.
-        _data: &DataSet,
+        data: &DataSet,
         mesh: MeshRefs,
         param: &ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -1708,6 +1883,7 @@ impl Contact {
         let max_t = param.line_search_max_t;
         let ccd_eps = param.ccd_eps;
         let mut filter = Filter::new(max_t);
+        let gaps = TreeGaps::of(data);
         // THE VERTEX-SPACE ARRAY SERVES TWO INDEX SPACES, which is why it is
         // this wide: the collider-to-mesh pass writes at the COLLIDER vertex
         // index into the same array the three dynamic vertex sweeps write, so
@@ -1799,15 +1975,12 @@ impl Contact {
                 face_prop: mesh.face_prop,
                 vertex_param: mesh.vertex_param,
                 face_param: mesh.face_param,
-                // THE REMAP TREE IS THE VERTEX TREE AND THE TRAVERSAL TREE IS
-                // THE FACE TREE, which is why this record names two node
-                // arrays: the thread's own surface vertex is remapped through
-                // the vertex tree and the query walks the face tree.
-                vertex_node: self.vertex_tree.node.handle(),
-                node: self.face_tree.node.handle(),
+                // THE VERTEX TREE ORDERS THE QUERIES and the face tree is the
+                // one they walk.
+                order: self.vertex_tree.node.handle(),
                 node_count: self.face_tree.node_count,
                 aabb: self.face_tree.aabb.handle(),
-                root: self.face_tree.root,
+                tree_ghat: gaps.face,
                 active: vertex_mask,
                 has_active: has_vertex_mask,
                 max_t,
@@ -1836,10 +2009,11 @@ impl Contact {
                 start_link_offset: mesh.start_link.offset,
                 has_start_link: mesh.start_link.present,
                 vertex_param: mesh.vertex_param,
-                node: self.vertex_tree.node.handle(),
+                order: self.vertex_tree.node.handle(),
+                place: self.vertex_tree.place.handle(),
                 node_count: self.vertex_tree.node_count,
                 aabb: self.vertex_tree.aabb.handle(),
-                root: self.vertex_tree.root,
+                tree_ghat: gaps.vertex,
                 active: vertex_mask,
                 has_active: has_vertex_mask,
                 max_t,
@@ -1877,10 +2051,9 @@ impl Contact {
                 edge_param: mesh.edge_param,
                 edgeless_vertex: self.edgeless_vertex.handle(),
                 vertex_count: self.surface_vertices as u32,
-                node: self.edge_tree.node.handle(),
                 node_count: self.edge_tree.node_count,
                 aabb: self.edge_tree.aabb.handle(),
-                root: self.edge_tree.root,
+                tree_ghat: gaps.edge,
                 active: vertex_mask,
                 has_active: has_vertex_mask,
                 max_t,
@@ -1915,10 +2088,10 @@ impl Contact {
                     collider_face_prop: self.collider_face_prop.handle(),
                     vertex_param: mesh.vertex_param,
                     collider_face_param: self.collider_face_param.handle(),
-                    node: self.collider_face_tree.node.handle(),
+                    order: self.vertex_tree.node.handle(),
                     node_count: self.collider_face_tree.node_count,
                     aabb: self.collider_face_tree.aabb.handle(),
-                    root: self.collider_face_tree.root,
+                    tree_ghat: gaps.collider_face,
                     active: vertex_mask,
                     has_active: has_vertex_mask,
                     max_t,
@@ -1946,10 +2119,9 @@ impl Contact {
                     collider_vertex_prop: self.collider_prop.handle(),
                     face_param: mesh.face_param,
                     collider_vertex_param: self.collider_vertex_param.handle(),
-                    node: self.face_tree.node.handle(),
                     node_count: self.face_tree.node_count,
                     aabb: self.face_tree.aabb.handle(),
-                    root: self.face_tree.root,
+                    tree_ghat: gaps.face,
                     max_t,
                     ccd_eps,
                     out_toi: self.toi_vertex.handle(),
@@ -1994,10 +2166,11 @@ impl Contact {
                 has_start_link: mesh.start_link.present,
                 edge_prop: mesh.edge_prop,
                 edge_param: mesh.edge_param,
-                node: self.edge_tree.node.handle(),
+                order: self.edge_tree.node.handle(),
+                place: self.edge_tree.place.handle(),
                 node_count: self.edge_tree.node_count,
                 aabb: self.edge_tree.aabb.handle(),
-                root: self.edge_tree.root,
+                tree_ghat: gaps.edge,
                 active: edge_mask,
                 has_active: has_edge_mask,
                 t_vf_seed,
@@ -2027,10 +2200,10 @@ impl Contact {
                     collider_edge_prop: self.collider_edge_prop.handle(),
                     edge_param: mesh.edge_param,
                     collider_edge_param: self.collider_edge_param.handle(),
-                    node: self.collider_edge_tree.node.handle(),
+                    order: self.edge_tree.node.handle(),
                     node_count: self.collider_edge_tree.node_count,
                     aabb: self.collider_edge_tree.aabb.handle(),
-                    root: self.collider_edge_tree.root,
+                    tree_ghat: gaps.collider_edge,
                     active: edge_mask,
                     has_active: has_edge_mask,
                     t_vf_seed,
@@ -2170,25 +2343,16 @@ impl Contact {
 
     /// The final penetration gate.
     ///
+    /// The trees must hold `positions`: from [`Contact::refresh_gate_leaves`],
+    /// or from [`Contact::rebuild_trees`], whose wider boxes serve as well.
+    ///
     /// # Safety
-    /// `data` must be live and `positions` its `3 * vertices` components.
+    /// `positions` must address the scene's `3 * vertices` components.
     pub unsafe fn check_intersection<D: Device>(
         &mut self,
         device: &mut D,
-        // NAMED AND UNREAD, as `refresh_leaves` names it: every array the four
-        // walks touch reaches them through `mesh`, through `positions` or
-        // through a buffer this struct owns, and the `DataSet` stays in the
-        // signature because both call sites hand it to every phase.
-        _data: &DataSet,
         mesh: MeshRefs,
         positions: ppf_cts_compute::Handle,
-        // NAMED AND UNREAD. The four walks run on the device and read the pose
-        // and the per-vertex properties by handle; these two host mirrors are
-        // what the host walk they replaced needed. They stay in the signature
-        // because both call sites hand them over and removing a parameter is a
-        // change to files this one does not own.
-        _positions_host: &[f32],
-        _vertex_prop_host: &[crate::data::VertexProp],
         windows: Windows,
     ) -> FatalResult<Report> {
         let scene = intersection::Scene {
@@ -2231,7 +2395,7 @@ impl Contact {
                 }
             }
         }
-        if self.surface_vertices > 0 {
+        if self.gate_walks_points(mesh) {
             let count = self.surface_vertices;
             let vert = positions;
             let prop = mesh.vertex_prop;
@@ -2274,12 +2438,19 @@ impl Contact {
         // be dispatched over it.
         let edge_query = self.scan_edge_query.handle();
         let vertex_query = self.scan_vertex_query.handle();
+        // The queries run in their own trees' leaf order, neighbors together.
+        let edge_order = self.edge_tree.node.handle();
+        let vertex_order = self.vertex_tree.node.handle();
         self.scan
-            .scan_face_edge(device, &scene, &mut self.face_tree, edge_query)?;
-        self.scan
-            .scan_edge_edge(device, &scene, &mut self.edge_tree, edge_query)?;
-        self.scan
-            .scan_point_point(device, &scene, &mut self.vertex_tree, vertex_query)?;
+            .scan_face_edge(device, &scene, &mut self.face_tree, edge_order, edge_query)?;
+        if self.gate_walks_edges(mesh) {
+            self.scan
+                .scan_edge_edge(device, &scene, &mut self.edge_tree, edge_order, edge_query)?;
+        }
+        if self.gate_walks_points(mesh) {
+            self.scan
+                .scan_point_point(device, &scene, &mut self.vertex_tree, vertex_order, vertex_query)?;
+        }
         // A DYNAMIC EDGE THROUGH THE STATIC COLLISION MESH. The collider is a
         // rest-pose pool outside the solved namespace, so the pair is
         // inter-object by construction and the dynamic edge alone decides
@@ -2298,6 +2469,7 @@ impl Contact {
                     &scene,
                     &collider,
                     &mut self.collider_face_tree,
+                    edge_order,
                     edge_query,
                 )?;
             }
@@ -2377,6 +2549,12 @@ pub enum ClampElement {
 }
 
 impl Contact {
+    /// How many contact pairs the last iteration deposited: self-contact and
+    /// collision mesh.
+    pub fn contacts(&self) -> u64 {
+        self.assembled + self.collider_assembled
+    }
+
     /// Whether this scene carries a static collision mesh at all.
     pub fn has_collision_mesh(&self) -> bool {
         self.collider_vertices > 0
@@ -2431,6 +2609,27 @@ impl Contact {
         Ok(found)
     }
 
+    /// The pair that set the smallest time of the LAST line search, and that
+    /// time, or `None` where no pair cut it.
+    pub fn limit<D: Device>(
+        &mut self,
+        device: &mut D,
+        max_t: f32,
+    ) -> FatalResult<Option<(f32, ccd::Limit)>> {
+        let Some(clamp) = self.clamp(device, max_t)? else {
+            return Ok(None);
+        };
+        let (records, slot) = match clamp.element {
+            ClampElement::Vertex(slot)
+            | ClampElement::VertexOrColliderVertex(slot)
+            | ClampElement::ColliderVertex(slot) => (&mut self.overlap_vertex, slot),
+            ClampElement::Edge(slot) => (&mut self.overlap_edge, slot),
+        };
+        let mut words = [0u32; ccd::OVERLAP_WORDS];
+        records.read(device, ccd::OVERLAP_WORDS * slot, &mut words)?;
+        Ok(ccd::decode_limit(&words).map(|limit| (clamp.toi, limit)))
+    }
+
     /// One Newton iteration's collision-mesh assembly.
     ///
     /// EVERY BLOCK LANDS IN THE FIXED PATTERN, which is why this runs after the
@@ -2443,14 +2642,13 @@ impl Contact {
     /// rather than assembling a Newton matrix missing a coupling.
     ///
     /// # Safety
-    /// `data` and `param` must be live and every slice sized for the scene.
+    /// `param` must be live and every slice sized for the scene.
     #[allow(clippy::too_many_arguments)]
     /// Query boxes must be prepared for `x` and the current materials and
     /// windows before entering this pass.
     pub unsafe fn assemble_collision_mesh_prepared<D: Device>(
         &mut self,
         device: &mut D,
-        data: &DataSet,
         mesh: MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -2458,16 +2656,16 @@ impl Contact {
         reference: &mut FixedCsr<'_>,
         fixed: &mut FixedCsr<'_>,
         force: ppf_cts_compute::Handle,
-        _staging: &mut super::state::PushStaging,
         statistics: StatisticsRefs,
         // The friction's memory (`driver/friction_memory.rs`).
         memory: FrictionMemoryRefs,
     ) -> FatalResult<()> {
+        self.collider_assembled = 0;
         if !self.has_collision_mesh() {
             return Ok(());
         }
         let inputs =
-            self.collision_inputs(data, mesh, param, x0, x, reference, statistics, memory);
+            self.collision_inputs(mesh, param, x0, x, reference, statistics, memory);
         let mut counts = [0usize; 3];
         // THE THREE PASSES, IN THE ORDER `ColliderPass` DECLARES THEM, each
         // traversing and embedding in one dispatch. Written out rather than
@@ -2529,6 +2727,37 @@ impl Contact {
 
 
 
+    /// The start of each collision-mesh pass: its two-word tally zeroed, and
+    /// a dynamic slab of ZERO blocks, which is the collider path's rule (see
+    /// [`Self::traverse_and_embed_collider_point_face_m2c`]).
+    fn begin_collider_pass<D: Device>(&mut self, device: &mut D) -> FatalResult<DeviceStaging> {
+        self.collider_tally
+            .size(device, 2, AllocLabel("collision.tally"))?;
+        { let h = self.collider_tally.handle(); device.fill_zero(h, 8)?; }
+        self.matrix.reserve_device_staging(device, 0)?;
+        self.matrix.device_staging(device, 0)
+    }
+
+    /// The end of each collision-mesh pass: a staged block is the fatal
+    /// below, the tally's assembled count is added to `assembled`, and its
+    /// other word is the pass's result.
+    fn finish_collider_pass<D: Device>(&mut self, device: &mut D) -> FatalResult<usize> {
+        // A check that failed in the pass is reported as itself, by the wait.
+        device.wait()?;
+        self.matrix.take_device_staged(device, 0).map_err(|_| {
+            Fatal::invariant(
+                "solver driver: the fixed sparsity has no slot for a block a collision-mesh \
+                 contact contributes. That stencil is a vertex's own diagonal, a face's three \
+                 vertices or an edge's two, all of which `builder.rs` registers, so the pattern \
+                 does not describe this mesh and the coupling would be dropped"
+                    .to_string(),
+            )
+        })?;
+        self.collider_tally.download(device)?;
+        self.collider_assembled += u64::from(self.collider_tally.host()[0]);
+        Ok(self.collider_tally.host()[1] as usize)
+    }
+
     /// A dynamic vertex against the collider's face tree.
     ///
     /// TRAVERSES AND EMBEDS IN ONE PASS, so no pair list is built and none is
@@ -2539,8 +2768,8 @@ impl Contact {
     /// SIZE. A collision-mesh stencil is a vertex's own diagonal, a face's
     /// three vertices or an edge's two, all of which `builder.rs` registers, so
     /// a block the fixed pattern cannot hold means the pattern does not
-    /// describe this mesh. `take_device_staged` turns a non-zero claim into the
-    /// fatal below, which is where that check has always lived.
+    /// describe this mesh. `finish_collider_pass` turns a non-zero claim into
+    /// a fatal.
     ///
     /// # Safety
     /// Every buffer the record names must outlive the dispatch.
@@ -2555,83 +2784,27 @@ impl Contact {
         if queries == 0 || self.collider_face_tree.node_count == 0 {
             return Ok(0);
         }
-        self.collider_tally
-            .size(device, 2, AllocLabel("collision.tally"))?;
-        { let h = self.collider_tally.handle(); device.fill_zero(h, 8)?; }
+        let dyn_stage = self.begin_collider_pass(device)?;
         let a = inputs;
         let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        let capacity = 0usize;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let args = CollisionPointFaceM2cTraverseArgs {
-            x0: a.x0,
-            x: a.x,
-            vertex_prop: a.vertex_prop,
-            start_link_index: a.start_link.index,
-            start_link_offset: a.start_link.offset,
-            has_start_link: a.start_link.present,
+        let args = traverse_record!(CollisionPointFaceM2cTraverseArgs, a, force, out_fixed_value, dyn_stage, queries;
             vertex_param: a.vertex_param,
             static_x: a.static_x,
             static_face: a.static_face,
             static_face_prop: a.static_face_prop,
             static_face_param: a.static_face_param,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
             statistics_static_object_index: a.statistics.static_object_index,
             statistics_static_object_index_size: a.statistics.static_object_index_size,
-            node: self.collider_face_tree.node.handle(),
+            order: self.vertex_tree.node.handle(),
             node_count: self.collider_face_tree.node_count,
             tree_aabb: self.collider_face_tree.aabb.span(0, self.collider_face_tree.aabb.len()),
-            root: self.collider_face_tree.root,
             query: self.point_query.handle(),
             assembled: self.collider_tally.handle(),
             out_overlap: self.overlap_vertex.handle(),
-            count: queries as u32,
-            seam_arena_count: 0,
-        };
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
         unsafe { device.launch("collision.point_face_m2c.traverse", &args, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(
-                "solver driver: the fixed sparsity has no slot for a block a collision-mesh \
-                 contact contributes. That stencil is a vertex's own diagonal, a face's three \
-                 vertices or an edge's two, all of which `builder.rs` registers, so the pattern \
-                 does not describe this mesh and the coupling would be dropped"
-                    .to_string(),
-            )
-        })?;
-        self.collider_tally.download(device)?;
-        self.assembled += u64::from(self.collider_tally.host()[0]);
-        Ok(self.collider_tally.host()[1] as usize)
+        self.finish_collider_pass(device)
     }
 
     /// A collider vertex against the DYNAMIC face tree, the one pass that queries the solved mesh.
@@ -2644,8 +2817,8 @@ impl Contact {
     /// SIZE. A collision-mesh stencil is a vertex's own diagonal, a face's
     /// three vertices or an edge's two, all of which `builder.rs` registers, so
     /// a block the fixed pattern cannot hold means the pattern does not
-    /// describe this mesh. `take_device_staged` turns a non-zero claim into the
-    /// fatal below, which is where that check has always lived.
+    /// describe this mesh. `finish_collider_pass` turns a non-zero claim into
+    /// a fatal.
     ///
     /// # Safety
     /// Every buffer the record names must outlive the dispatch.
@@ -2660,84 +2833,27 @@ impl Contact {
         if queries == 0 || self.face_tree.node_count == 0 {
             return Ok(0);
         }
-        self.collider_tally
-            .size(device, 2, AllocLabel("collision.tally"))?;
-        { let h = self.collider_tally.handle(); device.fill_zero(h, 8)?; }
+        let dyn_stage = self.begin_collider_pass(device)?;
         let a = inputs;
         let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        let capacity = 0usize;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let args = CollisionPointFaceC2mTraverseArgs {
-            x0: a.x0,
-            x: a.x,
+        let args = traverse_record!(CollisionPointFaceC2mTraverseArgs, a, force, out_fixed_value, dyn_stage, queries;
             face: a.face,
-            vertex_prop: a.vertex_prop,
-            start_link_index: a.start_link.index,
-            start_link_offset: a.start_link.offset,
-            has_start_link: a.start_link.present,
             face_prop: a.face_prop,
             face_param: a.face_param,
             static_x: a.static_x,
             static_vertex_prop: a.static_vertex_prop,
             static_vertex_param: a.static_vertex_param,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
             statistics_static_object_index: a.statistics.static_object_index,
             statistics_static_object_index_size: a.statistics.static_object_index_size,
-            node: self.face_tree.node.handle(),
             node_count: self.face_tree.node_count,
             tree_aabb: self.face_tree.aabb.span(0, self.face_tree.aabb.len()),
-            root: self.face_tree.root,
             query: self.collider_point_query.handle(),
             assembled: self.collider_tally.handle(),
             out_overlap: self.overlap_vertex.handle(),
-            count: queries as u32,
-            seam_arena_count: 0,
-        };
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
         unsafe { device.launch("collision.point_face_c2m.traverse", &args, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(
-                "solver driver: the fixed sparsity has no slot for a block a collision-mesh \
-                 contact contributes. That stencil is a vertex's own diagonal, a face's three \
-                 vertices or an edge's two, all of which `builder.rs` registers, so the pattern \
-                 does not describe this mesh and the coupling would be dropped"
-                    .to_string(),
-            )
-        })?;
-        self.collider_tally.download(device)?;
-        self.assembled += u64::from(self.collider_tally.host()[0]);
-        Ok(self.collider_tally.host()[1] as usize)
+        self.finish_collider_pass(device)
     }
 
     /// A dynamic edge against the collider's edge tree.
@@ -2750,8 +2866,8 @@ impl Contact {
     /// SIZE. A collision-mesh stencil is a vertex's own diagonal, a face's
     /// three vertices or an edge's two, all of which `builder.rs` registers, so
     /// a block the fixed pattern cannot hold means the pattern does not
-    /// describe this mesh. `take_device_staged` turns a non-zero claim into the
-    /// fatal below, which is where that check has always lived.
+    /// describe this mesh. `finish_collider_pass` turns a non-zero claim into
+    /// a fatal.
     ///
     /// # Safety
     /// Every buffer the record names must outlive the dispatch.
@@ -2766,95 +2882,38 @@ impl Contact {
         if queries == 0 || self.collider_edge_tree.node_count == 0 {
             return Ok(0);
         }
-        self.collider_tally
-            .size(device, 2, AllocLabel("collision.tally"))?;
-        { let h = self.collider_tally.handle(); device.fill_zero(h, 8)?; }
+        let dyn_stage = self.begin_collider_pass(device)?;
         let a = inputs;
         let (_fi, _fo, out_fixed_value, _rc) = fixed.device_push_refs();
-        let capacity = 0usize;
-        self.matrix.reserve_device_staging(device, capacity)?;
-        let dyn_stage = self.matrix.device_staging(device, capacity)?;
-        let args = CollisionEdgeEdgeTraverseArgs {
-            x0: a.x0,
-            x: a.x,
+        let args = traverse_record!(CollisionEdgeEdgeTraverseArgs, a, force, out_fixed_value, dyn_stage, queries;
             edge: a.edge,
-            vertex_prop: a.vertex_prop,
-            start_link_index: a.start_link.index,
-            start_link_offset: a.start_link.offset,
-            has_start_link: a.start_link.present,
             edge_prop: a.edge_prop,
             edge_param: a.edge_param,
             static_x: a.static_x,
             static_edge: a.static_edge,
             static_edge_prop: a.static_edge_prop,
             static_edge_param: a.static_edge_param,
-            fixed_index: a.fixed_index,
-            fixed_offset: a.fixed_offset,
-            fixed_value: a.fixed_value,
-            row_count: a.row_count,
-            friction_mode: a.friction_mode,
-            friction_eps: a.friction_eps,
-            memory_word0: a.memory.memory_word0,
-            memory_word1: a.memory.memory_word1,
-            memory_slip: a.memory.memory_slip,
-            memory_count: a.memory.memory_count,
-            record_word0: a.memory.record_word0,
-            record_word1: a.memory.record_word1,
-            record_vertex: a.memory.record_vertex,
-            record_float: a.memory.record_float,
-            record_count: a.memory.record_count,
-            record_capacity: a.memory.record_capacity,
-            friction_load: a.memory.friction_load,
-            friction_cone: a.memory.friction_cone,
-            dt: a.dt,
-            out_vertex_force: force,
-            out_fixed_value,
-            dyn_claim: dyn_stage.claim,
-            dyn_row: dyn_stage.row,
-            dyn_column: dyn_stage.column,
-            dyn_block: dyn_stage.block,
-            dyn_capacity: dyn_stage.capacity,
-            statistics_contact_count: a.statistics.contact_count,
-            statistics_contact_count_size: a.statistics.contact_count_size,
-            statistics_object_index: a.statistics.object_index,
-            statistics_object_index_size: a.statistics.object_index_size,
             statistics_static_object_index: a.statistics.static_object_index,
             statistics_static_object_index_size: a.statistics.static_object_index_size,
-            node: self.collider_edge_tree.node.handle(),
+            order: self.edge_tree.node.handle(),
             node_count: self.collider_edge_tree.node_count,
             tree_aabb: self.collider_edge_tree.aabb.span(0, self.collider_edge_tree.aabb.len()),
-            root: self.collider_edge_tree.root,
             query: self.edge_query.handle(),
             assembled: self.collider_tally.handle(),
             out_overlap: self.overlap_edge.handle(),
-            count: queries as u32,
-            seam_arena_count: 0,
-        };
+        );
         // Safety: every buffer the record names is borrowed for the whole call.
         unsafe { device.launch("collision.edge_edge.traverse", &args, queries as u32) }?;
-        self.matrix.take_device_staged(device, capacity).map_err(|fault| {
-            let _ = &fault;
-            Fatal::invariant(
-                "solver driver: the fixed sparsity has no slot for a block a collision-mesh \
-                 contact contributes. That stencil is a vertex's own diagonal, a face's three \
-                 vertices or an edge's two, all of which `builder.rs` registers, so the pattern \
-                 does not describe this mesh and the coupling would be dropped"
-                    .to_string(),
-            )
-        })?;
-        self.collider_tally.download(device)?;
-        self.assembled += u64::from(self.collider_tally.host()[0]);
-        Ok(self.collider_tally.host()[1] as usize)
+        self.finish_collider_pass(device)
     }
 
     /// The inputs half of the collision-mesh passes, which every chunk and all
     /// three passes share. See [`NarrowPhaseInputs`], which it mirrors.
     ///
     /// # Safety
-    /// `data`, `param` and both position arrays must outlive the call.
+    /// `param` and both position arrays must outlive the call.
     unsafe fn collision_inputs(
         &self,
-        data: &DataSet,
         mesh: MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -2864,7 +2923,6 @@ impl Contact {
         memory: FrictionMemoryRefs,
     ) -> CollisionInputs {
         let pattern = reference.pattern();
-        let _statics = &data.constraint.mesh;
         CollisionInputs {
             statistics,
             x0: x0,
@@ -3058,7 +3116,7 @@ fn first_assembly_overlap<D: Device>(
     }
 }
 
-/// Clear the `active` flag of every leaf outside its collision window.
+/// Empty the box of every leaf outside its collision window.
 ///
 /// A scene that authored no window has nothing to apply and dispatches nothing,
 /// which is why this kernel's mask is required rather than optional.
@@ -3077,6 +3135,7 @@ fn set_leaf_active<D: Device>(
     let args = AabbLeafActiveArgs {
         active: mask,
         nodes: tree.node.span(0, tree.node.len()),
+        place: tree.place.handle(),
         aabb: tree.aabb.span(0, tree.aabb.len()),
         count: leaves as u32,
         seam_arena_count: 0,
@@ -3165,7 +3224,7 @@ impl StatisticsRefs {
     /// `a_vertex_past_the_collider_surface_comes_back_through_the_diagnostic_channel`
     /// in `driver/collider.rs`, and `assemble_against_collider` in this file's
     /// test module.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn absent(device: &mut impl Device) -> Result<Self, ppf_cts_compute::Fault> {
         let handle = device.alloc(0, size_of::<u32>(), align_of::<u32>(),
                                   AllocLabel("statistics.absent"))?;
@@ -3274,11 +3333,10 @@ struct CollisionInputs {
 }
 
 /// # Safety
-/// `data`, `param` and both position arrays must outlive the call.
+/// `param` and both position arrays must outlive the call.
 impl Contact {
     unsafe fn narrow_phase_inputs(
         &self,
-        _data: &DataSet,
         mesh: MeshRefs,
         param: *const ParamSet,
         x0: ppf_cts_compute::Handle,
@@ -3537,8 +3595,8 @@ mod tests {
     // defines one, which is why it may be named here and nowhere above. None
     // has a production caller on any backend: the body they wrap,
     // `extend_contact_force_hessian`, is reached in production from INSIDE
-    // the narrow-phase visitors `entrypoints/shim_contact.cpp` and
-    // `entrypoints/shim_collider.cpp` dispatch, so these three launchers exist for
+    // the narrow-phase visitors of `contact/contact_narrow.kernel.cpp` and
+    // `contact/collision_narrow.kernel.cpp`, so these three launchers exist for
     // the arity the test wants to call one at a time.
     extern "C" {
         fn extend_contact2_entry(
@@ -3794,12 +3852,11 @@ mod tests {
                 crate::driver::state::position_block(&mut device, &finish_host, "test.grain.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
                     &mut device,
-                    &data,
                     mesh_refs,
                     x0,
                     x1,
@@ -3924,12 +3981,11 @@ mod tests {
                 crate::driver::state::position_block(&mut device, &finish_host, "test.rod.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
                     &mut device,
-                    &data,
                     mesh_refs,
                     x0,
                     x1,
@@ -3962,6 +4018,377 @@ mod tests {
     fn a_grain_moving_away_from_a_rod_edge_keeps_the_whole_step() {
         let toi = sweep_grain_over_a_rod_edge(0.5, 1.5);
         assert_eq!(toi, 1.0, "a grain moving AWAY from a rod edge had its step cut to {toi}");
+    }
+
+    /// A soup for the final gate: triangles, loose edges that are rods or not,
+    /// and a collision mesh, every element on vertices of its own unless the
+    /// caller shares them.
+    struct GateScene {
+        vertex: Vec<[f32; 3]>,
+        face: Vec<[u32; 3]>,
+        edge: Vec<([u32; 2], bool)>,
+        collider_vertex: Vec<[f32; 3]>,
+        collider_face: Vec<[u32; 3]>,
+        collider_edge: Vec<[u32; 2]>,
+        offset: f32,
+    }
+
+    type GatePair = (u32, u32, u32);
+
+    impl GateScene {
+        fn data(&self) -> Box<crate::data::DataSet> {
+            use crate::cvec::CVec;
+            use crate::cvecvec::CVecVec;
+            use crate::data::{EdgeParam, EdgeProp, FaceParam, FaceProp, Vec2u, Vec3u};
+            use crate::driver::test_scene::position;
+            let place = |p: &[[f32; 3]]| -> Vec<_> {
+                p.iter().map(|p| position(p[0], p[1], p[2])).collect()
+            };
+            let faces = |f: &[[u32; 3]]| -> Vec<_> {
+                f.iter().map(|f| Vec3u::new(f[0], f[1], f[2])).collect()
+            };
+            let (ghat, offset) = (0.05, self.offset);
+            let vertex_param = VertexParam { ghat, offset, friction: 0.0 };
+            let face_param = FaceParam { ghat, offset, ..Default::default() };
+            let edge_param = EdgeParam { ghat, offset, ..Default::default() };
+            let mut data: Box<crate::data::DataSet> = Box::new(unsafe { std::mem::zeroed() });
+            let n = self.vertex.len();
+            data.vertex.curr = CVec::from(&place(&self.vertex)[..]);
+            data.vertex.prev = CVec::from(&place(&self.vertex)[..]);
+            let prop = VertexProp { mass: 1.0, ..Default::default() };
+            data.prop.vertex = CVec::from(&vec![prop; n][..]);
+            data.param_arrays.vertex = CVec::from(&[vertex_param][..]);
+            data.surface_vert_count = n as u32;
+            data.mesh.mesh.face = CVec::from(&faces(&self.face)[..]);
+            data.prop.face = CVec::from(&vec![FaceProp::default(); self.face.len()][..]);
+            data.param_arrays.face = CVec::from(&[face_param][..]);
+            let edge: Vec<_> = self.edge.iter().map(|(e, _)| Vec2u::new(e[0], e[1])).collect();
+            data.mesh.mesh.edge = CVec::from(&edge[..]);
+            let edge_prop: Vec<_> = self
+                .edge
+                .iter()
+                .map(|(_, rod)| EdgeProp { mass: f32::from(*rod), ..Default::default() })
+                .collect();
+            data.prop.edge = CVec::from(&edge_prop[..]);
+            data.param_arrays.edge = CVec::from(&[edge_param][..]);
+            let rows: Vec<Vec<u32>> = (0..n as u32).map(|i| vec![i]).collect();
+            let transpose: Vec<Vec<Vec2u>> = vec![Vec::new(); n];
+            data.fixed_index_table = CVecVec::from(&rows[..]);
+            data.transpose_table = CVecVec::from(&transpose[..]);
+            if !self.collider_vertex.is_empty() {
+                let mesh = &mut data.constraint.mesh;
+                mesh.vertex = CVec::from(&place(&self.collider_vertex)[..]);
+                mesh.prop.vertex =
+                    CVec::from(&vec![VertexProp::default(); self.collider_vertex.len()][..]);
+                mesh.param_arrays.vertex = CVec::from(&[vertex_param][..]);
+                mesh.face = CVec::from(&faces(&self.collider_face)[..]);
+                mesh.prop.face =
+                    CVec::from(&vec![FaceProp::default(); self.collider_face.len()][..]);
+                mesh.param_arrays.face = CVec::from(&[face_param][..]);
+                let edge: Vec<_> =
+                    self.collider_edge.iter().map(|e| Vec2u::new(e[0], e[1])).collect();
+                mesh.edge = CVec::from(&edge[..]);
+                mesh.prop.edge = CVec::from(&vec![EdgeProp::default(); edge.len()][..]);
+                mesh.param_arrays.edge = CVec::from(&[edge_param][..]);
+            }
+            data
+        }
+
+        /// The pairs the gate reports over the step's contact-margin boxes, and
+        /// over the boxes `refresh_gate_leaves` fits to the pose.
+        fn reports(&self) -> [std::collections::BTreeSet<GatePair>; 2] {
+            let data = self.data();
+            // Safety: the boxed scene outlives every borrow below.
+            unsafe {
+                let mut device = host_device();
+                let mut contact = Contact::allocate(&mut device, &data).expect("the scene allocates");
+                let mesh = crate::driver::state::test_mesh_of(&mut device, &data);
+                let refs = mesh.refs();
+                let flat: Vec<f32> = self.vertex.iter().flatten().copied().collect();
+                let block = crate::driver::state::position_block(&mut device, &flat, "test.gate.x");
+                let pose = block.handle();
+                contact
+                    .rebuild_trees(&mut device, refs, pose, Windows::default())
+                    .expect("the trees build");
+                [false, true].map(|gate| {
+                    if gate {
+                        contact
+                            .refresh_gate_leaves(&mut device, refs, pose, Windows::default())
+                            .expect("the gate's leaves refresh");
+                    }
+                    let report = contact
+                        .check_intersection(&mut device, refs, pose, Windows::default())
+                        .expect("the gate runs");
+                    assert_eq!(report.found as usize, report.records.len(), "records overflowed");
+                    let set: std::collections::BTreeSet<GatePair> =
+                        report.records.iter().map(|r| (r.itype, r.elem0, r.elem1)).collect();
+                    assert_eq!(set.len(), report.records.len(), "a pair was reported twice");
+                    set
+                })
+            }
+        }
+    }
+
+    fn sub(a: [f32; 3], b: [f32; 3]) -> [f64; 3] {
+        std::array::from_fn(|k| f64::from(a[k]) - f64::from(b[k]))
+    }
+
+    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+        (0..3).map(|k| a[k] * b[k]).sum()
+    }
+
+    /// Whether the segment clearly crosses the triangle, in `f64` and away from
+    /// every boundary, so the solver's `f32` predicate has no excuse.
+    fn clearly_pierces(e: [[f32; 3]; 2], t: [[f32; 3]; 3]) -> bool {
+        let (d1, d2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+        let n = [
+            d1[1] * d2[2] - d1[2] * d2[1],
+            d1[2] * d2[0] - d1[0] * d2[2],
+            d1[0] * d2[1] - d1[1] * d2[0],
+        ];
+        let area = dot(n, n).sqrt();
+        let (a, b) = (sub(e[0], t[0]), sub(e[1], t[0]));
+        let (s, u) = (dot(a, n), dot(b, n));
+        if area < 1e-3 || s * u >= 0.0 || s.abs().min(u.abs()) < 1e-4 * area {
+            return false;
+        }
+        let w = s / (s - u);
+        let r: [f64; 3] = std::array::from_fn(|k| a[k] + w * (b[k] - a[k]));
+        let (a00, a01, a11) = (dot(d1, d1), dot(d1, d2), dot(d2, d2));
+        let det = a00 * a11 - a01 * a01;
+        let p = (a11 * dot(d1, r) - a01 * dot(d2, r)) / det;
+        let q = (a00 * dot(d2, r) - a01 * dot(d1, r)) / det;
+        p > 1e-3 && q > 1e-3 && p + q < 1.0 - 1e-3
+    }
+
+    #[test]
+    fn the_gate_reports_grazing_and_collider_crossings() {
+        // One triangle and one edge, as a dynamic pair, as a dynamic edge
+        // through a collider face, and as a collider edge through a dynamic
+        // face. Every one crosses, some by the last bits of a coordinate.
+        let tiny = f32::EPSILON;
+        let triangle = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
+        let crossing: [[[f32; 3]; 2]; 6] = [
+            [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0]],
+            // Through the interior by one step of a float.
+            [[0.1, 0.1, -1.0], [0.1, 0.1, tiny]],
+            // Beside the bottom side, inside it by a few steps.
+            [[0.0, -1.0 + 4.0 * tiny, -0.5], [0.0, -1.0 + 4.0 * tiny, 0.5]],
+            // Beside the top corner.
+            [[0.0, 1.0 - 8.0 * tiny, -0.5], [0.0, 1.0 - 8.0 * tiny, 0.5]],
+            // Nearly in the plane, so its box is as flat as the triangle's.
+            [[-0.4, 0.0, -1e-7], [0.4, 0.0, 1e-7]],
+            // A very short edge.
+            [[0.2, -0.3, -1e-12], [0.2, -0.3, 1e-12]],
+        ];
+        for (case, e) in crossing.iter().enumerate() {
+            let vertex: Vec<[f32; 3]> = triangle.iter().chain(e).copied().collect();
+            let pair = GateScene {
+                vertex: vertex.clone(),
+                face: vec![[0, 1, 2]],
+                edge: vec![([3, 4], false)],
+                collider_vertex: Vec::new(),
+                collider_face: Vec::new(),
+                collider_edge: Vec::new(),
+                offset: 0.0,
+            };
+            let expect = |scene: &GateScene, kind: u32| {
+                let [wide, gate] = scene.reports();
+                assert!(gate.contains(&(kind, 0, 0)), "case {case} kind {kind}: missed");
+                assert_eq!(wide, gate, "case {case} kind {kind}");
+            };
+            expect(&pair, intersection::RECORD_FACE_EDGE);
+            expect(
+                &GateScene {
+                    vertex: e.to_vec(),
+                    face: Vec::new(),
+                    edge: vec![([0, 1], false)],
+                    collider_vertex: triangle.to_vec(),
+                    collider_face: vec![[0, 1, 2]],
+                    collider_edge: Vec::new(),
+                    offset: 0.0,
+                },
+                intersection::RECORD_COLLISION_MESH,
+            );
+            expect(
+                &GateScene {
+                    vertex: triangle.to_vec(),
+                    face: vec![[0, 1, 2]],
+                    edge: Vec::new(),
+                    collider_vertex: e.to_vec(),
+                    collider_face: Vec::new(),
+                    collider_edge: vec![[0, 1]],
+                    offset: 0.0,
+                },
+                intersection::RECORD_COLLISION_EDGE,
+            );
+        }
+    }
+
+    #[test]
+    fn the_gates_own_boxes_lose_no_pair_of_a_random_soup() {
+        // Triangles, rods, shell edges and a collider thrown into one box, on
+        // free coordinates, on a coarse grid (touching, coplanar and collapsed
+        // elements) and far from the origin.
+        let mut state = 0x1234_5678_9ABC_DEF1u64;
+        let mut random = move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut mixed = state;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((mixed ^ (mixed >> 31)) >> 40) as f32 / 16_777_216.0
+        };
+        let mut seen = [0usize; 5];
+        for trial in 0..240 {
+            let mut points = |n: usize| -> Vec<[f32; 3]> {
+                (0..n)
+                    .map(|_| {
+                        std::array::from_fn(|_| match trial % 3 {
+                            0 => random(),
+                            1 => (random() * 6.0).round() / 6.0,
+                            _ => random() + 500.0,
+                        })
+                    })
+                    .collect()
+            };
+            let (t, s) = (8u32, 14u32);
+            let vertex = points((3 * t + 2 * s) as usize);
+            let collider_vertex = points(12);
+            let mut edge: Vec<([u32; 2], bool)> = Vec::new();
+            for f in 0..t {
+                edge.extend([[0, 1], [1, 2], [2, 0]].map(|[a, b]| ([3 * f + a, 3 * f + b], false)));
+            }
+            // Rods and shell edges interleave, so a rod is the higher edge of
+            // some mixed pairs and the lower one of others.
+            for k in 0..s {
+                let at = (k as usize * 7) % (edge.len() + 1);
+                edge.insert(at, ([3 * t + 2 * k, 3 * t + 2 * k + 1], k % 2 == 0));
+            }
+            let scene = GateScene {
+                vertex,
+                face: (0..t).map(|f| [3 * f, 3 * f + 1, 3 * f + 2]).collect(),
+                edge,
+                collider_face: (0..4).map(|f| [3 * f, 3 * f + 1, 3 * f + 2]).collect(),
+                collider_edge: (0..4)
+                    .flat_map(|f| [[3 * f, 3 * f + 1], [3 * f + 1, 3 * f + 2], [3 * f + 2, 3 * f]])
+                    .collect(),
+                collider_vertex,
+                offset: 0.004,
+            };
+            let [wide, gate] = scene.reports();
+            assert!(gate.is_subset(&wide), "trial {trial}: the wide boxes missed a pair");
+            for r in &gate {
+                seen[r.0 as usize] += 1;
+            }
+            let at = |i: u32| scene.vertex[i as usize];
+            let still = |i: u32| scene.collider_vertex[i as usize];
+            // WHAT ONLY THE WIDE BOXES REPORT IS NOT A CROSSING: the two boxes
+            // are exact and apart, so the elements are too. The predicate can
+            // say otherwise on a sliver, where its 2x2 solve is all rounding.
+            for &(kind, face, e) in wide.difference(&gate) {
+                assert_eq!(kind, intersection::RECORD_FACE_EDGE, "trial {trial}");
+                let f = scene.face[face as usize].map(at);
+                let e = scene.edge[e as usize].0.map(at);
+                let apart = (0..3).any(|k| {
+                    let low = |p: &[[f32; 3]]| p.iter().map(|p| p[k]).fold(f32::INFINITY, f32::min);
+                    let high =
+                        |p: &[[f32; 3]]| p.iter().map(|p| p[k]).fold(f32::NEG_INFINITY, f32::max);
+                    low(&f) > high(&e) || low(&e) > high(&f)
+                });
+                assert!(apart, "trial {trial}: a touching pair was lost");
+            }
+            // Every clear crossing, found by testing all pairs, is reported.
+            for (i, (e, _)) in scene.edge.iter().enumerate() {
+                for (j, f) in scene.face.iter().enumerate() {
+                    if !e.iter().any(|v| f.contains(v))
+                        && clearly_pierces(e.map(at), f.map(at))
+                    {
+                        let pair = (intersection::RECORD_FACE_EDGE, j as u32, i as u32);
+                        assert!(gate.contains(&pair), "trial {trial}: {pair:?}");
+                    }
+                }
+                for (j, f) in scene.collider_face.iter().enumerate() {
+                    if clearly_pierces(e.map(at), f.map(still)) {
+                        let pair = (intersection::RECORD_COLLISION_MESH, j as u32, i as u32);
+                        assert!(gate.contains(&pair), "trial {trial}: {pair:?}");
+                    }
+                }
+                // A rod against any edge, within the two offsets.
+                for (j, (o, rod)) in scene.edge.iter().enumerate().take(i) {
+                    if !(*rod || scene.edge[i].1) || o.iter().any(|v| e.contains(v)) {
+                        continue;
+                    }
+                    let distance = edge_gap(e.map(at), o.map(at));
+                    let pair = (intersection::RECORD_EDGE_EDGE, i as u32, j as u32);
+                    if distance < 0.0078 {
+                        assert!(gate.contains(&pair), "trial {trial}: {pair:?} at {distance}");
+                    }
+                    if distance > 0.0082 {
+                        assert!(!gate.contains(&pair), "trial {trial}: {pair:?} at {distance}");
+                    }
+                }
+            }
+            for (i, e) in scene.collider_edge.iter().enumerate() {
+                for (j, f) in scene.face.iter().enumerate() {
+                    if clearly_pierces(e.map(still), f.map(at)) {
+                        let pair = (intersection::RECORD_COLLISION_EDGE, j as u32, i as u32);
+                        assert!(gate.contains(&pair), "trial {trial}: {pair:?}");
+                    }
+                }
+            }
+        }
+        // A soup in which a kind never occurs would prove nothing about it.
+        assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
+    }
+
+    /// The distance of two segments in `f64`, by alternating projection from
+    /// the four ends and the crossing of the two lines.
+    fn edge_gap(a: [[f32; 3]; 2], b: [[f32; 3]; 2]) -> f64 {
+        let (u, v, w) = (sub(a[1], a[0]), sub(b[1], b[0]), sub(a[0], b[0]));
+        let (uu, uv, vv, uw, vw) = (dot(u, u), dot(u, v), dot(v, v), dot(u, w), dot(v, w));
+        let unit = |x: f64, d: f64| if d > 0.0 { (x / d).clamp(0.0, 1.0) } else { 0.0 };
+        let gap = |s: f64, t: f64| {
+            let d: [f64; 3] = std::array::from_fn(|k| w[k] + s * u[k] - t * v[k]);
+            dot(d, d).sqrt()
+        };
+        let det = uu * vv - uv * uv;
+        let mut best = f64::INFINITY;
+        if det > 1e-14 {
+            let (s, t) = ((uv * vw - vv * uw) / det, (uu * vw - uv * uw) / det);
+            if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+                best = gap(s, t);
+            }
+        }
+        for s in [0.0, 1.0] {
+            best = best.min(gap(s, unit(vw + s * uv, vv)));
+        }
+        for t in [0.0, 1.0] {
+            best = best.min(gap(unit(t * uv - uw, uu), t));
+        }
+        best
+    }
+
+    #[test]
+    fn the_gate_skips_a_proximity_walk_only_when_it_can_report_nothing() {
+        let mut scene = GateScene {
+            vertex: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.01], [0.0, 1.0, 0.01]],
+            face: Vec::new(),
+            edge: vec![([0, 1], true), ([2, 3], false)],
+            collider_vertex: Vec::new(),
+            collider_face: Vec::new(),
+            collider_edge: Vec::new(),
+            offset: 0.01,
+        };
+        // A rod and an edge that is not one, each way round.
+        for _ in 0..2 {
+            let [_, gate] = scene.reports();
+            assert!(gate.contains(&(intersection::RECORD_EDGE_EDGE, 1, 0)));
+            scene.edge.swap(0, 1);
+        }
+        // Without a rod the pair is the face-edge walk's.
+        scene.edge[0].1 = false;
+        scene.edge[1].1 = false;
+        assert!(scene.reports()[1].is_empty());
     }
 
     /// Two perpendicular edges, `separation` apart in z, and no faces.
@@ -4016,6 +4443,48 @@ mod tests {
         data
     }
 
+    /// `n` edges along x under `n` along y, each crossing all of the other
+    /// layer: `n * n` contacts of `2 * n` edges, with friction. `lone` more
+    /// edges touch nothing.
+    fn scene_of_crossed_layers(n: u32, lone: u32) -> Box<crate::data::DataSet> {
+        use crate::cvec::CVec;
+        use crate::cvecvec::CVecVec;
+        use crate::data::{EdgeParam, Vec2u};
+        use crate::driver::test_scene::position;
+
+        let mut data = scene_of_two_edges(0.005);
+        let at = |k: u32| 0.3 * (k as f32 - 0.5 * (n - 1) as f32);
+        let layer = |y: bool| {
+            (0..n).flat_map(move |k| {
+                [-2.0f32, 2.0].map(|end| {
+                    if y { position(at(k), end, 0.005) } else { position(end, at(k), 0.0) }
+                })
+            })
+        };
+        let apart = (0..2 * lone).map(|v| position((v % 2) as f32, 0.0, 1.0 + (v / 2) as f32));
+        let positions: Vec<_> = layer(false).chain(layer(true)).chain(apart).collect();
+        let edge_count = 2 * n + lone;
+        data.vertex.curr = CVec::from(&positions[..]);
+        data.vertex.prev = CVec::from(&positions[..]);
+        let mut prop = VertexProp::default();
+        prop.mass = 1.0;
+        data.prop.vertex = CVec::from(&vec![prop; positions.len()][..]);
+        data.surface_vert_count = 2 * edge_count;
+        let edges: Vec<_> = (0..edge_count).map(|e| Vec2u::new(2 * e, 2 * e + 1)).collect();
+        data.mesh.mesh.edge = CVec::from(&edges[..]);
+        let mut edge_prop = crate::data::EdgeProp::default();
+        edge_prop.mass = 1.0;
+        data.prop.edge = CVec::from(&vec![edge_prop; edges.len()][..]);
+        let mut edge_param = EdgeParam::default();
+        edge_param.ghat = 0.01;
+        edge_param.friction = 0.5;
+        data.param_arrays.edge = CVec::from(&[edge_param][..]);
+        let rows: Vec<Vec<u32>> = (0..2 * edge_count).map(|v| vec![v]).collect();
+        data.fixed_index_table = CVecVec::from(&rows[..]);
+        data.transpose_table = CVecVec::from(&vec![Vec::<Vec2u>::new(); 2 * edge_count as usize][..]);
+        data
+    }
+
     /// Drive the second edge from `separation` to `end_separation` in z.
     fn sweep_two_edges(separation: f32, end_separation: f32) -> f32 {
         let data = scene_of_two_edges(separation);
@@ -4047,12 +4516,11 @@ mod tests {
                 crate::driver::state::position_block(&mut device, &finish_host, "test.edge.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
                     &mut device,
-                    &data,
                     mesh_refs,
                     x0,
                     x1,
@@ -4087,9 +4555,182 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_that_ends_just_inside_the_parking_distance_is_cut() {
+        // The query box reaches only a little past the parking distance, 1e-4
+        // here against a contact gap of 1e-2, so this is the pair it would
+        // lose first: along the z axis, never closer than half that distance.
+        let toi = sweep_two_edges(0.5, 5.0e-5);
+        assert!(toi > 0.999 && toi < 1.0, "the grazing pair was cut to {toi}");
+    }
+
+    #[test]
     fn two_edges_moving_apart_keep_the_whole_step() {
         let toi = sweep_two_edges(0.5, 1.5);
         assert_eq!(toi, 1.0, "two edges moving APART had their step cut to {toi}");
+    }
+
+    /// Loose edges scattered in a box, every one moving its own way, with two
+    /// materials whose contact gaps differ by `10x`. Returns the end pose too.
+    fn scene_of_scattered_edges(
+        seed: u32,
+        count: usize,
+    ) -> (Box<crate::data::DataSet>, Vec<[f32; 3]>) {
+        use crate::cvec::CVec;
+        use crate::cvecvec::CVecVec;
+        use crate::data::{EdgeParam, EdgeProp, Vec2u};
+        use crate::driver::intersection::PositionTriple;
+
+        let mut state = seed;
+        let mut unit = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let (mut start, mut finish) = (Vec::new(), Vec::new());
+        for _ in 0..count {
+            let center = [unit(), unit(), unit()];
+            let half = [0.2 * unit(), 0.2 * unit(), 0.2 * unit()];
+            let moved = [0.2 * unit(), 0.2 * unit(), 0.2 * unit()];
+            for sign in [-1.0f32, 1.0] {
+                let at: PositionTriple = std::array::from_fn(|k| center[k] + sign * half[k]);
+                start.push(at);
+                finish.push(std::array::from_fn(|k| at[k] + moved[k]));
+            }
+        }
+        let vertices = 2 * count;
+        let mut data: Box<crate::data::DataSet> = Box::new(unsafe { std::mem::zeroed() });
+        let positions: Vec<_> = start
+            .iter()
+            .map(|p| crate::driver::test_scene::position(p[0], p[1], p[2]))
+            .collect();
+        data.vertex.curr = CVec::from(&positions[..]);
+        data.vertex.prev = CVec::from(&positions[..]);
+        let prop: Vec<VertexProp> = (0..vertices)
+            .map(|_| {
+                let mut prop = VertexProp::default();
+                prop.mass = 1.0;
+                prop
+            })
+            .collect();
+        data.prop.vertex = CVec::from(&prop[..]);
+        data.param_arrays.vertex =
+            CVec::from(&[VertexParam { ghat: 1e-3, offset: 0.0, friction: 0.0 }][..]);
+        data.surface_vert_count = vertices as u32;
+        let edges: Vec<Vec2u> =
+            (0..count as u32).map(|i| Vec2u::new(2 * i, 2 * i + 1)).collect();
+        data.mesh.mesh.edge = CVec::from(&edges[..]);
+        let edge_prop: Vec<EdgeProp> = (0..count as u32)
+            .map(|i| {
+                let mut prop = EdgeProp::default();
+                prop.mass = 1.0;
+                prop.param_index = i % 2;
+                prop
+            })
+            .collect();
+        data.prop.edge = CVec::from(&edge_prop[..]);
+        let edge_param = [(2e-3, 1e-4), (2e-2, 2e-4)].map(|(ghat, offset)| {
+            let mut param = EdgeParam::default();
+            param.ghat = ghat;
+            param.offset = offset;
+            param
+        });
+        data.param_arrays.edge = CVec::from(&edge_param[..]);
+        let rows: Vec<Vec<u32>> = (0..vertices as u32).map(|i| vec![i]).collect();
+        let transpose: Vec<Vec<Vec2u>> = vec![Vec::new(); vertices];
+        data.fixed_index_table = CVecVec::from(&rows[..]);
+        data.transpose_table = CVecVec::from(&transpose[..]);
+        (data, finish)
+    }
+
+    #[test]
+    fn the_line_search_takes_the_minimum_over_every_pair() {
+        // THE SWEEPS MAY SKIP A PAIR ONLY IF IT CANNOT LOWER THE MINIMUM. The
+        // query boxes reach less far than a contact gap, the two materials make
+        // the leaves reach differently, the walk hands each pair over from one
+        // side only. So the answer is checked against the same advance run over
+        // every pair with no tree at all.
+        let param = collision_param();
+        let mut cut = 0;
+        for seed in 1..=100u32 {
+            let (data, finish) = scene_of_scattered_edges(seed, 60);
+            // Safety: the boxed scene outlives every borrow below.
+            unsafe {
+                let edges = crate::driver::scene::slice(&data.mesh.mesh.edge);
+                let props = crate::driver::scene::slice(&data.prop.edge);
+                let params = crate::driver::scene::slice(&data.param_arrays.edge);
+                let start_host = crate::driver::state::slice_or_empty(
+                    data.vertex.curr.data as *const f32,
+                    3 * data.vertex.curr.size as usize,
+                );
+                let start: Vec<[f32; 3]> =
+                    start_host.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+                let mut device = host_device();
+                let mut contact = Contact::allocate(&mut device, &data)
+                    .expect("a scene with vertices allocates");
+                let test_mesh = crate::driver::state::test_mesh_of(&mut device, &data);
+                let mesh = test_mesh.refs();
+                let from =
+                    crate::driver::state::position_block(&mut device, start_host, "test.many.x0");
+                let open = Windows::default();
+                contact
+                    .rebuild_trees(&mut device, mesh, from.handle(), open)
+                    .expect("the trees build");
+                // The same motion, a longer one, one that ends early, and the
+                // way back.
+                for scale in [1.0f32, 1.7, 0.4, -1.0] {
+                    let end: Vec<[f32; 3]> = start
+                        .iter()
+                        .zip(&finish)
+                        .map(|(a, b)| std::array::from_fn(|k| a[k] + scale * (b[k] - a[k])))
+                        .collect();
+                    let end_host: Vec<f32> = end.iter().flatten().copied().collect();
+                    let to =
+                        crate::driver::state::position_block(&mut device, &end_host, "test.many.x1");
+                    let (x0, x1) = (from.handle(), to.handle());
+                    contact
+                        .refresh_leaves(&mut device, mesh, x0, x1, param.line_search_max_t, open)
+                        .expect("the leaves refresh");
+                    let swept = contact
+                        .line_search(&mut device, &data, mesh, &param, x0, x1, open)
+                        .expect("the line search runs");
+                    let frame = ccd::SweepFrame { x0: &start, x1: &end, param: &param };
+                    let mut every = Filter::new(param.line_search_max_t);
+                    for a in 0..start.len() as u32 {
+                        for b in 0..a {
+                            ccd::point_point(&frame, &mut every, a, b, 0.0, 1e-3);
+                        }
+                    }
+                    for a in 0..edges.len() {
+                        for b in a + 1..edges.len() {
+                            let (pa, pb) = (
+                                params[props[a].param_index as usize],
+                                params[props[b].param_index as usize],
+                            );
+                            ccd::edge_edge(
+                                &frame,
+                                &mut every,
+                                [edges[a][0], edges[a][1]],
+                                [edges[b][0], edges[b][1]],
+                                (a as u32, b as u32),
+                                pa.offset + pb.offset,
+                                0.5 * (pa.ghat + pb.ghat),
+                            );
+                        }
+                    }
+                    assert_eq!(
+                        swept.overlapping_start().is_some(),
+                        every.overlapping_start().is_some(),
+                        "seed {seed}, motion {scale}: they disagree on an overlapping start"
+                    );
+                    assert_eq!(
+                        swept.time_of_impact(),
+                        every.time_of_impact(),
+                        "seed {seed}, motion {scale}: the sweep missed the earliest pair"
+                    );
+                    cut += u32::from(every.time_of_impact() < param.line_search_max_t);
+                }
+            }
+        }
+        assert!(cut >= 100, "only {cut} of 400 motions met a pair, so little was tested");
     }
 
     /// One free vertex `height` above a dynamic triangle, and no edges.
@@ -4182,12 +4823,11 @@ mod tests {
                 crate::driver::state::position_block(&mut device, &finish_host, "test.face.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
                     &mut device,
-                    &data,
                     mesh_refs,
                     x0,
                     x1,
@@ -4367,11 +5007,11 @@ mod tests {
                 &mut device, &finish_host, "test.collider_edge.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
-                    &mut device, &data, mesh_refs, x0, x1,
+                    &mut device, mesh_refs, x0, x1,
                     param.line_search_max_t, Windows::default(),
                 )
                 .expect("the leaves refresh");
@@ -4382,6 +5022,16 @@ mod tests {
             let clamp = contact
                 .clamp(&mut device, param.line_search_max_t)
                 .expect("the two per-slot arrays download");
+            // The record behind the slot names the pair, and only a held step
+            // has one.
+            let limit = contact
+                .limit(&mut device, param.line_search_max_t)
+                .expect("the slot's record reads back");
+            assert_eq!(limit.map(|(toi, _)| toi), clamp.map(|clamp| clamp.toi));
+            if let Some((_, limit)) = limit {
+                assert_eq!(limit.kind, ccd::LimitKind::EdgeColliderEdge);
+                assert_eq!(limit.elements, (0, 0));
+            }
             (filter.time_of_impact(), clamp)
         }
     }
@@ -4559,11 +5209,11 @@ mod tests {
                 &mut device, &finish_host, "test.c2m.x1");
             let (x0, x1) = (start_block.handle(), finish_block.handle());
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, Windows::default())
+                .rebuild_trees(&mut device, mesh_refs, x0, Windows::default())
                 .expect("the trees build");
             contact
                 .refresh_leaves(
-                    &mut device, &data, mesh_refs, x0, x1,
+                    &mut device, mesh_refs, x0, x1,
                     param.line_search_max_t, Windows::default(),
                 )
                 .expect("the leaves refresh");
@@ -4661,7 +5311,6 @@ mod tests {
             )
             .expect("the fixture's pattern is valid");
             let pattern_dev = super::super::state::PatternDevice::of(&mut device, &pattern);
-            let mut staging = super::super::state::PushStaging::default();
             let mut reference =
                 FixedCsr::from_dataset(&mut device, pattern_dev.refs(), &data).expect("the fixture builds a pattern");
             let mut fixed = FixedCsr::from_dataset(&mut device, pattern_dev.refs(), &data).expect("the fixture builds a pattern");
@@ -4671,12 +5320,10 @@ mod tests {
                 .expect("the test allocation succeeds");
             // The positions are device-resident, so a test needs an
             // allocation for the handle to name.
-            let positions_host = unsafe {
-                crate::driver::state::slice_or_empty(
-                    data.vertex.curr.data as *const f32,
-                    3 * data.vertex.curr.size as usize,
-                )
-            };
+            let positions_host = crate::driver::state::slice_or_empty(
+                data.vertex.curr.data as *const f32,
+                3 * data.vertex.curr.size as usize,
+            );
             let positions_block = crate::driver::state::position_block(
                 &mut device,
                 positions_host,
@@ -4690,8 +5337,13 @@ mod tests {
                 crate::driver::contact::StatisticsRefs::absent(&mut device).unwrap();
             let mut residual = readback::<f32>(&mut device, 3, "test.residual")
                 .expect("the test allocation succeeds");
+            // The vertex tree orders the point queries, so it is built first, as
+            // every step does.
+            contact
+                .rebuild_trees(&mut device, mesh_refs, positions, Windows::default())
+                .expect("the trees build");
             contact.refresh_contact_queries(
-                &mut device, &data, mesh_refs, positions, positions, false, Windows::default(),
+                &mut device, mesh_refs, positions, positions, false, Windows::default(),
             ).expect("the query boxes are prepared");
             let mut friction_memory =
                 crate::driver::friction_memory::FrictionMemory::allocate(&mut device, 0, 1).unwrap();
@@ -4700,7 +5352,6 @@ mod tests {
             contact
                 .assemble_collision_mesh_prepared(
                     &mut device,
-                    &data,
                     mesh_refs,
                     &param,
                     positions,
@@ -4708,19 +5359,331 @@ mod tests {
                     &mut reference,
                     &mut fixed,
                     force.handle(),
-                    &mut staging,
                     statistics,
                     memory,
                 )
                 .expect("the assembly runs");
+            // The self-contact assembly follows in every Newton iteration, and
+            // what the mesh passes counted must survive it. The fixture has no
+            // self-contact, so it adds nothing to the count.
+            let mut grain = readback::<f32>(&mut device, 9, "test.grain")
+                .expect("the test allocation succeeds");
+            contact
+                .assemble_prepared(
+                    &mut device,
+                    mesh_refs,
+                    &param,
+                    positions,
+                    positions,
+                    &mut reference,
+                    &mut fixed,
+                    force.handle(),
+                    grain.handle(),
+                    grain.handle(),
+                    grain.handle(),
+                    grain.handle(),
+                    statistics,
+                    memory,
+                    grain.handle(),
+                )
+                .expect("the self-contact assembly runs");
             {
                 force.download(&mut device).expect("the force mirror refreshes");
                 // The matrix is device-resident too, and the assembly dispatch
                 // above invalidated its mirror.
                 fixed.download(&mut device).expect("the matrix reads back");
-                (force.host().to_vec(), fixed.read(0, 0), contact.assembled)
+                (force.host().to_vec(), fixed.read(0, 0), contact.contacts())
             }
         }
+    }
+
+    /// The force, the grains' torque, stiffness and normal, and the friction's
+    /// diagonal; the dynamic rows; the fixed diagonal; the contacts.
+    type Assembled = (Vec<f32>, Vec<(Vec<u32>, Vec<f32>)>, Vec<[f32; 9]>, u64);
+
+    /// The self-contact assembly of `data`: the force, the dynamic rows, the
+    /// fixed diagonal and the contact count, under the given staging limits.
+    fn assemble_self_contact(
+        data: Box<crate::data::DataSet>,
+        limits: super::super::dyncsr::StagingLimits,
+        record_capacity: usize,
+    ) -> Assembled {
+        assemble_with_slab(data, limits, record_capacity, 0)
+    }
+
+    /// [`assemble_self_contact`] with a slab that holds `slab` blocks already.
+    fn assemble_with_slab(
+        data: Box<crate::data::DataSet>,
+        limits: super::super::dyncsr::StagingLimits,
+        record_capacity: usize,
+        slab: usize,
+    ) -> Assembled {
+        let mut param = collision_param();
+        param.dt = 0.01;
+        let vertices = data.vertex.curr.size as usize;
+        // Safety: the boxed scene outlives every borrow below.
+        unsafe {
+            let mut device = host_device();
+            let pattern = super::super::fixedcsr::borrow_pattern(
+                &data.fixed_index_table,
+                &data.transpose_table,
+            )
+            .unwrap();
+            let pattern_dev = super::super::state::PatternDevice::of(&mut device, &pattern);
+            let mut reference =
+                FixedCsr::from_dataset(&mut device, pattern_dev.refs(), &data).unwrap();
+            let mut fixed =
+                FixedCsr::from_dataset(&mut device, pattern_dev.refs(), &data).unwrap();
+            let mut contact = Contact::allocate(&mut device, &data).unwrap();
+            contact.matrix.staging_limits = limits;
+            contact.matrix.reserve_device_staging(&mut device, slab).unwrap();
+            let mut force =
+                readback::<f32>(&mut device, 3 * vertices, "test.force").unwrap();
+            let mut residual =
+                readback::<f32>(&mut device, 3 * vertices, "test.residual").unwrap();
+            // Every grain spins; the grain sums are torque, stiffness, normal.
+            let spin = crate::driver::state::position_block(
+                &mut device, &vec![30.0; 3 * vertices], "test.spin",
+            );
+            let mut grain = [3, 1, 3].map(|floats| {
+                readback::<f32>(&mut device, floats * vertices, "test.grain").unwrap()
+            });
+            let mut own = readback::<f32>(&mut device, 9 * vertices, "test.diagonal").unwrap();
+            let host = crate::driver::state::slice_or_empty(
+                data.vertex.curr.data as *const f32,
+                3 * vertices,
+            );
+            let block =
+                crate::driver::state::position_block(&mut device, host, "test.positions");
+            let positions = block.handle();
+            let test_mesh = crate::driver::state::test_mesh_of(&mut device, &data);
+            let mesh_refs = test_mesh.refs();
+            let statistics =
+                crate::driver::contact::StatisticsRefs::absent(&mut device).unwrap();
+            contact
+                .rebuild_trees(&mut device, mesh_refs, positions, Windows::default())
+                .unwrap();
+            contact
+                .refresh_contact_queries(
+                    &mut device, mesh_refs, positions, positions, false,
+                    Windows::default(),
+                )
+                .unwrap();
+            let mut friction_memory =
+                crate::driver::friction_memory::FrictionMemory::allocate(
+                    &mut device,
+                    record_capacity,
+                    vertices,
+                )
+                .unwrap();
+            let memory = friction_memory.open(&mut device, residual.handle(), true).unwrap();
+            contact
+                .assemble_prepared(
+                    &mut device, mesh_refs, &param, positions, positions,
+                    &mut reference, &mut fixed, force.handle(),
+                    spin.handle(), grain[0].handle(), grain[1].handle(), grain[2].handle(),
+                    statistics, memory, own.handle(),
+                )
+                .unwrap();
+            assert!(contact.matrix.slab_blocks() <= limits.blocks, "the slab grew past its bound");
+            force.download(&mut device).unwrap();
+            fixed.download(&mut device).unwrap();
+            let rows = (0..vertices)
+                .map(|row| contact.matrix.read_row(&mut device, &contact.flat, row).unwrap())
+                .collect();
+            let diagonal =
+                (0..vertices as u32).map(|row| fixed.read(row, row)).collect();
+            own.download(&mut device).unwrap();
+            let mut sums = force.host().to_vec();
+            for sum in &mut grain {
+                sum.download(&mut device).unwrap();
+                sums.extend_from_slice(sum.host());
+            }
+            sums.extend_from_slice(own.host());
+            (sums, rows, diagonal, contact.contacts())
+        }
+    }
+
+    /// A walk that finds more pairs than its list holds gives no counts and a
+    /// list that holds them, so the walks run again; the next ones that fit do.
+    #[test]
+    fn a_pair_list_too_short_for_its_walk_grows_and_is_walked_again() {
+        let mut device = host_device();
+        let mut lists = PairLists::default();
+        let counts = [0u32, 0, 7, 2];
+        for (round, answer) in [None, Some([0, 0, 7, 2])].into_iter().enumerate() {
+            lists.start(&mut device).unwrap();
+            assert_eq!(lists.claim.len(), 4);
+            for kind in Kind::ORDER {
+                let (_, _, capacity) = lists.open(&mut device, kind, 2).unwrap();
+                let short = round == 0 || kind != Kind::PointPoint;
+                assert_eq!(capacity >= 7, !short, "{kind:?} in round {round}");
+            }
+            let bytes = counts.map(u32::to_ne_bytes).concat();
+            device.write(lists.claim.handle(), 0, &bytes).unwrap();
+            assert_eq!(lists.settle(&mut device, PairLists::MOST).unwrap(), answer);
+        }
+        // The next step's few more pairs fit in what the growth left spare.
+        lists.start(&mut device).unwrap();
+        let (_, _, capacity) = lists.open(&mut device, Kind::PointPoint, 2).unwrap();
+        assert!(capacity > 7, "{capacity}");
+        // Counts of a former assembly do not survive into the next.
+        lists.start(&mut device).unwrap();
+        assert_eq!(lists.settle(&mut device, PairLists::MOST).unwrap(), Some([0; 4]));
+        // A step past one allocation stops as out of memory, before it grows.
+        let held = lists.pair[Kind::PointPoint as usize].len();
+        device.write(lists.claim.handle(), 0, &counts.map(u32::to_ne_bytes).concat()).unwrap();
+        let fault = lists.settle(&mut device, 6).unwrap_err();
+        assert!(format!("{fault:?}").contains("7 contact pairs"), "{fault:?}");
+        assert_eq!(lists.pair[Kind::PointPoint as usize].len(), held);
+    }
+
+    /// A pass split over several dispatches assembles what one dispatch does.
+    /// Each fixture holds two contacts of one kind, and twenty blocks cannot
+    /// take the reserve of both.
+    #[test]
+    fn a_split_contact_pass_assembles_the_same_system() {
+        use super::super::dyncsr::StagingLimits;
+        let split = StagingLimits { blocks: 20, batch: 1 };
+        for scene in [scene_of_two_edges_across_one as fn(f32) -> _, scene_of_two_over_a_face] {
+            let whole = assemble_self_contact(scene(0.005), StagingLimits::default(), 0);
+            assert_eq!(whole.3, 2, "both contacts of the fixture");
+            assert_eq!(split.pairs(0, 0, 2, BLOCKS_PER_PAIR), 1, "the limits split two pairs");
+            assert!(whole.1.iter().any(|row| !row.0.is_empty()), "with dynamic blocks");
+            assert_eq!(whole, assemble_self_contact(scene(0.005), split, 0));
+        }
+    }
+
+    /// [`scene_of_two_edges`] with a third edge beside the second, so two pairs
+    /// of edges are in reach.
+    fn scene_of_two_edges_across_one(separation: f32) -> Box<crate::data::DataSet> {
+        use crate::cvec::CVec;
+        use crate::data::Vec2u;
+        use crate::driver::test_scene::position;
+
+        let mut data = scene_of_two_edges(separation);
+        with_two_more_vertices(
+            &mut data,
+            [position(0.5, -1.0, separation), position(0.5, 1.0, separation)],
+        );
+        data.mesh.mesh.edge =
+            CVec::from(&[Vec2u::new(0, 1), Vec2u::new(2, 3), Vec2u::new(4, 5)][..]);
+        let edge_prop = data.prop.edge.as_slice()[0];
+        data.prop.edge = CVec::from(&[edge_prop; 3][..]);
+        data
+    }
+
+    /// [`scene_over_a_dynamic_face`] with two more free vertices, one in reach
+    /// of the face and one far from everything.
+    fn scene_of_two_over_a_face(height: f32) -> Box<crate::data::DataSet> {
+        use crate::driver::test_scene::position;
+
+        let mut data = scene_over_a_dynamic_face(height);
+        with_two_more_vertices(
+            &mut data,
+            [position(0.2, height, -0.2), position(0.0, 5.0, 0.0)],
+        );
+        data
+    }
+
+    /// Append `more` to a four-vertex fixture, with the properties of its first
+    /// vertex and a diagonal-only fixed pattern.
+    fn with_two_more_vertices(data: &mut crate::data::DataSet, more: [crate::data::Vec3f; 2]) {
+        use crate::cvec::CVec;
+        use crate::cvecvec::CVecVec;
+        use crate::data::Vec2u;
+
+        let mut positions = data.vertex.curr.as_slice().to_vec();
+        positions.extend(more);
+        data.vertex.curr = CVec::from(&positions[..]);
+        data.vertex.prev = CVec::from(&positions[..]);
+        let prop = data.prop.vertex.as_slice()[0];
+        data.prop.vertex = CVec::from(&[prop; 6][..]);
+        data.surface_vert_count = 6;
+        let rows: Vec<Vec<u32>> = (0..6).map(|row| vec![row]).collect();
+        let transpose: Vec<Vec<Vec2u>> = vec![Vec::new(); 6];
+        data.fixed_index_table = CVecVec::from(&rows[..]);
+        data.transpose_table = CVecVec::from(&transpose[..]);
+    }
+
+    /// The step's friction reserves ten blocks for every slot of its record,
+    /// and is split as the contact passes are where that does not fit.
+    #[test]
+    fn a_split_friction_pass_assembles_the_same_system() {
+        use super::super::dyncsr::StagingLimits;
+        let scene = |friction: f32| {
+            let mut data = scene_of_two_edges(0.005);
+            let mut edge = crate::data::EdgeParam::default();
+            edge.ghat = 0.01;
+            edge.friction = friction;
+            data.param_arrays.edge = crate::cvec::CVec::from(&[edge][..]);
+            data
+        };
+        let whole = assemble_self_contact(scene(0.5), StagingLimits::default(), 8);
+        let slick = assemble_self_contact(scene(0.0), StagingLimits::default(), 8);
+        assert_ne!(whole.1, slick.1, "the friction has dynamic blocks");
+        let split = StagingLimits { blocks: 64, batch: 1 };
+        assert_eq!(whole, assemble_self_contact(scene(0.5), split, 8));
+    }
+
+    /// 48 spinning grains, each within reach of every other: 1128 pairs of one
+    /// block.
+    fn scene_of_a_grain_heap() -> Box<crate::data::DataSet> {
+        use crate::cvec::CVec;
+        use crate::cvecvec::CVecVec;
+        use crate::data::Vec2u;
+        use crate::driver::test_scene::position;
+
+        let mut data = scene_of_two_grains(0.005);
+        let at = |k: u32| 0.002 * k as f32;
+        let positions: Vec<_> =
+            (0..48).map(|k| position(at(k % 4), at(k / 4 % 4), at(k / 16))).collect();
+        let count = positions.len();
+        data.vertex.curr = CVec::from(&positions[..]);
+        data.vertex.prev = CVec::from(&positions[..]);
+        let mut prop = VertexProp::default();
+        prop.mass = 1.0;
+        data.prop.vertex = CVec::from(&vec![prop; count][..]);
+        data.param_arrays.vertex =
+            CVec::from(&[VertexParam { ghat: 0.01, offset: 0.0005, friction: 0.5 }][..]);
+        data.surface_vert_count = count as u32;
+        data.grain_inv_inertia = CVec::from(&vec![1.0f32; count][..]);
+        let rows: Vec<Vec<u32>> = (0..count as u32).map(|v| vec![v]).collect();
+        data.fixed_index_table = CVecVec::from(&rows[..]);
+        data.transpose_table = CVecVec::from(&vec![Vec::<Vec2u>::new(); count][..]);
+        data
+    }
+
+    /// The same for the point-point pass, whose grain sums are its own.
+    #[test]
+    fn a_crowded_grain_pass_assembles_every_block() {
+        use super::super::dyncsr::StagingLimits;
+        let assemble = |slab| {
+            assemble_with_slab(scene_of_a_grain_heap(), StagingLimits::default(), 0, slab)
+        };
+        let crowded = assemble(0);
+        assert_eq!(crowded.3, 1128);
+        assert!(crowded.0[3 * 48..6 * 48].iter().any(|&torque| torque != 0.0));
+        assert_eq!(crowded, assemble(4096));
+    }
+
+    /// Contacts so dense that a pass lists more pairs than it has queries: 8 by 8
+    /// crossed edges are 64 pairs of six blocks for 16 queries, 24 a query. The
+    /// list starts at 16 and the walk runs again.
+    #[test]
+    fn a_crowded_pass_assembles_every_block() {
+        use super::super::dyncsr::StagingLimits;
+        let assemble = |lone, limits, record, slab| {
+            assemble_with_slab(scene_of_crossed_layers(8, lone), limits, record, slab)
+        };
+        // A slab grown for this step, against one that held enough before.
+        let crowded = assemble(0, StagingLimits::default(), 128, 0);
+        assert_eq!(crowded.3, 64);
+        assert_eq!(crowded, assemble(0, StagingLimits::default(), 128, 4096));
+        // Split batches. The friction, which has blocks of its own, stays out:
+        // they would not fit the bound.
+        let split = StagingLimits { blocks: 700, batch: 8 };
+        assert_eq!(assemble(40, split, 0, 0), assemble(40, StagingLimits::default(), 0, 4096));
     }
 
     /// Drive the collider fixture's one vertex from `from` to `to` and run the
@@ -4799,7 +5762,7 @@ mod tests {
                 None => Windows::default(),
             };
             contact
-                .rebuild_trees(&mut device, &data, mesh_refs, x0, windows)
+                .rebuild_trees(&mut device, mesh_refs, x0, windows)
                 .expect("the trees build");
             // THE LEAVES ARE REFRESHED AGAINST THIS SWEEP, exactly as `advance`
             // refreshes them before the line search: a leaf box bounding only
@@ -4807,7 +5770,6 @@ mod tests {
             contact
                 .refresh_leaves(
                     &mut device,
-                    &data,
                     mesh_refs,
                     x0,
                     x1,
@@ -4888,7 +5850,8 @@ mod tests {
         // k    = 0 + 1 / 0.001^2         = 1e6
         // d    = 0.001 - 0.01            = -0.009
         // f    = k * -(d^2) / ghat * n   = -8100 * n
-        // H    = k * -2 d / ghat * nn^T  = 1.8e6 * nn^T
+        // H    = (k * -2 d / ghat + 2 m / gap^3 * d^2 / ghat) * nn^T
+        //      = (1.8e6 + 1.62e7) * nn^T
         let (force, block, count) = assemble_against_collider(0.001);
         assert_eq!(count, 1, "the collider contact was not counted");
         assert!(
@@ -4899,8 +5862,8 @@ mod tests {
         assert!(force[0].abs() < 1e-3 && force[2].abs() < 1e-3, "got {force:?}");
         // Column-major: element (1, 1) is index 3 * 1 + 1.
         assert!(
-            (block[4] - 1.8e6).abs() < 1.0e3,
-            "the barrier's curvature landed as {} rather than 1.8e6",
+            (block[4] - 1.8e7).abs() < 1.0e4,
+            "the barrier's curvature landed as {} rather than 1.8e7",
             block[4]
         );
     }

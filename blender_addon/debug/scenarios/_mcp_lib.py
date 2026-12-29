@@ -57,6 +57,26 @@ def mcp_alloc_free_port():
     return alloc_rig_port(31200, 32700)
 
 
+def mcp_wait_reload_settled(pkg, timeout=30.0):
+    # A generator for a DEFERRED driver: yields until the server restart
+    # register() puts off has run.
+    # A fixed wait is not enough: the driver's timer is older than the
+    # add-on's, so a tick that finds both due runs the driver first, and a
+    # request made there meets no server (seen on a loaded box).
+    import sys
+    import bpy
+    restart = [fn for fn in sys.modules[pkg]._deferred_timers
+               if fn.__name__ == "_restart_servers_after_reload"]
+    if not restart:
+        raise RuntimeError("register() put off no server restart")
+    waited = 0.0
+    while any(bpy.app.timers.is_registered(fn) for fn in restart):
+        if waited >= timeout:
+            raise RuntimeError("the server restart after the reload never ran")
+        waited += 0.1
+        yield 0.1
+
+
 def mcp_start_server(pkg, port):
     # Returns the port the server bound, the one requested: start() raises
     # on a port that stays taken rather than moving to another.

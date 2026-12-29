@@ -264,6 +264,10 @@ jobs:
       - name: Rust workspace tests
         run: cargo test --workspace --exclude ppf-cts-solver
 
+      # The kernel renderer is behind a feature only build scripts enable.
+      - name: Kernel renderer tests
+        run: cargo test -p ppf-cts-compute --lib --features build,host-only kernelgen
+
       # The solver crate is excluded above because its default build.rs
       # runs make and nvcc. Its own tests are pure Rust, so they run here
       # against the CPU backend (src/driver plus the entrypoints shim, compiled by

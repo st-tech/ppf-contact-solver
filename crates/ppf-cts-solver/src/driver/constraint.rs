@@ -97,7 +97,10 @@ pub unsafe fn rebuild(view: &SceneView, constraint: &Constraint) -> FatalResult<
     for (i, pin) in fix.iter().enumerate() {
         vertex_props[pin.index as usize].fix_index = i as u32 + 1;
     }
-    for (i, pin) in pull.iter().enumerate() {
+    // THE FIRST PULL PIN NAMING A VERTEX IS THE ONE THAT PULLS IT, so the list
+    // is walked backwards and the earliest entry is written last. The momentum
+    // row reads the pin through this index.
+    for (i, pin) in pull.iter().enumerate().rev() {
         vertex_props[pin.index as usize].pull_index = i as u32 + 1;
     }
 
@@ -206,55 +209,6 @@ impl PinSet {
     }
 }
 
-/// Whether a skipped rebuild is checked instead of trusted, from
-/// `PPF_VERIFY_PIN_SKIP`.
-///
-/// THE SKIP RESTS ON A CLAIM ABOUT THE WHOLE TREE that no type enforces:
-/// nothing but [`rebuild`] writes the pin indices and the `fixed` flags once a
-/// run has started. A violation would be silent, a step simulated against a
-/// stale pin set, so the knob turns the claim into a check: every skipped step
-/// runs the rebuild anyway and stops the run if it changed anything.
-pub fn verify_pin_skip() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PPF_VERIFY_PIN_SKIP").is_ok_and(|v| v != "0"))
-}
-
-/// Everything [`rebuild`] writes, read back.
-unsafe fn rebuilt_fields(view: &SceneView) -> (Vec<(u32, u32)>, [Vec<bool>; 4]) {
-    (
-        view.vertex_props_mut().iter().map(|p| (p.fix_index, p.pull_index)).collect(),
-        [
-            view.face_props_mut().iter().map(|p| p.fixed).collect(),
-            view.edge_props_mut().iter().map(|p| p.fixed).collect(),
-            view.tet_props_mut().iter().map(|p| p.fixed).collect(),
-            view.hinge_props_mut().iter().map(|p| p.fixed).collect(),
-        ],
-    )
-}
-
-/// Run the rebuild a step skipped and report whether it changed anything.
-///
-/// # Safety
-/// As [`rebuild`].
-pub unsafe fn verify_skipped(view: &SceneView, constraint: &Constraint) -> FatalResult<()> {
-    let before = rebuilt_fields(view);
-    rebuild(view, constraint)?;
-    let after = rebuilt_fields(view);
-    if before.0 != after.0 {
-        return Err(Fatal::invariant(
-            "PPF_VERIFY_PIN_SKIP: a skipped pin rebuild would have changed a vertex's fix or              pull index, so something other than the rebuild wrote them since the last one",
-        ));
-    }
-    for (kind, (a, b)) in ["face", "edge", "tet", "hinge"].iter().zip(before.1.iter().zip(after.1.iter())) {
-        if a != b {
-            return Err(Fatal::invariant(format!(
-                "PPF_VERIFY_PIN_SKIP: a skipped pin rebuild would have changed a {kind}'s fixed                  flag, so something other than the rebuild wrote it since the last one"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// The prop array may not be longer than the connectivity it indexes.
 fn check_pairing(kind: &str, props: usize, connectivity: usize) -> FatalResult<()> {
     if props > connectivity {
@@ -357,31 +311,6 @@ mod tests {
         assert_ne!(read(&view), first);
     }
 
-    /// The check behind `PPF_VERIFY_PIN_SKIP` passes on arrays a rebuild left
-    /// and refuses arrays something else wrote since: one index, one flag.
-    #[test]
-    fn the_skip_check_refuses_fields_written_since_the_last_rebuild() {
-        let scene = TestScene::new(4)
-            .with_faces(&[Vec3u::new(0, 1, 2)])
-            .with_edges(&[Vec2u::new(0, 1)])
-            .with_tets(&[Vec4u::new(0, 1, 2, 3)])
-            .with_hinges(&[Vec4u::new(0, 1, 2, 3)]);
-        let view = scene.view();
-        let pins = constraint(&[fix_pin(0), fix_pin(1), fix_pin(2)], &[pull_pin(3)]);
-        unsafe {
-            rebuild(&view, &pins).expect("the rebuild runs");
-            verify_skipped(&view, &pins).expect("nothing was written since the rebuild");
-            view.vertex_props_mut()[3].pull_index = 0;
-            assert!(verify_skipped(&view, &pins).is_err(), "a changed pull index passed");
-            // The refused check has rebuilt the arrays, so they pass again.
-            verify_skipped(&view, &pins).expect("the check restores what it compares");
-            view.tet_props_mut()[0].fixed = true;
-            assert!(verify_skipped(&view, &pins).is_err(), "a changed tet flag passed");
-            view.face_props_mut()[0].fixed = false;
-            assert!(verify_skipped(&view, &pins).is_err(), "a changed face flag passed");
-        }
-    }
-
     /// THE DEFECT AN EMPTY `update_constraint` HIDES, and it is not the pins.
     ///
     /// An element whose vertices are all pinned is skipped by the energy
@@ -474,6 +403,19 @@ mod tests {
             !scene.face_props()[0].fixed,
             "a pull pin is compliant, so it must not suppress the elastic term"
         );
+    }
+
+    /// Two pull pins on one vertex: the first in the list pulls it, whatever
+    /// pins stand between them. The momentum row reads the pin through this
+    /// index alone.
+    #[test]
+    fn the_first_pull_pin_naming_a_vertex_is_the_one_it_keeps() {
+        let scene = TestScene::new(3);
+        let view = scene.view();
+        let pins = constraint(&[], &[pull_pin(2), pull_pin(0), pull_pin(2), pull_pin(0)]);
+        unsafe { rebuild(&view, &pins) }.expect("accepted");
+        let slots: Vec<u32> = scene.vertex_props().iter().map(|p| p.pull_index).collect();
+        assert_eq!(slots, vec![2, 0, 1]);
     }
 
     /// An out-of-range constraint index FATALS RATHER THAN WRITING.

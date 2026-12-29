@@ -124,8 +124,9 @@ pub enum Event {
 
     /// A `data.pickle` / `param.pickle` write completed. Fresh
     /// `upload_id` is stamped onto the state, and any build state is reset:
-    /// the server refuses an upload while a build runs, so a landed upload
-    /// always replaces what the next build will read.
+    /// the server refuses an upload while a build runs or the project's run
+    /// is live, so a landed upload always replaces what the next build will
+    /// read.
     UploadLanded {
         upload_id: String,
         data_hash: String,
@@ -237,6 +238,10 @@ pub enum Event {
     // ---- Generic error ----
     /// A generic error from any subsystem.
     ErrorOccurred { error: String },
+    /// What `error` reported is over (a session that could not be examined
+    /// can be again). Clears the state's error when it is still that one,
+    /// and leaves any other in place.
+    ErrorWithdrawn { error: String },
 }
 
 impl Event {

@@ -156,6 +156,25 @@ pub struct DifferenceView {
     pub empty_offset: ppf_cts_compute::Handle,
 }
 
+impl DifferenceView {
+    /// The contact matrix a difference-form record reads: `dynamic` itself,
+    /// or on a contact-free scene an empty one whose index and offset arrays
+    /// are `empty_offset` and whose value array is `row_sum`.
+    fn dynamic_or_empty(&self, dynamic: Option<DynamicView>) -> DynamicView {
+        match dynamic {
+            Some(view) => view,
+            None => DynamicView {
+                offset: self.empty_offset,
+                index: self.empty_offset,
+                value: self.row_sum,
+                transpose_offset: self.empty_offset,
+                transpose_index: self.empty_offset,
+                transpose_value: self.empty_offset,
+            },
+        }
+    }
+}
+
 /// The assembled Newton operator over one Newton iteration.
 pub struct Operator {
     /// `A`, the dynamic (contact) matrix, absent on a contact-free scene.
@@ -164,6 +183,9 @@ pub struct Operator {
     pub fixed: FixedCsrView,
     /// `C`, one 3x3 block per row, column-major, `9 * rows` floats.
     pub diagonal: ppf_cts_compute::Handle,
+    /// One per row, non-zero where the Dirichlet pass removed it: the products
+    /// skip that row's blocks, which the pass left zero.
+    pub removed: ppf_cts_compute::Handle,
     /// The difference form, when the solve asks for it.
     pub difference: Option<DifferenceView>,
     /// The tie constraints, on a scene that carries them. Every application of
@@ -197,6 +219,7 @@ impl Operator {
                 rows: self.fixed.rows,
             },
             diagonal: self.diagonal,
+            removed: self.removed,
             difference: self.difference,
             tie: None,
         }
@@ -205,7 +228,7 @@ impl Operator {
     /// Append `result = (A + B + C) x`, or `F (A + B + C) E x` on a scene with
     /// ties; see [`Self::encode_apply_unwrapped`] for the arguments.
     ///
-    /// WITH TIES, `absolute` and `curvature` are formed on the EXPANDED input
+    /// With ties, `absolute` and `curvature` are formed on the EXPANDED input
     /// `e = E x`, and `e . K e = x . F K E x` exactly, so the curvature the
     /// solve reads is the reduced one; the magnitudes are those of the sum
     /// whose round-off the bound has to cover.
@@ -281,16 +304,6 @@ impl Operator {
         self.difference.is_none() && self.dynamic.is_some() && self.fixed.rows >= SYM_MIN_ROWS
     }
 
-    /// The argument record for `result = (A + B + C) x`.
-    ///
-    /// A null buffer reference is how the seam reads "no dynamic matrix", and
-    /// every dependent reference is null with it so a partial wiring cannot be
-    /// mistaken for a matrix. `super::launch` refuses a record whose halves
-    /// disagree, which is the check that makes that spelling safe.
-    ///
-    /// # Safety
-    /// Every slice must outlive the dispatch, and `result` must not alias any
-    /// input.
     /// Dispatch `result = (A + B + C) x` through whichever of the two entry
     /// points this scene needs.
     ///
@@ -340,6 +353,7 @@ impl Operator {
                     value,
                     transpose_pair,
                     transpose_offset,
+                    removed: self.removed,
                     diagonal,
                     diagonal_shift,
                     x: xr,
@@ -358,6 +372,7 @@ impl Operator {
                     value,
                     transpose_pair,
                     transpose_offset,
+                    removed: self.removed,
                     diagonal,
                     diagonal_shift,
                     x: xr,
@@ -408,20 +423,15 @@ impl Operator {
             return Ok(());
         }
         if let Some(difference) = self.difference {
+            let dynamic = difference.dynamic_or_empty(self.dynamic);
             let args = OperatorApplyDifferenceArgs {
-                dyn_index: self.dynamic.map_or(difference.empty_offset, |d| d.index),
-                dyn_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
-                dyn_offset: self.dynamic.map_or(difference.empty_offset, |d| d.offset),
-                dyn_reference_index: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_index),
-                dyn_reference_value: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_value),
-                dyn_reference_offset: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_offset),
-                dyn_global_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
+                dyn_index: dynamic.index,
+                dyn_value: dynamic.value,
+                dyn_offset: dynamic.offset,
+                dyn_reference_index: dynamic.transpose_index,
+                dyn_reference_value: dynamic.transpose_value,
+                dyn_reference_offset: dynamic.transpose_offset,
+                dyn_global_value: dynamic.value,
                 index: self.fixed.index,
                 offset: self.fixed.offset,
                 value: self.fixed.value,
@@ -457,16 +467,13 @@ impl Operator {
         if rows == 0 {
             return Ok(());
         }
+        let dynamic = difference.dynamic_or_empty(self.dynamic);
         let args = OperatorRowSumArgs {
-            dyn_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
-            dyn_offset: self.dynamic.map_or(difference.empty_offset, |d| d.offset),
-            dyn_reference_value: self
-                .dynamic
-                .map_or(difference.empty_offset, |d| d.transpose_value),
-            dyn_reference_offset: self
-                .dynamic
-                .map_or(difference.empty_offset, |d| d.transpose_offset),
-            dyn_global_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
+            dyn_value: dynamic.value,
+            dyn_offset: dynamic.offset,
+            dyn_reference_value: dynamic.transpose_value,
+            dyn_reference_offset: dynamic.transpose_offset,
+            dyn_global_value: dynamic.value,
             offset: self.fixed.offset,
             value: self.fixed.value,
             transpose_pair: self.fixed.transpose_pair,
@@ -530,20 +537,15 @@ impl Operator {
                 curvature_total.size,
                 absolute_total.size
             );
+            let dynamic = difference.dynamic_or_empty(self.dynamic);
             let args = OperatorApplyDifferenceFoldedArgs {
-                dyn_index: self.dynamic.map_or(difference.empty_offset, |d| d.index),
-                dyn_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
-                dyn_offset: self.dynamic.map_or(difference.empty_offset, |d| d.offset),
-                dyn_reference_index: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_index),
-                dyn_reference_value: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_value),
-                dyn_reference_offset: self
-                    .dynamic
-                    .map_or(difference.empty_offset, |d| d.transpose_offset),
-                dyn_global_value: self.dynamic.map_or(difference.row_sum, |d| d.value),
+                dyn_index: dynamic.index,
+                dyn_value: dynamic.value,
+                dyn_offset: dynamic.offset,
+                dyn_reference_index: dynamic.transpose_index,
+                dyn_reference_value: dynamic.transpose_value,
+                dyn_reference_offset: dynamic.transpose_offset,
+                dyn_global_value: dynamic.value,
                 index: self.fixed.index,
                 offset: self.fixed.offset,
                 value: self.fixed.value,
@@ -611,6 +613,7 @@ impl Operator {
                     index,
                     offset,
                     value,
+                    removed: self.removed,
                     diagonal,
                     diagonal_shift,
                     x,
@@ -639,6 +642,7 @@ impl Operator {
                     value,
                     transpose_pair,
                     transpose_offset,
+                    removed: self.removed,
                     diagonal,
                     diagonal_shift,
                     x,
@@ -659,6 +663,7 @@ impl Operator {
                     value,
                     transpose_pair,
                     transpose_offset,
+                    removed: self.removed,
                     diagonal,
                     diagonal_shift,
                     x,
@@ -760,6 +765,15 @@ impl Operator {
     }
 }
 
+/// A mask that removes no row, for a test that builds an operator by hand.
+#[cfg(test)]
+pub fn nothing_removed(device: &mut impl Device, rows: usize) -> ppf_cts_compute::Handle {
+    let mut mask = ppf_cts_compute::Buffer::<u32>::default();
+    mask.size(device, rows, ppf_cts_compute::AllocLabel("test.removed"))
+        .expect("the test allocation succeeds");
+    mask.handle()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,6 +870,94 @@ mod tests {
         buffer
     }
 
+    /// A removed row is its diagonal alone: its blocks are not read, in the
+    /// element product and in each folded one, and every other row is unchanged.
+    #[test]
+    fn a_removed_rows_blocks_are_not_read() {
+        // The second count is past the change to the scattering product.
+        for rows in [300, SYM_MIN_ROWS as usize] {
+            removed_rows_are_not_read(rows);
+        }
+    }
+
+    fn removed_rows_are_not_read(rows: usize) {
+        let (index, offset, mut value, tp, to, diagonal) = wide_fixture(rows);
+        let mask: Vec<u32> = (0..rows as u32).map(|row| u32::from(row % 3 != 0)).collect();
+        let x: Vec<f32> = (0..3 * rows).map(|i| ((i % 31) as f32 - 15.0) * 0.125).collect();
+        let expected: Vec<f32> = (0..3 * rows)
+            .map(|i| {
+                let (row, k) = (i / 3, i % 3);
+                let block = if mask[row] == 0 { value[9 * row + 4 * k] } else { 0.0 };
+                block * x[i] + diagonal[9 * row + 4 * k] * x[i]
+            })
+            .collect();
+        // What a removed row must not read.
+        for row in (0..rows).filter(|&row| mask[row] != 0) {
+            value[9 * row..9 * row + 9].fill(f32::NAN);
+        }
+        let mut device = host_device();
+        let diagonal_in = device_in(&mut device, &diagonal, "test.diagonal");
+        let index_dev = index_in(&mut device, &index, "test.index");
+        let offset_dev = index_in(&mut device, &offset, "test.offset");
+        let value_dev = device_in(&mut device, &value, "test.value");
+        let tp_dev = index_in(&mut device, &tp, "test.tpair");
+        let to_dev = index_in(&mut device, &to, "test.toffset");
+        let mask_dev = index_in(&mut device, &mask, "test.mask");
+        let empty = index_in(&mut device, &vec![0u32; rows + 1], "test.empty");
+        let x_in = device_in(&mut device, &x, "test.x");
+        let latch = device_in(&mut device, &[0.0; 4], "test.latch");
+        let contact = DynamicView {
+            offset: empty.handle(),
+            index: tp_dev.handle(),
+            value: value_dev.handle(),
+            transpose_offset: empty.handle(),
+            transpose_index: tp_dev.handle(),
+            transpose_value: tp_dev.handle(),
+        };
+        for dynamic in [None, Some(contact)] {
+            let op = Operator {
+                dynamic,
+                fixed: FixedCsrView {
+                    index: index_dev.handle(),
+                    offset: offset_dev.handle(),
+                    value: value_dev.handle(),
+                    transpose_pair: tp_dev.handle(),
+                    transpose_offset: to_dev.handle(),
+                    rows: rows as u32,
+                },
+                diagonal: diagonal_in.handle(),
+                removed: mask_dev.handle(),
+                difference: None,
+                tie: None,
+            };
+            let mut plain = device_out(&mut device, 3 * rows, "test.plain");
+            let mut folded = device_out(&mut device, 3 * rows, "test.folded");
+            let partials = fold_span((rows as u32 * SPMV_ROW_LANES).div_ceil(APPLY_GROUP)) as usize;
+            let mut first = device_out(&mut device, partials.max(rows), "test.first");
+            let mut second = device_out(&mut device, partials.max(rows), "test.second");
+            let (first, second) = (first.handle(), second.handle());
+            op.apply(&mut device, x_in.handle(), plain.handle(), first, second)
+                .expect("apply");
+            device
+                .run("test.folded", |encoder| {
+                    // Safety: every buffer outlives the call.
+                    unsafe {
+                        op.encode_apply_folded(
+                            encoder, x_in.handle(), folded.handle(), first,
+                            second, latch.handle(), false)
+                    }
+                    .map(|_| ())
+                })
+                .expect("the folded apply");
+            plain.download(&mut device).expect("the result reads back");
+            folded.download(&mut device).expect("the result reads back");
+            for i in 0..3 * rows {
+                assert!((plain.host()[i] - expected[i]).abs() < 1e-5, "plain, row {}", i / 3);
+                assert!((folded.host()[i] - expected[i]).abs() < 1e-5, "folded, row {}", i / 3);
+            }
+        }
+    }
+
     #[test]
     fn the_composition_carries_the_fixed_matrix_and_the_block_diagonal() {
         let (index, offset, value, tp, to, diagonal) = fixture();
@@ -879,6 +981,7 @@ mod tests {
                 rows: 2,
             },
             diagonal: diagonal_in.handle(),
+            removed: nothing_removed(&mut device, offset.len() - 1),
             difference: None,
             tie: None,
         };
@@ -946,6 +1049,7 @@ mod tests {
                 rows: 1,
             },
             diagonal: diagonal_in.handle(),
+            removed: nothing_removed(&mut device, offset.len() - 1),
             difference: None,
             tie: None,
         };
@@ -1011,6 +1115,7 @@ mod tests {
                     rows: rows as u32,
                 },
                 diagonal: diagonal_in.handle(),
+                removed: nothing_removed(&mut device, rows),
                 difference: None,
                 tie: None,
             };
@@ -1018,9 +1123,8 @@ mod tests {
             let mut result = device_out(&mut device, 3 * rows, "test.result");
             let mut absolute: ppf_cts_compute::Buffer<f32> = Default::default();
             let mut curvature: ppf_cts_compute::Buffer<f32> = Default::default();
-        let mut curvature: ppf_cts_compute::Buffer<f32> = Default::default();
             absolute.size(&mut device, op.rows() as usize, ppf_cts_compute::AllocLabel("test.absolute")).expect("size");
-        curvature.size(&mut device, op.rows() as usize, ppf_cts_compute::AllocLabel("test.curvature")).expect("size");
+            curvature.size(&mut device, op.rows() as usize, ppf_cts_compute::AllocLabel("test.curvature")).expect("size");
             op.apply(&mut device, x_in.handle(), result.handle(), absolute.handle(), curvature.handle())
                 .expect("apply");
             result
@@ -1069,6 +1173,7 @@ mod tests {
                 rows: 2,
             },
             diagonal: diagonal_in.handle(),
+            removed: nothing_removed(&mut device, offset.len() - 1),
             difference: None,
             tie: None,
         };

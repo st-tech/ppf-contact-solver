@@ -5,11 +5,11 @@
 #
 # The shape of the solver's STREAMED log.
 #
-# `crates/ppf-cts-solver/src/kernels/simplelog/SimpleLog.cpp` spells the four
+# `crates/ppf-cts-solver/src/driver/log.rs` spells the four
 # output shapes that are the whole vocabulary a reader sees go by during a
 # solve:
 #
-#   `message(fmt, ...)`   the text, with NO timestamp
+#   `message_text(text)`   the text, with NO timestamp
 #   `mark(name, value)`   `* <name>: %d` when `fmodf(value, 1.0) == 0`,
 #                         `* <name>: %.3e` otherwise
 #   `pop()`               `> <name>...<N> msec`

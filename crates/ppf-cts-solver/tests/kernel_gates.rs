@@ -122,18 +122,42 @@ fn the_pierce_predicate_does_not_underflow() {
     );
 }
 
+/// The Baraff-Witkin membrane's Hessian is the derivative of its gradient with
+/// the negative eigenvalues clamped. One projected in the wrong eigenbasis is
+/// still positive semidefinite, so nothing downstream reports it: it only turns
+/// the Newton direction of a sheared cloth.
+#[test]
+fn a_woven_face_is_held_to_its_stretch_and_shear_limits() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("woven_limit");
+    assert!(out.contains("PASS: 300 poses"), "{out}");
+}
+
+#[test]
+fn the_baraffwitkin_hessian_is_the_clamped_derivative_of_its_gradient() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("baraffwitkin_projection");
+    assert!(out.contains("PASS: 600 cases"), "{out}");
+}
+
 /// `normalize()` must not guard on `norm() > 0`: `squaredNorm()` underflows well
 /// before `norm()` would, so the guard passes and the division returns a
 /// NON-ZERO vector left unnormalized. Every consumer of a unit normal then
 /// works with a direction whose length is not one.
 #[test]
 fn the_staged_and_fused_tet_hessians_agree() {
-    // THE FUSED TET PATH IS DISPATCHED BY NOTHING, so its Hessian has never run
-    // in a scene. `energy/tet_force.kernel.cpp`'s `tet_elastic_embed` calls
+    // THE FUSED TET PATH IS THE ONE THE DRIVER DISPATCHES.
+    // `energy/tet_force.kernel.cpp`'s `tet_elastic_embed` calls
     // `tet_spectral_hessian_fused`, which folds the spectral Hessian, the 9x9
-    // to 12x12 conversion and the mass into one accumulate; the staged assembly
-    // the driver runs instead dispatches `tet_spectral_hessian` and
-    // `tet_convert_hessian` and scales separately.
+    // to 12x12 conversion and the mass into one accumulate; the reference it
+    // is held to is `tet_spectral_hessian` followed by `tet_convert_hessian`
+    // and a separate scale, which no dispatch runs any more.
     //
     // The comment above the fused body asserts the two are byte-identical
     // expression for expression. `c4bcd850` reverted the driver at the fused
@@ -396,5 +420,18 @@ fn every_isotropic_model_is_the_material_it_is_given() {
         return;
     }
     let out = run_gate("elastic_moduli");
+    assert!(out.contains("PASS"), "{out}");
+}
+
+/// A solid pressed close to zero stretch must return to its rest shape: the
+/// collapsed element is force free for every model, and a model whose energy also
+/// curves up there keeps it collapsed.
+#[test]
+fn a_crushed_tetrahedron_returns_to_its_rest_shape() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("crushed_tet");
     assert!(out.contains("PASS"), "{out}");
 }

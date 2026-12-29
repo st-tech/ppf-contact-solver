@@ -29,6 +29,9 @@
 #         migrate_renamed_state_props() must land it on `use_scene_fps` and
 #         drop the stale key, or opening an old file silently changes its
 #         time base.
+#   F. plays_slower_is_said:   frames solved at one rate and played at another
+#         are flagged with the factor, Time Scale included, over MCP and in the
+#         Scene Settings node; equal rates and the override say nothing.
 #   E. param_toml_carries_fps (host-side): the solver's literal on-disk
 #         input has `fps = <scene fps>`, not the field's value.
 
@@ -148,6 +151,46 @@ try:
          "stale_key_removed": "use_frame_rate_in_output" not in state.keys(),
          "summary": moved},
     )
+
+    # ---- F: frames that play slower or faster than real ----------------
+    tree = __import__(pkg + ".nodes.tree", fromlist=["_draw_playback"])
+
+    class Lines:
+        def __init__(self):
+            self.said = []
+
+        def label(self, text="", icon="NONE"):
+            self.said.append(text)
+
+    class Socket:
+        is_linked = False
+
+        def __init__(self, name, value):
+            self.identifier, self.value = name, value
+
+    class Node:
+        pass
+
+    def said(override, rate, scale, played, base=1.0):
+        # What the MCP reply says, and what a node with these values does.
+        state.use_scene_fps, state.frame_rate, state.time_scale = override, rate, scale
+        render = bpy.context.scene.render
+        render.fps, render.fps_base = played, base
+        notes = [n["text"] for n in remote.get_scene_parameters({})["notes"] if n["text"].startswith("Plays")]
+        state.use_scene_fps, state.frame_rate, state.time_scale = True, 7, 1.0
+        node, lines = Node(), Lines()
+        node.inputs = [Socket("use_scene_fps", override), Socket("frame_rate", rate), Socket("time_scale", scale)]
+        tree._draw_playback(bpy.context.scene, lines, node)
+        return notes, lines.said
+
+    cases = [((False, 60, 1.0, 24), ["Plays 2.5x slower"]), ((False, 60, 0.5, 24), ["Plays 1.25x slower"]),
+             ((False, 60, 0.4, 24), []), ((False, 24, 1.0, 60), ["Plays 2.5x faster"]),
+             ((False, 24, 1.0, 24), []), ((False, 24, 0.5, 24), []), ((True, 60, 1.0, 24), []),
+             ((False, 60, 1.0, 24, 1.001), ["Plays 2.5x slower"])]
+    heard = [(case, wanted, said(*case)) for case, wanted in cases]
+    dh.record("F_plays_slower_is_said", all(got == (wanted, wanted) for _, wanted, got in heard), heard)
+    state.frame_rate, state.time_scale = FIELD_FPS, 1.0
+    bpy.context.scene.render.fps, bpy.context.scene.render.fps_base = SCENE_FPS, 1.0
 
     # Leave the scene in the disagreeing state for the build: override on,
     # field still FIELD_FPS. param.toml must show SCENE_FPS.

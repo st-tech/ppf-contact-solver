@@ -53,6 +53,7 @@ def _resolve_target_assigned(self, context):
     return group, assigned
 
 
+# [node] bend_reference
 # [feature] op:object.pick_bend_reference
 @refuse_when_unavailable
 class OBJECT_OT_PickBendReference(Operator):
@@ -127,6 +128,7 @@ class OBJECT_OT_PickBendReference(Operator):
         return {"FINISHED"}
 
 
+# [node] bend_reference
 # [feature] op:object.clear_bend_reference
 class OBJECT_OT_ClearBendReference(Operator):
     """Clear the bending reference object for the focused object."""

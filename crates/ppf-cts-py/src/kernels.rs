@@ -36,28 +36,7 @@ pub fn check_wall_violations_single(
     wall_pos: PyReadonlyArray1<'_, f64>,
     wall_normal_unit: PyReadonlyArray1<'_, f64>,
 ) -> PyResult<Vec<(usize, f64)>> {
-    let v_shape = vertices.shape();
-    if v_shape.len() != 2 || v_shape[1] != 3 {
-        return Err(PyValueError::new_err(format!(
-            "vertices must have shape (N, 3), got {v_shape:?}"
-        )));
-    }
-    let n_verts = v_shape[0];
-    let v_slice = vertices.as_slice().map_err(|_| {
-        PyTypeError::new_err(
-            "vertices must be C-contiguous; pass np.ascontiguousarray(...)",
-        )
-    })?;
-    let p_slice = is_pinned.as_slice().map_err(|_| {
-        PyTypeError::new_err("is_pinned must be C-contiguous")
-    })?;
-    if p_slice.len() != n_verts {
-        return Err(PyValueError::new_err(format!(
-            "is_pinned length {} doesn't match vertex count {}",
-            p_slice.len(),
-            n_verts
-        )));
-    }
+    let (v_slice, p_slice) = crate::utils_py::pinned_vertices(&vertices, &is_pinned)?;
     let wp = crate::utils_py::vec3(&wall_pos, "wall_pos")?;
     let wn = crate::utils_py::vec3(&wall_normal_unit, "wall_normal_unit")?;
 

@@ -16,60 +16,62 @@ The panel, with **Connect** outlined.
 
 From top to bottom:
 
-1. **Profile row.** **Open Profile** loads a file; then a dropdown and open,
-   clear, reload, and save icons show. See
-   [Connection Profiles](../connections/profiles.md).
-2. **Connection box** (collapsible):
-   - **Type**: **SSH**, **SSH Command**, **Docker**, **Docker over SSH**,
-     **Docker over SSH Command**, **Windows Native**, **macOS Native**, or
-     **Linux Native**.
-   - The type's fields. Native types show *Solver path valid* for a good
-     **Solver Path**. See [Connections](../connections/index.md).
-   - Device controls (below).
-   - **Project Name**; Docker types add **Docker Port**.
-   - Collapsed **Advanced**: **Stop Idle Server After (s)** and **Ping Interval
-     (s)** ([Idle Server Stop](../connections/index.md#idle-server-stop)).
-   - **Connect**, **Disconnect**, **Start Server on Remote**, **Stop Server on
-     Remote**, and a next-step hint.
-3. **Status line** (`Status:`). A **Cancel** button shows during connect,
-   server start, upload or build.
-4. **Error lines.** A **Force Terminate Process** button appears beside the
-   error when:
-   - a native type fails to connect, or
-   - any type reports a port-in-use or already-running error, or a protocol
-     version mismatch.
+| Part | What it holds |
+| ---- | ------------- |
+| 1. Profile row | **Open Profile** loads a file; then a dropdown and open, clear, reload, and save icons show. See [Connection Profiles](../connections/profiles.md). |
+| 2. Connection box | How to reach the solver (below). |
+| 3. Status line (`Status:`) | A **Cancel** button shows during connect, server start, upload or build. |
+| 4. Error lines | Errors, sometimes with **Force Terminate Process** (below). |
+| 5. Other projects | A line naming their server work, with **Stop Other Solvers** for a leftover run (see [Running the Simulation](../workflow/sim/simulating.md)). <!-- [feature] op:solver.kill_other_solvers --> |
+| 6. Tool buttons | **Update Stat**, **Show Console**, and **Debug Options** (below). |
+| 7. Run information | As available: **Remote Hardware**, a progress bar, **Realtime Statistics** (**Average Statistics** after a run) and **Scene Info**. The bar has **Abort** where the operation can stop. Runs add **Save and Quit** and **Terminate**. <!-- [feature] prop:State.show_scene_info --> |
 
-   It sits outside the Connection box. SSH and Docker types draw it only while
-   connected. On native types it can end any program on the server port, so
-   read the line under it. See
-   [Port Already in Use](../connections/index.md#port-already-in-use).
-5. A line naming other projects' server work, with **Stop Other Solvers** for a <!-- [feature] op:solver.kill_other_solvers -->
-   leftover run (see [Running the Simulation](../workflow/sim/simulating.md)).
-6. **Update Stat**, **Show Console**, and **Debug Options**.
-   - **Update Stat** refreshes server status. It needs a connection, a running
-     server, and no other operation but a build.
-   - **Show Console** opens a **Text Editor** window on *ZOZO's Contact Solver*,
-     scrolled to the newest lines, or scrolls an open one. It logs connection,
-     server and install messages and full failure reports, each stamped `[YYYY-MM-DD HH:MM:SS]`. It keeps **Max
-     Console Lines** lines (see
-     [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)).
-   - **Debug Options** unlocks [Debug Tools](#debug-tools).
-   - After a solver failure, **Open Session Folder** appears below (see <!-- [feature] op:solver.open_session_folder -->
-     [Simulation Failed](../troubleshooting.md#status-simulation-failed)). <!-- [feature] msg:SOLVER_OT_OpenSessionFolder.no_session_folder_to_open -->
-7. As available: **Remote Hardware**, a progress bar, **Realtime Statistics**
-   (**Average Statistics** after a run) and **Scene Info**. The bar has
-   **Abort** where the operation can stop. Runs add **Save and Quit** and **Terminate**. <!-- [feature] prop:State.show_scene_info -->
+### Connection Box
 
-The device controls are the **GPU** / **CPU** toggle (**Compute Device**),
-**GPU Backend** and the **GPU** picker. What shows depends on type and builds.
-See {ref}`Choosing the Build <choosing-the-build>` and
-{ref}`Picking a GPU <gpu-picker>`.
+The box is collapsible and holds:
+
+- **Type**: **SSH**, **SSH Command**, **Docker**, **Docker over SSH**,
+  **Docker over SSH Command**, **Windows Native**, **macOS Native**, or
+  **Linux Native**.
+- The type's fields. Native types show *Solver path valid* for a good
+  **Solver Path**. See [Connections](../connections/index.md).
+- Device controls: the **GPU** / **CPU** toggle (**Compute Device**),
+  **GPU Backend** and the **GPU** picker. What shows depends on type and builds.
+  See {ref}`Choosing the Build <choosing-the-build>` and
+  {ref}`Picking a GPU <gpu-picker>`.
+- **Project Name**; Docker types add **Docker Port**.
+- Collapsed **Advanced**: **Stop Idle Server After (s)** and **Ping Interval
+  (s)** ([Idle Server Stop](../connections/index.md#idle-server-stop)).
+- **Connect**, **Disconnect**, **Start Server on Remote**, **Stop Server on
+  Remote**, and a next-step hint.
+
+### Force Terminate Process
+
+The button appears beside the error, outside the Connection box, when:
+
+- a native type fails to connect, or
+- any type reports a port-in-use or already-running error, or a protocol
+  version mismatch.
+
+SSH and Docker types draw it only while connected. On native types it can end any
+program on the server port, so read the line under it. See
+[Port Already in Use](../connections/index.md#port-already-in-use).
+
+### Tool Buttons
+
+| Button | What it does |
+| ------ | ------------ |
+| **Update Stat** | Refreshes server status. It needs a connection, a running server, and no other operation but a build. |
+| **Show Console** | Opens a **Text Editor** window on *ZOZO's Contact Solver*, scrolled to the newest lines, or scrolls an open one. It logs connection, server and install messages and full failure reports, each stamped `[YYYY-MM-DD HH:MM:SS]`. It keeps **Max Console Lines** lines (see [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)). |
+| **Debug Options** | Unlocks [Debug Tools](#debug-tools). |
+| **Open Session Folder** | Appears below after a solver failure (see [Simulation Failed](../troubleshooting.md#status-simulation-failed)). <!-- [feature] op:solver.open_session_folder --> <!-- [feature] msg:SOLVER_OT_OpenSessionFolder.no_session_folder_to_open --> |
 
 ## Solver
 
 Buttons:
 
 - **Transfer**, **Update Params on Remote** <!-- [feature] op:solver.update_params -->
+- [**Check Start Pose**](../workflow/sim/simulating.md#check-start-pose)
 - **Run**, **Resume** <!-- [feature] op:solver.resume --> <!-- [feature] op:solver.resume_from -->
 - **Fetch All Animation**, **Delete Remote Data** <!-- [feature] op:solver.delete_remote_data -->
 - **Bake Animation**, **Bake Single Frame** <!-- [feature] op:object.bake_animation --> <!-- [feature] op:object.bake_single_frame --> <!-- [feature] op:solver.bake_all_animation --> <!-- [feature] op:solver.bake_all_single_frame -->
@@ -96,7 +98,7 @@ The collapsible **JupyterLab** and **MCP Server** sections are here too; see
 [MCP](../integrations/mcp.md).
 
 ```{figure} ../images/tour/solver.png
-:alt: Solver panel with the Transfer, Update Params on Remote, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
+:alt: Solver panel with the Transfer, Update Params on Remote, Check Start Pose, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
 :width: 500px
 
 The Solver panel before connecting.
@@ -106,15 +108,13 @@ The Solver panel before connecting.
 
 Scene-wide solver inputs:
 
-- A profile row for [scene presets](../workflow/params/scene.md).
-- **Time Scale**, and toggles that use the scene's value: **Take FPS from
-  Scene** (**FPS**), **Take Starting Frame from Scene** (**Starting Frame**). <!-- [feature] prop:State.frame_start --> <!-- [feature] prop:State.use_scene_frame_start --> <!-- [feature] prop:State.frame_rate --> <!-- [feature] prop:State.time_scale -->
-- **Frame Count**, **Step Size**, **Min Newton Steps**, **Air Density
-  (kg/m³)**, and **Air Friction**. <!-- [feature] prop:State.step_size --> <!-- [feature] prop:State.min_newton_steps --> <!-- [feature] prop:State.air_friction --> <!-- [feature] prop:State.frame_count -->
-- **Take Unit Scale from Scene** (**World Scaling**) and **Take Gravity from
-  Scene** (**Gravity (m/s²)**). <!-- [feature] prop:State.gravity_3d --> <!-- [feature] prop:State.scene_gravity_display --> <!-- [feature] prop:State.world_scaling --> <!-- [feature] prop:State.use_scene_unit_scale --> <!-- [feature] prop:DynParamKeyframe.gravity_value -->
-- **Preview Direction**, and **Inactive Momentum Frames** (needs a Shell
-  group). <!-- [feature] prop:ObjectGroup.preview_velocity --> <!-- [feature] prop:State.preview_gravity_direction --> <!-- [feature] prop:State.preview_wind_direction --> <!-- [feature] prop:State.inactive_momentum_frames --> <!-- [feature] prop:VelocityKeyframe.preview -->
+| Settings | Notes |
+| -------- | ----- |
+| Profile row | For [scene presets](../workflow/params/scene.md). |
+| **Time Scale**, **FPS**, **Starting Frame** | **Take FPS from Scene** and **Take Starting Frame from Scene** use the scene's value. <!-- [feature] prop:State.frame_start --> <!-- [feature] prop:State.use_scene_frame_start --> <!-- [feature] prop:State.frame_rate --> <!-- [feature] prop:State.time_scale --> |
+| **Frame Count**, **Step Size**, **Min Newton Steps**, **Air Drag**, **Air Friction** | <!-- [feature] prop:State.step_size --> <!-- [feature] prop:State.min_newton_steps --> <!-- [feature] prop:State.air_friction --> <!-- [feature] prop:State.frame_count --> |
+| **World Scaling**, **Gravity (m/s²)** | **Take Unit Scale from Scene** and **Take Gravity from Scene** use the scene's value. <!-- [feature] prop:State.gravity_3d --> <!-- [feature] prop:State.scene_gravity_display --> <!-- [feature] prop:State.world_scaling --> <!-- [feature] prop:State.use_scene_unit_scale --> <!-- [feature] prop:DynParamKeyframe.gravity_value --> |
+| **Preview Direction**, **Inactive Momentum Frames** | **Inactive Momentum Frames** needs a Shell group. <!-- [feature] prop:ObjectGroup.preview_velocity --> <!-- [feature] prop:State.preview_gravity_direction --> <!-- [feature] prop:State.preview_wind_direction --> <!-- [feature] prop:State.inactive_momentum_frames --> <!-- [feature] prop:VelocityKeyframe.preview --> |
 
 <!-- [feature] prop:State.show_wind --> <!-- [feature] prop:State.show_save_and_checkpoints --> <!-- [feature] prop:State.show_linear_system_solver -->
 Six collapsible boxes follow: **Save and Checkpoints**, **Wind**, **Force
@@ -142,15 +142,12 @@ The Scene Configuration panel.
 Up to 32 groups, with **Create Group** and **Delete All Groups**. Each group box
 has a duplicate button in its header, and:
 
-- **Name**, type (**Solid**, **Shell**, **Rod**, **Static**, **PDRD**, or
-  **Sand**), and **Overlay Color**. <!-- [feature] prop:ObjectGroup.show_overlay_color -->
-- Object list, with **Add Selected Objects** and **Remove Object**. <!-- [feature] op:object.remove_object_from_group -->
-- **Bake Animation** and **Bake Single Frame** for the selected object, and
-  **Delete Group**. **Static** adds **Capture Deformation** and **Clear
-  Deformation Cache**, for deforming colliders. <!-- [feature] op:object.delete_group --> <!-- [feature] op:object.capture_pin_deformation --> <!-- [feature] op:object.capture_static_deformation -->
-- Collapsible **Pins** (**Transform** on Static, **Pins & Motion** on PDRD),
-  **Stats**, and **Material Params**. Pin operations are **Move By**, **Spin**,
-  **Scale**, and **Torque**. <!-- [feature] prop:ObjectGroup.show_stats --> <!-- [feature] prop:ObjectGroup.show_pin -->
+| Part | What it holds |
+| ---- | ------------- |
+| Identity | **Name**, type (**Solid**, **Shell**, **Rod**, **Static**, **PDRD**, or **Sand**), and **Overlay Color**. <!-- [feature] prop:ObjectGroup.show_overlay_color --> |
+| Object list | **Add Selected Objects** and **Remove Object**. <!-- [feature] op:object.remove_object_from_group --> |
+| Actions | **Bake Animation** and **Bake Single Frame** for the selected object, and **Delete Group**. **Static** adds **Capture Deformation** and **Clear Deformation Cache**, for deforming colliders. <!-- [feature] op:object.delete_group --> <!-- [feature] op:object.capture_pin_deformation --> <!-- [feature] op:object.capture_static_deformation --> |
+| Collapsible sections | **Pins** (**Transform** on Static, **Pins & Motion** on PDRD), **Stats**, and **Material Params**. Pin operations are **Move By**, **Spin**, **Scale**, and **Torque**. <!-- [feature] prop:ObjectGroup.show_stats --> <!-- [feature] prop:ObjectGroup.show_pin --> |
 
 See [Object Groups](../workflow/scene/object_groups.md),
 [Pins and Operations](../workflow/constraints/pins.md), and
@@ -170,6 +167,14 @@ Mesh** button fills the active solid mesh with grains and discards the faces.
 You set **Grain Radius** in the dialog. It is then fixed and shown grayed out.
 See [Sand-Specific](../workflow/params/material.md#sand-specific).
 
+## Fluid Simulator
+
+Air that pushes the objects and is pushed by them. A list of simulators,
+and the settings and emitters of the selected one. A group picks its simulator in
+its **Material Params**. Collapsed by default.
+
+See [Fluid Simulator](../workflow/params/fluid_simulator.md).
+
 ## Snap and Merge
 
 Moves one object next to another; **Transfer** then stitches them. Collapsed by
@@ -184,7 +189,7 @@ In **Snap To Nearby Vertices**, pick **Object A (moves)** and **Object B
   small contact gap remains.
 - **Merge Pairs** lists pairs, with **Re-snap**, **Remove**, and a stitch <!-- [feature] op:object.remove_merge_pair --> <!-- [feature] op:object.resnap_merge_pair --> <!-- [feature] op:object.remove_collision_window --> <!-- [feature] op:object.remove_intersection_allowance_object --> <!-- [feature] op:object.remove_pin_vertex_group --> <!-- [feature] op:scene.remove_save_checkpoint --> <!-- [feature] op:object.remove_velocity_keyframe -->
   stiffness field where applicable.
-- **Post Snap Exactly** applies to all pairs. <!-- [feature] prop:State.post_snap_exactly -->
+- **Post Snap Exactly** shows every pair joined after a fetch. <!-- [feature] prop:State.post_snap_exactly -->
 
 See [Snap and Merge](../workflow/constraints/snap_merge.md).
 
@@ -230,11 +235,13 @@ below describes it. **Refresh Examples**
 reads the scripts again. With none found, the panel says *No example scripts found*. <!-- [feature] hint:EXAMPLES_PT_Examples.no_example_scripts_found -->
 
 ```{figure} ../images/tour/examples.png
-:alt: Examples panel with House of cards selected, its description, the Parameters box with one field per setting, the Target buttons New Scene and Current Scene, and the Populate button
+:alt: Examples panel with House of cards selected, its description, the Parameters box with one field per setting, the Target buttons New Scene and Current Scene, the Setup buttons Panels and Node Graph, and the Populate button
 :width: 500px
 
 **House of cards** selected.
 ```
+
+### Settings
 
 - **Parameters** shows the script's settings and defaults. **Reset to
   Defaults** restores them. An unticked checkbox lets the script choose. <!-- [feature] op:examples.reset_params -->
@@ -243,10 +250,17 @@ reads the scripts again. With none found, the panel says *No example scripts fou
     unchanged.
   - **Current Scene**: [resets](../integrations/python_api.md#reset) its add-on
     setup, then builds there.
+- **Setup**: <!-- [feature] prop:EXAMPLES_PG_State.setup -->
+  - **Panels** (default): edit the setup in the sidebar.
+  - **Node Graph**: a [node graph](../workflow/node_editor.md) describes the setup and manages it.
+### Populate
+
 - **Populate** confirms, then builds. Same-named objects and meshes are <!-- [feature] op:examples.populate -->
-  replaced in every scene, so the dialog offers **Save As...**. It says the example is then built into this scene. <!-- [feature] hint:EXAMPLES_OT_Populate.the_example_is_then_built_into -->
-  A file never saved reads *This file has never been saved.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_never_been_saved -->
-  Unsaved edits read *This file has unsaved changes.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_unsaved_changes -->
+  replaced in every scene, so the dialog offers **Save As...**.
+- The dialog says the example is then built into this scene. <!-- [feature] hint:EXAMPLES_OT_Populate.the_example_is_then_built_into -->
+  - A file never saved reads *This file has never been saved.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_never_been_saved -->
+  - Unsaved edits read *This file has unsaved changes.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_unsaved_changes -->
+
   Both add *Save the file first to keep a copy of it as it is now.* <!-- [feature] hint:EXAMPLES_OT_Populate.save_the_file_first_to_keep -->
 
 ```{figure} ../images/tour/examples_populate.png

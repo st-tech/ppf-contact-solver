@@ -72,7 +72,7 @@
 // both destinations are reached through non-const gathers, which hand the body
 // the element as an lvalue.
 // THE SHRINK FACTORS COME OUT OF THE FACE'S OWN MATERIAL, which is where the
-// reference reads them: `strainlimiting.cu` spells
+// reference reads them: its strain-limiting pass spells
 // `fminf(fparam.shrink_x, fparam.shrink_y)` off the parameter record the kernel
 // is already holding, and maintains no per-face array of either. This tree
 // materialized both into device arrays filled by a HOST LOOP over every shell

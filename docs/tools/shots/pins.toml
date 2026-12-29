@@ -16,6 +16,12 @@ panel = "DYNAMICS_PT_Groups"
 pre = "capture_pin_deformation.py"
 
 [[shot]]
+image = "pins/pin_follow_surface.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_pins.py"
+env = { PPF_CAPTURE_VIEW = "follow" }
+
+[[shot]]
 image = "pins/pin_example_rest.png"
 panel = "WINDOW"
 action = "action_frame.py"

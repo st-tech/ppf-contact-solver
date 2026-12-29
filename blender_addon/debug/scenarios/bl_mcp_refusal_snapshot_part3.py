@@ -15,6 +15,7 @@ from . import bl_mcp_refusal_snapshot as base
 
 NEEDS_BLENDER = True
 BACKENDS = ("real",)
+ON_DEMAND = True
 # headless-ok: the fuzzer runs synchronously when there is no event loop.
 
 SHARD = (2, 6)

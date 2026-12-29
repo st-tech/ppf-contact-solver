@@ -28,6 +28,7 @@
 // and the result only sets how fast the rest shape follows the deformed one.
 
 #include "../energy/model/rod_bend_stiffness.kernel.cpp"
+#include "../energy/model/shell_bend_stiffness.kernel.cpp"
 #include "../float_math.hpp"
 
 [[seam::device_fn]] inline float plasticity_alpha(float plasticity,
@@ -61,14 +62,41 @@ template <unsigned N>
     return changed;
 }
 
+// `nearest` is the least the bend has been off its rest angle so far, and the
+// threshold begins there: a fold on its way to the rest angle it was given, from
+// the pose the cloth starts in, is not bent away from it, nor by swinging back a
+// little. A bend that starts at rest has 0 there. `fresh` starts it at the
+// present pose.
+//
+// Of a bend away from `authored`, the angle the bend was given, the rest angle
+// takes `share` of what lies past the threshold, and the cloth resists the
+// remainder. That is a function of the bend alone, so neither holding a fold nor
+// repeating it keeps more. Bent back past the threshold the rest angle follows
+// in full until it is at `authored` again, and by the share beyond: springing
+// back does not wear a fold off, and a bend the other way replaces it.
 [[seam::device_fn]] inline bool plasticity_update_rest_angle(
-    float angle, float threshold, float alpha,
-    float &rest_angle) {
-    const float delta = angle - rest_angle;
-    if (fmath::abs(delta) <= threshold) {
+    float angle, float threshold, float alpha, float share, float authored,
+    unsigned fresh, float &rest_angle, float &nearest) {
+    // A rod's angle is in [0, pi], where this is the plain difference.
+    const float delta = bend_angle_deviation(angle, rest_angle);
+    const float off = fmath::abs(delta);
+    if (fresh != 0u || off < nearest) {
+        nearest = off;
         return false;
     }
-    rest_angle += dead_zone_creep(delta, threshold, alpha);
+    const float held = nearest + threshold;
+    if (off <= held) {
+        return false;
+    }
+    // How far past `authored`, on the side the bend is moving to, the rest angle
+    // would come if it took everything.
+    const float side = delta > 0.0f ? 1.0f : -1.0f;
+    const float past = side * (rest_angle - authored) + (off - held);
+    const float resisted = past > 0.0f ? (1.0f - share) * past : 0.0f;
+    if (off - held <= resisted) {
+        return false;
+    }
+    rest_angle += dead_zone_creep(delta, held, alpha) - side * alpha * resisted;
     return true;
 }
 
@@ -204,9 +232,18 @@ template <unsigned N>
                : 0u;
 }
 
+// A tet turned inside out has a negative stretch, and it does not creep: the
+// yield surface is on the other side of zero, so creeping would carry the rest
+// shape through flat into its mirror image and the tet would stay inside out
+// after the load is gone. It creeps again once it has turned back.
 [[seam::device_fn]] inline unsigned plasticity_creep_singular3(
     const Vec3f &singular_values, float threshold, float alpha,
     Vec3f &updated) {
+    if (singular_values[0] <= 0.0f || singular_values[1] <= 0.0f ||
+        singular_values[2] <= 0.0f) {
+        updated = singular_values;
+        return 0u;
+    }
     return plasticity_update_singular_values<3>(singular_values, threshold,
                                                     alpha, updated)
                ? 1u
@@ -219,9 +256,10 @@ template <unsigned N>
 // parameter for a returned value, but the return here is the verdict, so the
 // angle is a non-const gather and the verdict is the scatter.
 [[seam::device_fn]] inline unsigned plasticity_creep_rest_angle(
-    float angle, float threshold, float alpha,
-    float &rest_angle) {
-    return plasticity_update_rest_angle(angle, threshold, alpha, rest_angle)
+    float angle, float threshold, float alpha, float share, float authored,
+    unsigned fresh, float &rest_angle, float &nearest) {
+    return plasticity_update_rest_angle(angle, threshold, alpha, share, authored,
+                                        fresh, rest_angle, nearest)
                ? 1u
                : 0u;
 }
@@ -246,7 +284,11 @@ template <unsigned N>
     const float *angle,
     const float *threshold,
     const float *alpha,
+    const float *share,
+    const float *authored,
+    unsigned fresh,
     float *rest_angle,
+    float *nearest,
     [[seam::scatter]] unsigned *changed,
     unsigned count);
 
@@ -304,7 +346,7 @@ template <unsigned N>
 
 // THE CREEP MATERIAL, GATHERED FROM THE ELEMENT'S OWN RECORDS.
 //
-// `plasticity.cu` reads `param_face[prop_face[i].param_index]` INSIDE its
+// The reference reads `param_face[prop_face[i].param_index]` INSIDE its
 // dispatch and gates there on `plasticity <= 0.0f`; this driver walked every
 // element on the host every step, gathered the same two floats through the
 // same indirection, and uploaded two arrays. The walk ran even on a scene
@@ -375,17 +417,25 @@ template <unsigned N>
 [[seam::device_fn]] inline void plasticity_hinge_from_records(
     const HingeProp &prop,
     const HingeParam *hinge_param,
-    float *plasticity, float *threshold,
+    float *plasticity, float *threshold, float *share,
     unsigned element) {
     if (prop.fixed) {
         plasticity[element] = 0.0f;
         threshold[element] = 0.0f;
+        share[element] = 1.0f;
         return;
     }
     const HingeParam material = hinge_param[prop.param_index];
     const bool creeps = material.plasticity > 0.0f;
+    share[element] = material.plasticity_share;
     plasticity[element] = creeps ? material.plasticity : 0.0f;
-    threshold[element] = creeps ? material.plasticity_threshold : 0.0f;
+    // An angle as given, and a curvature times the hinge's own width, which
+    // keeps the same fold radius whatever the triangles' size and shape.
+    threshold[element] =
+        creeps ? material.plasticity_threshold +
+                     bend_curvature_to_angle(material.plasticity_curvature,
+                                             prop.length, prop.area)
+               : 0.0f;
 }
 
 [[seam::entry(count, element)]] void plasticity_tet_from_records(
@@ -413,9 +463,9 @@ template <unsigned N>
 // With a plasticity rate p, a recovery rate r and a speed factor g, the rest
 // angle follows
 //
-//     d(rest)/dt = g * (p * dead_zone(angle - rest) + r * (built - rest))
+//     d(rest)/dt = g * (p * yield + r * (built - rest))
 //
-// where `dead_zone` is the part of the deviation past the threshold. With r = 0
+// where `yield` is what `plasticity_update_rest_angle` would move it by at once. With r = 0
 // and g = 1 this is the creep `plasticity_creep_rest_angle` takes, and a scene
 // that sets neither keeps running that one, so its angles keep their bits.
 //
@@ -494,22 +544,26 @@ template <unsigned N>
     [[seam::scatter]] float *gate,
     unsigned count);
 
-// One step of the equation above, exact while the dead-zone branch holds: the
+// One step of the equation above, exact while the yield branch holds: the
 // rest angle decays at the summed rate toward the rate-weighted mean of the two
 // targets. An element with no active rate keeps its bits.
 [[seam::device_fn]] inline void plasticity_relax_rest_angle(
-    float angle, float built, float threshold, float plasticity,
-    float recovery, float gate, float dt, float &rest_angle) {
-    const float delta = angle - rest_angle;
-    const bool yields = plasticity > 0.0f && fmath::abs(delta) > threshold;
+    float angle, float built, float threshold, float plasticity, float share,
+    float authored, float recovery, float gate, float dt, float &rest_angle,
+    float &nearest) {
+    // Taken with a rate of 0 too: the bend is followed all the same.
+    float yielded = rest_angle;
+    const bool yields = plasticity_update_rest_angle(
+        angle, threshold, 1.0f, share, authored, 0u, yielded, nearest);
     const float creep = yields ? plasticity : 0.0f;
     const float rate = creep + recovery;
     if (!(rate > 0.0f)) {
         return;
     }
-    const float excess = yields ? dead_zone_creep(delta, threshold, 1.0f) : 0.0f;
     const float drift =
-        (creep * excess + recovery * (built - rest_angle)) / rate;
+        (creep * (yielded - rest_angle) +
+         recovery * (built - rest_angle)) /
+        rate;
     rest_angle += plasticity_alpha(gate * rate, dt) * drift;
 }
 
@@ -518,8 +572,11 @@ template <unsigned N>
     const float *built,
     const float *threshold,
     const float *plasticity,
+    const float *share,
+    const float *authored,
     const float *recovery,
     const float *gate,
     float dt,
     float *rest_angle,
+    float *nearest,
     unsigned count);

@@ -7,10 +7,8 @@
 #define HOOK_HPP
 
 // `proximity::difference`, unconditionally: both bodies below call it. Only an
-// ANGLE include has to stay behind the role marker, because the run-time
-// assembler neutralizes a quoted line as it splices, so naming this here costs
-// the shipped shader nothing and lets an offline unit that includes this header
-// get the namespace. Behind the marker that declaration is absent, `proximity::`
+// ANGLE include has to stay behind the role marker. Behind the marker that
+// declaration is absent, `proximity::`
 // resolves against MSL's builtin `distance` function, and the call then parses
 // as a chain of comparisons, reporting four errors on a line that is correct.
 // It sits ahead of the block below on purpose: `distance.hpp` names its own
@@ -26,10 +24,10 @@
 // Under nvcc's device LTO a non-inline `__device__` function has EXTERNAL
 // linkage, so two translation units of one device link that both include this
 // header define the same symbol and nvlink refuses the link by mangled name.
-// That is what a generated entry point makes: `energy/rod_force.kernel.cpp`
-// declares one over a body that calls `make_diff_table`, and the holding pen's
-// `energy/energy.cu` includes the same body, so the two objects meet at the
-// device link. `model/arap.hpp` carries the same guard for the same reason.
+// A generated entry point makes exactly that: `energy/rod_force.kernel.cpp`
+// declares one over a body that calls `make_diff_table`, and any second
+// translation unit including the same body meets it at the device link.
+// `model/arap.hpp` carries the same guard for the same reason.
 #ifndef SM_INLINE
 #define SM_INLINE __device__ inline
 #define HOOK_UNDEF_INLINE

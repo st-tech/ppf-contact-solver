@@ -34,7 +34,7 @@
 // (`darboux_of`), so the rest pose carries no strain.
 //
 // Quaternions are stored as [x, y, z, w] to match the device rotation helpers
-// in kernels/energy/model/pdrd_polar.hpp (NOT the [w, x, y, z] datamodel quat).
+// in kernels/energy/model/pdrd_rigid.kernel.cpp (NOT the [w, x, y, z] datamodel quat).
 
 use crate::data::Vec3f;
 use nalgebra as na;
@@ -96,12 +96,10 @@ pub struct CosseratEdgeInput {
 
 /// Bending/twisting couples the two edges incident to an interior node. This is
 /// that coupling site: `slot_prev`/`slot_next` index the frame arrays (the
-/// reduced edge-DOF ordering), `node` is the shared global vertex, and
-/// `rest_darboux` / `inv_len` are the precomputed rest curvature and the
+/// reduced edge-DOF ordering), and `rest_darboux` / `inv_len` are the precomputed rest curvature and the
 /// reciprocal integration length used by the bending energy.
 #[derive(Debug, Clone, Copy)]
 pub struct CosseratBendSite {
-    pub node: u32,
     pub slot_prev: u32,
     pub slot_next: u32,
     pub rest_darboux: [f32; 3],
@@ -587,14 +585,8 @@ pub fn build_cosserat_frames(edges: &[CosseratEdgeInput]) -> CosseratFrames {
             cross.atan2(dot).sin_cos()
         };
         for (local_prev, r_prev, local_next, r_next) in pairs {
-            // Shared node is the one common to both edges.
             let ep = &edges[local_prev];
             let en = &edges[local_next];
-            let node = if ep.v0 == en.v0 || ep.v0 == en.v1 {
-                ep.v0
-            } else {
-                ep.v1
-            };
             let l = 0.5 * (ep.rest_length + en.rest_length);
             let inv_len = if l > 0.0 { 1.0 / l } else { 0.0 };
             // Darboux vector via the RELATIVE rotation G0 = R_prev^T R_next
@@ -623,7 +615,6 @@ pub fn build_cosserat_frames(edges: &[CosseratEdgeInput]) -> CosseratFrames {
             // straight rod intrinsically twisted (helical perversion).
             omega.z += 0.5 * (ep.rest_twist + en.rest_twist);
             out.bend_sites.push(CosseratBendSite {
-                node,
                 slot_prev: slot_of[local_prev],
                 slot_next: slot_of[local_next],
                 rest_darboux: [omega.x, omega.y, omega.z],
@@ -1077,21 +1068,36 @@ mod tests {
         ]
     }
 
+    /// The vertex a bend site couples at: the one its two edges share.
+    fn site_node(edges: &[CosseratEdgeInput], f: &CosseratFrames, site: &CosseratBendSite) -> u32 {
+        let of = |slot: u32| {
+            let edge = f.edge_order[slot as usize];
+            edges.iter().find(|e| e.edge == edge).expect("a framed slot names an input edge")
+        };
+        let (p, n) = (of(site.slot_prev), of(site.slot_next));
+        if p.v0 == n.v0 || p.v0 == n.v1 {
+            p.v0
+        } else {
+            p.v1
+        }
+    }
+
     #[test]
     fn branched_rod_splits_at_its_junction() {
         // Every edge must still be framed, and the junction must carry NO bend
         // site: bending couples the TWO edges at a node, and node 2 has three,
         // so there is no pair to couple. The sites that remain are the ones
         // inside each branch.
-        let f = build_cosserat_frames(&y_edges());
+        let edges = y_edges();
+        let f = build_cosserat_frames(&edges);
         assert_eq!(f.quat.len(), 4, "every branch edge is framed");
         for q in &f.quat {
             assert!(q.iter().all(|x| x.is_finite()));
         }
-        let junction_sites = f.bend_sites.iter().filter(|b| b.node == 2).count();
+        let junction_sites = f.bend_sites.iter().filter(|b| site_node(&edges, &f, b) == 2).count();
         assert_eq!(junction_sites, 0, "a junction has no defined Darboux pair");
         // Node 1 (degree 2, inside the trunk) DOES couple.
-        assert_eq!(f.bend_sites.iter().filter(|b| b.node == 1).count(), 1);
+        assert_eq!(f.bend_sites.iter().filter(|b| site_node(&edges, &f, b) == 1).count(), 1);
         // Nothing else can couple: nodes 0/3/4 are ends, node 2 is the junction.
         assert_eq!(f.bend_sites.len(), 1);
     }
@@ -1119,11 +1125,12 @@ mod tests {
         // so it must produce n frames AND n bend sites: the seam site (last edge
         // -> first edge) is the one windows(2) cannot see.
         let n = 12u32;
-        let f = build_cosserat_frames(&ring_edges(n, 1.0));
+        let edges = ring_edges(n, 1.0);
+        let f = build_cosserat_frames(&edges);
         assert_eq!(f.quat.len(), n as usize, "one frame per ring edge");
         assert_eq!(f.bend_sites.len(), n as usize, "one site per ring node");
         // Every node index appears exactly once.
-        let mut nodes: Vec<u32> = f.bend_sites.iter().map(|b| b.node).collect();
+        let mut nodes: Vec<u32> = f.bend_sites.iter().map(|b| site_node(&edges, &f, b)).collect();
         nodes.sort_unstable();
         nodes.dedup();
         assert_eq!(nodes.len(), n as usize, "each ring node has exactly one site");

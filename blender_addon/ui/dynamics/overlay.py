@@ -2,6 +2,8 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import contextlib
+
 import bpy  # pyright: ignore
 import gpu  # pyright: ignore
 import numpy as np
@@ -11,12 +13,15 @@ from mathutils import Vector  # pyright: ignore
 
 from ..state import iterate_active_object_groups
 from ...core import stitch_cache
+from ...core.client import forget_report_scene, reports_describe
+from ...core import edit_sync
 from ...core.uuid_registry import object_index
 from ...models.groups import get_addon_data
 
 from .overlay_geometry import (
     DirectionPreviewManager,
     _build_collider_batches,
+    _build_hold_batches,
     _build_operation_batches,
     _build_pdrd_hinge_batches,
     _build_pin_data,
@@ -35,6 +40,7 @@ from .overlay_geometry.pins import (
     note_geometry_update,
     stop_members_read,
 )
+from ...core import edit_record, start_marks
 from .overlay_labels import draw_overlay_labels
 
 # Global overlay handler
@@ -64,6 +70,7 @@ _overlay_cache = {
     "snap_batches": [],
     "snap_points": [],
     "pin_data": [],
+    "hold_batches": [],
     "direction_labels": [],
     "direction_batches": [],
     "op_batches": [],
@@ -77,6 +84,16 @@ _overlay_cache = {
     # (`overlay_geometry.force_field.force_field_key` plus the view scale).
     "force_field_key": None,
     "force_field_batches": [],
+    # The Flow View's drawing (`overlay_geometry.flow_view.FlowDrawing`) and
+    # the key it was built for (`flow_view_key`).
+    "flow_view_key": None,
+    "flow_view": None,
+    # What its slice cuts of the objects (`FlowObjects`), likewise.
+    "flow_objects_key": None,
+    "flow_objects": None,
+    # The same of Show Grid.
+    "fluid_grid_key": None,
+    "fluid_grid": None,
     "translation_lock_batches": [],
     "rotation_lock_batches": [],
     "violation_batches": [],
@@ -85,6 +102,9 @@ _overlay_cache = {
     "exemption_batches": [],
     "exemption_labels": [],
     "exemption_source": None,
+    "start_batches": [],
+    "start_labels": [],
+    "start_source": None,
 }
 
 def exemptions_to_draw(scene, exemptions):
@@ -116,7 +136,7 @@ _VIOLATION_POINT_SIZE = 16.0
 _direction_manager = DirectionPreviewManager()
 
 
-def _rebuild_cached(name, key, build, *, force=False):
+def _rebuild_cached(name, key, build, *, force=False, on_fail=None):
     """Run one scene-topology overlay builder at most once per *key*.
 
     Returns True when *build* ran and succeeded on this call.
@@ -142,6 +162,10 @@ def _rebuild_cached(name, key, build, *, force=False):
     Each failure is reported ONCE per distinct (builder, exception) rather than
     once per frame, so a persistent fault is visible without flooding the
     console.
+
+    *on_fail* empties what the builder fills: the key is promoted, so what the
+    last build left would be drawn, for another scene or for objects since
+    edited, until the scene state changes.
     """
     key_name = name + "_key"
     if not force and _overlay_cache[key_name] == key:
@@ -160,6 +184,8 @@ def _rebuild_cached(name, key, build, *, force=False):
                 f"deformation are sized for the old count: clear them and "
                 f"re-run Transfer."
             )
+        if on_fail is not None:
+            on_fail()
         _overlay_cache[key_name] = key
         return False
     _overlay_cache["failures"].pop(name, None)
@@ -290,6 +316,7 @@ def _draw_mixed_batches(batches, point_size):
 
 
 # A draw writes no object, so every lookup by UUID in it shares one walk.
+@edit_sync.drawing()
 @object_index()
 def draw_overlay_callback():
     """Draw overlay for ROD objects and pin vertices"""
@@ -425,6 +452,7 @@ def draw_overlay_callback():
         def _rebuild_pin():
             _overlay_cache["pin_data"] = _build_pin_data(
                 scene, depsgraph, defer=True)
+            _overlay_cache["hold_batches"] = _build_hold_batches(scene, depsgraph, version)
 
         # [feature] overlay:snaps
         def _rebuild_snap():
@@ -439,9 +467,23 @@ def draw_overlay_callback():
         # Each builder promotes its own key, so a failure in one does not force
         # the other two to rebuild on every redraw. An edit-mode drag forces
         # all three, since BMesh positions do not bump overlay_version.
-        _rebuild_cached("rod", scene_key, _rebuild_rod, force=any_pin_obj_in_edit)
-        _rebuild_cached("pin", pin_key, _rebuild_pin, force=any_pin_obj_in_edit)
-        _rebuild_cached("snap", scene_key, _rebuild_snap, force=any_pin_obj_in_edit)
+        def _no_rod():
+            _overlay_cache["rod_batches"] = []
+
+        def _no_pin():
+            _overlay_cache["pin_data"] = []
+            _overlay_cache["hold_batches"] = []
+
+        def _no_snap():
+            _overlay_cache["snap_batches"] = []
+            _overlay_cache["snap_points"] = []
+
+        _rebuild_cached("rod", scene_key, _rebuild_rod,
+                        force=any_pin_obj_in_edit, on_fail=_no_rod)
+        _rebuild_cached("pin", pin_key, _rebuild_pin,
+                        force=any_pin_obj_in_edit, on_fail=_no_pin)
+        _rebuild_cached("snap", scene_key, _rebuild_snap,
+                        force=any_pin_obj_in_edit, on_fail=_no_snap)
 
         # Kept in step for any reader that inspects the legacy shared key.
         _overlay_cache["version"] = version
@@ -465,6 +507,9 @@ def draw_overlay_callback():
         _draw_point_overlay("snap", snap_points, clip_matrix)
 
     pin_data = _overlay_cache["pin_data"]
+
+    if _overlay_cache["hold_batches"] and not hide_pins:
+        _draw_depth_tested_batches(_overlay_cache["hold_batches"])
 
     if pin_data and not hide_pins:
         _draw_point_overlay("pin", pin_data, clip_matrix)
@@ -539,6 +584,7 @@ def draw_overlay_callback():
 
     except Exception:
         _overlay_cache["direction_labels"] = []
+        _overlay_cache["direction_batches"] = []
 
     # [feature] overlay:operation_overlays
     # --- Operation overlays (spin circle, move_by/scale trajectories) ---
@@ -601,6 +647,8 @@ def draw_overlay_callback():
     try:
         from ...core.facade import engine as _engine
         v_list = _engine.state.violations
+        if v_list and not reports_describe(scene):
+            v_list = []
         source = _overlay_cache["violation_source"]
         if v_list is not source:
             _overlay_cache["violation_source"] = v_list
@@ -615,7 +663,10 @@ def draw_overlay_callback():
                     _overlay_cache["violation_batches"] = []
                     _overlay_cache["violation_labels"] = []
     except Exception:
-        pass
+        # The list is marked drawn, so it is not built again until it
+        # changes: what the last one left would be drawn as if it were this.
+        _overlay_cache["violation_batches"] = []
+        _overlay_cache["violation_labels"] = []
 
     # [feature] overlay:allow_existing_intersections
     # --- Allow Existing Intersections: what the build exempted ---
@@ -631,6 +682,8 @@ def draw_overlay_callback():
     try:
         from ...core.facade import engine as _engine
         e_list = exemptions_to_draw(scene, _engine.state.exemptions)
+        if e_list and not reports_describe(scene):
+            e_list = []
         e_source = _overlay_cache["exemption_source"]
         if e_list is not e_source:
             _overlay_cache["exemption_source"] = e_list
@@ -645,12 +698,27 @@ def draw_overlay_callback():
                     _overlay_cache["exemption_batches"] = []
                     _overlay_cache["exemption_labels"] = []
     except Exception:
-        pass
+        _overlay_cache["exemption_batches"] = []
+        _overlay_cache["exemption_labels"] = []
+
+    # [feature] overlay:what_check_start_pose_found
+    # --- What Check Start Pose found ---
+    s_list = start_marks.marked(scene, _object_update_epoch[0])
+    if s_list is not _overlay_cache["start_source"]:
+        _overlay_cache["start_source"] = s_list
+        sb, sl = [], []
+        if s_list:
+            if depsgraph is None:
+                depsgraph = context.evaluated_depsgraph_get()
+            sb, sl = _build_violation_batches(scene, depsgraph, s_list)
+        _overlay_cache["start_batches"] = sb
+        _overlay_cache["start_labels"] = sl
 
     # Credit: Highlighting self-intersections was requested by VerMaxArts
     # (GitHub issue #46).
     violation_batches = (_overlay_cache["violation_batches"]
-                         + _overlay_cache["exemption_batches"])
+                         + _overlay_cache["exemption_batches"]
+                         + _overlay_cache["start_batches"])
     if violation_batches:
         _draw_mixed_batches(violation_batches, _VIOLATION_POINT_SIZE)
 
@@ -700,11 +768,12 @@ def draw_overlay_callback():
         if ff_key is not None:
             ff_key = ff_key + (round(view_distance, 1),)
         if ff_key != _overlay_cache["force_field_key"]:
-            _overlay_cache["force_field_key"] = ff_key
+            # The key is promoted after the build: a failed one retries.
             _overlay_cache["force_field_batches"] = (
                 build_force_field_batches(scene, ff_state, view_distance)
                 if ff_key is not None else []
             )
+            _overlay_cache["force_field_key"] = ff_key
         ff_batches = _overlay_cache["force_field_batches"]
         if ff_batches and not hide_arrows:
             _draw_depth_tested_batches(ff_batches)
@@ -714,6 +783,13 @@ def draw_overlay_callback():
             _overlay_cache["failures"]["force_field"] = signature
             print(f"[ppf] overlay builder 'force_field' failed: {signature}")
         _overlay_cache["force_field_batches"] = []
+
+    # [feature] overlay:flow_view
+    # --- Flow View: the Fluid Simulator's air ---
+    draw_flow(scene, vis_state, bpy.context.preferences.system.ui_scale)
+    # [feature] overlay:fluid_grid
+    # --- Fluid Grid: the cells a simulator would start with ---
+    _draw_fluid_grid(vis_state)
 
     try:
         vel_batches = _overlay_cache["velocity_batches"]
@@ -735,10 +811,94 @@ def draw_overlay_callback():
         _overlay_cache["rotation_lock_batches"] = []
 
 
+def draw_flow(scene, state, scale):
+    """Build the Flow View when what it shows has changed, and draw it. A
+    failed build is reported once and not tried again until then. *scale* is of
+    its lines."""
+    from .overlay_geometry.flow_view import (
+        build_flow_objects,
+        build_flow_view,
+        draw_flow_view,
+        flow_objects_key,
+        flow_view_key,
+    )
+
+    if state is None:
+        return
+    drawn = flow_view_key(scene, state)
+
+    def rebuild(name, key, make):
+        def build():
+            _overlay_cache[name] = make() if key is not None else None
+
+        def nothing():
+            _overlay_cache[name] = None
+
+        _rebuild_cached(name, key, build, on_fail=nothing)
+        return _overlay_cache[name]
+
+    objects = rebuild("flow_objects", flow_objects_key(scene, state),
+                      lambda: build_flow_objects(scene, state))
+    drawing = rebuild("flow_view", drawn, lambda: build_flow_view(scene, state, objects))
+    if drawing is not None:
+        draw_flow_view(drawing, objects, scale)
+
+
+def _draw_fluid_grid(state):
+    """The same for Show Grid."""
+    from .fluid_grid_preview import shown
+    from .overlay_geometry.flow_view import build_fluid_grid, draw_flow_view
+
+    if state is None:
+        return
+    found = shown(bpy.context) if state.fluid_grid_show else None
+    key = None
+    if found is not None and found.grid is not None:
+        # The answer is a new object whenever the grid is another one.
+        key = (id(found), state.flow_view_axis, state.flow_view_position)
+
+    def build():
+        _overlay_cache["fluid_grid"] = None if key is None else build_fluid_grid(found, state)
+
+    def nothing():
+        _overlay_cache["fluid_grid"] = None
+
+    _rebuild_cached("fluid_grid", key, build, on_fail=nothing)
+    if _overlay_cache["fluid_grid"] is not None:
+        draw_flow_view(_overlay_cache["fluid_grid"], None,
+                       bpy.context.preferences.system.ui_scale)
+
+
+def fluid_grid_drawing():
+    """What Show Grid drew last, or None."""
+    return _overlay_cache["fluid_grid"]
+
+
+def flow_view_drawing():
+    """What the Flow View drew last, or None."""
+    return _overlay_cache["flow_view"]
+
+
+def flow_view_objects():
+    """What its slice cut of the objects, or None."""
+    return _overlay_cache["flow_objects"]
+
+
 # [feature] overlay:labels
 def _draw_overlay_labels():
     """Draw text labels for direction previews, operations, and velocity (POST_PIXEL handler)."""
     draw_overlay_labels(_overlay_cache)
+    drawing = _overlay_cache["flow_view"]
+    if drawing is not None:
+        from .overlay_geometry.flow_view import draw_flow_legend
+
+        scene = bpy.context.scene
+        draw_flow_legend(drawing, scene, get_addon_data(scene).state)
+    grid = _overlay_cache["fluid_grid"]
+    if grid is not None:
+        from .overlay_geometry.flow_view import draw_grid_legend
+
+        draw_grid_legend(grid, beside=drawing is not None and drawing.drawn)
 
 
 # Second handler for 2D text labels
@@ -769,6 +929,29 @@ def unregister_overlay():
         _text_handler = None
 
 
+# ``[depth, asked]`` of the ``batched_overlays`` blocks open.
+_batch = [0, False]
+
+
+@contextlib.contextmanager
+def batched_overlays():
+    """Make the one ``apply_object_overlays`` a body asks for, when it ends.
+
+    Resetting a group writes dozens of properties, and each one's update
+    callback applied the overlays: a walk of every object of the file, nine
+    of them in a reset (14 ms each with 6000 objects). Nothing between the
+    writes reads what they apply.
+    """
+    _batch[0] += 1
+    try:
+        yield
+    finally:
+        _batch[0] -= 1
+        if not _batch[0] and _batch[1]:
+            _batch[1] = False
+            apply_object_overlays()
+
+
 # Credit: AngryDraconequus reported viewport colors being reverted to white
 # (GitHub issue #115).
 def apply_object_overlays():
@@ -797,11 +980,18 @@ def apply_object_overlays():
     from ...models.groups import invalidate_overlays
     from ...core.uuid_registry import get_object_uuid
 
+    if _batch[0]:
+        _batch[1] = True
+        return
     scene = bpy.context.scene
     try:
         hide_overlay_colors = bool(get_addon_data(scene).state.hide_overlay_colors)
     except Exception:
         hide_overlay_colors = False
+
+    # The finished view shows the garment, so the tints step back.
+    from ...mesh_ops.finished_ops import finished_view
+    hide_overlay_colors = hide_overlay_colors or finished_view(scene) is not None
 
     # Build UUID -> target_color from active groups. An object that
     # appears in multiple groups gets the last group's color (matches
@@ -864,14 +1054,21 @@ _history_epoch = [0]
 @bpy.app.handlers.persistent
 def _on_undo_redo(scene):
     _history_epoch[0] += 1
+    edit_sync.note_edit()
     forget_memberships()
+    edit_record.forget()
     apply_object_overlays()
 
 
 @bpy.app.handlers.persistent
 def _on_file_loaded(*_):
     _history_epoch[0] += 1
+    edit_sync.note_edit()
+    edit_sync.forget()
     forget_memberships()
+    edit_record.forget()
+    forget_report_scene()
+    start_marks.clear()
     # The other file's stitches, which a large seam makes tens of megabytes.
     stitch_cache.clear()
 
@@ -882,6 +1079,11 @@ def _on_file_loaded(*_):
 # ``_on_undo_redo`` and ``_on_object_update`` are persistent: opening a file
 # drops every handler that is not, and the add-on registers them only once.
 _object_update_epoch = [0]
+
+
+def object_update_epoch() -> int:
+    """How many updates have moved or reshaped an object."""
+    return _object_update_epoch[0]
 
 
 @bpy.app.handlers.persistent
@@ -897,8 +1099,10 @@ def _on_object_update(scene, depsgraph):
             update.is_updated_transform or update.is_updated_geometry
         ):
             moved = True
-    if moved:
+    # The update of a draw's own sync changes nothing that was drawn.
+    if moved and not edit_sync.own_update():
         _object_update_epoch[0] += 1
+        edit_sync.note_edit()
 
 
 # A frame change evaluates a pending edit without a depsgraph update handler

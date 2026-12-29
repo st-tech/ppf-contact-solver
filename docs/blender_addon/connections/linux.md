@@ -94,6 +94,8 @@ invalid. Spaces and punctuation are fine in paths, such as
 **Start Server on Remote** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 
+### Build Errors
+
 - **`ppf-cts-server not found under <root>`**: not a solver root, often the
   folder you extracted the archive *into*. From source, run
   `cargo build --release` (or `build-linux-native/build.sh`), which builds the
@@ -106,6 +108,8 @@ Build errors are also refused at **Connect**, without that prefix.
   Remote** with **Automatic** and several GPU builds. Check the driver, or click
   **CPU**. The message quotes each backend. There is no automatic CPU
   fallback.
+### Server and Port Errors
+
 - **`A solver server is already running on port N, and its runs use the
   build in ...`**: see
   {ref}`Attaching to a running server <attach-mismatch>`.
@@ -167,7 +171,8 @@ The child's stdout and stderr are appended to `server.log` in the solver root.
 
 **Stop and disconnect**
 
-**Disconnect** leaves the server running for the next **Connect**. **Stop
+**Disconnect** leaves the server running for the next **Connect**, until its
+[idle stop](index.md#idle-server-stop). **Stop
 Server on Remote** ends it, affecting only this connection's port:
 
 - A process the add-on started is terminated, then killed after 5 seconds.

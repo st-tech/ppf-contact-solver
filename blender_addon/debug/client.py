@@ -341,14 +341,16 @@ def debug_exec(code, host=HOST, timeout=30.0):
     return debug_request(
         {"command": "execute", "code": code, "timeout": timeout},
         host=host,
-        timeout=timeout,
+        # The server waits `timeout` before it answers that the code timed
+        # out, so the socket waits longer than that.
+        timeout=timeout + 5.0,
     )
 
 
 def debug_start_mcp(port=DEFAULT_MCP_PORT, host=HOST):
     """Ask the debug server to start the MCP server on `port`."""
     return debug_request(
-        {"command": "start_mcp", "port": port}, host=host, timeout=10.0
+        {"command": "start_mcp", "port": port}, host=host, timeout=15.0
     )
 
 

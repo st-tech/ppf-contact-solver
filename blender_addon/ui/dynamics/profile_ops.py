@@ -21,7 +21,7 @@ from ...core.param_introspect import (
 )
 from ...core.utils import redraw_all_areas
 from ...models.groups import get_addon_data, invalidate_overlays
-from .utils import get_group_from_index
+from .utils import get_group_from_index, dialog_target_changed
 from ..profile_selection import PPF_OT_ReportRefusal, bind_saved, choose, reload_selected
 from ...core.availability import refuse_when_unavailable
 
@@ -88,6 +88,25 @@ def read_profile_names(op, path: str):
         return None
 
 
+def _slot_group_uuid(context, group_index: int) -> str:
+    """The UUID of the active group in slot *group_index*, or ""."""
+    group = getattr(get_addon_data(context.scene), f"object_group_{group_index}", None)
+    return group.uuid if group and group.active else ""
+
+
+def _dialog_group_gone(op, context) -> bool:
+    """Whether the group *op*'s file dialog was opened for has left its slot,
+    reporting it. A call that opened no dialog names no group and passes."""
+    if not op.group_uuid or _slot_group_uuid(context, op.group_index) == op.group_uuid:
+        return False
+    # [feature] msg:_dialog_group_gone.the_group_this_file_dialog_was
+    op.report({"ERROR"}, iface_(
+        "The group this file dialog was opened for was deleted or replaced, "
+        "so nothing was read or written."
+    ))
+    return True
+
+
 def write_profile_entry(op, path: str, entry_name: str, data: dict) -> bool:
     """Save *data* as *entry_name* in the profile file at *path* (a '//' path
     resolved here), or report why not through *op* and answer False.
@@ -123,6 +142,7 @@ def profile_enum_items(path: str, tip_template: str) -> list:
     return [(n, n, tip_template.format(name=n)) for n in names]
 
 
+# [node] action.load_profile
 # [feature] op:scene.open_scene_profile
 class SCENE_OT_OpenSceneProfile(Operator):
     """Open a TOML scene parameter profile file."""
@@ -154,6 +174,7 @@ class SCENE_OT_OpenSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.clear_profile_path
 # [feature] op:scene.clear_scene_profile
 class SCENE_OT_ClearSceneProfile(Operator):
     """Clear the loaded scene parameter profile."""
@@ -168,6 +189,7 @@ class SCENE_OT_ClearSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.load_profile
 # [feature] op:object.open_material_profile
 class OBJECT_OT_OpenMaterialProfile(Operator):
     """Open a TOML material parameter profile file."""
@@ -182,14 +204,19 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_OpenMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenMaterialProfile.group_uuid
+    group_uuid: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def invoke(self, context, event):
         if not self.filepath:
             self.filepath = "material_profile.toml"
+        self.group_uuid = _slot_group_uuid(context, self.group_index)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        if _dialog_group_gone(self, context):
+            return {"CANCELLED"}
         addon_data = get_addon_data(context.scene)
         group = getattr(addon_data, f"object_group_{self.group_index}", None)
         if group is None:
@@ -204,6 +231,7 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.clear_profile_path
 # [feature] op:object.clear_material_profile
 class OBJECT_OT_ClearMaterialProfile(Operator):
     """Clear the loaded material parameter profile."""
@@ -225,6 +253,7 @@ class OBJECT_OT_ClearMaterialProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.load_profile
 # [feature] op:scene.reload_scene_profile
 class SCENE_OT_ReloadSceneProfile(Operator):
     """Re-apply the currently selected scene profile."""
@@ -238,6 +267,7 @@ class SCENE_OT_ReloadSceneProfile(Operator):
         return reload_selected(self, context, state, "scene_profile_selection")
 
 
+# [node] action.save_profile
 # [feature] op:scene.save_scene_profile
 class SCENE_OT_SaveSceneProfile(Operator):
     """Save current scene parameters to a profile."""
@@ -246,7 +276,7 @@ class SCENE_OT_SaveSceneProfile(Operator):
     bl_label = "Save Scene Profile"
 
     # [feature] prop:SCENE_OT_SaveSceneProfile.filepath
-    filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:SCENE_OT_SaveSceneProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:SCENE_OT_SaveSceneProfile.entry_name
@@ -266,7 +296,9 @@ class SCENE_OT_SaveSceneProfile(Operator):
 
         state = get_addon_data(context.scene).state
         data = read_scene_profile(state)
-        if state.scene_profile_path and state.scene_profile_selection != "NONE":
+        # A file named by the caller, or picked in the dialog, is written
+        # even when the row has been bound meanwhile.
+        if not self.filepath and state.scene_profile_path and state.scene_profile_selection != "NONE":
             abs_path = bpy.path.abspath(state.scene_profile_path)
             if not write_profile_entry(self, abs_path, state.scene_profile_selection, data):
                 return {"CANCELLED"}
@@ -285,6 +317,7 @@ class SCENE_OT_SaveSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.load_profile
 # [feature] op:object.reload_material_profile
 class OBJECT_OT_ReloadMaterialProfile(Operator):
     """Re-apply the currently selected material profile."""
@@ -303,6 +336,7 @@ class OBJECT_OT_ReloadMaterialProfile(Operator):
         return reload_selected(self, context, group, "material_profile_selection")
 
 
+# [node] action.save_profile
 # [feature] op:object.save_material_profile
 class OBJECT_OT_SaveMaterialProfile(Operator):
     """Save current material parameters to a profile."""
@@ -311,13 +345,15 @@ class OBJECT_OT_SaveMaterialProfile(Operator):
     bl_label = "Save Material Profile"
 
     # [feature] prop:OBJECT_OT_SaveMaterialProfile.filepath
-    filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_SaveMaterialProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_SaveMaterialProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
     # [feature] prop:OBJECT_OT_SaveMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SaveMaterialProfile.group_uuid
+    group_uuid: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def invoke(self, context, event):
         addon_data = get_addon_data(context.scene)
@@ -326,17 +362,22 @@ class OBJECT_OT_SaveMaterialProfile(Operator):
             return self.execute(context)
         if not self.filepath:
             self.filepath = "material_profile.toml"
+        self.group_uuid = _slot_group_uuid(context, self.group_index)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        if _dialog_group_gone(self, context):
+            return {"CANCELLED"}
         from ...core.profile import profile_entry_refusal, read_material_profile
 
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
             return {"CANCELLED"}
         data = read_material_profile(group)
-        if group.material_profile_path and group.material_profile_selection != "NONE":
+        # A file named by the caller, or picked in the dialog, is written
+        # even when the row has been bound meanwhile.
+        if not self.filepath and group.material_profile_path and group.material_profile_selection != "NONE":
             abs_path = bpy.path.abspath(group.material_profile_path)
             if not write_profile_entry(self, abs_path, group.material_profile_selection, data):
                 return {"CANCELLED"}
@@ -372,6 +413,7 @@ def material_clipboard_names(clipboard, source_type: str) -> list[str]:
     ]
 
 
+# [node] action.copy_material_parameters
 # [feature] op:object.copy_material_params
 class OBJECT_OT_CopyMaterialParams(Operator):
     """Copy material parameters to clipboard."""
@@ -395,6 +437,7 @@ class OBJECT_OT_CopyMaterialParams(Operator):
         return {"FINISHED"}
 
 
+# [node] action.paste_material_parameters
 # [feature] op:object.paste_material_params
 @refuse_when_unavailable
 class OBJECT_OT_PasteMaterialParams(Operator):
@@ -471,6 +514,14 @@ def _get_selected_pin(context, group_index):
     return group, group.pin_vertex_groups[idx]
 
 
+def _picked_pin_name(context, group_index: int) -> str:
+    """The identifier of the pin the group in slot *group_index* has picked,
+    or ""."""
+    _, pin_item = _get_selected_pin(context, group_index)
+    return pin_item.name if pin_item is not None else ""
+
+
+# [node] action.load_profile
 # [feature] op:object.open_pin_profile
 class OBJECT_OT_OpenPinProfile(Operator):
     """Open a TOML pin operations profile file."""
@@ -479,20 +530,30 @@ class OBJECT_OT_OpenPinProfile(Operator):
     bl_label = "Open Pin Operations Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_OpenPinProfile.opened_for
+    opened_for: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_OpenPinProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     # [feature] prop:OBJECT_OT_OpenPinProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_OpenPinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenPinProfile.group_uuid
+    group_uuid: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def invoke(self, context, event):
         if not self.filepath:
             self.filepath = "pin_profile.toml"
+        self.group_uuid = _slot_group_uuid(context, self.group_index)
+        self.opened_for = _picked_pin_name(context, self.group_index)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        if _dialog_group_gone(self, context):
+            return {"CANCELLED"}
+        if dialog_target_changed(self, _picked_pin_name(context, self.group_index)):
+            return {"CANCELLED"}
         addon_data = get_addon_data(context.scene)
         group = getattr(addon_data, f"object_group_{self.group_index}", None)
         if group is None:
@@ -507,6 +568,7 @@ class OBJECT_OT_OpenPinProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.clear_profile_path
 # [feature] op:object.clear_pin_profile
 class OBJECT_OT_ClearPinProfile(Operator):
     """Clear the loaded pin operations profile."""
@@ -528,6 +590,7 @@ class OBJECT_OT_ClearPinProfile(Operator):
         return {"FINISHED"}
 
 
+# [node] action.load_profile
 # [feature] op:object.reload_pin_profile
 class OBJECT_OT_ReloadPinProfile(Operator):
     """Re-apply the currently selected pin operations profile."""
@@ -546,6 +609,7 @@ class OBJECT_OT_ReloadPinProfile(Operator):
         return reload_selected(self, context, group, "pin_profile_selection")
 
 
+# [node] action.save_profile
 # [feature] op:object.save_pin_profile
 class OBJECT_OT_SavePinProfile(Operator):
     """Save current pin operations to a profile."""
@@ -553,14 +617,18 @@ class OBJECT_OT_SavePinProfile(Operator):
     bl_idname = "object.save_pin_profile"
     bl_label = "Save Pin Operations Profile"
 
+    # [feature] prop:OBJECT_OT_SavePinProfile.opened_for
+    opened_for: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_SavePinProfile.filepath
-    filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_SavePinProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
     # [feature] prop:OBJECT_OT_SavePinProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
     # [feature] prop:OBJECT_OT_SavePinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SavePinProfile.group_uuid
+    group_uuid: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def invoke(self, context, event):
         addon_data = get_addon_data(context.scene)
@@ -569,10 +637,16 @@ class OBJECT_OT_SavePinProfile(Operator):
             return self.execute(context)
         if not self.filepath:
             self.filepath = "pin_profile.toml"
+        self.group_uuid = _slot_group_uuid(context, self.group_index)
+        self.opened_for = _picked_pin_name(context, self.group_index)
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
+        if _dialog_group_gone(self, context):
+            return {"CANCELLED"}
+        if dialog_target_changed(self, _picked_pin_name(context, self.group_index)):
+            return {"CANCELLED"}
         from ...core.profile import profile_entry_refusal, read_pin_operations
 
         group, pin_item = _get_selected_pin(context, self.group_index)
@@ -589,7 +663,9 @@ class OBJECT_OT_SavePinProfile(Operator):
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
         data = read_pin_operations(pin_item)
-        if group.pin_profile_path and group.pin_profile_selection != "NONE":
+        # A file named by the caller, or picked in the dialog, is written
+        # even when the row has been bound meanwhile.
+        if not self.filepath and group.pin_profile_path and group.pin_profile_selection != "NONE":
             abs_path = bpy.path.abspath(group.pin_profile_path)
             if not write_profile_entry(self, abs_path, group.pin_profile_selection, data):
                 return {"CANCELLED"}
@@ -632,6 +708,7 @@ def _copy_operations_collection(src_ops, dst_ops):
         copy_scalar_props(src_op, new_op, exclude=PIN_OP_CLIPBOARD_EXCLUDE)
 
 
+# [node] action.copy_pin_operations
 # [feature] op:object.copy_pin_ops
 class OBJECT_OT_CopyPinOps(Operator):
     """Copy pin operations to clipboard."""
@@ -659,6 +736,7 @@ class OBJECT_OT_CopyPinOps(Operator):
         return {"FINISHED"}
 
 
+# [node] action.paste_pin_operations
 # [feature] op:object.paste_pin_ops
 @refuse_when_unavailable
 class OBJECT_OT_PastePinOps(Operator):

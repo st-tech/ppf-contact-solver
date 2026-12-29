@@ -51,11 +51,11 @@ a [connection profile](profiles.md). See
 [Port Usage at a Glance](index.md#port-usage-at-a-glance).
 
 ```{figure} ../images/connections/windows.png
-:alt: Backend Communicator panel with Type set to Windows Native, an empty Solver Path field, the GPU and CPU toggle with GPU selected, a Project Name field, and a grayed-out Connect button
+:alt: Backend Communicator panel with Type set to Windows Native, Solver Path C:\ppf marked Solver path valid, the GPU and CPU toggle with GPU selected, GPU Backend set to Automatic, a Project Name field, and an enabled Connect button
 :width: 500px
 
-**Windows Native** with **Solver Path** still empty, so **Connect** is grayed
-out.
+**Windows Native** with a valid **Solver Path** that holds both GPU builds and
+the CPU build.
 ```
 
 ### When Connect Is Unavailable
@@ -82,6 +82,8 @@ because it separates `PATH` entries. See
 **Start Server on Remote** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 
+### Folder and install errors
+
 - **`ppf-cts-server.exe not found under <root>`**: pick the folder holding
   `target\`, `python\`, and `bin\`, not the `.zip` or the folder you
   extracted it into. From source,
@@ -89,6 +91,9 @@ Build errors are also refused at **Connect**, without that prefix.
   the solver and Python extension next to the server.
 - **`Embedded Python not found in <build dir> or <root>`**: extract the whole
   distribution, or run `build-win-native\warmup.bat` for a developer tree.
+
+### GPU and CPU build errors
+
 - **CUDA DLL load errors**: the CUDA runtime is in `bin\`, so no Toolkit is
   needed. Update the NVIDIA driver, or click **CPU**.
 - **`<root> holds the CPU build of the solver and no GPU build`** (or the
@@ -100,6 +105,9 @@ Build errors are also refused at **Connect**, without that prefix.
   Remote** with **Automatic** and both GPU builds. Check the driver, or click
   **CPU**. The message quotes each backend. There is no automatic CPU
   fallback.
+
+### Server start and port errors
+
 - **`A solver server is already running on port N, and its runs use the
   build in ...`**: see
   {ref}`Attaching to a running server <attach-mismatch>`.
@@ -111,13 +119,25 @@ Build errors are also refused at **Connect**, without that prefix.
 - **`Windows Native server exited with code N before becoming ready.
   Check server.log.`**: read `server.log` in the solver root.
 
+### Warnings under the toggle
+
 One warning, not an error, can show under the toggle:
 **`Path too long: cache files reach N chars (Windows limit 260)`**.
 
-- It appears when long paths are off and a cache path would reach 260
-  characters, counting **Project Name**.
-- It does not block, but a later Transfer fails with a cache write error.
-- Use a shorter path, or enable Windows long paths. <!-- [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or -->
+- It appears when Windows long paths are off and a cache path would reach 260
+  characters.
+- In practice, it shows once **Solver Path** and **Project Name** total 50
+  characters.
+- It does not block **Connect**. A **Shell** scene can still transfer. A
+  **Solid**, which is tetrahedralized, can fail with `FileNotFoundError` naming
+  a file under `.cash`.
+- Move the solver to a shorter folder, such as `C:\ppf`, shorten the project
+  name, or enable Windows long paths. The add-on reads that setting once, so
+  restart Blender after changing it. <!-- [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or -->
+
+**`CPU build not found. To add one:`** under the toggle (source builds only).
+The command shown is for a POSIX shell. On Windows, run
+`build-win-native\build.bat`, which builds CUDA, ROCm, and CPU on x64.
 
 (windows-under-the-hood)=
 
@@ -178,6 +198,12 @@ The subprocess inherits your environment, plus:
 - `CUDA_VISIBLE_DEVICES` from the **GPU** dropdown, when set
 - `CARGO_TARGET_DIR`, described below
 
+**Project data**
+
+Transferred scenes and results are inside the solver folder, under
+`local\share\ppf-cts\git-<branch>\<Project Name>`. `<branch>` is `unknown`
+without a git checkout.
+
 **Launch flags and log file**
 
 The command is `ppf-cts-server.exe --port <port> --idle-timeout <seconds>`,
@@ -194,8 +220,8 @@ other listeners. A server running a different build from the toggle is refused.
 **Disconnect** leaves the server running. This is deliberate: its solver
 subprocess inherits the listening socket and could keep the port held.
 
-**Stop Server on Remote** terminates the launched process, and kills it after 5
-seconds. For an attached server, it ends the port's listener and its children.
+**Stop Server on Remote** ends the process listening on the port and its child
+processes, whether launched or attached.
 Other ports are left alone. Use **Force Terminate Process** for non-solver
 listeners.
 

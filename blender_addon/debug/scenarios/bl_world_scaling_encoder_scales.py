@@ -40,6 +40,10 @@
 #                                   thickness stay as authored (the solver
 #                                   scales those on ingest, so pre-scaling
 #                                   them would double-scale).
+#   F. fold_radius_scales         - a scene authored 100 times larger at
+#                                   world_scaling 0.01 sends the same fold
+#                                   curvature; bend friction, a value of the
+#                                   real cloth, is sent as authored.
 
 from __future__ import annotations
 
@@ -195,6 +199,24 @@ try:
         and abs(a10 - 10.0 * a1) <= 1e-4 * max(a10, 1.0),
         {"gap_ws1": a1, "gap_ws10": a10, "authored": abs_authored,
          "ratio": (a10 / a1) if a1 else None},
+    )
+
+    # ---- Fold Radius: a length in the scene, sent as a curvature.
+    grp.keep_folds = True
+    grp.bend_friction = 40.0
+    folds = {}
+    for size in (1.0, 100.0):
+        grp.fold_radius = 0.0125 * size
+        for ws in (1.0, 0.01):
+            sent = _encode_group_at(dh, root, ws)
+            folds["size {:g}, scaling {:g}".format(size, ws)] = [
+                float(sent[k]) for k in ("bend-plasticity-curvature", "bend-friction")]
+    expected = {"size 1, scaling 1": [80.0, 40.0], "size 1, scaling 0.01": [8000.0, 40.0],
+                "size 100, scaling 1": [0.8, 40.0], "size 100, scaling 0.01": [80.0, 40.0]}
+    dh.record(
+        "F_fold_radius_scales",
+        all(abs(a / b - 1.0) < 1e-5 for n in expected for a, b in zip(folds[n], expected[n])),
+        {"curvature_and_friction": folds, "expected": expected},
     )
 
     # ---- invisible colliders: the gap is a world-space distance like the

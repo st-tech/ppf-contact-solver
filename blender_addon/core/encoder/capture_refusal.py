@@ -26,6 +26,9 @@
 # Called inside the starting-frame block (``evaluate_at_start_frame``), where
 # the evaluated transform is the one a capture records for its row 0.
 
+from contextlib import contextmanager
+
+import bpy  # pyright: ignore
 import numpy as np
 
 from ..pc2 import CAPTURE_SAMPLED, CaptureRecord
@@ -125,6 +128,152 @@ def capture_refusal(label: str, record, n_frames: int, obj, scene, depsgraph,
     return ""
 
 
+# How far, in meters per meter of size, a point may be off before the shape
+# counts as changed. The same evaluation gives the same numbers; this absorbs
+# what a matrix product leaves.
+_SHAPE_TOLERANCE = 1e-5
+
+
+def _differs(now, then) -> bool:
+    then = np.asarray(then, dtype=np.float64)
+    if now is None or len(now) != len(then):
+        return True
+    return bool(len(then)) and bool(
+        np.abs(now - then).max() > _SHAPE_TOLERANCE * max(1.0, float(np.abs(then).max())))
+
+
+def _influences(obj) -> list:
+    """What the shape and place of *obj* come from: itself, what it hangs on
+    and is deformed by, and the data, shape keys and node trees of each."""
+    out, seen, left = [], set(), [obj]
+    while left:
+        one = left.pop()
+        if one is None or one.as_pointer() in seen:
+            continue
+        seen.add(one.as_pointer())
+        out.append(one)
+        if isinstance(one, bpy.types.NodeTree):
+            left.extend(getattr(node, "node_tree", None) for node in one.nodes)
+            continue
+        if not isinstance(one, bpy.types.Object):
+            left.append(getattr(one, "shape_keys", None))
+            continue
+        left += [one.data, one.parent]
+        bones = one.pose.bones if one.pose else ()
+        for held in (one.modifiers, one.constraints, *(bone.constraints for bone in bones)):
+            for item in held:
+                left += [getattr(item, name, None) for name in ("object", "target", "node_group")]
+    return out
+
+
+# Modifiers whose shape follows from the frames Blender simulated before. They
+# come out otherwise when the frames are stepped again elsewhere.
+_SIMULATED = {"CLOTH", "SOFT_BODY", "FLUID", "DYNAMIC_PAINT", "PARTICLE_SYSTEM", "PARTICLE_INSTANCE", "EXPLODE"}
+
+
+def _is_simulated(ids) -> bool:
+    for one in ids:
+        if isinstance(one, bpy.types.NodeTree):
+            if any(node.bl_idname == "GeometryNodeSimulationInput" for node in one.nodes):
+                return True
+        elif isinstance(one, bpy.types.Object) and (
+                one.rigid_body is not None or any(m.type in _SIMULATED for m in one.modifiers)):
+            return True
+    return False
+
+
+def _asks_the_scene(ids) -> bool:
+    """Whether a driver reads the scene it is evaluated in."""
+    return any(variable.type == "CONTEXT_PROP"
+               for one in ids if getattr(one, "animation_data", None)
+               for curve in one.animation_data.drivers for variable in curve.driver.variables)
+
+
+@contextmanager
+def _alone(obj, scene, cut):
+    """A scene with the clock of *scene* and nothing but *obj*. Blender
+    evaluates what *obj* depends on and no more, so a frame of it takes a
+    millisecond where one of a dressed scene takes a third of a second.
+
+    *cut* are the modifiers a capture is made without. They are hidden before
+    the scene is made: hidden in between, a scene read for the first time still
+    showed them."""
+    for modifier in cut:
+        modifier.show_viewport = False
+    small = bpy.data.scenes.new("Capture")
+    try:
+        for name in ("fps", "fps_base", "frame_map_old", "frame_map_new"):
+            setattr(small.render, name, getattr(scene.render, name))
+        small.frame_start, small.frame_end, small.camera = scene.frame_start, scene.frame_end, scene.camera
+        small.collection.objects.link(obj)
+        yield small
+    finally:
+        bpy.data.scenes.remove(small)
+        for modifier in cut:
+            modifier.show_viewport = True
+
+
+def _shape_now(obj, context, cut=None):
+    """The points of *obj* in solver space at the frame *context* shows, read
+    as Capture Deformation reads them. *cut*: ``eval_deform_local_positions``."""
+    from ...ui.dynamics.static_deform_ops import _frame_to_world_solver
+    from ..pc2 import display_only_modifier_names
+    from ..utils import eval_deform_local_positions
+
+    local = eval_deform_local_positions(
+        obj, context, exclude_modifier_names=display_only_modifier_names(obj, "STATIC"), cut=cut)
+    if local is None:
+        return None
+    return _frame_to_world_solver(obj.evaluated_get(context.evaluated_depsgraph_get()), local)
+
+
+def _changed_frame(obj, scene, cache, start_frame: int, cut):
+    """The first frame after *start_frame* where *obj* is no longer as the
+    rows of *cache* have it, or None. *cut* as in :func:`_alone`. A body Blender simulates is not asked."""
+    ids = _influences(obj)
+    if len(cache) < 2 or _is_simulated(ids):
+        return None
+
+    def walk(where):
+        for k in range(1, len(cache)):
+            where.frame_set(start_frame + k)
+            if _differs(_shape_now(obj, bpy.context), cache[k]):
+                return start_frame + k
+        return None
+
+    if _asks_the_scene(ids):
+        try:
+            return walk(scene)
+        finally:
+            scene.frame_set(start_frame)
+    with _alone(obj, scene, cut) as small, bpy.context.temp_override(scene=small, view_layer=small.view_layers[0]):
+        return walk(small)
+
+
+def static_capture_refusal(obj, scene, depsgraph, start_frame: int) -> str:
+    """:func:`capture_refusal` of the capture of the collider *obj*, and the
+    refusal of one whose rows are no longer the shape *obj* has at their
+    frames, or "". The caller stands at the starting frame."""
+    from ..pc2 import get_static_deform_cache, get_static_deform_record, mark_static_capture
+
+    cache, record = get_static_deform_cache(obj), get_static_deform_record(obj)
+    label = static_capture_label(obj)
+    why = capture_refusal(label, record, int(cache.shape[0]), obj, scene, depsgraph, start_frame)
+    if why or record.kind != CAPTURE_SAMPLED:
+        return why
+    cut: list = []
+    frame = start_frame if _differs(_shape_now(obj, bpy.context, cut), cache[0]) \
+        else _changed_frame(obj, scene, cache, start_frame, cut)
+    mark_static_capture(obj, frame is not None)
+    if frame is None:
+        return ""
+    if frame != start_frame:
+        return iface_("{label} is older than its motion: '{object}' was changed after it, at frame {frame}. {redo}.").format(
+            label=label, object=obj.name, frame=frame, redo=_recapture())
+    return iface_("{label} is older than its shape: '{object}' was changed after it. {redo}.").format(
+        label=label, object=obj.name, redo=_recapture())
+
+
 def static_capture_label(obj) -> str:
     return iface_("The captured deformation of '{object}'").format(object=obj.name)
 
@@ -134,14 +283,14 @@ def pin_capture_label(obj, vg_name: str) -> str:
 
 
 def static_captures_refusal(context, groups, start_frame: int) -> str:
-    """:func:`capture_refusal` over the capture of every collider in the
+    """:func:`static_capture_refusal` over the capture of every collider in the
     active STATIC *groups*, the first reason found or "".
 
     Update Params ships no geometry, yet the solve it changes replays the
     colliders' captures the last Transfer uploaded against the new starting
     frame, so the parameter encode asks this too.
     """
-    from ..pc2 import get_static_deform_cache, get_static_deform_record
+    from ..pc2 import get_static_deform_cache
     from ..uuid_registry import resolve_assigned
 
     scene = context.scene
@@ -158,10 +307,7 @@ def static_captures_refusal(context, groups, start_frame: int) -> str:
             cache = get_static_deform_cache(obj)
             if cache is None:
                 continue
-            why = capture_refusal(
-                static_capture_label(obj), get_static_deform_record(obj),
-                int(cache.shape[0]), obj, scene, depsgraph, start_frame,
-            )
+            why = static_capture_refusal(obj, scene, depsgraph, start_frame)
             if why:
                 return why
     return ""

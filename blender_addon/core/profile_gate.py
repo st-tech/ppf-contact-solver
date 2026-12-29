@@ -50,14 +50,14 @@ FIELDS = {
 }
 
 # Every key an apply understands: the field maps, a scene entry's retired
-# keys, dynamic parameters and invisible colliders, a material entry's
+# keys, dynamic parameters, invisible colliders and fluid simulators, a material entry's
 # embedded pins, a pin entry's operations and a connection entry's server
 # type.
 RECOGNIZED = {
     "SCENE": (
         frozenset(_SCENE_PARAM_FIELDS)
         | frozenset(_LEGACY_SCENE_PARAM_KEYS)
-        | frozenset({"dyn_params", "colliders"})
+        | frozenset({"dyn_params", "colliders", "fluid_sims"})
     ),
     "MATERIAL": frozenset(_MATERIAL_PARAM_FIELDS) | frozenset({"pins"}),
     "PIN": frozenset({"operations"}),
@@ -70,8 +70,8 @@ RECOGNIZED = {
 
 CONTENTS = {
     "SCENE": (
-        "the scene solver parameters, the dynamic parameter schedules "
-        "and the invisible colliders"
+        "the scene solver parameters, the dynamic parameter schedules, "
+        "the invisible colliders and the fluid simulators"
     ),
     "MATERIAL": "one dynamics group's material parameters",
     "PIN": "the operations of one pin",
@@ -208,6 +208,12 @@ def value_refusals(kind: str, entry: dict, owner, group, pin_item, locked) -> li
                 collider, entry["colliders"], "colliders",
                 nested=("keyframes", collider.properties["keyframes"].fixed_type),
                 defaults=_COLLIDER_ROW_DEFAULTS)
+        if "fluid_sims" in entry:
+            from ..models.fluid_sims import profile_refusals
+
+            refusals += _rows_refusals(
+                properties["fluid_sims"].fixed_type, entry["fluid_sims"], "fluid_sims")
+            refusals += profile_refusals(entry["fluid_sims"])
     op_struct = _op_struct(group, pin_item)
     if kind == "PIN" and "operations" in entry:
         refusals += _rows_refusals(op_struct, entry["operations"], "operations", _OP_FIELDS)
@@ -247,6 +253,24 @@ def connection_lock_refusal() -> str | None:
     )
 
 
+def _schedule_refusals(scene) -> list[str]:
+    """Why the curves a profile's keyframe lists replace cannot be replaced:
+    Blender deletes and inserts no key on a locked, baked or linked curve."""
+    from .scene_schedule import PARAM_FIELDS, param_curves
+
+    out = []
+    for param_type in PARAM_FIELDS:
+        for curve in param_curves(scene, param_type):
+            if (curve.lock or (curve.group is not None and curve.group.lock)
+                    or len(curve.sampled_points)
+                    or getattr(curve.id_data, "library", None) is not None):
+                out.append(
+                    f"The F-curve of '{curve.data_path}' is locked, baked to "
+                    "samples or linked from another .blend, so the profile's "
+                    "keyframe list cannot replace it.")
+    return out
+
+
 def entry_refusal(kind: str, name: str, absolute: str, entry, owner, group,
                   pin_item, scene) -> str | None:
     """Why the profile entry *name* of the file *absolute* cannot be applied
@@ -279,6 +303,8 @@ def entry_refusal(kind: str, name: str, absolute: str, entry, owner, group,
         state = get_addon_data(scene).state
         refusals = [r for r in profile_refusals(
             kind, entry, scene, state, _op_struct(group, pin_item)) if r]
+        if kind == "SCENE" and "dyn_params" in entry:
+            refusals.extend(_schedule_refusals(scene))
         if refusals:
             return " ".join(refusals) + " Nothing was written."
     if kind == "PIN" and "operations" in entry:

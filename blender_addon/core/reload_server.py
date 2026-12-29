@@ -117,6 +117,11 @@ def _resolve_addon_names() -> tuple[str, set[str], str, set[str]]:
 
 
 class ReloadServer:
+    #: How long a reload waits for Blender's main thread, in seconds, and how
+    #: long a full reload waits for each of its two halves.
+    reload_wait_s = 30.0
+    full_reload_wait_s = 60.0
+
     def __init__(self, port: int = DEFAULT_RELOAD_PORT):
         self.port = port
         self.socket = None
@@ -297,6 +302,44 @@ class ReloadServer:
         except Exception:
             pass
 
+    def _on_main_thread(self, work, timeout: float) -> str:
+        """Run *work* on Blender's main thread, waiting *timeout* seconds.
+
+        "done" when it ran, "running" when it is still running, and
+        "not run" when the main thread never took it up (an MCP call or an
+        operator held it): it is then called off, so a client told it timed
+        out can send it again without it running twice.
+        """
+        claim = threading.Lock()
+        started = threading.Event()
+        done = threading.Event()
+        called_off = False
+
+        def _run():
+            with claim:
+                if called_off:
+                    return
+                started.set()
+            try:
+                work()
+            finally:
+                done.set()
+
+        self._schedule(_run, 0.1)
+        if done.wait(timeout=timeout):
+            return "done"
+        with claim:
+            if not started.is_set():
+                called_off = True
+                return "not run"
+        return "done" if done.is_set() else "running"
+
+    def _timeout_error(self, what: str, outcome: str, timeout: float) -> str:
+        if outcome == "not run":
+            return (f"{what} timed out ({timeout}s): Blender's main thread was "
+                    "busy, so it was not run")
+        return f"{what} timed out ({timeout}s) and is still running"
+
     def _dispatch(self, packet: dict[str, Any], conn: socket.socket):
         """Route command to handler."""
         command = packet.get("command")
@@ -305,7 +348,6 @@ class ReloadServer:
             # Run on main thread and wait so we can report real errors
             # rather than blindly returning "ok" before perform_reload runs.
             result_holder: dict[str, Any] = {}
-            done = threading.Event()
 
             def _run_reload():
                 try:
@@ -315,13 +357,16 @@ class ReloadServer:
                     result_holder["status"] = "error"
                     result_holder["error"] = str(exc)
                     traceback.print_exc()
-                done.set()
 
-            self._schedule(_run_reload, 0.1)
-            if done.wait(timeout=30.0):
+            outcome = self._on_main_thread(_run_reload, self.reload_wait_s)
+            if outcome == "done":
                 self._send(conn, {**result_holder, "command": "reload"})
             else:
-                self._send(conn, {"status": "error", "error": "Reload timed out"})
+                self._send(conn, {
+                    "status": "error",
+                    "error": self._timeout_error(
+                        "Reload", outcome, self.reload_wait_s),
+                })
 
         elif command == "execute":
             python_code = packet.get("code", "")
@@ -329,35 +374,40 @@ class ReloadServer:
                 self._send(conn, {"error": "No code provided"})
                 return
             exec_timeout = packet.get("timeout", 30.0)
+            # Checked before the code is scheduled: a wait that raised after
+            # it would answer an error for code that then ran.
+            if (isinstance(exec_timeout, bool)
+                    or not isinstance(exec_timeout, (int, float))
+                    or not 0 <= exec_timeout <= threading.TIMEOUT_MAX):
+                self._send(conn, {"error": "'timeout' must be a number of seconds"})
+                return
             result_holder = {}
-            done = threading.Event()
 
             def _run():
                 result_holder.update(self._execute_python_code(python_code))
-                done.set()
 
-            self._schedule(_run, 0.1)
-            done.wait(timeout=exec_timeout)
-            if done.is_set():
+            outcome = self._on_main_thread(_run, exec_timeout)
+            if outcome == "done":
                 self._send(conn, result_holder)
             else:
-                self._send(conn, {"error": f"Execution timed out ({exec_timeout}s)"})
+                self._send(conn, {
+                    "error": self._timeout_error("Execution", outcome, exec_timeout)
+                })
 
         elif command == "start_mcp":
             port = packet.get("port", DEFAULT_MCP_PORT)
             result_holder = {}
-            done = threading.Event()
 
             def _run():
                 result_holder.update(self._start_mcp_server(port))
-                done.set()
 
-            self._schedule(_run, 0.1)
-            done.wait(timeout=10.0)
-            if done.is_set():
+            outcome = self._on_main_thread(_run, 10.0)
+            if outcome == "done":
                 self._send(conn, result_holder)
             else:
-                self._send(conn, {"error": "MCP start timed out"})
+                self._send(conn, {
+                    "error": self._timeout_error("MCP start", outcome, 10.0)
+                })
 
         elif command == "full_reload":
             # "Full reload" splits disable and enable across two event-loop
@@ -379,13 +429,21 @@ class ReloadServer:
                 result_holder["error"] = f"{phase}: {exc}"
                 done.set()
 
-            self.perform_full_reload(on_success=_on_success, on_error=_on_error)
-            if done.wait(timeout=60.0):
+            def _begin():
+                self.perform_full_reload(
+                    on_success=_on_success, on_error=_on_error)
+
+            outcome = self._on_main_thread(_begin, self.full_reload_wait_s)
+            if outcome == "done" and done.wait(timeout=self.full_reload_wait_s):
                 self._send(conn, {**result_holder, "command": "full_reload"})
             else:
-                self._send(
-                    conn, {"status": "error", "error": "Full reload timed out"}
-                )
+                self._send(conn, {
+                    "status": "error",
+                    "error": self._timeout_error(
+                        "Full reload",
+                        "running" if outcome == "done" else outcome,
+                        self.full_reload_wait_s),
+                })
 
         elif command == "ping":
             self._send(conn, {"status": "ok", "command": "ping"})
@@ -498,19 +556,26 @@ class ReloadServer:
                 purge_prefixes,
             ) = _resolve_addon_names()
 
-        # Save which servers are running so register() can restart them
-        _save_server_state_before_reload()
-
         # The runner is dropped with the modules below, and the next one
         # starts offline: its connection is closed now, while something can
         # still reach it. A failure stops the reload here, add-on enabled.
         from . import facade
         facade.runner.close_for_reload()
 
+        # Save which servers are running so register() can restart them.
+        # Saved only once the reload is under way: a record left by a reload
+        # that stopped before the disable would restart, at the next enable,
+        # a server the artist stopped since.
+        _save_server_state_before_reload()
+
         print(f"Reloading add-on: {actual_addon_name}")
-        disable_result = bpy.ops.preferences.addon_disable(
-            module=actual_addon_name
-        )
+        try:
+            disable_result = bpy.ops.preferences.addon_disable(
+                module=actual_addon_name
+            )
+        except Exception:
+            bpy.app.driver_namespace.pop(_RESTART_STATE_KEY, None)
+            raise
         if "CANCELLED" in disable_result:
             print(
                 f"addon_disable returned CANCELLED for "

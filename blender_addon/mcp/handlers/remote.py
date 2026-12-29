@@ -27,6 +27,12 @@ _SWITCHED_SCENE_FIELDS = (
     ("frame_start", "use_scene_frame_start", False, "the scene's start frame"),
     ("frame_rate", "use_scene_fps", False, "the scene's frame rate"),
     ("gravity_3d", "use_scene_gravity", False, "the scene's gravity"),
+    ("air_density", "real_air", False, "the density of Real Air"),
+    ("air_friction", "real_air", False, "the Air Friction of Real Air"),
+    ("real_air_density", "real_air", True, "Air Drag"),
+    ("real_air_drag", "real_air", True, "Air Drag"),
+    ("real_air_low_speed", "real_air", True, "Air Drag"),
+    ("real_air_friction", "real_air", True, "the Air Friction of Air Drag"),
     ("world_scaling", "use_scene_unit_scale", False, "the scene's Unit Scale"),
     ("auto_save_interval", "auto_save", True, "a greyed field"),
     ("keep_states", "auto_save", True, "a greyed field"),
@@ -58,11 +64,14 @@ def _refuse_frames_past_the_timeline(
         raise MCPError(refusal + ". Nothing was written.")
 
 
-def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
+def _refuse_greyed_scene_fields(
+    scene, state, param_map: dict, has_shell: Optional[bool] = None
+) -> None:
     """Refuse a scene parameter the Scene Configuration panel does not take.
 
     Judged on the state the call results in, so a switch and the field it
-    gates can go in one call.
+    gates can go in one call. The node editor's Check gives *has_shell* for
+    the groups its Apply will have made.
     """
     from ...models.groups import iterate_active_object_groups
 
@@ -99,18 +108,18 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
             "panel draws no level count. Pass precond SCHWARZ, which the same "
             "call may. Nothing was written."
         )
-    if (
-        param_map.get("inactive_momentum_frames") is not None
-        and not unchanged("inactive_momentum_frames")
-    ) and not any(
-        group.object_type == "SHELL"
-        for group in iterate_active_object_groups(scene)
-    ):
-        raise MCPError(
-            "inactive_momentum_frames is greyed out while no group is a "
-            "SHELL, and the solve ignores it. Create a SHELL group first. "
-            "Nothing was written."
+    if has_shell is None:
+        has_shell = any(
+            group.object_type == "SHELL"
+            for group in iterate_active_object_groups(scene)
         )
+    for field in ("inactive_momentum_frames", "sew_first_frames"):
+        if param_map.get(field) is not None and not unchanged(field) and not has_shell:
+            raise MCPError(
+                f"{field} is greyed out while no group is a "
+                "SHELL, and the solve ignores it. Create a SHELL group first. "
+                "Nothing was written."
+            )
     name = param_map.get("project_name")
     if name is not None and name != state.project_name:
         from ...ui.main_panel import _project_name_editable
@@ -130,11 +139,15 @@ def abort_operation():
 
     Accepted for a transfer, fetch or build in flight. Also accepted for scene
     encoding (Transfer, Update Params, Run or Resume), which stops with nothing
-    sent. Refused otherwise, including commands or status queries in flight and
+    sent. It ends the passes of run_simulation too. It does not wait for your own unanswered transfer_data,
+    run_simulation, update_params or resume call: it cancels that encode.
+
+    Refused otherwise, including commands or status queries in flight and
     aborts already pending. It does not stop a simulation: use
     terminate_simulation or save_and_quit_simulation.
     """
-    from ...ui.connection_ops import REMOTE_OT_Abort
+    from ...nodes import passes
+    from ...ui.connection_ops import REMOTE_OT_Abort, work_in_flight
     from ...ui.solver import SOLVER_OT_EncodeCancel
 
     if SOLVER_OT_EncodeCancel.poll(bpy.context):
@@ -147,6 +160,8 @@ def abort_operation():
             "preparation is in flight (terminate_simulation ends a running "
             f"simulation; status={com.info.status.value})"
         )
+    if passes.abandon() and not work_in_flight():
+        return "Stopped the passes"
     services.abort()
     return "Operation abort initiated"
 
@@ -206,11 +221,17 @@ def _parameter_report(state) -> dict:
         "wind_direction": list(state.wind_direction),
         "wind_strength": state.wind_strength,
         "air_density": state.air_density,
+        "real_air": state.real_air,
+        "real_air_density": state.real_air_density,
+        "real_air_drag": state.real_air_drag,
+        "real_air_low_speed": state.real_air_low_speed,
+        "real_air_friction": state.real_air_friction,
         "air_friction": state.air_friction,
         "world_scaling": state.world_scaling,
         "vertex_air_damp": state.vertex_air_damp,
         "fix_xz": state.fix_xz,
         "inactive_momentum_frames": state.inactive_momentum_frames,
+        "sew_first_frames": state.sew_first_frames,
         "line_search_max_t": state.line_search_max_t,
         "constraint_ghat": state.constraint_ghat,
         "cg_max_iter": state.cg_max_iter,
@@ -250,11 +271,17 @@ def set_scene_parameters(
     wind_direction: Optional[list[float]] = None,
     wind_strength: Optional[float] = None,
     air_density: Optional[float] = None,
+    real_air: Optional[bool] = None,
+    real_air_density: Optional[float] = None,
+    real_air_drag: Optional[float] = None,
+    real_air_low_speed: Optional[float] = None,
+    real_air_friction: Optional[float] = None,
     air_friction: Optional[float] = None,
     world_scaling: Optional[float] = None,
     vertex_air_damp: Optional[float] = None,
     fix_xz: Optional[float] = None,
     inactive_momentum_frames: Optional[int] = None,
+    sew_first_frames: Optional[int] = None,
     line_search_max_t: Optional[float] = None,
     constraint_ghat: Optional[float] = None,
     cg_max_iter: Optional[int] = None,
@@ -300,7 +327,8 @@ def set_scene_parameters(
 
     Args:
         step_size: Simulation step size (seconds).
-        min_newton_steps: Minimum Newton iterations per step.
+        min_newton_steps: Minimum Newton iterations per step. A step whose
+            pose has settled may end sooner.
         frame_count: Number of simulation frames, 10 to 1048574. A range ending
             past frame 1048574 (starting frame + frame_count - 1) is refused,
             as is its Transfer.
@@ -314,7 +342,12 @@ def set_scene_parameters(
             use_scene_gravity is on.
         wind_direction: Wind direction vector [x, y, z].
         wind_strength: Wind speed magnitude (m/s).
-        air_density: Air density (kg/m^3).
+        air_density: Air Drag in the panel, not a density. The drag on a surface facing the flow is 100 x this value x relative speed, in N per m^2, at any step size. About 0.007 is like real air at 1 m/s.
+        real_air: Let the air brake with the square of the speed, as real air does. air_density, air_friction and their keyframes then wait unused.
+        real_air_density: Density of the air with real_air, in kg/m^3; 1.2 is the air of a room.
+        real_air_drag: Drag coefficient with real_air; 1.2 is a flat sheet.
+        real_air_low_speed: More drag for slow cloth with real_air, in N per m^2 for each m/s of relative speed. A hem then comes to rest; 0 leaves the square alone.
+        real_air_friction: Air friction ratio with real_air, in place of air_friction; 0.03 suits cloth, from experience, with no measured source.
         air_friction: Tangential/normal air friction ratio.
         world_scaling: Uniform scale of the simulated physical size (0.1
             simulates a 15 m mesh at 1.5 m under the same gravity); results are
@@ -322,12 +355,16 @@ def set_scene_parameters(
             Positions, contact gaps, velocities and constraint_ghat scale;
             gravity, wind, material parameters and torques do not. Refused while
             use_scene_unit_scale is on.
-        vertex_air_damp: Vertex-level air damping factor.
+        vertex_air_damp: Air damping of every vertex: 100 x value x speed, in N, at any step size.
         fix_xz: Height (m) above which lateral motion (XY in Blender, XZ in the
             solver's Y-up frame) is constrained. 0 or greater; 0 disables it.
             Scaled by world_scaling.
         inactive_momentum_frames: Inactive momentum frame count. Refused while
             no group is a SHELL.
+        sew_first_frames: Frames in which the seams draw together while the
+            cloth keeps still. Gravity, wind and force fields wait until then;
+            their keyframes stay. 0 disables it. Refused while no group is a
+            SHELL. check_start_pose names a body that moves before the end.
         line_search_max_t: CCD TOI extension factor.
         constraint_ghat: Boundary constraint gap distance.
         cg_max_iter: PCG max iterations.
@@ -359,8 +396,9 @@ def set_scene_parameters(
             world_scaling.
         time_scale: Playback speed in simulated time (1.0 real time, 0.5 half);
             time mapping runs at effective_fps * time_scale.
-        post_snap_exactly: On fetch, move every stitched vertex exactly onto its
-            stitch target, for all stitch pairs. Off keeps the simulated gap.
+        post_snap_exactly: On fetch, show stitched parts joined. A snapped
+            pair's stitched vertices move exactly onto their targets. The two
+            edges of a sewn seam meet halfway. Off keeps the simulated gap.
         project_name: Project name for the remote session directory. Renaming
             while connected switches projects without reconnecting. Refused
             while a connection, server command, transfer or run is in progress.
@@ -411,11 +449,17 @@ def set_scene_parameters(
         "wind_direction": wind_direction,
         "wind_strength": wind_strength,
         "air_density": air_density,
+        "real_air": real_air,
+        "real_air_density": real_air_density,
+        "real_air_drag": real_air_drag,
+        "real_air_low_speed": real_air_low_speed,
+        "real_air_friction": real_air_friction,
         "air_friction": air_friction,
         "world_scaling": world_scaling,
         "vertex_air_damp": vertex_air_damp,
         "fix_xz": fix_xz,
         "inactive_momentum_frames": inactive_momentum_frames,
+        "sew_first_frames": sew_first_frames,
         "line_search_max_t": line_search_max_t,
         "constraint_ghat": constraint_ghat,
         "cg_max_iter": cg_max_iter,
@@ -530,6 +574,7 @@ def set_scene_parameters(
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_scene_parameters
 @mcp_handler
 def get_scene_parameters():
@@ -546,7 +591,8 @@ def get_scene_parameters():
 
     `keyframed` names keyframed settings, which the solve follows instead
     (list_scene_keyframes gives keys). `notes` are Scene Configuration status
-    lines: a preconditioner Transfer will refuse, scene gravity off.
+    lines: how much slower or faster than real the frames play, a
+    preconditioner Transfer will refuse, scene gravity off.
     """
     from ...core.encoder.scene_anim import (
         KEYABLE_SCENE_SETTINGS,
@@ -586,6 +632,7 @@ def get_scene_parameters():
     }
 
 
+# [node] checkpoints
 # [feature] tool:set_save_checkpoint_frames
 @mcp_handler
 def set_save_checkpoint_frames(frames: list[int]):
@@ -627,6 +674,7 @@ def set_save_checkpoint_frames(frames: list[int]):
     return {"message": f"Set {len(cleaned)} checkpoint frames", "frames": cleaned}
 
 
+# [node] checkpoints
 # [feature] tool:clear_save_checkpoint_frames
 @mcp_handler
 def clear_save_checkpoint_frames():
@@ -638,6 +686,7 @@ def clear_save_checkpoint_frames():
     return {"message": f"Cleared {count} checkpoint frames"}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:list_save_checkpoint_frames
 @mcp_handler
 def list_save_checkpoint_frames():
@@ -668,6 +717,7 @@ def install_cbor2():
     return "cbor2 installation initiated"
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_install_status
 @mcp_handler
 def get_install_status():

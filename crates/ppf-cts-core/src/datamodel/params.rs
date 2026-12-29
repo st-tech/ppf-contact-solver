@@ -264,7 +264,8 @@ pub fn app_param() -> ParamHolder {
     m.insert("min-newton-steps".into(), entry(0i64, "Lower Bound of Newton Steps",
         "Minimal Newton's steps to advance a step. Raise it (16 or more) when a scene needs \
          accurate friction: friction is held at the step's start within a step, and a \
-         contact loaded past its friction limit needs that many steps to slide as it should."));
+         contact loaded past its friction limit needs that many steps to slide as it should. A step \
+         whose pose has settled may end sooner."));
     m.insert("max-newton-steps".into(), entry(2048i64, "Upper Bound of Newton Steps",
         "Maximum Newton's steps per substep. An over-constrained configuration (a pinned vertex \
          driven into geometry that cannot yield) otherwise loops forever; this bound turns that \
@@ -317,20 +318,28 @@ pub fn app_param() -> ParamHolder {
         "Preconditioner for the PCG linear solve. Choices: block-jacobi (3x3 per-vertex diagonal, default; fast with the device-resident PCG loop and does not run out of memory on heavy-contact scenes), schwarz (additive aggregate-Schwarz; fewer iterations on mixed stiff/soft systems but heavier per iteration and can OOM on large contact counts; its level count is set by schwarz-levels), multigrid (geometric multigrid over grids laid on each piece of mesh; far fewer iterations on fine or stiff meshes and on solids, at several times the cost per iteration and a setup per solve, so it pays where block-jacobi needs hundreds of iterations; not available in a scene with rigid bodies or Cosserat rods)."));
     m.insert("schwarz-levels".into(), entry(2i64, "Schwarz Levels",
         "Number of additive levels for the Schwarz preconditioner (only used when precond is schwarz). 1 = single-level smoother; 2 = two-level coarse correction over the connectivity partition (default), which reduces the worst-case PCG iteration count on stiff multibody contact. Values above the solver's internal cap are clamped."));
+    m.insert("stitch-closing".into(), entry(0.0f64, "Stitch Closing",
+        "How much of its first gap every stitch still keeps, from 1 (as placed) to 0 (closed, the default). Give it over time with session.param.dyn('stitch-closing') to sew seams that start apart at a chosen pace: a stitch holds its points no farther apart than this, and is slack while they are nearer. 'stitch-gap' in the log tells the widest gap left in each frame."));
+    m.insert("stitch-join-time".into(), entry(0.0f64, "Stitch Join Time",
+        "The time in seconds from which every stitch marked to join makes its two vertices one as soon as it has closed, as a weld does: the seam then stretches and bends like the cloth beside it, and the run goes on. Set it to when 'stitch-closing' reaches 0. A stitch that is still open, or whose join would not leave one sheet or would pass through other cloth, stays a stitch; 'stitch_join.json' in the output names those. 0.0 (default) joins nothing. Must be non-negative."));
     m.insert("stitch-length-factor".into(), entry(10.0f64, "Stitch Length Factor",
         "Multiplier on the stitch rest length when capping the stitch separation in the strain force. Cap = stitch_length_factor * l0 + offset_src + max(offset_target). Larger values let stitches stretch farther before the cap saturates the force."));
     m.insert("air-density".into(), entry(1e-3f64, "Air Density",
-        "Air density for drag and lift force computation."));
+        "Air density for drag and lift. The drag on a surface facing the flow is 100 x density x relative speed (m/s), in N per square meter, whatever the step size. With 'air-drag-coefficient' above 0 it is the air's real density in kg per cubic meter, about 1.2."));
+    m.insert("air-drag-coefficient".into(), entry(0.0f64, "Air Drag Coefficient",
+        "Above 0, the air drags as real air does, with 'air-density' in kg per cubic meter: a surface facing the flow feels 1/2 x density x this x speed squared (m/s), in N per square meter. Air is about 1.2 kg/m3, and a flat sheet facing the flow has a coefficient of about 1.1 to 1.3. 'air-friction' is then the share of that along the surface. 0.0, the default, keeps the drag linear in the speed as 'air-density' states it. The scene's size is taken in meters after 'world-scaling'. Must be non-negative."));
+    m.insert("air-drag-low-speed".into(), entry(0.0f64, "Air Drag at Low Speed",
+        "A drag that grows with the speed itself, added to that of 'air-density' and 'air-drag-coefficient': a surface facing the flow feels this x relative speed (m/s), in N per square meter. The drag of 'air-drag-coefficient' grows with the square of the speed, so it hardly brakes a slow flutter; this lets one die out. A small swing of a cloth of w kg per square meter loses its size at a rate of this / (2 w) per second. 'air-friction' is the share of it along the surface. 0.0 (default) adds nothing. Must be non-negative."));
     m.insert("isotropic-air-friction".into(), entry(0.0f64, "Air Dragging Coefficient",
-        "Per-vertex air dragging coefficient."));
+        "Air drag on every vertex: 100 x coefficient x speed (m/s), in N, whatever the step size."));
     m.insert("gravity".into(), entry([0.0f64, -9.8, 0.0], "Gravity Vector",
         "Gravity acceleration vector (solver Y-up)."));
     m.insert("wind".into(), entry([0.0f64, 0.0, 0.0], "Wind Force",
-        "Wind force vector (XYZ)."));
+        "Wind velocity vector (XYZ), in m/s. It acts through the air drag."));
     m.insert("include-face-mass".into(), entry(false, "Flag to Include Shell Mass for Volume Solids",
         "Include shell mass for surface elements of volume solids."));
-    m.insert("fix-xz".into(), entry(0.0f64, "Whether to fix xz positions",
-        "Fix xz positions for falling objects if y > this value. 0.0 disables. Use an extremely small value if nearly a zero is needed."));
+    m.insert("fix-xz".into(), entry(0.0f64, "Height Above Which Horizontal Motion Is Held",
+        "Height (y) above which a force holds a vertex's horizontal (x and z) motion back, ramping in over the first unit of height. 0.0 disables; use an extremely small value for a height of nearly zero."));
     m.insert("fake-crash-frame".into(), entry(-1i64, "Fake Crash Frame",
         "Frame number to intentionally crash simulation for testing. -1 disables."));
     m.insert("world-scaling".into(), entry(1.0f64, "World Scaling Factor",
@@ -389,12 +398,34 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
         "Extra bending stiffness for the warp (UV X) fibers of 'tri' shells, added on top of 'bend' in proportion to how much a hinge bends those fibers. Same units as 'bend'. 0.0 leaves bending isotropic. Must be non-negative. Requires a UV map when non-zero. Ignored by 'tet' and 'rod' elements."));
     m.insert("bend-weft".into(), entry(0.0f64, "Bending Stiffness (Weft)",
         "Extra bending stiffness for the weft (UV Y) fibers of 'tri' shells, added on top of 'bend' in proportion to how much a hinge bends those fibers. Same units as 'bend'. 0.0 leaves bending isotropic. Must be non-negative. Requires a UV map when non-zero. Ignored by 'tet' and 'rod' elements."));
+    // Woven cloth. Factors on the membrane, in the same UV frame. Registered
+    // for every kind for the reason above.
+    m.insert("warp-scale".into(), entry(1.0f64, "Stretch Stiffness Scale (Warp)",
+        "Factor on the stretch stiffness along the warp (UV X) fibers. Must be positive. 1.0 leaves the material as it is. A 'tri' shell with the 'baraff-witkin' model and a UV map only; any other value is refused elsewhere."));
+    m.insert("weft-scale".into(), entry(1.0f64, "Stretch Stiffness Scale (Weft)",
+        "Factor on the stretch stiffness along the weft (UV Y) fibers. Must be positive. 1.0 leaves the material as it is. A 'tri' shell with the 'baraff-witkin' model and a UV map only; any other value is refused elsewhere."));
+    m.insert("shear-scale".into(), entry(1.0f64, "Shear Stiffness Scale",
+        "Factor on the stiffness against shearing warp and weft toward each other, which is what gives on the bias. Must be non-negative. 'strain-limit' limits the shear too unless 'shear-limit' is set. 1.0 leaves the material as it is. A 'tri' shell with the 'baraff-witkin' model and a UV map only; any other value is refused elsewhere."));
+    m.insert("shear-limit".into(), entry(0.0f64, "Shear Limit",
+        "The most the angle between warp (UV X) and weft (UV Y) of a 'tri' shell may close, in degrees, from 0 to below 90. Above 0, 'strain-limit' holds along warp and along weft alone and this between them, each acting only over its last quarter, so cloth gives on the bias as softly as 'shear-scale' makes it and then locks. 0.0 holds 'strain-limit' in every direction, which allows only a few degrees of shear. Needs a 'strain-limit' and a UV map. May be mapped, not keyframed."));
+    // Registered for every kind for the reason `bend-warp` is.
+    m.insert("bend-friction".into(), entry(0.0f64, "Bending Friction",
+        "The internal friction of a 'tri' shell's bending: the most curvature the cloth keeps once let go, in 1/m, which is HB/B of a KES-B bending test (half its 2HB over its B). It resists bending by a moment of this times the bending stiffness, whichever way and at whatever speed the cloth bends, so soft wrinkles stay and sharp ones open up to it. Starts at the starting pose. 0.0 disables it. Must be non-negative. May be keyframed and mapped. Shells only."));
+    m.insert("bend-friction-range".into(), entry(10.0f64, "Bending Friction Range",
+        "The change of curvature, in 1/m, over which 'bend-friction' builds up to its full moment; a smaller change springs back. Where the bending turns round, the friction goes from full one way to full the other over twice this. Must be positive. Used while 'bend-friction' is above 0. May be mapped, not keyframed. Shells only."));
     m.insert("deformation-damping".into(), entry(0.0f64, "Deformation Damping",
         "Stiffness-proportional Rayleigh damping coefficient (beta) for stretch/membrane/solid deformation, in seconds. Damps high-frequency deformation by reusing the element tangent stiffness: it adds (beta/dt)*K to the system matrix. 0.0 disables it. Must be non-negative."));
     m.insert("bending-damping".into(), entry(0.0f64, "Bending Damping",
         "Stiffness-proportional Rayleigh damping coefficient (beta) for shell and rod bending, in seconds, applied to the bending tangent stiffness. Usually smaller than deformation damping. 0.0 disables it. Must be non-negative. Not used by 'tet' elements."));
     m.insert("stitch-stiffness".into(), entry(1.0f64, "Stitch Stiffness",
         "Direct stiffness factor for the stitch force on this object's stitches (loose-edge / intra-object stitches). Scales the stitch gradient and Hessian directly, with no mass or dt normalization. Must be non-negative. Resolved per object at scene build and applied per stitch row in the solver."));
+    m.insert("stitch-weld".into(), entry(0.0f64, "Weld Stitches",
+        "Joins the vertices of this 'tri' object's own stitches into one simulated vertex each, so the seam stretches and bends as if the mesh had none, and 'stitch-stiffness' has no effect. 1.0 enables, 0.0 (default) keeps the soft stitch. The joined vertices must start together. Resolved per object at scene build."));
+    m.insert("stitch-join".into(), entry(0.0f64, "Join Stitches",
+        "Marks the stitches of this 'tri' object to become shared vertices at the scene's 'stitch-join-time', once they have closed. Unlike 'stitch-weld' the seam may start open. 1.0 enables, 0.0 (default) does not. Resolved per object at scene build."));
+    // Per OBJECT and read only when the scene is built, like `stitch-weld`.
+    m.insert("ease-rest-shape".into(), entry(0.0f64, "Ease onto Rest Shape",
+        "Lets a 'tri' object with a rest shape of its own (a flat pattern) start stretched past its strain limit. Each such triangle starts on a rest shape enlarged just enough to be inside the limit, which goes back to the given one over at least 0.2 s, only as fast as the cloth follows; the others keep their rest shape. 1.0 enables, 0.0 (default) refuses such a start. Cannot be combined with plasticity, an animated rest shape or a keyframed shrink anywhere in the scene. Resolved per object at scene build."));
     m.insert("shrink-x".into(), entry(1.0f64, "Shrink X",
         "Anisotropic rest-shape scale along the UV X (warp) direction for 'tri' shells. Values below 1.0 pre-shrink the cloth, above 1.0 pre-stretch it. Must be positive. Cannot be combined with a non-zero strain limit on the same face."));
     m.insert("shrink-y".into(), entry(1.0f64, "Shrink Y",
@@ -485,9 +516,13 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
     // triangles can join concat_tri_param without a key-set
     // mismatch. Mirror that.
     m.insert("bend-plasticity".into(), entry(0.0f64, "Bend Plasticity Rate",
-        "Rate constant (per second) for bending plasticity that drifts the rest angle of shell hinges and interior rod joints toward the current angle. 0.0 disables. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
+        "Rate constant (per second) for bending plasticity that drifts the rest angle of shell hinges and interior rod joints toward the current angle. 0.0 disables. A bend that starts away from its rest angle, such as a pressed fold on cloth that starts flat, has its dead zone begin at the nearest it has come, so it can still take the rest angle it was given. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
     m.insert("bend-plasticity-threshold".into(), entry(0.0f64, "Bend Plasticity Threshold",
         "Angular dead zone (radians) around the rest angle. Bend plasticity only activates when |theta - theta_rest| exceeds this threshold. 0.0 means any angular deviation triggers creep."));
+    m.insert("bend-plasticity-curvature".into(), entry(0.0f64, "Bend Plasticity Curvature",
+        "The dead zone of a 'tri' shell's bend plasticity as a curvature, in 1/m: the most the cloth bends and still springs back, so what stays has a radius of at least about 1 over this, whatever the mesh. Added to 'bend-plasticity-threshold', which is an angle at each edge. A deep fold that is still opening can stop short where this is small: at 25 (a radius of 40 mm) a pleat of 150 degrees ended up to 14 degrees short, at 67 (15 mm) it did not. 0.0 adds nothing. Must be non-negative. May be keyframed and mapped. Shells only."));
+    m.insert("bend-plasticity-share".into(), entry(1.0f64, "Bend Plasticity Share",
+        "The share of what a 'tri' shell bends past the dead zone of its bend plasticity that stays, from 0 to 1. The cloth resists the remainder and springs back by it once let go. 1.0 keeps all of it, and the cloth then resists no more past the dead zone than at its edge. It is measured from the rest angle the bend was given, so holding a fold longer keeps no more of it, and a bend the other way replaces the fold. May be mapped, not keyframed. Shells only."));
     m.insert("bend-recovery".into(), entry(0.0f64, "Bend Recovery Rate",
         "Rate constant (per second) at which the rest angle of shell hinges and interior rod joints returns to its built value: flat, or the one given by the initial geometry or a reference shape. Acts together with bend plasticity: d(rest)/dt = plasticity * (angle - rest) + recovery * (built - rest), so a crease held long enough keeps the fraction plasticity / (plasticity + recovery) of its bend and one let go fades with time constant 1 / recovery. 0.0 disables. Must be non-negative. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
     m.insert("bend-creep-max-speed".into(), entry(0.0f64, "Bend Creep Max Speed",

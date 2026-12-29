@@ -2654,6 +2654,33 @@ def test_a_malformed_host_is_refused(server, host):
     assert reply.status == 403
 
 
+@pytest.mark.parametrize("origin", ["", "   ", "null"])
+def test_an_origin_that_is_present_and_names_no_origin_is_refused(server, origin):
+    reply = _request(server, "POST", "/mcp",
+                     {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                     {"Origin": origin, "Content-Type": "application/json"})
+    assert reply.status == 403
+
+
+@pytest.mark.parametrize(("header", "status"), [
+    ("2025-11-25", 200),
+    ("2025-06-18", 200),
+    ("2025-03-26", 400),
+    ("not-a-version", 400),
+    ("", 400),
+])
+def test_initialize_checks_the_version_header(server, header, status):
+    reply = post_raw(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": LEGACY_NEWEST, "capabilities": {},
+                    "clientInfo": {"name": "gate", "version": "1.0"}}},
+        headers={"MCP-Protocol-Version": header},
+    )
+    assert reply.status == status
+    assert bool(reply.headers.get("Mcp-Session-Id")) == (status == 200)
+
+
 def test_an_origin_with_userinfo_is_refused(server):
     reply = _request(server, "POST", "/mcp",
                      {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},

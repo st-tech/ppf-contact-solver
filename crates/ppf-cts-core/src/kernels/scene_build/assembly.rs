@@ -339,25 +339,15 @@ pub struct CrossStitch<'a> {
 
 /// Per-object output produced by `assemble_dyn_scene`. Used by the
 /// Python wrapper to know how many param entries to extend per
-/// (object, element-kind) pair, and which face indices survived
-/// merge filtering for UV / dyn-color rebuild.
+/// (object, element-kind) pair.
 #[derive(Debug, Default, Clone)]
 pub struct AssembleObjectStats {
-    /// Count of rod edges contributed by this object after filtering.
+    /// Count of rod edges contributed by this object.
     pub rod_added: usize,
-    /// Count of tri (shell-or-tet-surface) entries after filtering.
+    /// Count of tri (shell-or-tet-surface) entries.
     pub tri_added: usize,
-    /// Count of tet entries after filtering.
+    /// Count of tet entries.
     pub tet_added: usize,
-    /// True if this object is a pure shell (tri but no tet) so the
-    /// caller knows whether it contributed UVs to the shell list.
-    pub is_pure_shell: bool,
-    /// Indices of rods that survived (relative to local rod list);
-    /// used by the caller for collider flag building.
-    pub rod_keep_mask: Vec<bool>,
-    /// Indices of tris that survived (relative to local tri list);
-    /// used by the caller for UV / collider flag rebuild.
-    pub tri_keep_mask: Vec<bool>,
 }
 
 /// Output of the dyn-scene assembly. Numeric arrays are flat
@@ -490,12 +480,10 @@ pub fn assemble_dyn_scene(
         };
         let map = map_by_name.get(obj.name).unwrap();
         let pinned: BTreeSet<i64> = obj.pinned_indices.iter().copied().collect();
-        let mut keep_mask = Vec::with_capacity(edges.len());
         let mut added = 0usize;
         for e in edges {
             let a = map[e[0] as usize];
             let b = map[e[1] as usize];
-            keep_mask.push(true);
             out.concat_rod.push(a as u32);
             out.concat_rod.push(b as u32);
             // Collider flag.
@@ -506,7 +494,6 @@ pub fn assemble_dyn_scene(
         }
         let si = stat_index(obj.name).unwrap();
         stats_by_name[si].1.rod_added = added;
-        stats_by_name[si].1.rod_keep_mask = keep_mask;
     }
     out.rod_count = out.concat_rod.len() / 2;
 
@@ -520,13 +507,11 @@ pub fn assemble_dyn_scene(
         let faces = obj.faces.unwrap();
         let map = map_by_name.get(obj.name).unwrap();
         let pinned: BTreeSet<i64> = obj.pinned_indices.iter().copied().collect();
-        let mut keep_mask = Vec::with_capacity(faces.len());
         let mut added = 0usize;
         for (fi, face) in faces.iter().enumerate() {
             let a = map[face[0] as usize];
             let b = map[face[1] as usize];
             let c = map[face[2] as usize];
-            keep_mask.push(true);
             out.concat_tri.push(a as u32);
             out.concat_tri.push(b as u32);
             out.concat_tri.push(c as u32);
@@ -548,8 +533,6 @@ pub fn assemble_dyn_scene(
         }
         let si = stat_index(obj.name).unwrap();
         stats_by_name[si].1.tri_added = added;
-        stats_by_name[si].1.tri_keep_mask = keep_mask;
-        stats_by_name[si].1.is_pure_shell = true;
     }
     out.shell_count = out.concat_tri.len() / 3;
 
@@ -564,13 +547,11 @@ pub fn assemble_dyn_scene(
         let faces = obj.faces.unwrap();
         let map = map_by_name.get(obj.name).unwrap();
         let pinned: BTreeSet<i64> = obj.pinned_indices.iter().copied().collect();
-        let mut keep_mask = Vec::with_capacity(faces.len());
         let mut added = 0usize;
         for face in faces.iter() {
             let a = map[face[0] as usize];
             let b = map[face[1] as usize];
             let c = map[face[2] as usize];
-            keep_mask.push(true);
             out.concat_tri.push(a as u32);
             out.concat_tri.push(b as u32);
             out.concat_tri.push(c as u32);
@@ -584,8 +565,6 @@ pub fn assemble_dyn_scene(
         }
         let si = stat_index(obj.name).unwrap();
         stats_by_name[si].1.tri_added = added;
-        stats_by_name[si].1.tri_keep_mask = keep_mask;
-        stats_by_name[si].1.is_pure_shell = false;
     }
 
     // ------------------------------------------------------------------

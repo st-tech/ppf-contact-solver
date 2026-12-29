@@ -113,6 +113,7 @@ def _set_refused(owner, key: str, converted) -> str | None:
     return row_refusal(owner, key)
 
 
+# [node] none: the Python API's property setter, with no button
 # [feature] op:zozo_contact_solver.set
 class ZOZO_CTS_OT_Set(bpy.types.Operator):
     """Set a scene/SSH/group property by key name with auto type conversion."""

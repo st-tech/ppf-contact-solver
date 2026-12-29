@@ -105,6 +105,21 @@ def shell_fabrics(presets: dict) -> list[str]:
     return [n for n, p in presets.items() if p.get("object_type") == "SHELL"]
 
 
+def woven_params(preset: dict, strain: float) -> dict:
+    """The keys of a woven membrane, for a preset that has Woven Shear on.
+
+    The solver takes shear as a factor on what Poisson's ratio nu gives, which
+    is 2 nu / (1 - 2 nu) of the stretch (``models/material_maps.py``).
+    """
+    if not preset.get("enable_shear_ratio", False):
+        return {}
+    nu = float(preset["shell_poisson_ratio"])
+    return {
+        "shear-scale": float(preset["shear_ratio"]) * (1.0 - 2.0 * nu) / (2.0 * nu),
+        "shear-limit": float(preset.get("shear_limit_degrees", 0.0)) if strain > 0.0 else 0.0,
+    }
+
+
 def wire_params_from_preset(preset: dict) -> dict:
     """Map a SHELL preset's addon keys to the solver's wire param keys.
 
@@ -131,8 +146,11 @@ def wire_params_from_preset(preset: dict) -> dict:
         "young-mod": young,
         "poiss-rat": float(preset.get("shell_poisson_ratio", 0.3)),
         "bend": float(preset["bend"]),
+        "bend-warp": float(preset.get("bend_warp", 0.0)),
+        "bend-weft": float(preset.get("bend_weft", 0.0)),
         "friction": float(preset.get("friction", 0.0)),
         "strain-limit": strain,
+        **woven_params(preset, strain),
     }
 
 
@@ -175,6 +193,16 @@ def make_disc(radius: float, rings: int, seg: int) -> tuple[np.ndarray, np.ndarr
             faces.append((a, d, b))
     F = np.asarray(faces, dtype=np.int32)
     return V, F
+
+
+def specimen_with_uv(V: np.ndarray) -> np.ndarray:
+    """Append the UV layout (u = x, v = z, in meters) as columns 4 and 5.
+
+    The UV is the thread frame of the cloth: warp runs along u, weft along v.
+    The solver refuses directional bending without one, and a woven membrane
+    (soft in shear, stiff along its threads) means nothing without one either.
+    """
+    return np.column_stack([V, V[:, 0], V[:, 2]])
 
 
 def central_indices(V: np.ndarray, support_radius: float) -> list[int]:
@@ -253,20 +281,25 @@ def projected_area(P: np.ndarray, F: np.ndarray, half_extent: float,
 # ---------------------------------------------------------------------------
 
 def run_drape(name: str, preset: dict, *, frames: int, dt: float,
-              rings: int, seg: int) -> np.ndarray:
-    """Simulate the draped specimen and return its settled (N, 3) vertices."""
+              rings: int, seg: int, threads: bool = False) -> np.ndarray:
+    """Simulate the draped specimen and return its settled (N, 3) vertices.
+
+    ``threads`` gives the specimen a UV layout. A preset with directional
+    bending always gets one.
+    """
     from frontend import App
 
     V, F = make_disc(R_SPECIMEN, rings, seg)
     pinned = central_indices(V, R_SUPPORT)
 
     app = App.create(f"cusick-{name.lower()}")
-    app.asset.add.tri("specimen", V, F)
+    wp = wire_params_from_preset(preset)
+    woven = threads or "shear-scale" in wp or wp["bend-warp"] > 0.0 or wp["bend-weft"] > 0.0
+    app.asset.add.tri("specimen", specimen_with_uv(V) if woven else V, F)
 
     scene = app.scene.create()
     obj = scene.add("specimen").at(0, 0, 0)
     obj.pin(pinned)
-    wp = wire_params_from_preset(preset)
     for key, value in wp.items():
         obj.param.set(key, value)
 
@@ -291,7 +324,8 @@ def run_drape(name: str, preset: dict, *, frames: int, dt: float,
 
 
 def simulate_drape(name: str, preset: dict, *, frames: int, dt: float,
-                   rings: int, seg: int, grid: int) -> dict:
+                   rings: int, seg: int, grid: int,
+                   threads: bool = False) -> dict:
     """Run the drape and measure DC; return the settled mesh + metrics.
 
     Returns a dict with the settled vertices/faces (for rendering) and the area
@@ -307,7 +341,8 @@ def simulate_drape(name: str, preset: dict, *, frames: int, dt: float,
     a_specimen = projected_area(V0[:, [0, 2]], F, half, grid)
     a_disc = projected_area(Vd[:, [0, 2]], Fd, half, grid)
 
-    settled = run_drape(name, preset, frames=frames, dt=dt, rings=rings, seg=seg)
+    settled = run_drape(name, preset, frames=frames, dt=dt, rings=rings, seg=seg,
+                        threads=threads)
     a_proj = projected_area(settled[:, [0, 2]], F, half, grid)
 
     denom = a_specimen - a_disc
@@ -322,10 +357,11 @@ def simulate_drape(name: str, preset: dict, *, frames: int, dt: float,
 
 
 def drape_coefficient(name: str, preset: dict, *, frames: int, dt: float,
-                      rings: int, seg: int, grid: int) -> dict:
+                      rings: int, seg: int, grid: int,
+                      threads: bool = False) -> dict:
     """Run the drape, measure DC, and return a result row."""
     sim = simulate_drape(name, preset, frames=frames, dt=dt,
-                         rings=rings, seg=seg, grid=grid)
+                         rings=rings, seg=seg, grid=grid, threads=threads)
     return {
         "fabric": name,
         "dc_percent": round(sim["dc"], 1),
@@ -399,14 +435,21 @@ def main(argv=None) -> int:
     ap.add_argument("--strain-limit", dest="strain_limit", type=float,
                     default=None, help="Override strain_limit_percent "
                     "(probe; requires --fabric). 0 disables strain limiting.")
+    ap.add_argument("--poisson", type=float, default=None,
+                    help="Override shell_poisson_ratio (probe; requires "
+                    "--fabric). In the woven membrane it is the shear stiffness.")
+    ap.add_argument("--threads", action="store_true",
+                    help="Give the specimen a UV layout, so its threads have a "
+                    "direction (probe; requires --fabric).")
     ap.add_argument("--no-write", action="store_true",
                     help="Do not update results.csv (print only).")
     args = ap.parse_args(argv)
 
-    probes = (args.bend, args.young_mod, args.density, args.strain_limit)
+    probes = (args.bend, args.young_mod, args.density, args.strain_limit,
+              args.poisson, args.threads or None)
     if any(p is not None for p in probes) and not args.fabric:
-        print("--bend / --young-mod / --density / --strain-limit are probes; "
-              "use with --fabric", file=sys.stderr)
+        print("--bend / --young-mod / --density / --strain-limit / --poisson / "
+              "--threads are probes; use with --fabric", file=sys.stderr)
         return 2
 
     # The DC zero-point (A_disc) is rasterized at exactly R_SUPPORT. If no
@@ -444,9 +487,12 @@ def main(argv=None) -> int:
         if args.strain_limit is not None:
             preset["strain_limit_percent"] = args.strain_limit
             preset["enable_strain_limit"] = args.strain_limit > 0
+        if args.poisson is not None:
+            preset["shell_poisson_ratio"] = args.poisson
         row = drape_coefficient(
             name, preset, frames=args.frames, dt=args.dt,
             rings=args.rings, seg=args.seg, grid=args.grid,
+            threads=args.threads,
         )
         rows.append(row)
         lo, hi = targets.get(name, (None, None))

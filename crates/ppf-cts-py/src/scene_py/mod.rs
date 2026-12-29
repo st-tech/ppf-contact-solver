@@ -14,8 +14,7 @@
 //                    scale/rotate + violation messages + quaternion +
 //                    TRS apply / decompose + area_weighted_center +
 //                    dynamic_color
-//   * `easing_geom`: bezier / eased progress + triangle areas +
-//                    face-to-vertex weights + direction / cylinder
+//   * `easing_geom`: average triangle area + direction / cylinder
 //                    color + all-vertices-pinned + UV-from-directions
 //   * `validators`:  cold-tail validators / arithmetic helpers, mesh
 //                    literals
@@ -62,10 +61,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transform::scene_apply_trs_to_verts, m)?)?;
     m.add_function(wrap_pyfunction!(transform::scene_decompose_trs, m)?)?;
     // easing_geom
-    m.add_function(wrap_pyfunction!(easing_geom::scene_bezier_progress, m)?)?;
-    m.add_function(wrap_pyfunction!(easing_geom::scene_eased_progress, m)?)?;
-    m.add_function(wrap_pyfunction!(easing_geom::scene_triangle_areas, m)?)?;
-    m.add_function(wrap_pyfunction!(easing_geom::scene_face_to_vert_weights, m)?)?;
     m.add_function(wrap_pyfunction!(easing_geom::scene_average_tri_area, m)?)?;
     m.add_function(wrap_pyfunction!(easing_geom::scene_direction_color, m)?)?;
     m.add_function(wrap_pyfunction!(easing_geom::scene_cylinder_color, m)?)?;

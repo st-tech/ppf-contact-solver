@@ -21,10 +21,15 @@ locking.
 
 _state = {"active": False, "done": 0, "total": 1, "label": "",
           "fraction": 0.0, "cancel": False}
+# Why the latest staged run sent nothing, or "". Kept until the next one: the
+# connection's error line, which says it too, is cleared by the next status
+# answer of the server.
+_refusal = ""
 
 
 def begin(total: int, label: str = "") -> None:
     """Start a new encode-progress run with ``total`` stages."""
+    forget_refusal()
     _state.update(active=True, done=0, total=max(1, int(total)), label=str(label),
                   fraction=0.0, cancel=False)
 
@@ -46,6 +51,22 @@ def end() -> None:
     """Clear the run so the panel stops drawing the encode bar."""
     _state.update(active=False, done=0, total=1, label="", fraction=0.0,
                   cancel=False)
+
+
+def refuse(why: str) -> None:
+    """Keep why the staged run under way sends nothing."""
+    global _refusal
+    _refusal = why
+
+
+def forget_refusal() -> None:
+    global _refusal
+    _refusal = ""
+
+
+def last_refusal() -> str:
+    """Why the latest staged run sent nothing, or ""."""
+    return _refusal
 
 
 def is_active() -> bool:

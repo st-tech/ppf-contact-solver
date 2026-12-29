@@ -18,10 +18,9 @@
 # The list is short because macOS supplies most of what the Windows manifest
 # has to fetch. The Xcode command line tools carry clang, make, git and curl,
 # and they carry the macOS SDK whose Metal.framework is the only thing the
-# Metal backend links against. Nothing here provisions a Metal shader
-# compiler: the backend compiles its shader at run time through
-# newLibraryWithSource, so `xcrun metal` and the downloadable Metal Toolchain
-# component are not part of a macOS build (README.md, "The Metal toolchain").
+# Metal backend links against. Nothing here provisions the Metal shader
+# compiler: `xcrun metal` is the downloadable Metal Toolchain component, which
+# a build needs and Xcode installs (README.md, "The Metal toolchain").
 #
 # NO FFMPEG, ON ANY PLATFORM. No distribution builds or ships one. A session's
 # animation export encodes frame.mp4 with an ffmpeg on the user's PATH and,

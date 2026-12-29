@@ -458,6 +458,9 @@ if not exist "%PYTHON%" (
         REM Enable pip by modifying python311._pth
         REM Also add source directory so 'frontend' module can be imported
         echo Enabling pip support and adding source path...
+        REM Python reads this file as UTF-8, and %SRC% may leave the console
+        REM code page.
+        chcp 65001 >nul
         echo python311.zip> "%PYTHON_DIR%\python311._pth"
         echo .>> "%PYTHON_DIR%\python311._pth"
         echo Lib\site-packages>> "%PYTHON_DIR%\python311._pth"

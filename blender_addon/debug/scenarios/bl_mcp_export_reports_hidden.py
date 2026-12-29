@@ -22,6 +22,10 @@
 #      frame range written, and says so in its message.
 #   B. nothing_hidden_reports_nothing -- with the collection enabled again,
 #      both are exported and hidden_not_exported is empty.
+#   C. selection_locked_object_is_written -- an object with "Disable
+#      Selection" is in the written file, and the lock is back afterwards.
+#   D. collection_selection_lock_is_refused -- a collection that forbids
+#      selection fails the export by name and writes no file.
 
 from __future__ import annotations
 
@@ -100,6 +104,32 @@ try:
               not failed and second.get("hidden_not_exported") == []
               and sorted(second.get("exported", [])) == ["Sheet0", "Sheet1"],
               {"reply": second, "failed": failed})
+
+    from pxr import Usd
+
+    made[0].hide_select = True
+    locked_path = os.path.join(folder, "c.usdc")
+    third, failed = call("export_usd", filepath=locked_path)
+    # Held while it is walked: a stage nothing refers to expires its prims.
+    stage = Usd.Stage.Open(locked_path) if os.path.exists(locked_path) else None
+    meshes = [p.GetName() for p in stage.Traverse()
+              if p.GetTypeName() == "Mesh"] if stage else []
+    del stage
+    mcp_check(result, "C_selection_locked_object_is_written",
+              not failed and len(meshes) == 2 and made[0].hide_select,
+              {"reply": third, "meshes": meshes, "lock": made[0].hide_select})
+
+    made[0].hide_select = False
+    hidden.hide_select = True
+    bpy.context.view_layer.update()
+    refused_path = os.path.join(folder, "d.usdc")
+    fourth, failed = call("export_usd", filepath=refused_path)
+    text = str(fourth)
+    mcp_check(result, "D_collection_selection_lock_is_refused",
+              failed and "Selection is disabled" in text and "Sheet1" in text
+              and not os.path.exists(refused_path),
+              {"reply": fourth, "failed": failed})
+    hidden.hide_select = False
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))
     result["errors"].append(traceback.format_exc())

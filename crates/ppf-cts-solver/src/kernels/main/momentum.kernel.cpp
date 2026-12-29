@@ -32,6 +32,7 @@
 [[seam::device_fn]] inline void momentum_embed(
     const Vec3f *eval_x,
     const Vec3f *current,
+    const Vec3f *previous, float previous_dt,
     const Vec3f *target,
     const VertexProp *prop,
     const PullPair *pull, unsigned pull_count,
@@ -44,8 +45,10 @@
     const unsigned *face, float dt,
     unsigned inactive_momentum,
     float time_f32, float wind_x, float wind_y, float wind_z, float air_density,
+    float air_drag_coefficient, float air_drag_low_speed,
     float air_friction, float isotropic_air_friction, float fix_xz,
     const float *field_air_velocity, unsigned has_field_air,
+    const unsigned *air_coupled, unsigned has_air_coupled,
     float *force, Mat3x3f *diagonal,
     DiagHandle diag, unsigned i) {
     const Vec3f wind_vector(wind_x, wind_y, wind_z);
@@ -98,7 +101,7 @@
     // operand alone, so it reads as `(!x) != 0`. That happens to be the same
     // predicate for an unsigned x, but it is the exact shape of a real defect
     // and the compiler cannot tell the two apart. The reference spells it
-    // `if (!param.inactive_momentum)` on a `bool` (`energy.cu:196`); the flag
+    // `if (!param.inactive_momentum)` on a `bool`; the flag
     // crosses this seam as an unsigned, so the comparison is written out.
     if (inactive_momentum == 0u) {
         wind = air_damper::wind_weight(time_f32) * wind_vector;
@@ -113,36 +116,49 @@
         }
     }
 
+    // The air of a fluid sim pushes its surfaces itself, so the scene's own air
+    // and wind leave them alone.
+    const bool in_sim = has_air_coupled != 0u && air_coupled[i] != 0u;
+
     Vec3f f = Vec3f::Zero();
     Mat3x3f H = Mat3x3f::Zero();
-    if (normal.isZero() == false && air_density) {
-        f += area * air_density *
+    if (!in_sim && normal.isZero() == false && (air_density || air_drag_low_speed)) {
+        float drag = air_density;
+        if (air_drag_coefficient > 0.0f) {
+            const Vec3f before = previous[i];
+            const Vec3f moved = x - before;
+            const Vec3f flow = moved / previous_dt - wind;
+            drag = air_damper::quadratic_drag(
+                air_density, air_drag_coefficient, flow.norm());
+        }
+        drag += air_drag_low_speed * air_damper::drag_time();
+        f += area * drag *
              air_damper::face_gradient(dt, y, x, normal, wind, air_friction);
-        H += area * air_density *
+        H += area * drag *
              air_damper::face_hessian(dt, normal, air_friction);
     }
 
-    // FIRST MATCH WINS, and the scan is over the whole pin array, which is
-    // what the device does. `pull_index` on the vertex prop names the same
-    // pin, but reading it instead would be a second rule for which pin
-    // applies, and the two could disagree after a rebuild.
-    bool pulled = false;
-    for (uint32_t j = 0; j < pull_count; ++j) {
-        if (i == pull[j].index) {
-            const Vec3f position = pull[j].position;
-            const float weight = pull[j].weight;
-            f += weight * (y - position);
-            H += weight * Mat3x3f::Identity();
-            pulled = true;
-            break;
-        }
+    // THE PULL PIN IS LOOKED UP, NOT SEARCHED FOR: `pull_index` is the 1-based
+    // slot of the first pull pin that names this vertex, written by
+    // `constraint::rebuild` whenever the pin list changes. A scan of the list
+    // here cost every free vertex the whole list, every Newton iteration.
+    const unsigned pull_slot = prop[i].pull_index;
+    // A slot past the list means the index and the list are of two pin sets,
+    // and Metal would read a zero pin there without a fault.
+    DIAG_ASSERT4(diag, pull_slot <= pull_count, static_cast<float>(pull_slot),
+                static_cast<float>(pull_count), static_cast<float>(i), 0.0f);
+    const bool pulled = pull_slot > 0u && pull_slot <= pull_count;
+    if (pulled) {
+        const Vec3f position = pull[pull_slot - 1u].position;
+        const float weight = pull[pull_slot - 1u].weight;
+        f += weight * (y - position);
+        H += weight * Mat3x3f::Identity();
     }
 
-    // THE TORQUE TERM SITS HERE, between the pin scan and the momentum row,
-    // because that is where `energy/vertex_force.kernel.cpp` sums it and the
-    // fp32 accumulation order of this row is part of its answer. The scan is
-    // over the whole member array for the same reason the pin scan is: a
-    // vertex can be named by more than one group and every match contributes.
+    // THE TORQUE TERM SITS HERE, between the pull pin and the momentum row,
+    // and it stays there because the fp32 accumulation order of this row is
+    // part of its answer. The scan is over the whole member array: a vertex can
+    // be named by more than one group and every match contributes.
     //
     // THE GROUP'S FRAME IS READ, NEVER COMPUTED HERE. `torque_group_frame`
     // produced it in a pre-pass over the groups, which is what makes this a
@@ -192,7 +208,7 @@
         H += mass * momentum::hessian(inertia_dt);
     }
 
-    if (isotropic_air_friction) {
+    if (!in_sim && isotropic_air_friction) {
         f += momentum::isotropic_drag_gradient(dt, y, x,
                                                isotropic_air_friction);
         H += momentum::isotropic_drag_hessian(dt,

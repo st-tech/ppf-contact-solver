@@ -56,7 +56,7 @@
 // `fixed_csr_atomic_push` would refuse them, which is a fatal rather than a
 // silent drop.
 //
-// WHAT THIS BODY DOES NOT CHECK is the rest length. `rod_stretch_diff_table`
+// WHAT THIS BODY DOES NOT CHECK is the rest length. `hook::make_diff_table`
 // divides by it and guards nothing, and a zero would write a non-finite
 // gradient that no later multiply can recover. That check stays on the HOST,
 // where the props already live and reading them costs no transfer, and it
@@ -99,8 +99,8 @@
     rod_atomic_embed_force(edge, gradient, force);
     // TWO DEPOSIT PATHS UNDER ONE BRANCH: deposit at the precomputed slot when
     // the scene carries the table, and search the row when it does not.
-    // `PPF_SLOT_REPLAY=0` ships an empty table (`builder.rs`), which is the A/B
-    // arm, so both paths stay exercised and must agree.
+    // A `DataSet` built without `builder.rs` (the test fixtures) carries no
+    // table, so both paths stay exercised and must agree.
     if (has_hess_slots != 0u) {
         fixed_push_blocks_thread_at(hess_slots, hessian.m, 2u, fixed_value,
                                     element);

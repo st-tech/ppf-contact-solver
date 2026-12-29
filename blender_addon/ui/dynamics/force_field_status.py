@@ -140,6 +140,9 @@ def wrap_lines(text: str, width: float, measure) -> list[str]:
 _PANEL_MARGIN_PX = 28.0
 _BOX_MARGIN_PX = 12.0
 _ICON_PX = 22.0
+# The column of tabs beside the panels and a label's own margins. A text that
+# reaches into them is cut with dots.
+_LABEL_PAD_PX = 30.0
 # The width a label is wrapped to when there is no region to measure (a
 # draw outside the viewport's sidebar), in characters.
 _FALLBACK_CHARS = 64
@@ -163,7 +166,8 @@ def draw_wrapped(layout, context, text: str, icon: str = "NONE", depth: int = 1)
         # 0 in a background session, which draws at scale 1.
         scale = float(prefs.system.ui_scale) or 1.0
         points = float(prefs.ui_styles[0].widget.points)
-        avail = width - scale * (_PANEL_MARGIN_PX + depth * _BOX_MARGIN_PX + _ICON_PX)
+        avail = width - scale * (
+            _PANEL_MARGIN_PX + depth * _BOX_MARGIN_PX + _ICON_PX + _LABEL_PAD_PX)
         blf.size(0, points * scale)
         lines = wrap_lines(text, max(avail, 40.0 * scale), lambda s: blf.dimensions(0, s)[0])
     else:
@@ -398,11 +402,12 @@ def scene_problem(scene, state, obj) -> str | None:
     """Why Transfer would refuse ``obj`` for the scene around it rather than
     for its own settings, or None: a Wind with no air to blow, or a target
     group that cannot be used."""
+    from ...core import force_field
     from ...models import force_field_targets as targets
 
-    if obj.field.type == "WIND" and float(state.air_density) <= 0.0:
-        return ("a Wind field blows the air, and this scene's Air Density is 0, so it "
-                "would move nothing. Raise Air Density, or use a Force field")
+    if obj.field.type == "WIND" and not force_field.blowing(state):
+        return ("a Wind field blows the air, and this scene's Air Drag is 0, so it "
+                "would move nothing. Raise Air Drag, or use a Force field")
     apply_all, groups, _, _ = targets.source_view(state, obj)
     if apply_all or groups is None:
         return None

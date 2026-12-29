@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 904 112" width="904" role="img" aria-label="Tailoring in six steps: Cloth and Body, Sew, Arrange, Check, Simulate, Finished View" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+<title>Tailoring in six steps: Cloth and Body, Sew, Arrange, Check, Simulate, Finished View</title>
+<rect width="904" height="112" rx="10" fill="#fff"/>
+<rect x="14" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="77" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Cloth, Body</text>
+<text x="77" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">mark the objects</text>
+<path d="M144 56h16m-6-5 6 5-6 5" fill="none" stroke="#2f6fc4" stroke-width="2"/>
+<rect x="164" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="227" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Sew</text>
+<text x="227" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">pick two borders</text>
+<path d="M294 56h16m-6-5 6 5-6 5" fill="none" stroke="#2f6fc4" stroke-width="2"/>
+<rect x="314" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="377" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Arrange</text>
+<text x="377" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">put on the figure</text>
+<path d="M444 56h16m-6-5 6 5-6 5" fill="none" stroke="#2f6fc4" stroke-width="2"/>
+<rect x="464" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="527" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Check</text>
+<text x="527" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">start pose</text>
+<path d="M594 56h16m-6-5 6 5-6 5" fill="none" stroke="#2f6fc4" stroke-width="2"/>
+<rect x="614" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="677" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Simulate</text>
+<text x="677" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">solve and fetch</text>
+<path d="M744 56h16m-6-5 6 5-6 5" fill="none" stroke="#2f6fc4" stroke-width="2"/>
+<rect x="764" y="22" width="126" height="68" rx="8" fill="#eef3fa" stroke="#2f6fc4" stroke-width="1.5"/>
+<text x="827" y="52" font-size="16" font-weight="600" fill="#222" text-anchor="middle">Finished View</text>
+<text x="827" y="74" font-size="12" font-weight="400" fill="#777" text-anchor="middle">one garment</text>
+</svg>

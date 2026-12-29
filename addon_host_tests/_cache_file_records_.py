@@ -25,11 +25,13 @@ ADDON = Path(__file__).resolve().parents[1] / "blender_addon"
 OTHER_FILES = {
     "core/manifest.py": "a temporary file of the manifest write",
     "core/statistics_cache.py": "statistics files, not PC2 caches",
+    "core/fluid_cache.py": "the Fluid Simulator's frames, not PC2 caches",
     "core/backends.py": "a temporary file of an atomic write",
     "core/services.py": "a server log",
     "core/client.py": "replaces a PC2 whose vertex count no longer fits; the "
                       "file is written again at once",
     "ui/capture.py": "the screenshot file",
+    "ui/dynamics/flow_picture.py": "pictures of the flow in a temporary folder",
     "ui/debug_ops.py": "debug render output and log files",
     "core/replace_file.py": "stages a file the user named (a profile, a USD "
                             "export); rename_without_replacing is a primitive "

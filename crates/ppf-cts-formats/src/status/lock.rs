@@ -38,6 +38,15 @@ pub struct Lock {
     _file: File,
 }
 
+impl Lock {
+    /// `file`, which the caller has locked, released as a [`Lock`] is when
+    /// dropped. For a session's other lock files: closing a locked file does
+    /// not release it while a duplicate of its handle is open.
+    pub fn holding(file: File) -> Lock {
+        Lock { _file: file }
+    }
+}
+
 // Closing a handle releases a `flock` only once every duplicate of it is
 // closed, and a process being started from another thread holds a duplicate
 // until its exec. The release is therefore explicit, so the lock is free when
@@ -312,6 +321,27 @@ mod tests {
         drop(lock);
         assert!(!is_held_by_other(dir.path()).unwrap(), "the duplicate kept the lock");
         drop(acquire(dir.path()).expect("the duplicate kept the lock"));
+        drop(duplicate);
+    }
+
+    #[test]
+    fn a_dropped_held_file_is_free_while_a_duplicate_of_its_handle_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.lock");
+        let open = || {
+            ppf_cts_disk::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(&path)
+                .unwrap()
+        };
+        let file = open();
+        file.lock().unwrap();
+        let duplicate = file.try_clone().unwrap();
+        drop(Lock::holding(file));
+        assert!(open().try_lock().is_ok(), "the duplicate kept the lock");
         drop(duplicate);
     }
 

@@ -414,8 +414,11 @@ struct MultigridSum {
     multigrid_store_inverse(bound, step[row], inverse, row, diag);
 }
 
-// Where a column sits in a sorted run of a block pattern. `0xFFFFFFFF` when the
-// run has no such block.
+// What `multigrid_find_slot` returns for a column its run does not hold.
+enum : unsigned { MULTIGRID_NO_SLOT = 0xFFFFFFFFu };
+
+// Where a column sits in a sorted run of a block pattern, or
+// `MULTIGRID_NO_SLOT` when the run has no such block.
 [[seam::device_fn]] inline unsigned
 multigrid_find_slot(const unsigned *column, unsigned begin, unsigned end,
                     unsigned wanted) {
@@ -432,7 +435,7 @@ multigrid_find_slot(const unsigned *column, unsigned begin, unsigned end,
     if (low < end && column[low] == wanted) {
         return low;
     }
-    return 0xFFFFFFFFu;
+    return MULTIGRID_NO_SLOT;
 }
 
 // A coarse level's smoother, from the one block-CSR its operator is.
@@ -464,9 +467,9 @@ multigrid_find_slot(const unsigned *column, unsigned begin, unsigned end,
         }
         const unsigned mirror =
             multigrid_find_slot(column, offset[other], offset[other + 1u], row);
-        DIAG_ASSERT4(diag, mirror != 0xFFFFFFFFu, (float)row, (float)other,
+        DIAG_ASSERT4(diag, mirror != MULTIGRID_NO_SLOT, (float)row, (float)other,
                      0.0f, 2.0f);
-        if (mirror == 0xFFFFFFFFu) {
+        if (mirror == MULTIGRID_NO_SLOT) {
             continue;
         }
         const Mat3x3f partner = multigrid_read_block(value, mirror);
@@ -511,9 +514,9 @@ multigrid_find_slot(const unsigned *column, unsigned begin, unsigned end,
         }
         const unsigned target = node_of[8u * fine_column + k];
         const unsigned slot = multigrid_find_slot(column, begin, end, target);
-        DIAG_ASSERT4(diag, slot != 0xFFFFFFFFu, (float)row, (float)target,
+        DIAG_ASSERT4(diag, slot != MULTIGRID_NO_SLOT, (float)row, (float)target,
                      (float)fine_column, 0.0f);
-        if (slot == 0xFFFFFFFFu) {
+        if (slot == MULTIGRID_NO_SLOT) {
             continue;
         }
         for (unsigned entry = 0; entry < 9u; ++entry) {
@@ -601,9 +604,9 @@ multigrid_is_interpolated(const float *weight_of, unsigned row) {
             continue;
         }
         const unsigned slot = multigrid_find_slot(column, begin, end, node[n]);
-        DIAG_ASSERT4(diag, slot != 0xFFFFFFFFu, (float)row, (float)node[n],
+        DIAG_ASSERT4(diag, slot != MULTIGRID_NO_SLOT, (float)row, (float)node[n],
                      (float)other, 1.0f);
-        if (slot == 0xFFFFFFFFu) {
+        if (slot == MULTIGRID_NO_SLOT) {
             continue;
         }
         for (unsigned entry = 0; entry < 9u; ++entry) {
@@ -627,7 +630,7 @@ multigrid_is_interpolated(const float *weight_of, unsigned row) {
         }
         if (multigrid_find_slot(reach_column, reach_offset[row],
                                 reach_offset[row + 1u],
-                                node_of[8u * from + k]) == 0xFFFFFFFFu) {
+                                node_of[8u * from + k]) == MULTIGRID_NO_SLOT) {
             return false;
         }
     }
@@ -829,7 +832,7 @@ multigrid_is_interpolated(const float *weight_of, unsigned row) {
         const unsigned row = gather_row[g];
         const unsigned found = multigrid_find_slot(
             reach_column, reach_offset[row], reach_offset[row + 1u], wanted);
-        if (found == 0xFFFFFFFFu) {
+        if (found == MULTIGRID_NO_SLOT) {
             continue;
         }
         const float weight = gather_weight[g];

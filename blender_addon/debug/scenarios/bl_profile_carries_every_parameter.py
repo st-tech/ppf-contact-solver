@@ -63,6 +63,8 @@ def other_value(prop, current):
             if item.identifier != current:
                 return item.identifier
         return current
+    if prop.identifier == "fluid_sim":
+        return "Air"
     lo, hi = prop.hard_min, prop.hard_max
     if prop.type == "INT":
         for cand in (current + 1, current - 1):
@@ -79,6 +81,7 @@ try:
     dh = DriverHelpers(pkg, result)
     dh.reset_scene_to_pinned_plane(name="ProfileMesh")
     root = dh.configure_state(project_name="profile_every", frame_count=4)
+    dh.api.solver.add_fluid_sim("Air")
     dh.api.solver.create_group("Src", "SHELL")
     dh.api.solver.create_group("Dst", "SOLID")
     src, dst = root.object_group_0, root.object_group_1

@@ -96,7 +96,15 @@ def _probe_ppf_cts_server(port: int, timeout: float = 1.5) -> bool:
     return _query_ppf_cts_server(port, timeout) is not None
 
 
-def _query_ppf_cts_server(port: int, timeout: float = 1.5, name: str = ""):
+#: How long Start Server waits for the status answer of whatever already holds
+#: its port. A loaded host takes seconds to answer, and giving up reports a
+#: server of ours as a foreign holder of the port. It is waited only when
+#: something is listening, on the connection's worker thread.
+_ATTACH_PROBE_TIMEOUT_S = 10.0
+
+
+def _query_ppf_cts_server(port: int, timeout: float = 1.5, name: str = "",
+                          silence: list | None = None):
     """The status response of a ppf-cts-server on *port*, or ``None``.
 
     Sends a minimal TCMD ping (length-prefixed empty-args header) and
@@ -115,6 +123,9 @@ def _query_ppf_cts_server(port: int, timeout: float = 1.5, name: str = ""):
     project nobody uses, and a caller that knows the add-on's own project
     passes it instead, which sends exactly the ping the add-on's first status
     poll sends and so leaves the server's selection where that poll puts it.
+
+    *silence*, when given, gets an entry if the wait ran out before an answer:
+    a busy server of ours and a foreign listener cannot be told apart then.
     """
     import json as _json
     import socket as _socket
@@ -140,6 +151,10 @@ def _query_ppf_cts_server(port: int, timeout: float = 1.5, name: str = ""):
                     return None
         finally:
             s.close()
+    except TimeoutError:
+        if silence is not None:
+            silence.append(port)
+        return None
     except OSError:
         return None
     if not buf:
@@ -865,7 +880,7 @@ def spawn_win_native_server(
     # *device* is different: a server running the other BUILD is refused
     # rather than reported, because every solve it ran would use that build.
     if _port_is_in_use(port):
-        response = _query_ppf_cts_server(port)
+        response = _query_ppf_cts_server(port, timeout=_ATTACH_PROBE_TIMEOUT_S)
         if response is not None:
             check_running_server(
                 response,
@@ -1618,7 +1633,7 @@ def spawn_mac_native_server(root, port, device=DEVICE_GPU, idle_timeout=None):
     # the add-on did not start, except for its BUILD, which is refused when it
     # is not the one *device* names.
     if _port_is_in_use(port):
-        response = _query_ppf_cts_server(port)
+        response = _query_ppf_cts_server(port, timeout=_ATTACH_PROBE_TIMEOUT_S)
         if response is not None:
             check_running_server(
                 response, root, port, device, mac_native_server_binary
@@ -1851,7 +1866,7 @@ def spawn_linux_native_server(
     # server running the other BUILD is refused rather than reported, because
     # every solve it ran would use that build.
     if _port_is_in_use(port):
-        response = _query_ppf_cts_server(port)
+        response = _query_ppf_cts_server(port, timeout=_ATTACH_PROBE_TIMEOUT_S)
         if response is not None:
             check_running_server(
                 response,
@@ -2143,6 +2158,14 @@ def remote_server_binary(
     )
 
 
+def remote_path_field(backend):
+    """The panel's name for the field holding *backend*'s solver directory."""
+    if backend.backend_type == "docker" or (
+            backend.backend_type == "ssh" and backend.container):
+        return "Container Path"
+    return "Remote Path"
+
+
 def remote_holds_any_server(root, listing):
     """Whether the remote *root* holds a server in any layout."""
     return _holds_any_server(
@@ -2168,7 +2191,8 @@ def remote_target_dir(server_binary):
     return posixpath.dirname(profile_dir)
 
 
-def remote_not_found_message(root, listing, device=None, gpu_backend=None):
+def remote_not_found_message(root, listing, device=None, gpu_backend=None,
+                             path_field="Remote Path"):
     """Why the remote *root* cannot serve this selection, or ``None`` when it can.
 
     THE THREE REFUSALS ARE DIFFERENT AND THE ARTIST CAN ACT ON EACH: the folder
@@ -2194,14 +2218,14 @@ def remote_not_found_message(root, listing, device=None, gpu_backend=None):
             return (
                 f"The solver host holds the {other} build of the solver under "
                 f"{root} and no {device} build. Set Compute Device to {other} "
-                f"to run it, or point Remote Path at a folder that has a "
+                f"to run it, or point {path_field} at a folder that has a "
                 f"{device} build."
             )
     if not remote_holds_any_server(root, listing):
         return (
             f"{REMOTE_EXE} not found under {root} on the solver host, in any "
             f"layout (target/release, target/cuda/release, target/rocm/release "
-            f"or target/cpu/release). Point Remote Path at the folder that "
+            f"or target/cpu/release). Point {path_field} at the folder that "
             f"holds a built solver, and build one there with "
             f"`cargo build --release` if there is none."
         )

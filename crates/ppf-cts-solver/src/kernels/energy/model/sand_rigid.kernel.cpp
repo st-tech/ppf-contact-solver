@@ -239,8 +239,8 @@
 // THE THREE ENTRY POINTS, and why each needs a body of its own above the one it
 // calls. The four bodies above take a grain's state as thread-space values, so
 // something has to read that state out of the per-grain arrays and write the
-// result back. That gather WAS the hand-written CUDA launch in
-// `energy/model/sand_rigid.hpp`; below it is a neutral body per launch, which
+// result back. That gather WAS the reference's hand-written CUDA launch;
+// below it is a neutral body per launch, which
 // every backend renders from one declaration.
 //
 // EACH TAKES A NAME OF ITS OWN rather than overloading the body it calls. C++

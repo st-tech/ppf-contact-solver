@@ -106,6 +106,26 @@ try:
               and tool("get_connection_info")["jupyter"].get("last_export_server") is None,
               {"answer": deleted, "file_exists": os.path.exists(found),
                "record": root.state.jupyter_last_export})
+    # ----- C -----------------------------------------------------------------
+    # The project name is the string the notebook opens, so one the panel
+    # flags (a space, a quote) is refused and writes nothing.
+    root.state.project_name = 'bad "name'
+    refused_export = tool("export_jupyter_notebook", {"filepath": relative})
+    dh.record("C_export_with_an_invalid_project_name_is_refused",
+              refused_export.get("status") == "error"
+              and "project name" in refused_export.get("message", "")
+              and not os.path.exists(found)
+              and root.state.jupyter_last_export == "",
+              {"answer": refused_export, "file_exists": os.path.exists(found),
+               "record": root.state.jupyter_last_export})
+    root.state.project_name = PROJECT
+    accepted = tool("export_jupyter_notebook", {"filepath": relative})
+    source = open(found, encoding="utf-8").read() if os.path.isfile(found) else ""
+    dh.record("C_export_with_a_valid_project_name_writes_it",
+              accepted.get("status") == "success"
+              and 'BlenderApp.open(\\"%s\\")' % PROJECT in source,
+              {"answer": accepted, "file_exists": os.path.isfile(found)})
+    tool("delete_jupyter_notebook")
     for path in places:
         folder_path = os.path.dirname(path)
         if os.path.isdir(folder_path) and not os.listdir(folder_path):

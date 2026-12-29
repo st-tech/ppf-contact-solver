@@ -4,20 +4,19 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 #
-# Cross-language fixture generator.
+# CBOR fixture generator.
 #
 # Builds representative dicts shaped like what the Blender addon's
 # encoders emit, runs cbor2.dumps, and writes the bytes to
-# tests/cbor_fixtures/. The matching Rust
-# integration test (tests/cross_lang.rs) deserializes the same files
-# through serde, proving the producer ↔ schema round-trip works at the
-# language boundary, not just within Rust.
+# tests/cbor_fixtures/. The release workflow's bundle confinement test
+# (.github/workflows/scripts/bundle-confinement/exercise.py) uploads them
+# to a packaged solver.
 #
 # Run:
 #   .venv/bin/python crates/ppf-cts-formats/tests/scripts/gen_fixtures.py
 #
-# Re-run after any schema or encoder change. Fixture files are
-# checked in so the Rust test is reproducible without invoking Python.
+# Re-run after any schema or encoder change. The fixture files are checked
+# in so that test runs without invoking this script.
 
 from __future__ import annotations
 
@@ -274,7 +273,7 @@ def make_param_payload() -> dict:
          "w": [[1.0, 0.0, 0.0, 0.1, 0.4, 0.3]],
          "source_points": [[0.0, 0.0, 0.0]],
          "target_points": [[1.0, 2.0, 3.0]],
-         "stitch_stiffness": 0.75},
+         "stitch_stiffness": 0.75, "weld": True},
     ]
 
     invisible_colliders = {

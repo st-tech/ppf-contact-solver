@@ -139,6 +139,8 @@ OBJECT_GROUP_DEFAULTS = {
     # Percentage of rest length (5.0 == 5% allowed stretch). Encoder divides
     # by 100 for the solver wire value.
     "strain_limit_percent": 5.0,
+    "shear_limit_degrees": 0.0,
+    "ease_in": False,
     "bend": 10.0,
     # Stiffness-proportional Rayleigh damping coefficients (seconds). 0.0
     # disables damping. deformation_damping damps stretch/membrane/solid
@@ -150,6 +152,13 @@ OBJECT_GROUP_DEFAULTS = {
     # exactly as it did before the feature existed.
     "bend_warp": 0.0,
     "bend_weft": 0.0,
+    # Factors on the membrane along warp, along weft and in shear. 1 each is
+    # the plain Baraff-Witkin material.
+    "warp_scale": 1.0,
+    "weft_scale": 1.0,
+    # Shear over stretch, set apart from Poisson's ratio while the switch is on.
+    "enable_shear_ratio": False,
+    "shear_ratio": 0.05,
     # Intersection allowances (issue #138). All four default off, so a group
     # that never touches them reaches the solver exactly as it did before.
     "allow_self_intersection": False,
@@ -184,10 +193,18 @@ OBJECT_GROUP_DEFAULTS = {
     "enable_skin_strain_limit": False,
     "skin_strain_limit_percent": 5.0,
     "force_field_weight": 1.0,
+    "fluid_sim": "",  # none
+    # One strand of a rod, in meters: a hair.
+    "strand_diameter": 0.00008,
     "enable_plasticity": False,
     "plasticity": 0.5,
     "plasticity_threshold": 0.0,
     "enable_bend_plasticity": False,
+    "keep_folds": False,
+    "fold_radius": 0.0125,
+    "fold_share": 1.0,
+    "bend_friction": 0.0,
+    "bend_friction_range": 10.0,
     "bend_plasticity": 0.5,
     "bend_plasticity_threshold": 0.0,
     "bend_recovery": 0.0,
@@ -198,6 +215,7 @@ OBJECT_GROUP_DEFAULTS = {
     # dt normalization. Raise it to hold seams harder under gravity/collision
     # loads; lower it to let light (rod) vertices articulate more freely.
     "stitch_stiffness": 1.0,
+    "stitch_weld": False,
     # UI visibility flags
     "show_parameters": False,
     "show_overlay_color": True,
@@ -351,11 +369,15 @@ def sand_radius_conflict(group):
 # pair among their own elements, and there it keeps the gap at the scale of
 # the mesh, so a gap taken from a large object's bounding box diagonal does
 # not reach far past its elements.
-CONTACT_GAP_LIMIT_TYPES = ("SOLID", "SHELL", "ROD", "STATIC", "PDRD")
+CONTACT_GAP_LIMIT_TYPES = ("SOLID", "SHELL", "ROD", "STATIC")
 
 
 def contact_gap_limit_fraction(group) -> float:
     """``group``'s local gap limit as the fraction the solver takes."""
+    # A rigid body has no contact with itself, so no limit guards anything
+    # there and one would only shrink the gap it asks for. 0 is no limit.
+    if group.object_type == "PDRD":
+        return 0.0
     return float(group.contact_gap_limit_percent) / 100.0
 
 
@@ -425,7 +447,8 @@ def get_vertex_group_items(self, _):
 
 def pin_is_plain(group, pin_item) -> bool:
     """Whether `pin_item` holds its vertices exactly and has nothing else to
-    tell the decoder: no duration, no pull, no operation and no allowance.
+    tell the decoder: no duration, no pull, no operation, no surface it
+    follows and no allowance.
 
     Such a pin emits no settings, and a vertex with none is one the decoder
     holds exactly, so the encoder has to take its vertices out of what the
@@ -438,6 +461,7 @@ def pin_is_plain(group, pin_item) -> bool:
         and not pin_item.use_pin_duration
         and not pin_item.use_pull
         and len(pin_item.operations) == 0
+        and not getattr(pin_item, "follow_name", "")
         and not getattr(pin_item, "allow_intersection", False)
     )
 
@@ -647,6 +671,30 @@ def has_simulatable_dynamics(scene) -> bool:
     )
 
 
+def group_data_path(group) -> str:
+    """The data path of *group* from its scene, ``zozo_contact_solver.object_group_N``:
+    what ``group.path_from_id()`` answers, found from the slot.
+
+    Blender's ``path_from_id`` searches every collection of the add-on's state
+    for the group, so it took 200 ms with 3000 objects assigned, on every
+    group reset. The slots are thirty-two.
+    """
+    root = get_addon_data(group.id_data)
+    pointer = group.as_pointer()
+    for slot in range(N_MAX_GROUPS):
+        held = getattr(root, f"object_group_{slot}", None)
+        if held is not None and held.as_pointer() == pointer:
+            return f"{_ADDON_NAMESPACE}.object_group_{slot}"
+    raise ValueError(f"group '{group.name}' holds no slot of its scene")
+
+
+def state_data_path() -> str:
+    """The data path of the add-on's scene state: what
+    ``get_addon_data(scene).state.path_from_id()`` answers, without the search
+    of every collection that call makes."""
+    return f"{_ADDON_NAMESPACE}.state"
+
+
 def get_group_by_uuid(scene, group_uuid: str):
     """Get a group by its UUID."""
     for group in iterate_object_groups(scene):
@@ -712,6 +760,13 @@ def pair_supports_cross_stitch(type_a, type_b):
         or pair == {"SHELL", "STATIC"}
         or pair == {"ROD", "STATIC"}
     )
+
+
+def pair_supports_weld(type_a, type_b):
+    """Whether a pair of these two group types can be welded. A weld shares
+    the seam's vertices, and only a shell simulates the vertices it is drawn
+    with on both sides of a bend."""
+    return {type_a, type_b} == {"SHELL"}
 
 
 def unstitchable_pair_refusal(type_a, type_b):

@@ -153,19 +153,25 @@ def _parse_ssh_config_file(
 
                 # Handle directives within a Host block
                 if current_host is not None:
+                    # The first value in a block wins, as in ssh.
                     if keyword == "hostname":
-                        current_host.hostname = value
+                        if current_host.hostname is None:
+                            current_host.hostname = value
                     elif keyword == "port":
                         try:
-                            current_host.port = int(value)
+                            if current_host.port is None:
+                                current_host.port = int(value)
                         except ValueError:
                             pass
                     elif keyword == "user":
-                        current_host.user = value
+                        if current_host.user is None:
+                            current_host.user = value
                     elif keyword == "identityfile":
-                        current_host.identity_file = os.path.expanduser(value)
+                        if current_host.identity_file is None:
+                            current_host.identity_file = os.path.expanduser(value)
                     elif keyword == "proxyjump":
-                        current_host.proxy_jump = value
+                        if current_host.proxy_jump is None:
+                            current_host.proxy_jump = value
 
         # Don't forget the last host block
         if current_host is not None:

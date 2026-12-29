@@ -74,11 +74,11 @@ const RECORD_FLOATS: usize = 16;
 
 /// Floats a vertex's sums take, as the kernel's `FRICTION_CONE_FLOATS`: the
 /// cone sum, the number of pairs in it, and the non-friction contact load.
-const CONE_FLOATS: usize = 5;
+pub const CONE_FLOATS: usize = 5;
 
 /// Floats a memory entry holds, as the kernel's `FRICTION_MEMORY_SLIP`: the
 /// carried slip and the slide of the step that left it.
-const MEMORY_FLOATS: usize = 4;
+pub const MEMORY_FLOATS: usize = 4;
 
 /// The element limit a pair key leaves its first index,
 /// `FRICTION_ELEMENT_LIMIT` in the kernel: the kind takes the top four bits.
@@ -367,6 +367,19 @@ impl FrictionMemory {
         Ok(())
     }
 
+    /// The capacity the next step's record opens with, for a checkpoint.
+    pub fn wanted(&self) -> usize {
+        self.wanted
+    }
+
+    /// Open the next step's record at no less than the run a checkpoint comes
+    /// from had grown to. From a fresh allocation's capacity the first record
+    /// can overflow, and the step then runs an iteration the uninterrupted run
+    /// did not.
+    pub fn resume_wanted(&mut self, wanted: usize) {
+        self.wanted = self.wanted.max(wanted);
+    }
+
     /// The committed memory, read back for a checkpoint.
     pub fn snapshot(&self, device: &mut impl Device) -> FatalResult<FrictionMemoryState> {
         let count = self.memory_count;
@@ -580,7 +593,12 @@ impl FrictionMemory {
         };
         // Safety: the caller's handles as `launch_frozen` asks; ours are
         // allocated and never written at capacity zero.
-        unsafe { launch_frozen(device, refs, x0, x, friction_eps, fixed, force, diagonal, &staging) }?;
+        unsafe {
+            launch_frozen(
+                device, refs, x0, x, friction_eps, fixed, force, diagonal, &staging,
+                (0, refs.frozen_capacity),
+            )
+        }?;
         let unplaced = self.fixed_only_claim.read_one(device, 0)?;
         if unplaced > 0 {
             return Err(Fatal::invariant(format!(
@@ -743,8 +761,9 @@ impl FrictionMemory {
 /// # Safety
 /// `x0` and `x` must name the scene's vertex positions, `force` three floats a
 /// vertex, `diagonal` the operator's block diagonal, nine floats a vertex,
-/// `fixed` the fixed matrix's index, offset, value and row count, and
-/// `staging` live slots of its stated capacity.
+/// `fixed` the fixed matrix's index, offset, value and row count, `staging`
+/// live slots of its stated capacity, and the last pair the first slot and the
+/// number of slots of the record to apply.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn launch_frozen(
     device: &mut impl Device,
@@ -756,8 +775,8 @@ pub unsafe fn launch_frozen(
     force: Handle,
     diagonal: Handle,
     staging: &DeviceStaging,
+    (first, entries): (u32, u32),
 ) -> FatalResult<()> {
-    let entries = refs.frozen_capacity;
     if entries == 0 {
         return Ok(());
     }
@@ -769,7 +788,8 @@ pub unsafe fn launch_frozen(
         record_vertex: refs.record_vertex,
         record_float: refs.record_float,
         record_count: refs.record_count,
-        record_capacity: entries,
+        record_capacity: refs.frozen_capacity,
+        entry_base: first,
         friction_eps,
         fixed_index,
         fixed_offset,
@@ -790,7 +810,7 @@ pub unsafe fn launch_frozen(
         count: entries,
         seam_arena_count: 0,
     };
-    // Safety: the record holds `entries` slots and the caller vouches for the rest.
+    // Safety: the record holds the batch's slots and the caller vouches for the rest.
     unsafe { device.launch("friction_memory.frozen_embed", &args, entries) }?;
     Ok(())
 }

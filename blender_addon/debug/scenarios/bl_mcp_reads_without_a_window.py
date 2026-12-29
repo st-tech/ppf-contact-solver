@@ -30,6 +30,7 @@ NEEDS_BLENDER = True
 # headless-ok: the driver runs synchronously when there is no event loop.
 
 BACKENDS = ("real",)
+ON_DEMAND = True
 
 PLATFORMS = ("linux", "win32")
 
@@ -46,11 +47,11 @@ def _build_driver(ctx: r.ScenarioContext) -> str:
     return cfg + ac.ACCEPT_CASES_SRC + fl.FUZZ_LIB
 
 
-# This sweep is registered as 2 scenarios (this one and ``bl_mcp_reads_without_a_window_part2`` to
-# ``_part2``). Each runs every 2-th case of the sweep from its own position
+# This sweep is registered as 5 scenarios (this one and ``bl_mcp_reads_without_a_window_part2`` to
+# ``_part5``). Each runs every 5-th case of the sweep from its own position
 # (``_fuzz_lib.shard``), so together they run every case once, each with the
 # checks of the whole.
-SHARD = (0, 2)
+SHARD = (0, 5)
 
 
 def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:

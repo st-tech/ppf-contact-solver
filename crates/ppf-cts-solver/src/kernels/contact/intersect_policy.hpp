@@ -42,23 +42,17 @@
 // over. A plain non-templated function cannot do that.
 //
 // It takes PLAIN VALUES rather than a `VertexProp` for the same reason every
-// other shared body does: the three compilers that read this file do not share
-// a struct. `VertexProp` is declared in data.hpp, which the Metal shader
-// compiler never sees (it is handed one concatenated string with no filesystem
-// behind it), and the Metal side mirrors the struct by hand as `VertexProp`.
-// Values cross that seam; a type does not. Each caller therefore reads the two
-// fields off whichever struct its backend has, which is the same thing the
-// address-space seam already requires of every other call site.
+// other shared body does: the compilers that read this file do not all see the
+// header that declares the struct (MSL cannot read data.hpp). Values cross that
+// seam, so each caller reads the two fields off its own record.
 
 #ifndef CTS_INTERSECT_POLICY_HPP
 #define CTS_INTERSECT_POLICY_HPP
 
 // No include of its own, matching grain_pair.kernel.cpp and friction.kernel.cpp:
-// the rule reads nothing but the values handed to it, and an include that
-// survived to the Metal shader compiler would be a run-time compile error
-// (check-shared-wiring.py rule 3). data.hpp includes THIS header rather than
-// the reverse, so the two constants below have exactly one definition on every
-// backend.
+// the rule reads nothing but the values handed to it. data.hpp includes THIS
+// header rather than the reverse, so the two constants below have exactly one
+// definition on every backend.
 
 // The seam. `SM_INLINE` is `inline` under the Metal shader compiler, which
 // defines it in the prologue (metal/shader_compiler.mm), so the fallback

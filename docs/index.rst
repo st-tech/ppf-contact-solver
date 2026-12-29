@@ -37,6 +37,9 @@ see the :doc:`JupyterLab Python API <jupyterlab_api/index>`.
    blender_addon/workflow/params/index
    blender_addon/workflow/constraints/index
    blender_addon/workflow/sim/index
+   blender_addon/workflow/node_editor
+   blender_addon/workflow/node_reference
+   blender_addon/workflow/tailor
 
 .. toctree::
    :maxdepth: 2

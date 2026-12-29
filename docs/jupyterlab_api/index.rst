@@ -17,7 +17,8 @@ from scratch, recovering a session after a restart, the example notebooks,
 choosing a backend, intersection allowances, the contact gap, stitching,
 simulated time and units, invisible colliders, pins, animated and mapped
 parameters, the notebook counterparts of add-on settings, force fields,
-starting and stepping a run, viewing and exporting it, and reading results.
+starting and stepping a run, refining cloth in several passes, viewing and
+exporting it, and reading results.
 The class and parameter references are :doc:`module_reference`,
 :doc:`simulation_parameters`, :doc:`material_parameters` and
 :doc:`log_channels`.
@@ -474,7 +475,7 @@ weights ``[1, 0, 0]``.
    w = [[1, 0, 0, *bary] for bary in shirt_barys]
    scene.cross_stitch("sleeve", "shirt", ind, w, stiffness=10.0)
 
-A stitch is soft, not a weld: by default it pulls the two points to
+A stitch is soft unless it is welded: by default it pulls the two points to
 contact distance and contact still applies. An object a stitch names is
 always simulated, so a fully pinned one stays held at rest by its pins
 rather than becoming a static collision mesh.
@@ -496,6 +497,41 @@ The spring's energy is in strain units, ``l / l0 - 1``, so the same
 ``stiffness`` is a softer spring on a longer rest length: the force at an
 extension ``d`` is ``stiffness * d / l0``.
 
+``weld=True`` joins two shells into one mesh along the seam instead. The two
+vertices of each row become one simulated vertex, so the cloth stretches and
+bends across the seam as if it were not there, and ``stiffness`` and
+``rest_length`` have no effect. For the stitches within one shell, set the
+``stitch-weld`` parameter:
+
+.. code-block:: python
+
+   seam = [[i, i, i, j, j, j] for i, j in zip(left_edge, right_edge)]
+   scene.cross_stitch("left", "right", seam, [[1, 0, 0, 1, 0, 0]] * len(seam), weld=True)
+   scene.add("dress").stitch("glue").param.set("stitch-weld", 1.0)
+
+``join=True`` does the same to a seam that starts open, during the run. From
+the session's ``stitch-join-time`` on, each stitch becomes one vertex as soon as
+its two are within a quarter of the shortest edge beside them. The stitches
+within one shell join with the ``stitch-join`` parameter:
+
+.. code-block:: python
+
+   scene.cross_stitch("left", "right", seam, [[1, 0, 0, 1, 0, 0]] * len(seam), join=True)
+   session.param.set("stitch-closing", 1.0)
+   session.param.dyn("stitch-closing").time(1.0).change(0.0)
+   session.param.set("stitch-join-time", 1.0)
+
+The frames keep their vertex numbers. A joined seam rests flat, or at the
+``bend_angle`` of its stitches.
+``stitch_join.json`` in the session's output counts the stitches that joined
+and lists by seam the rows that have not. ``open`` ones are still apart,
+``unsound`` ones would not leave one sheet, and ``blocked`` ones have other
+cloth between their ends.
+
+:meth:`frontend.Scene.build` refuses a welded seam whose vertices start farther apart
+than a quarter of the shortest edge beside them, one with vertices that one
+side lacks, and one where more than two triangles would meet at an edge.
+
 Each call is checked when it is made, and a violation raises
 ``ValueError`` naming it:
 
@@ -510,8 +546,9 @@ Each call is checked when it is made, and a violation raises
 - ``stiffness`` is finite and non-negative; ``0`` keeps the stitches and
   applies no force.
 
-:meth:`frontend.Scene.build` also refuses a stitch that names a PDRD body,
-which moves as one rigid transform that a stitch cannot hold.
+A rigid (PDRD) body can be on either side, which is how a button or a buckle
+is tacked to cloth. :meth:`frontend.Scene.build` refuses one that is welded,
+that bends across the seam, or that a stitch joins to itself.
 
 A stitch asset for :meth:`frontend.Object.stitch`, registered with
 ``app.asset.add.stitch(name, (Ind, W))``, takes either of two layouts,
@@ -774,6 +811,21 @@ later than the cursor, so no entry lands before one already scheduled.
    # A second dyn on the same key continues from t = 1.5.
    session.param.dyn("gravity").time(2.0).change(g)
 
+Resting in a Flat Pattern
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``obj.set_rest_vert(vert)`` gives a shell a rest shape of its own, one 3D
+position in meters per vertex, such as the flat piece a garment is cut from.
+The object's placed vertices are then only where it starts. No transform
+applies to ``vert``. The scene build refuses a triangle with no area, a start
+past the strain limit, and a shell that also has an animated rest shape.
+Pieces joined by a welded seam each rest in their own pattern.
+
+.. code-block:: python
+
+   sheet = scene.add("sheet")
+   sheet.set_rest_vert(flat)  # (N, 3), for example (u, v, 0)
+
 Animating the Rest Shape
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -805,6 +857,57 @@ rest shape
 beside a strain limit or plasticity on the same object, beside plasticity or
 a keyframed shrink on any object, and beside a pin tracking its rest shape.
 
+Fold Lines
+~~~~~~~~~~
+
+``obj.set_fold_lines(edge, angle)`` rests chosen edges of a shell folded, for
+a pressed pleat or a crease. ``edge`` lists vertex pairs and ``angle`` their
+rest angles in degrees, from -180 to 180. A positive angle folds toward the
+side the face normals point to. Other edges keep their rest angle, and a listed
+edge wins over ``obj.set_bend_rest_vert``.
+
+.. code-block:: python
+
+   sheet.set_fold_lines([[4, 5], [5, 6]], 170.0)
+
+Rest Angle Map
+~~~~~~~~~~~~~~
+
+``obj.set_rest_angle_map(edge, angle, time)`` adds an offset to the bending rest
+angle of chosen edges of a shell. ``angle`` is in degrees, one per edge, signed
+as a fold line's. Small random offsets start a cloth with weak wrinkles. With
+``time``, a list of key times in seconds, ``angle`` has a row per key and is
+linear between them.
+
+.. code-block:: python
+
+   wrinkle = np.random.default_rng(0).normal(0.0, 5.0, len(edge))
+   sheet.set_rest_angle_map(edge, wrinkle)
+   sheet.set_rest_angle_map(edge, [0.0 * wrinkle, wrinkle], [0.0, 1.0])
+
+The offset adds to a reference shape, an animated one too, and to a fold line.
+Bend plasticity starts from a still offset and is refused beside a keyed one.
+
+Stitch Lines
+~~~~~~~~~~~~
+
+``obj.set_stitch_lines(edge, line, stretch, bend, shorten)`` lets chosen edges
+of a shell carry a thread, for embroidery or topstitching. ``edge`` lists vertex
+pairs and ``line`` says which line each belongs to. ``stretch`` stiffens the
+line along itself, in the unit of ``young-mod``. ``bend`` holds it in the curve
+it was drawn in, in the unit of a rod's ``bend``. ``shorten`` makes it rest
+shorter than drawn, which puckers the cloth: ``0.1`` is 10%. Both stiffnesses
+are those of a strip 1 cm wide that weighs what the cloth does. A line adds no
+weight. The default shell model pulls along an axis with
+``young-mod / (2 (1 + poiss-rat))``, so a cloth of that model is softer than a
+line of the same value.
+
+.. code-block:: python
+
+   sheet.set_stitch_lines([[4, 5], [5, 6]], 0, stretch=5000.0, shorten=0.2)
+
+A line needs a shell whose rest shape and damping stay the same: an animated
+rest shape, a keyframed shrink and a keyframed damping are refused.
 Creases That Set and Recover
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -888,6 +991,16 @@ no ``set_param_anim_times`` for it. An unknown key raises ``KeyError``. A weight
 count that differs from the vertex count, a weight outside 0 to 1 or not
 finite, a second map for the same key, or an object with neither triangles nor
 tetrahedra raises ``ValueError``.
+
+``obj.set_param_scale(key, factors)`` multiplies a parameter of a shell by one
+factor per vertex. It comes last, after the keyframes and the map of that
+parameter. Use it where a strip of cloth lies double:
+
+.. code-block:: python
+
+   factors = np.ones(n_vert)
+   factors[strip] = 3.0
+   sheet.set_param_scale("bend", factors)
 
 An object whose every vertex is pinned, with no pin carrying an operation, a
 pull or a release time, is a static collision mesh. Its parameters are fixed
@@ -1036,18 +1149,25 @@ Starting, Resuming and Stopping a Run
   ``resume`` sets.
 - When the session has saved states and ``force`` is ``False``, ``start()``
   prints *Solver has saved states. Resuming from N* and resumes from the
-  latest one. ``start(force=True)`` ends a running solver and starts from
-  frame 0. ``run()`` starts from frame 0 only when no solver is running, so it
-  never resumes and never interrupts one. ``resume(frame=-1)`` ends a running
-  solver, then resumes from the latest saved frame, or from ``frame``. With no
+  latest one. ``start(force=True)`` ends this session's running solver and
+  starts from frame 0. ``run()`` starts from frame 0 only when no solver is running, so it
+  never resumes and never interrupts one. ``resume(frame=-1)`` ends this session's
+  running solver, then resumes from the latest saved frame, or from ``frame``. With no
   saved state, ``resume()`` does nothing.
 - Starting from frame 0 deletes ``export/<app name>/<session name>``, the
   default folder of :ref:`exporting-frames`.
 - One solver runs at a time. ``start()`` without ``force`` while one is
   running prints *Solver is already running. Terminate first.* and, in a
   notebook, shows a **Terminate Now** button. ``App.busy()`` reports whether a
-  solver is running and ``App.terminate()`` ends it.
-  ``fixed_session.is_running()`` reports whether a solver is running,
+  solver is running and ``App.terminate()`` ends every solver on the machine,
+  other sessions' and projects' included.
+- A session never ends another's run by itself: with a solver running that is
+  not this session's, ``start(force=True)`` and ``resume()`` start beside it,
+  name it and leave it running (both share the machine's memory), ``start()``
+  without ``force`` does not start, and ``app.session.delete()`` and
+  ``clear()`` end only the runs of the sessions they delete.
+  ``fixed_session.is_running()`` reports whether this session's solver is
+  running,
   ``fixed_session.initialize_finished()`` turns true once the solver has
   loaded the scene, and ``fixed_session.finished()`` turns true once it wrote
   its completion marker.
@@ -1089,6 +1209,58 @@ mid-run and are refused. After its timeout (one hour by default), a held
 solver saves its state and exits, and ``fixed_session.save_and_quit()``
 works while held.
 ``examples/force-field.ipynb`` puts both features together.
+
+Finer Folds in Several Passes
+-----------------------------
+
+Where a cloth will fold is known only after it has been simulated.
+:meth:`frontend.SessionManager.multipass` runs the scene once on the mesh as it
+is, cuts the triangles finer where that mesh could not follow the cloth, and
+runs it again from the start:
+
+.. code-block:: python
+
+   runs = app.session.multipass(
+       scene,                      # a frontend.Scene, not yet built
+       passes=4,
+       setup=lambda s: s.param.set("frames", 100),
+       max_increase=4,             # up to 4 times the triangles in the last pass
+   )
+   runs[-1].preview()
+
+``passes`` is the number of runs, the first included. The elastic energy of each
+run says where the next one needs smaller triangles: where the cloth stayed
+compressed because its triangles were too large to buckle, and where it bent more
+sharply than they can follow. Nothing is compared with another simulation.
+
+``max_increase`` bounds the cost: how many times the triangles of the first mesh
+the last pass may have, 3 by default. The passes between take equal steps. Every pass
+is divided anew from the first mesh, so triangles that turned out not to be
+needed go away. The cloth never gets coarser than that first mesh, so start with
+a coarse one.
+
+``objects`` names the shells to refine, as in ``objects=["coat"]``. The others
+keep their mesh in every pass. Without it, every simulated shell is refined.
+
+For one step at a time, or to change something in between, use
+:meth:`frontend.Scene.refine`:
+
+.. code-block:: python
+
+   first = app.session.create(scene.build()).build().start(blocking=True)
+   finer = scene.refine(first)
+   second = app.session.create(finer.build()).build().start(blocking=True)
+
+- The mesh changes only between passes, so each run has fixed triangles.
+- Vertices are only added. Those of the first mesh keep their numbers, and the
+  new ones come after them.
+- Pins and their motion, parameter maps, UVs, seams, fold lines and stitch lines
+  carry over. A vertex added between pinned vertices is pinned.
+- Only simulated shells are refined.
+- Each pass is a new simulation, and folds do not form in the very same places. So
+  all the runs so far decide together, and what they ask for is spread a little.
+- A parameter set on a refined scene goes on to the next pass. Change anything else,
+  such as a pin or a seam, on the scene of the first pass.
 
 Viewing a Run in the Notebook
 -----------------------------
@@ -1341,6 +1513,39 @@ Reading Simulated Positions
 
    vert, frame = fixed_session.get.vertex()
    print(vert.shape, frame)
+
+Going on From a Solved Frame
+----------------------------
+
+``get.fold_angles(name, n=None)`` returns how far **bend plasticity** has folded
+a shell at a frame: ``(edge, angle)``, in the object's own vertex numbers and in
+degrees. No saved state is needed. A new scene goes on from that frame when its
+object starts at the frame's vertices, keeps the original shape as its rest
+shape, and takes the angles:
+
+.. code-block:: python
+
+   vert, frame = session.get.vertex(60)
+   edge, angle = session.get.fold_angles("sheet", 60)
+   app.asset.add.tri("again", vert[fixed._map_by_name["sheet"]], F)
+   sheet = scene.add("again")
+   sheet.set_rest_vert(V).set_bend_rest_vert(V)
+   sheet.set_rest_angle_map(edge, angle)
+
+- If the object had a rest angle map already, add its angles to these.
+- Speeds start at zero. Stretch plasticity, rods and the fold across a weld are
+  not carried over.
+- In the test scene, a strip wound on a cylinder and let go, the new run rested
+  within 1.5 percent of the unbroken one, at a ``bend-plasticity-share`` of 1
+  and of 0.2.
+- A share below 1 is counted from the new start. Wound a second time, the strip
+  with a share of 0.2 kept 37 degrees after a new start; without one a repeat
+  adds nothing and it keeps 20. With a share of 1 the two agree within 4 percent.
+
+The solver writes the angles beside the frames in ``output``: the edges once as
+``fold_edge.bin``, pairs of ``uint32`` in the numbering of ``vert_<N>.bin``, and
+one ``float32`` an edge as ``fold_<N>.bin``. A scene without bend plasticity has
+neither.
 
 Reference Pages
 ---------------

@@ -669,6 +669,9 @@ __all__ = [
     "FixedScene",
     "ForceField",
     "FluidVolume",
+    "FluidSim",
+    "FluidSimManager",
+    "FluidFrame",
     "ForceFieldScriptError",
     "noise",
     "curl_noise",
@@ -708,6 +711,7 @@ from ._app_ import App
 from ._asset_ import AssetFetcher, AssetManager, AssetUploader
 from ._decoder_ import BlenderApp
 from ._extra_ import Extra
+from ._fluid_sim_ import FluidFrame, FluidSim, FluidSimManager
 from ._force_field_ import FluidVolume, ForceField, ForceFieldScriptError, curl_noise, noise
 from ._mesh_ import CreateManager, MeshManager, Rod, TetMesh, TriMesh
 from ._parse_ import CppRustDocStringParser

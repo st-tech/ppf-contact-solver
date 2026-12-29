@@ -7,36 +7,7 @@
 import argparse
 from pathlib import Path
 
-
-def read_examples(examples_file):
-    """Read examples from the examples.txt file."""
-    with open(examples_file) as f:
-        examples = [line.strip() for line in f if line.strip()]
-    return examples
-
-
-def split_examples(examples, num_instances):
-    """Split examples into N groups for parallel execution as evenly as possible."""
-    if num_instances <= 0:
-        raise ValueError("Number of instances must be positive")
-
-    total = len(examples)
-    base_size = total // num_instances
-    remainder = total % num_instances
-
-    chunks = []
-    start = 0
-
-    for i in range(num_instances):
-        chunk_size = base_size + (1 if i < remainder else 0)
-        end = start + chunk_size
-
-        if start < total:
-            chunks.append(examples[start:end])
-
-        start = end
-
-    return chunks
+from gen_common import read_examples, split_examples
 
 
 def generate_workflow(examples_chunks):

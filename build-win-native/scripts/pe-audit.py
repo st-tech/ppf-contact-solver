@@ -316,7 +316,7 @@ def cmd_backend(args):
     for name in args.must_not_import:
         if name.lower() in imported:
             fail(f"{args.dll} imports {name}, which belongs to the other platform")
-    print("[OK] the backend DLL exports the whole ABI and imports its platform's runtime")
+    print("[OK] the backend DLL exports the whole ABI and passes its platform's import checks")
 
 
 def resolve(name, search):

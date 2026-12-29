@@ -27,7 +27,6 @@
 
 #include "arena_handle.hpp"
 
-#include <cassert>
 #include <cstddef>
 #include <string>
 
@@ -69,9 +68,6 @@ bool write(Allocator *allocator, const Handle &handle, const void *source,
 bool read(Allocator *allocator, const Handle &handle, void *destination,
           size_t bytes, std::string *error);
 
-Handle alloc_or_exit(size_t count, size_t elem_size, size_t align);
-void free_or_exit(Handle *handle);
-
 void *host_resolve(Allocator *allocator, const Handle &handle,
                    std::string *error);
 
@@ -86,7 +82,6 @@ void *host_resolve(Allocator *allocator, const Handle &handle,
 bool block_bytes(Allocator *allocator, const Handle &handle,
                  unsigned long long *out, std::string *error);
 unsigned arena_count(const Allocator *allocator);
-unsigned long long bytes_used(const Allocator *allocator);
 unsigned long long bytes_reserved(const Allocator *allocator);
 
 // THE BINDING TABLE LIVES IN THE CONSTANT BANK, AND THAT IS A REGISTER
@@ -115,10 +110,8 @@ unsigned long long bytes_reserved(const Allocator *allocator);
 // IT IS DEVICE-ONLY, WHICH IS WHAT MAKES IT SAFE. A namespace-scope
 // `__constant__` that a HOST reader also names is a silent wrong-answer trap,
 // correct on the device and zero on the host, and that applies to any symbol
-// BOTH sides read. These two are read on the device only: `ArenaPtr::get` in
-// this backend's vector header reads them under a device-compile guard and
-// reads `g_host_bases` and `g_host_arena_count` on the host branch. Do not
-// give either of these a host reader.
+// BOTH sides read. These two are read on the device only, by `resolve` below.
+// Do not give either of these a host reader.
 //
 // 29 arenas of one pointer each is 232 bytes, against the bank's 64 KB.
 extern __constant__ unsigned char *g_bases[kMaxArenas];

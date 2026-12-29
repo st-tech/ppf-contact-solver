@@ -5,9 +5,9 @@
 //
 // Mesh helpers and primitive generators:
 //
-//   * `bbox`, `normalize`, `scale_to`, `scale_per_axis`: coordinate-space helpers.
+//   * `bbox`, `scale_per_axis`: coordinate-space helpers.
 //   * `generate_rect_faces`, `generate_grid_faces`, `generate_cylinder_faces`,
-//     `generate_cylinder_verts`, `transform_verts_2d`: topology and vertex
+//     `generate_cylinder_verts`: topology and vertex
 //     building blocks shared by `rectangle_with_uv`, `mobius`, and `cylinder`.
 //   * `rectangle_with_uv`, `mobius`: primitive generators.
 //   * `icosphere`: Loop-style midpoint subdivision of the
@@ -59,93 +59,6 @@ pub fn bbox(verts: &Array2<f64>) -> Array2<f64> {
         out[[1, d]] = mx;
     }
     out
-}
-
-/// Per-axis extent (max - min) of a `(2, 3)` bounding box.
-fn bbox_extent(bb: &Array2<f64>) -> [f64; 3] {
-    [
-        bb[[1, 0]] - bb[[0, 0]],
-        bb[[1, 1]] - bb[[0, 1]],
-        bb[[1, 2]] - bb[[0, 2]],
-    ]
-}
-
-/// Largest component of a per-axis extent.
-fn max3(extent: [f64; 3]) -> f64 {
-    extent[0].max(extent[1]).max(extent[2])
-}
-
-/// Center the mesh on the origin and scale uniformly so the longest
-/// axis fits inside `[-0.5, 0.5]`.
-pub fn normalize(verts: &mut Array2<f64>) {
-    if verts.nrows() == 0 {
-        return;
-    }
-    let bb = bbox(verts);
-    let center = [
-        0.5 * (bb[[0, 0]] + bb[[1, 0]]),
-        0.5 * (bb[[0, 1]] + bb[[1, 1]]),
-        0.5 * (bb[[0, 2]] + bb[[1, 2]]),
-    ];
-    let extent = bbox_extent(&bb);
-    let max_extent = max3(extent);
-    let scale = if max_extent > 0.0 { 1.0 / max_extent } else { 1.0 };
-    for mut row in verts.rows_mut() {
-        row[0] = (row[0] - center[0]) * scale;
-        row[1] = (row[1] - center[1]) * scale;
-        row[2] = (row[2] - center[2]) * scale;
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScaleAxis {
-    /// Scale uniformly so the longest axis matches `target`.
-    Max,
-    /// Scale uniformly so the bounding box's diagonal matches `target`.
-    Diagonal,
-    /// Scale only along the named axis (0=x, 1=y, 2=z).
-    Axis(usize),
-}
-
-/// Scale the mesh in-place. `target` is the new size of the chosen
-/// axis (or diagonal).
-pub fn scale_to(verts: &mut Array2<f64>, target: f64, axis: ScaleAxis) {
-    if verts.nrows() == 0 {
-        return;
-    }
-    let bb = bbox(verts);
-    let extent = bbox_extent(&bb);
-    let scale = match axis {
-        ScaleAxis::Max => {
-            let m = max3(extent);
-            if m > 0.0 {
-                target / m
-            } else {
-                1.0
-            }
-        }
-        ScaleAxis::Diagonal => {
-            let d = (extent[0].powi(2) + extent[1].powi(2) + extent[2].powi(2)).sqrt();
-            if d > 0.0 {
-                target / d
-            } else {
-                1.0
-            }
-        }
-        ScaleAxis::Axis(d) => {
-            assert!(d < 3, "axis must be 0, 1, or 2");
-            if extent[d] > 0.0 {
-                target / extent[d]
-            } else {
-                1.0
-            }
-        }
-    };
-    for mut row in verts.rows_mut() {
-        row[0] *= scale;
-        row[1] *= scale;
-        row[2] *= scale;
-    }
 }
 
 /// Scale a mesh in-place along each axis around its centroid:
@@ -292,22 +205,6 @@ pub fn generate_cylinder_faces(n: usize, ny: usize) -> Array2<u32> {
         }
     }
     faces
-}
-
-/// Transform 2D grid vertices using basis vectors. The input has zero
-/// z-component by convention, so the output is `out[i] = ex * x_i + ey * y_i`
-/// with three full components. Shape: `(N, 3) -> (N, 3)`.
-pub fn transform_verts_2d(verts: &Array2<f64>, ex: [f64; 3], ey: [f64; 3]) -> Array2<f64> {
-    let n = verts.nrows();
-    let mut out = Array2::<f64>::zeros((n, 3));
-    for i in 0..n {
-        let x = verts[[i, 0]];
-        let y = verts[[i, 1]];
-        out[[i, 0]] = ex[0] * x + ey[0] * y;
-        out[[i, 1]] = ex[1] * x + ey[1] * y;
-        out[[i, 2]] = ex[2] * x + ey[2] * y;
-    }
-    out
 }
 
 /// Build a Mobius strip mesh. Returns vertex positions of shape
@@ -1313,25 +1210,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_centers_and_unit_scales() {
-        let mut v = array![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
-        normalize(&mut v);
-        // After centering, vertices are (-5, 0, 0) and (5, 0, 0);
-        // scale by 1/10 → (-0.5, 0, 0) and (0.5, 0, 0).
-        assert!(approx_eq(v[[0, 0]], -0.5, 1e-12));
-        assert!(approx_eq(v[[1, 0]], 0.5, 1e-12));
-    }
-
-    #[test]
-    fn scale_to_max_axis() {
-        let mut v = array![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        scale_to(&mut v, 4.0, ScaleAxis::Max);
-        // Longest extent was 2.0 (x); scaling by 2.0.
-        assert_eq!(v[[1, 0]], 4.0);
-        assert_eq!(v[[2, 1]], 2.0);
-    }
-
-    #[test]
     fn rect_faces_count_and_validity() {
         let f = generate_rect_faces(3, 4);
         assert_eq!(f.nrows(), 2 * (3 - 1) * (4 - 1));
@@ -1490,19 +1368,6 @@ mod tests {
         for v in f.iter() {
             assert!((*v as usize) < max_idx);
         }
-    }
-
-    #[test]
-    fn transform_verts_2d_basis_matches() {
-        let v = array![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 3.0, 0.0]];
-        let ex = [0.0, 0.0, 1.0];
-        let ey = [1.0, 0.0, 0.0];
-        // x maps to z, y maps to x.
-        let out = transform_verts_2d(&v, ex, ey);
-        assert!(approx_eq(out[[0, 2]], 1.0, 1e-12));
-        assert!(approx_eq(out[[1, 0]], 1.0, 1e-12));
-        assert!(approx_eq(out[[2, 0]], 3.0, 1e-12));
-        assert!(approx_eq(out[[2, 2]], 2.0, 1e-12));
     }
 
     #[test]

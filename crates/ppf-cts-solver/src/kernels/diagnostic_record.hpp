@@ -15,10 +15,7 @@
 //
 // What remains here is the SOLVER's own vocabulary over that record: the two
 // reserved ids the ABI fixes, spelled as `constexpr` so device code can use
-// them in a constant expression, and the trace-id bases this solver assigns
-// above `PPF_BE_DIAG_ID_FIRST_USER`. The bases are not in the ABI header and
-// must not be: which trace sites exist is a statement about what this solver
-// computes.
+// them in a constant expression.
 
 #ifndef DIAGNOSTIC_RECORD_HPP
 #define DIAGNOSTIC_RECORD_HPP
@@ -29,13 +26,6 @@
 
 constexpr uint32_t DIAG_ID_ASSERT = PPF_BE_DIAG_ID_ASSERT;
 constexpr uint32_t DIAG_ID_BOUNDS = PPF_BE_DIAG_ID_BOUNDS;
-constexpr uint32_t DIAG_ID_FIRST_USER = PPF_BE_DIAG_ID_FIRST_USER;
-// This solver's own first trace family, at and above the ABI's first user id so
-// it cannot be confused with a violation.
-constexpr uint32_t DIAG_ID_CCD_OVERLAP_BASE = 32u;
-static_assert(DIAG_ID_CCD_OVERLAP_BASE >= DIAG_ID_FIRST_USER,
-              "a trace id below the ABI's first user id would be read as a "
-              "violation");
 
 static_assert(sizeof(BeDiagRecord) == 32, "diagnostic record ABI changed");
 static_assert(alignof(BeDiagRecord) == 4,

@@ -35,6 +35,17 @@ def safe_update_index(current_index, new_length):
     return min(current_index, max(0, new_length - 1))
 
 
+def index_after_removal(current_index, removed, new_length):
+    """The index of the row that was selected, after the rows at *removed*
+    (indices in the old list) were taken out.
+
+    A removal below the selected row moves it up by one place per row, so the
+    same index named the next row. When the selected row itself went, the
+    row that took its place is selected, kept within the list."""
+    shifted = current_index - sum(1 for index in removed if index < current_index)
+    return min(max(0, shifted), max(0, new_length - 1))
+
+
 def find_merge_pair_index(merge_pairs, uuid_a, uuid_b):
     """Index of the first merge pair joining the objects *uuid_a* and *uuid_b*,
     in either order, or -1 when none does. Matching by UUID keeps it

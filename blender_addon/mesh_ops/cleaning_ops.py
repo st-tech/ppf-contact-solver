@@ -35,16 +35,22 @@ import math
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
 import numpy as np
+from ..core.pin_keys import keyed_vertex_indices, renumbering_refusal
 from ..i18n.text import iface_, join
 from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.kdtree import KDTree  # pyright: ignore
 
-from ..core.utils import count_duplicate_faces, find_linked_duplicate_siblings
+from ..core.utils import (
+    count_duplicate_faces,
+    find_linked_duplicate_siblings,
+    objects_by_name,
+)
 from ..core.availability import refuse_when_unavailable
 from ..core.selection import selected_objects, mode as context_mode
 from ..core.linked_data import linked_data_refusal
 from ..core.stepped import drain, in_thread
+from ..core.op_reports import told
 from ..core.stepped_op import SteppedOperator
 
 
@@ -80,8 +86,11 @@ _CHUNK = 4000
 _scan_cache: dict[str, tuple[int, dict]] = {}
 
 
-def get_scan_report(obj_name: str) -> dict | None:
+def get_scan_report(obj_name: str, obj=None) -> dict | None:
     """Return the cached scan report for *obj_name*, or None if none is valid.
+
+    A caller that holds the object the name resolves to passes it as *obj*,
+    and spares a search of the object list.
 
     A report is discarded when the object now called *obj_name* is not the
     one that was scanned, and when the mesh's vertex or polygon count no
@@ -99,7 +108,8 @@ def get_scan_report(obj_name: str) -> dict | None:
     if cached is None:
         return None
     session_uid, report = cached
-    obj = bpy.data.objects.get(obj_name)
+    if obj is None:
+        obj = bpy.data.objects.get(obj_name)
     if (
         obj is None
         or obj.session_uid != session_uid
@@ -122,8 +132,9 @@ def _prune_scan_cache() -> None:
     name. A report is read back only through ``get_scan_report``, which drops a
     stale one it meets; one nobody asks for again (a deleted object's) would
     stay for the session, and each scan adds one."""
+    by_name = objects_by_name()
     for name, (session_uid, _report) in list(_scan_cache.items()):
-        obj = bpy.data.objects.get(name)
+        obj = by_name.get(name)
         if obj is None or obj.session_uid != session_uid:
             del _scan_cache[name]
 
@@ -895,8 +906,12 @@ def edit_mode_refusal(objects) -> str:
     ).format(objects=", ".join(held))
 
 
-def _edit_bmesh(obj):
-    """Context manager yielding a BMesh bound to *obj*'s mesh datablock."""
+def _edit_bmesh(obj, trial: list | None = None):
+    """Context manager yielding a BMesh bound to *obj*'s mesh datablock.
+
+    With *trial*, nothing is written: it gets whether the edit changes the
+    vertex count.
+    """
 
     def counts():
         mesh = obj.data
@@ -911,7 +926,9 @@ def _edit_bmesh(obj):
 
         def __exit__(self, exc_type, exc, tb):
             try:
-                if exc_type is None:
+                if exc_type is None and trial is not None:
+                    trial.append(len(self.bm.verts) != self.read[0])
+                elif exc_type is None:
                     if counts() != self.read:
                         raise RuntimeError(iface_(
                             "'{name}' changed while it was being repaired"
@@ -940,7 +957,12 @@ class _RepairBase(SteppedOperator, Operator):
 
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:_RepairBase.opened_for
+    opened_for: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
+
     changes_vertex_count = False
+    #: A list while the repair is only tried (``_renumbers_keys``).
+    _trial = None
     #: Past-tense verb for the completion report, e.g. "Merged 4 on Cube".
     report_verb = "Cleaned"
 
@@ -969,7 +991,12 @@ class _RepairBase(SteppedOperator, Operator):
         if not self.changes_vertex_count:
             return self.execute(context)
         self._pending = self._dependents(context)
+        # The acknowledgement is for these objects' dependents.
+        self.opened_for = self._picked(context)
         return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def _picked(self, context) -> str:
+        return " ".join(sorted(str(o.session_uid) for o in selected_meshes(context)))
 
     def draw(self, context):
         layout = self.layout
@@ -1002,6 +1029,27 @@ class _RepairBase(SteppedOperator, Operator):
 
     # -- execution ---------------------------------------------------------
 
+    def _edit(self, obj):
+        """``_edit_bmesh``, writing nothing while the repair is only tried."""
+        if self._trial is None:
+            return _edit_bmesh(obj)
+        return _edit_bmesh(obj, self._trial)
+
+    def _renumbered(self, targets):
+        """The *targets* holding vertex keyframes whose vertex count the repair
+        would change, found by trying it without writing, so a refused run
+        has repaired nothing."""
+        held = []
+        for obj in targets:
+            if not keyed_vertex_indices(obj.data):
+                continue
+            self._trial = []
+            yield from self.repair_steps(obj)
+            if any(self._trial):
+                held.append(obj)
+            self._trial = None
+        return held
+
     def steps(self, context, job):
         # bmesh from_mesh / to_mesh read and write the mesh datablock, which
         # is stale while the object is in Edit Mode. poll() (can_clean) admits
@@ -1009,8 +1057,26 @@ class _RepairBase(SteppedOperator, Operator):
         # call, so a repair never starts in one.
         if context_mode(context) != "OBJECT":
             # [feature] msg:_RepairBase.repairs_run_in_object_mode
-            self.report({"ERROR"}, iface_("Repairs run in Object Mode"))
+            told(self).report({"ERROR"}, iface_("Repairs run in Object Mode"))
             return {"CANCELLED"}
+
+        from ..ui.dynamics.utils import dialog_target_changed
+
+        if dialog_target_changed(self, self._picked(context)):
+            return {"CANCELLED"}
+        # A repeat on other meshes brings the acknowledgement given for the
+        # first ones. It stands where nothing depends on the new ones; where
+        # something does, the dialog that lists it has to be answered.
+        if (self.changes_vertex_count and self.opened_for
+                and self.opened_for != self._picked(context)):
+            dependents = self._dependents(context)
+            if dependents:
+                # [feature] msg:_RepairBase.repeating_this_repair_here_would_invalidate
+                told(self).report({"ERROR"}, iface_(
+                    "Repeating this repair here would invalidate {items}. "
+                    "Run it from the panel or menu to confirm."
+                ).format(items=", ".join(dependents)))
+                return {"CANCELLED"}
 
         targets = _unique_mesh_targets(selected_meshes(context))
         if not targets:
@@ -1019,12 +1085,12 @@ class _RepairBase(SteppedOperator, Operator):
             return {"CANCELLED"}
         refusal = edit_mode_refusal(targets)
         if refusal:
-            self.report({"ERROR"}, refusal)
+            told(self).report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         if self.changes_vertex_count and not self.acknowledge:
             # [feature] msg:_RepairBase.this_repair_changes_the_vertex_count
-            self.report(
+            told(self).report(
                 {"ERROR"},
                 iface_(
                     "This repair changes the vertex count. Confirm the "
@@ -1033,13 +1099,19 @@ class _RepairBase(SteppedOperator, Operator):
             )
             return {"CANCELLED"}
 
+        self._members = MemberLookup()
+        if self.changes_vertex_count:
+            held = yield from self._renumbered(targets)
+            if held:
+                told(self).report({"ERROR"}, renumbering_refusal(held))
+                return {"CANCELLED"}
+
         total = 0
         parts = []
         cleared: list[str] = []
         # A cache the system refuses to delete stays, and still plays or
         # ships points that no longer exist; the report names it.
         kept: list[str] = []
-        self._members = MemberLookup()
         # A canceled or failed run reports what it had repaired by then.
         try:
             for index, obj in enumerate(targets):
@@ -1243,6 +1315,7 @@ class _CountChangingRepair(_RepairBase):
 # ---------------------------------------------------------------------------
 
 
+# [node] action.scan_meshes
 # [feature] op:object.scan_mesh_defects
 @refuse_when_unavailable
 class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
@@ -1309,7 +1382,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
                 )
                 reports.append((obj, report))
             except ValueError as e:
-                self.report({"ERROR"}, f"{obj.name}: {e}")
+                told(self).report({"ERROR"}, f"{obj.name}: {e}")
                 return {"CANCELLED"}
         n_dirty = 0
         _prune_scan_cache()
@@ -1343,6 +1416,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
         return {"FINISHED"}
 
 
+# [node] action.merge_by_distance
 # [feature] op:object.merge_by_distance
 class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
     """Weld vertices closer together than the merge distance. Removes the
@@ -1371,7 +1445,7 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
 
     def repair_steps(self, obj):
         before = len(obj.data.vertices)
-        with _edit_bmesh(obj) as bm:
+        with self._edit(obj) as bm:
             yield
             bmesh.ops.remove_doubles(
                 bm, verts=bm.verts[:], dist=self.merge_threshold
@@ -1380,6 +1454,7 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
         return before - len(obj.data.vertices)
 
 
+# [node] action.remove_loose_vertices
 # [feature] op:object.remove_loose_vertices
 class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
     """Delete vertices that belong to no face, together with their loose
@@ -1407,7 +1482,7 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
         if not doomed:
             return 0
         yield
-        with _edit_bmesh(obj) as bm:
+        with self._edit(obj) as bm:
             yield
             bm.verts.ensure_lookup_table()
             n = len(bm.verts)
@@ -1418,6 +1493,7 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
         return len(doomed)
 
 
+# [node] action.dissolve_degenerate_faces
 # [feature] op:object.dissolve_degenerate
 class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
     """Collapse zero-area faces and zero-length edges. A face with no area
@@ -1446,7 +1522,7 @@ class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
     def repair_steps(self, obj):
         before_verts = len(obj.data.vertices)
         before_polys = len(obj.data.polygons)
-        with _edit_bmesh(obj) as bm:
+        with self._edit(obj) as bm:
             yield
             bmesh.ops.dissolve_degenerate(
                 bm, dist=self.merge_threshold, edges=bm.edges[:]
@@ -1460,6 +1536,7 @@ class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
         )
 
 
+# [node] action.delete_duplicate_faces
 # [feature] op:object.delete_duplicate_faces
 class MESH_OT_PPFDeleteDuplicateFaces(_RepairBase):
     """Delete faces that share their full vertex set with another face. The
@@ -1492,6 +1569,7 @@ class MESH_OT_PPFDeleteDuplicateFaces(_RepairBase):
         return found
 
 
+# [node] action.triangulate_for_solver
 # [feature] op:object.triangulate_for_solver
 class MESH_OT_PPFTriangulate(_RepairBase):
     """Triangulate every face with more than three corners, so Blender has no
@@ -1520,6 +1598,7 @@ class MESH_OT_PPFTriangulate(_RepairBase):
         return found
 
 
+# [node] action.recalculate_normals_outside
 # [feature] op:object.recalc_normals_outside
 class MESH_OT_PPFRecalcNormals(_RepairBase):
     """Make face winding consistent and outward. Tetrahedralization needs a
@@ -1531,17 +1610,19 @@ class MESH_OT_PPFRecalcNormals(_RepairBase):
     report_verb = "Rewound"
 
     def repair_steps(self, obj):
-        before = (yield from surface_defect_steps(obj.data))["bad_winding"]
-        yield
         with _edit_bmesh(obj) as bm:
             yield
+            before = [tuple(v.index for v in f.verts) for f in bm.faces]
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
             yield
-        after = (yield from surface_defect_steps(obj.data))["bad_winding"]
-        # Report the edge disagreements resolved. A mesh that was already
-        # consistent reports 0 and the base class cancels, which is the
-        # honest outcome: nothing needed rewinding.
-        return max(0, before - after)
+            # The faces turned over, not the edge disagreements resolved: a
+            # surface wound consistently inward has none of those and is
+            # still rewritten, which must be reported and take an undo step.
+            found = sum(
+                tuple(v.index for v in f.verts) != old
+                for f, old in zip(bm.faces, before)
+            )
+        return found
 
 
 # ---------------------------------------------------------------------------

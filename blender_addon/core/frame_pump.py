@@ -25,6 +25,8 @@
 import time
 
 import bpy  # pyright: ignore
+
+from . import finished_hold
 from bpy.types import Operator  # pyright: ignore
 
 _pump_stop_requested = False
@@ -109,6 +111,7 @@ def work_pending() -> bool:
         return True
 
 
+# [node] none: no button; it applies fetched frames
 # [feature] op:ppf.frame_pump
 class PPF_OT_FramePump(Operator):
     """Internal modal that applies simulation frames and heals broken
@@ -188,6 +191,7 @@ class PPF_OT_FramePump(Operator):
         try:
             from .client import (
                 PUMP_BUDGET_S, apply_animation, heal_mesh_caches_if_stale,
+                take_live_refusal,
             )
             # apply_animation is the latency-sensitive path: it applies
             # simulation frames as they stream in from the solver (frame
@@ -237,6 +241,14 @@ class PPF_OT_FramePump(Operator):
                     # owed is asked for again by whatever finds it so.
                     _heal_requested = False
             apply_animation(budget_s=PUMP_BUDGET_S)
+            finished_hold.settle(look=run_heal)
+            refusal = take_live_refusal()
+            if refusal:
+                # Kept as the last fetch's ending: the error line it also sets
+                # is cleared by the server's next answer.
+                from ..ui.dynamics.job_outcomes import report_live_refusal
+                from .facade import communicator
+                report_live_refusal(self, communicator.session_id, refusal)
             if heal_error is not None:
                 raise heal_error
         except Exception as e:
@@ -323,6 +335,7 @@ def _restart_apply_on_undo(*_):
     """undo_post / redo_post: a half-written frame is started over."""
     from .client import restart_apply_after_undo
     restart_apply_after_undo()
+    finished_hold.settle(look=True)
 
 
 def _remove_undo_handlers() -> None:

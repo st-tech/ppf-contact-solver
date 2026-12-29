@@ -12,7 +12,7 @@ pub mod bvh;
 mod constants;
 pub mod decoder;
 pub mod fixed_scene_assemble;
-mod geom_util;
+pub mod geom_util;
 pub mod intersection;
 pub mod invisible_collider;
 pub mod proximity;

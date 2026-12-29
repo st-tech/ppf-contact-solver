@@ -13,17 +13,20 @@ saved with the `.blend` file.
 2. In **Scene Configuration**, expand the **Invisible Colliders** box.
 3. Click **Add** (plus icon, **Add Invisible Collider**) and choose **Wall** or <!-- [feature] op:scene.add_invisible_collider -->
    **Sphere**.
-4. It appears above the **Add** / **Remove** row, as `Wall 1`, `Sphere 1`, and so
-   on (lowest unused number).
-5. It gets an **Initial** keyframe: its state at the **Starting Frame**, read
-   from the properties box. It cannot be deleted.
+
+The new collider:
+
+- Appears above the **Add** / **Remove** row, as `Wall 1`, `Sphere 1`, and so
+  on (lowest unused number).
+- Gets an **Initial** keyframe: its state at the **Starting Frame**, read from
+  the properties box. It cannot be deleted.
 
 Selecting a collider opens a **properties box**:
 
 - **Wall**: **Name**, **Position**, **Normal**, **Contact Gap**, **Friction**,
   **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderKeyframe.position --> <!-- [feature] prop:InvisibleColliderItem.position --> <!-- [feature] prop:InvisibleColliderItem.normal -->
 - **Sphere**: **Name**, **Position**, **Radius**, **Invert**, **Hemisphere**,
-  **Contact Gap**, **Friction**, **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderItem.hemisphere --> <!-- [feature] prop:InvisibleColliderItem.invert -->
+  **Contact Gap**, **Friction**, **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderItem.hemisphere --> <!-- [feature] prop:InvisibleColliderItem.invert --> <!-- [feature] prop:InvisibleColliderItem.name -->
 
 Turning **Active Duration** on adds **Active Until (frame)**. See
 [Types and Options](#types-and-options). Sphere rows show `(Inv)`, `(Hemi)` or
@@ -118,7 +121,9 @@ linearly between keyframes.
    values. <!-- [feature] prop:DynParamKeyframe.use_hold --> <!-- [feature] prop:InvisibleColliderKeyframe.use_hold -->
 4. To delete one, select it and click **Remove** (**Remove Keyframe**). <!-- [feature] op:scene.remove_dyn_param_keyframe --> <!-- [feature] op:scene.remove_collider_keyframe -->
 
-**Add Keyframe** rules:
+### Keyframe Rules
+
+**Add Keyframe** follows these:
 
 - A playhead before frame 1 counts as 1.
 - A frame that already has a keyframe is refused with a warning. **Initial**
@@ -201,7 +206,7 @@ later keyframe (**Hold** included) keeps objects inside, whatever **Invert** is.
 | **Name**                   | Both   | `Wall 1`, `Sphere 1`, ...        | The label in the list.                                                  |
 | **Position**               | Both   | `(0, 0, 0)`                      | A point on the wall, or the sphere's center, in world space.            |
 | **Normal**                 | Wall   | `(0, 0, 1)`                      | Facing direction; dynamic geometry stays on this side.                  |
-| **Radius**                 | Sphere | 1.0 (minimum 0.001)              | The sphere radius.                                                      |
+| **Radius**                 | Sphere | 1.0 (minimum 0.001)              | The sphere radius.                                                      | <!-- [feature] prop:InvisibleColliderKeyframe.radius --> <!-- [feature] prop:InvisibleColliderItem.radius -->
 | **Contact Gap**            | Both   | 0.001 (minimum 0)                | Barrier gap between collider and dynamic geometry.                      |
 | **Friction**               | Both   | 0.0 (0 to 1)                     | Tangential friction coefficient.                                        |
 | **Thickness**              | Both   | 1 m (minimum 0.00001)            | Maximum penetration depth. Deeper geometry passes through, with no contact or continuous collision detection. Lower it for a thin shell. |

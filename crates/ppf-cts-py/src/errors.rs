@@ -41,13 +41,9 @@ use pyo3::exceptions::{PyKeyError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::PyErr;
 
 use ppf_cts_core::datamodel::app::AppPathError;
-use ppf_cts_core::datamodel::asset::AssetError;
-use ppf_cts_core::datamodel::collider::ColliderError;
 use ppf_cts_core::datamodel::decoder::validate::DecoderValidationError;
-use ppf_cts_core::datamodel::object::ObjectError;
 use ppf_cts_core::datamodel::param_manager::ParamManagerError;
 use ppf_cts_core::datamodel::params::ParamError;
-use ppf_cts_core::datamodel::scene::SceneError;
 use ppf_cts_core::datamodel::validators::ValidatorError;
 use ppf_cts_core::extra::ExtraError;
 use ppf_cts_core::kernels::fixed_scene_assemble::AssembleError;
@@ -120,45 +116,6 @@ impl IntoPyErr for ParamManagerError {
             ParamManagerError::UnknownKey(_) => PyKeyError::new_err(self.to_string()),
             _ => PyValueError::new_err(self.to_string()),
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Scene + object data model.
-
-impl IntoPyErr for SceneError {
-    fn into_py_err(self) -> PyErr {
-        match self {
-            SceneError::ObjectNotFound(_) => PyKeyError::new_err(self.to_string()),
-            _ => PyValueError::new_err(self.to_string()),
-        }
-    }
-}
-
-impl IntoPyErr for ObjectError {
-    fn into_py_err(self) -> PyErr {
-        PyValueError::new_err(self.to_string())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Asset manager.
-
-impl IntoPyErr for AssetError {
-    fn into_py_err(self) -> PyErr {
-        match self {
-            AssetError::NotFound(_) => PyKeyError::new_err(self.to_string()),
-            _ => PyValueError::new_err(self.to_string()),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Collider (wall + sphere keyframe stream).
-
-impl IntoPyErr for ColliderError {
-    fn into_py_err(self) -> PyErr {
-        PyValueError::new_err(self.to_string())
     }
 }
 

@@ -39,8 +39,8 @@ template <unsigned N>
     // and that predicate is strictly weaker in fp32: a squared norm one ulp
     // above the rounded `offset * offset` has a square root that rounds back to
     // `offset` exactly, leaving `gap` at zero and `mass / gap_squared`
-    // infinite. `barrier.cu:57` asserts this quantity for the same reason, and
-    // that assert is live in the reference's release build.
+    // infinite. The reference asserts this quantity for the same reason, and
+    // that assert is live in its release build.
     DIAG_ASSERT4(diag, gap > 0.0f, gap, edge.norm(), offset,
                  static_cast<float>(N));
     const float gap_squared = gap * gap;
@@ -75,6 +75,36 @@ template <unsigned N>
         }
     }
     return result;
+}
+
+// HOW FAST THAT STIFFNESS FALLS AS THE GAP OPENS: `-d/d gap` of its inertial
+// part `m / gap^2`, which is `2 m / gap^3` and never negative. The elastic part
+// does not depend on the gap.
+//
+// A CONTACT'S FORCE IS `k(gap) b(gap)`, SO ITS NEWTON MATRIX NEEDS BOTH SLOPES.
+// With the stiffness held, the matrix is too soft by the factor
+// `1 + depth / gap`: about 2 in the middle of the band and 10 near its closed
+// end. A direction from the upper side of the contact's equilibrium then passes
+// it and is cut by the line search, and one from the lower side passes it the
+// other way. With the one Newton iteration and the closing one a step takes,
+// that is a cycle that never ends: a ball at rest on two sheets had every step
+// cut to a third by the same wall contact, whose gap went from 0.51 mm to
+// 0.11 mm and back to 0.51 mm each time.
+template <unsigned N>
+[[seam::device_fn]] inline float contact_stiffness_slope(
+    const SVecf<N> &weight, const SVecf<N> &mass, float gap) {
+    float maximum_mass = 0.0f;
+    float norm = 0.0f;
+    for (unsigned i = 0; i < N; ++i) {
+        maximum_mass = fmath::max(maximum_mass, mass[i]);
+        norm += weight[i] * weight[i];
+    }
+    float moved = 0.0f;
+    for (unsigned i = 0; i < N; ++i) {
+        const float effective_mass = mass[i] > 0.0f ? mass[i] : maximum_mass;
+        moved += effective_mass * weight[i] * weight[i];
+    }
+    return fmath::div(2.0f * fmath::div(moved, norm), gap * gap * gap);
 }
 
 // A RESTITUTION PAIR'S STIFFNESS, KEPT IN ITS TWO PARTS: the elastic

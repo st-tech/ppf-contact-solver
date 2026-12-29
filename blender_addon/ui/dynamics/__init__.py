@@ -2,12 +2,20 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+from ..icons import register as register_icons, unregister as unregister_icons
 from . import (
+    angle_map_panel,
     bake_ops,
     collision_window_ops,
     dyn_param_ops,
     material_map_ops,
     export_ops,
+    fluid_sim_ops,
+    nozzle_view,
+    fluid_sim_panel,
+    flow_picture,
+    flow_view_panel,
+    fluid_grid_preview,
     force_field_ops,
     group_ops,
     intersection_allowance_ops,
@@ -20,9 +28,13 @@ from . import (
     profile_ops,
     sand_ops,
     save_checkpoint_ops,
+    start_frame_ops,
     static_deform_ops,
     static_ops,
     statistics,
+    stitch_line_panel,
+    tailor_mode,
+    tailor_panel,
     ui_lists,
     velocity_keyframe_ops,
 )
@@ -256,10 +268,12 @@ __all__ = [
 
 def register():
     """Register all classes and handlers"""
+    register_icons()
     job_outcomes.register()
     group_ops.register()
     intersection_allowance_ops.register()
     bake_ops.register()
+    start_frame_ops.register()
     export_ops.register()
     dyn_param_ops.register()
     material_map_ops.register()
@@ -273,11 +287,21 @@ def register():
     collision_window_ops.register()
     save_checkpoint_ops.register()
     force_field_ops.register()
+    fluid_sim_ops.register()
+    nozzle_view.register()
     profile_ops.register()
     ui_lists.register()
     panels.register()
+    fluid_sim_panel.register()
+    tailor_mode.register()
+    tailor_panel.register()
+    stitch_line_panel.register()
+    angle_map_panel.register()
     statistics.register()
     overlay.register()
+    flow_picture.register()
+    flow_view_panel.register()
+    fluid_grid_preview.register()
 
 
 def unregister():
@@ -285,11 +309,21 @@ def unregister():
     # The jobs a reload cuts short were recorded by the add-on's unregister,
     # before any of them was taken down; the outcomes are carried to the next
     # generation after the last.
+    fluid_grid_preview.unregister()
+    flow_view_panel.unregister()
+    flow_picture.unregister()
     overlay.unregister()
     statistics.unregister()
+    angle_map_panel.unregister()
+    stitch_line_panel.unregister()
+    tailor_panel.unregister()
+    tailor_mode.unregister()
+    fluid_sim_panel.unregister()
     panels.unregister()
     ui_lists.unregister()
     profile_ops.unregister()
+    fluid_sim_ops.unregister()
+    nozzle_view.unregister()
     force_field_ops.unregister()
     save_checkpoint_ops.unregister()
     collision_window_ops.unregister()
@@ -303,8 +337,10 @@ def unregister():
     dyn_param_ops.unregister()
     intersection_allowance_ops.unregister()
     export_ops.unregister()
+    start_frame_ops.unregister()
     bake_ops.unregister()
     invisible_collider_ops.unregister()
     group_ops.unregister()
     job_outcomes.carry_across_reload()
     job_outcomes.unregister()
+    unregister_icons()

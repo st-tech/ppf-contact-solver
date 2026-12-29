@@ -49,7 +49,7 @@ pub use mesh_metrics::{
     FACE_TO_VERT_WEIGHT_EPS,
 };
 pub use pin_kernel::{
-    bezier_progress, eased_progress, move_by_apply, move_to_apply, scale_apply, spin_apply,
+    move_by_apply, move_to_apply, scale_apply, spin_apply,
     transform_animation_evaluate, transform_keyframe_apply, SegInterp,
 };
 pub use quaternion::{

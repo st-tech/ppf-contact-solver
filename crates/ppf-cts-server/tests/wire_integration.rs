@@ -23,7 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod common;
-use common::{read_to_eof, send_tcmd, spawn_server, spawn_server_with_data_root};
+use common::{read_to_eof, send_tcmd, spawn_server, spawn_server_with_data_root, REPLY_WAIT};
 
 
 /// Where the co-located add-on stages pickle `pickle` of upload `id` for the
@@ -171,7 +171,7 @@ async fn upload_atomic_lands_data_and_param_files() {
     s.flush().await.unwrap();
 
     let mut buf = [0u8; 32];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf))
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut buf))
         .await
         .unwrap()
         .unwrap();
@@ -226,7 +226,8 @@ async fn upload_atomic_then_tcmd_status_reflects_uploaded() {
     s.write_all(b"BBBB").await.unwrap();
     s.flush().await.unwrap();
     let mut ack = [0u8; 8];
-    let _ = tokio::time::timeout(Duration::from_secs(2), s.read(&mut ack)).await;
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut ack)).await.unwrap().unwrap();
+    assert_eq!(&ack[..n], b"OK\n");
 
     // Now poll status with TCMD --name proj. The same in-memory
     // engine handled the upload, so its state should now be
@@ -337,6 +338,23 @@ async fn tcmd(addr: std::net::SocketAddr, args: &[u8]) -> Value {
     serde_json::from_str(body).expect(body)
 }
 
+// A Save and Quit that arrives after the run ended is refused in its own
+// answer, and the project does not read as failed afterwards.
+#[tokio::test]
+async fn a_save_with_no_run_is_refused_in_its_answer_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    plant_built_project(&dir.path().join("p"), "abc000000000");
+    std::fs::create_dir_all(dir.path().join("p/session/output")).unwrap();
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let refused = tcmd(addr, b"--name p --request save_and_quit").await;
+    assert_eq!(refused["request_refused"], "no run of this project to save and quit", "{refused}");
+    let after = tcmd(addr, b"--name p").await;
+    assert_eq!(after["error"], "", "{after}");
+    assert_ne!(after["status"], "FAILED", "{after}");
+    assert!(!dir.path().join("p/session/output/save_and_quit").exists());
+    let _ = cancel.send(());
+}
+
 /// A project at `root` as a successful build of upload `id` leaves it.
 fn plant_built_project(root: &std::path::Path, id: &str) {
     std::fs::create_dir_all(root).unwrap();
@@ -374,7 +392,7 @@ async fn reselect_after_upload_reads_no_build() {
     s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut buf = [0u8; 32];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut buf)).await.unwrap().unwrap();
     assert_eq!(&buf[..n], b"OK\n");
     drop(s);
 
@@ -447,7 +465,7 @@ async fn param_only_upload_notify_keeps_the_data_hash() {
     s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut buf = [0u8; 32];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut buf)).await.unwrap().unwrap();
     assert_eq!(&buf[..n], b"OK\n");
     drop(s);
 
@@ -491,7 +509,7 @@ async fn upload_notify_stamps_id_and_advances_state() {
     s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut buf = [0u8; 32];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf))
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut buf))
         .await
         .unwrap()
         .unwrap();
@@ -555,7 +573,7 @@ async fn upload_notify_of_a_new_project_makes_its_folder() {
     s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut buf = [0u8; 32];
-    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    let n = tokio::time::timeout(REPLY_WAIT, s.read(&mut buf)).await.unwrap().unwrap();
     assert_eq!(&buf[..n], b"OK\n");
     assert_eq!(std::fs::read(project_root.join("data.pickle")).unwrap(), b"D");
     assert_eq!(std::fs::read(project_root.join("param.pickle")).unwrap(), b"P");

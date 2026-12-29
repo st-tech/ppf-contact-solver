@@ -54,6 +54,15 @@ STAGED_CALLEES = {
 # (module, function) -> why the file written is the add-on's own, not one
 # the user named.
 ADD_ON_OWNED = {
+    ("ui/dynamics/flow_picture.py", "_write_png"):
+        "a picture in the operator's own temporary folder",
+    ("ui/dynamics/flow_picture.py", "_write_output"):
+        "renders into that folder, then moves the file through replacing",
+    ("ui/icons/make_icons.py", "render_all"):
+        "the generator the developer runs outside Blender; it rewrites the "
+        "add-on's own icon PNGs",
+    ("ui/icons/make_icons.py", "contact_sheet"):
+        "the same generator's contact sheet, written where the developer says",
     ("core/cache_files.py", "writer"):
         "the PC2 cache files under the .blend's data folder, held open for frames",
     ("core/manifest.py", "save_manifest"):
@@ -88,6 +97,10 @@ ADD_ON_OWNED = {
         "the statistics cache under the .blend's data folder",
     ("core/statistics_cache.py", "drop_frames_after"):
         "the statistics cache under the .blend's data folder, cut to the frames a Resume keeps",
+    ("core/fluid_cache.py", "stage"):
+        "the Fluid Simulator's frames under the .blend's data folder, written under a staged name and renamed as the frame is applied",
+    ("core/fluid_cache.py", "install_scene"):
+        "the same folder's fluid_sim.toml, written to .tmp and renamed over",
     ("models/console.py", "_write_failure"):
         "the console log the user named, probed by opening it for appending: nothing is replaced",
     ("models/console.py", "process_messages"):

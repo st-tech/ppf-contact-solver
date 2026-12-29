@@ -52,7 +52,6 @@ BACKENDS = ("real",)
 _PROBE = r'''
 import json
 import os
-import pickle
 import sys
 import types
 
@@ -123,15 +122,18 @@ VERT = b"\x00" * 12  # one float32 vertex triple
 
 
 def artifacts(upload):
-    # What the fake server holds for a given upload. The map is a pickle
-    # because ``_ensure_anim_map`` sniffs the first byte to choose its
-    # decoder, and the statistics blobs are opaque here: the runner moves
-    # bytes and only the Blender side decodes them.
+    # What the fake server holds for a given upload. The maps are CBOR
+    # envelopes, as an export writes them, and the statistics blobs are opaque
+    # here: the runner moves bytes and only the Blender side decodes them.
     import cbor2
 
     return {
-        "map.pickle": pickle.dumps({upload: [[0, 1, 2]]}),
-        "surface_map.pickle": pickle.dumps({"version": 2, "maps": {}}),
+        "map.pickle": cbor2.dumps({
+            "version": 2, "kind": "VertexMap", "payload": {upload: [0, 1, 2]},
+        }),
+        "surface_map.pickle": cbor2.dumps({
+            "version": 2, "kind": "SurfaceMap", "payload": {"version": 2, "maps": {}},
+        }),
         # Every exported session carries one; this scene has no exact SOLID
         # pin, so it holds no blocks.
         "display_pin_map.pickle": cbor2.dumps({
@@ -157,6 +159,8 @@ class FakeBackend:
                      interrupt_cb=None):
         name = os.path.basename(path)
         self.reads.append(name)
+        if name == "fluid_sim.toml":  # the scene has no Fluid Simulator
+            raise Exception("Server error: File not found")
         if name not in self.files:
             raise Exception("fake backend has no " + name)
         return self.files[name]

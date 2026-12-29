@@ -205,7 +205,7 @@ fn render_kernels(plan: &HostShim) -> (PathBuf, Vec<String>) {
 /// A declaration opens at column zero with one of the two attributes that mark
 /// it, so a mention of either in prose (which is always inside a `//` comment) is
 /// not one, and neither is the `[[seam::device_fn]]` that opens an ordinary body.
-/// A miss here is loud rather than silent: `cpp_cpu/entries.cpp` names the
+/// A miss here is loud rather than silent: `ppf-cts-solver/entrypoints/entries.cpp` names the
 /// artifact it expects, so a declaration this test did not see fails the build
 /// at that include.
 ///
@@ -215,11 +215,17 @@ fn render_kernels(plan: &HostShim) -> (PathBuf, Vec<String>) {
 fn declares_entry(source: &Path) -> bool {
     let text = std::fs::read_to_string(source)
         .unwrap_or_else(|e| panic!("ppf-cts-compute: cannot read {}: {e}", source.display()));
-    text.lines().any(|line| {
-        line.starts_with("[[seam::args]]")
-            || line.starts_with("[[seam::entry]]")
-            || line.starts_with("[[seam::entry(")
-    })
+    text.lines().any(is_entry_declaration)
+}
+
+/// The lexical test [`declares_entry`] applies to each line: one of the two
+/// marking attributes at column zero. Public so a caller comparing this test
+/// against the transcompiler's own parser (`ppf-cts-solver/build.rs`) counts
+/// with this one rather than a copy of it.
+pub fn is_entry_declaration(line: &str) -> bool {
+    line.starts_with("[[seam::args]]")
+        || line.starts_with("[[seam::entry]]")
+        || line.starts_with("[[seam::entry(")
 }
 
 /// The two entry renderings of a kernel that declares one: the argument record
@@ -456,8 +462,7 @@ fn compile(plan: &HostShim, generated_root: &Path) -> String {
     // correct host behavior rather than a problem to fix. The unused-function
     // set is the `static` helpers a header defines and this translation unit
     // does not reach: measured with g++ 13.3 at `-Wall -Wextra`, `eigvalues3`,
-    // `eigvectors3x3` and `symm2x2` from that same header, plus `logging::info`
-    // from `common.hpp`. Silencing exactly these two keeps a warning from the
+    // `eigvectors3x3` and `symm2x2` from that same header. Silencing exactly these two keeps a warning from the
     // shim itself visible, which is the reason to leave the rest of the warning
     // set on.
     build.flag_if_supported("-Wno-unknown-pragmas");

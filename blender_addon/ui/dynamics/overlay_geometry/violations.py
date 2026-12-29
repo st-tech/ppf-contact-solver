@@ -43,6 +43,15 @@ def _build_violation_batches(scene, depsgraph, violations):
         # cool color and a lighter tint, so it reads as information about a
         # scene that builds rather than as a refusal.
         "existing_intersection": (0.1, 0.8, 1.0, 0.35),
+        # What Check Start Pose found, before anything is sent.
+        "start_crossing": (1.0, 0.1, 0.1, 0.6),
+        "start_too_close": (1.0, 0.5, 0.0, 0.6),
+        "start_off_pattern": (0.7, 0.3, 1.0, 0.6),
+        "start_over_strain": (1.0, 0.9, 0.0, 0.6),
+        "start_squeezed": (0.1, 0.9, 0.4, 0.6),
+        "start_blocked": (1.0, 0.2, 0.6, 0.6),
+        "start_refused": (1.0, 0.1, 0.4, 0.6),
+        "start_in_the_way": (0.4, 0.7, 1.0, 0.45),
     }
     LABELS = {
         "self_intersection": "Self-Intersections",
@@ -51,6 +60,14 @@ def _build_violation_batches(scene, depsgraph, violations):
         "sphere": "Sphere Violations",
         "runtime_intersection": "Runtime Intersection(s)",
         "existing_intersection": "Existing Intersections Allowed",
+        "start_crossing": "Crossing",
+        "start_too_close": "Too Close",
+        "start_off_pattern": "Off Pattern",
+        "start_over_strain": "Over Strain Limit",
+        "start_squeezed": "Squeezed",
+        "start_blocked": "Blocked Stitches",
+        "start_refused": "Refused",
+        "start_in_the_way": "In a Stitch's Way",
     }
     EDGE_THICKNESS = 0.006
 
@@ -109,6 +126,28 @@ def _build_violation_batches(scene, depsgraph, violations):
                         "text": f"{count} {label_text}",
                         "color": color[:3] + (1.0,),
                     })
+
+        elif vtype.startswith("start_"):
+            # Triangles, or a rod segment's two ends, already in Blender space.
+            tris = []
+            for row in violation.get("tris", []):
+                corners = [Vector(corner) for corner in row]
+                if len(corners) == 2:
+                    ribbon = _line_to_tris(corners[0], corners[1], EDGE_THICKNESS)
+                    tris.extend(ribbon[k:k + 3] for k in range(0, len(ribbon), 3))
+                else:
+                    tris.append(corners)
+            if tris:
+                batch = batch_for_shader(tri_shader, "TRIS",
+                                         {"pos": [c for tri in tris for c in tri]})
+                batches.append((batch, "TRIS", color))
+                labels.append({
+                    "pos_3d": (tris[0][0] + tris[0][1] + tris[0][2]) / 3.0 + Vector((0, 0, 0.05)),
+                    "text": f"{count} {label_text}",
+                    "color": color[:3] + (1.0,),
+                    # The kinds often share a spot: one line each, in pixels.
+                    "raise": 34 * sum(1 for label in labels if "raise" in label),
+                })
 
         elif vtype == "self_intersection":
             tri_verts = []

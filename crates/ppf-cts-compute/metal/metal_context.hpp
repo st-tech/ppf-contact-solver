@@ -3,10 +3,10 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
-// Device, command queue, compile options and command-buffer lifecycle for
+// Device, command queue, library loading and command-buffer lifecycle for
 // the Metal backend. Every other module in the backend reaches Metal through
-// this one, which is what keeps the single mathMode=Safe compile path and the
-// single status-plus-error check from being duplicated and drifting.
+// this one, which is what keeps the single status-plus-error check from being
+// duplicated and drifting.
 //
 // A Context is NOT thread safe. It is driven from the one thread that runs
 // the solver's step loop, matching the CUDA backend, and its id tables are
@@ -29,105 +29,34 @@ struct Context;
 // Creates the system default device and one command queue. Returns null and
 // fills 'err' if no Metal device exists. There is no fallback: a host with
 // no Metal device must fail loudly.
-//
-// 'log' is where this module's NON-FATAL messages go, and it is required
-// rather than optional because the obvious default is a defect. Anything this
-// process writes to stderr lands in the session's error.log, and the frontend
-// reports a run with a non-empty error.log as `*** Solver FAILED ***`
-// (frontend/_session_.py). So a message like "the pipeline cache was stale, I
-// recompiled" turns a slow start into a reported crash if it goes to stderr.
-// Passing the backend's own logging channel here is the only correct wiring,
-// and making it a parameter is what stops a later caller from omitting it.
-// Fatal paths still abort through stderr, which is exactly what that channel
-// is for.
-Context *context_create(void (*log)(const char *message), std::string *err);
+Context *context_create(std::string *err);
 void context_destroy(Context *ctx);
 
 const char *context_device_name(Context *ctx);
 unsigned long long context_max_buffer_length(Context *ctx);
-unsigned context_max_threads_per_threadgroup(Context *ctx);
 unsigned context_max_threadgroup_memory(Context *ctx);
-
-// Compiles MSL source into a library. ALWAYS uses mathMode Safe. Returns a
-// library id (>0) or 0 with 'err' filled.
-//
-// Also opens this library's on-disk pipeline archive (pipeline_cache.hpp),
-// keyed on the source, the device, the OS build and the math mode. A missing,
-// stale, corrupt or unusable archive is not an error: the library still
-// compiles and every pipeline below is created the way it was before the cache
-// existed.
-unsigned context_compile_library(Context *ctx, const char *source,
-                                 std::string *err);
 
 // Loads a PRE-BUILT `.metallib` from a path and registers it, returning a
 // library id (>0) or 0 with 'err' filled.
 //
-// THE DIFFERENCE FROM `context_compile_library` IS THAT NO SOURCE EXISTS HERE,
-// and that is what it is for. A backend that dispatches by kernel id binds
-// entry points by NAME out of a library the build produced, so it needs neither
-// a source string nor the segment order assembling one demands: `xcrun metal`
-// has a filesystem, each generated entry compiles offline as its own
-// translation unit with live includes, and `xcrun metallib` links the AIR.
-//
-// It registers NO PIPELINE ARCHIVE. That cache is keyed on source bytes, and
-// there are none; the archive it would want is keyed to a device and a driver
-// and cannot be shipped anyway, so a caller that wants one builds it the way
-// `context_compile_library` does. Pipeline creation is still the AIR-to-ISA
-// step and is still this backend's dominant startup cost.
+// NO SOURCE EXISTS HERE: the backend dispatches by kernel id and binds entry
+// points by NAME out of a library the build produced. `xcrun metal` has a
+// filesystem, each generated entry compiles offline as its own translation
+// unit with live includes, `xcrun metallib` links the AIR, and the math mode
+// is fixed by that compile (metal/Makefile).
 unsigned context_load_library(Context *ctx, const char *path,
                               std::string *err);
 
 // Builds a compute pipeline for 'fn_name' in the given library. Returns a
 // pipeline id (>0) or 0 with 'err' filled.
 //
-// Served from the library's pipeline archive when it is there. Creating a
-// compute pipeline state is the AIR to ISA step and is the backend's dominant
-// startup cost, so this is where the cache pays; a miss falls back PER
-// PIPELINE, so a partially invalidated archive costs only the pipelines it
-// lost.
+// Creating a compute pipeline state is the AIR to ISA step and is the
+// backend's dominant startup cost.
 unsigned context_make_pipeline(Context *ctx, unsigned library,
                                const char *fn_name, std::string *err);
 
-// Writes every dirty pipeline archive to disk. Call it once after the last
-// pipeline of the run has been created; the backend creates all of them during
-// initialize(), so that is the point.
-//
-// Nothing is written when every pipeline came out of an archive, which is the
-// steady state. A failure is reported through 'err' and returns false, and the
-// only consequence is that the next run misses, so a caller may log it and
-// continue. context_destroy flushes as well, in case a run ends before
-// reaching the explicit call.
-bool context_archive_flush(Context *ctx, std::string *err);
-
-// What the pipeline cache did this run. Reported as data rather than logged
-// here, because this module deliberately depends on nothing but Metal.
-//
-// 'pipeline_hits + pipeline_misses' is the number of pipelines created; a run
-// with no cache leaves both at zero and 'pipelines_uncached' non-zero.
-struct ShaderCacheReport {
-    unsigned libraries;           // libraries brought up, either way
-    unsigned libraries_prebuilt;  // of those, loaded from an offline .metallib
-    unsigned archives_loaded;     // archives found on disk and opened
-    unsigned archives_started;    // archives that began empty (key miss)
-    unsigned archives_written;    // archives serialized by the flush
-    unsigned pipeline_hits;       // pipelines taken from an archive
-    unsigned pipeline_misses;     // pipelines compiled, then archived
-    unsigned pipelines_uncached;  // pipelines compiled with no archive at all
-    double compile_ms;            // newLibraryWithSource, summed
-    double prebuilt_load_ms;      // newLibraryWithURL on a .metallib, summed
-    double archive_open_ms;       // finding and opening archives, summed
-    double pipeline_ms;           // pipeline creation, summed
-    double serialize_ms;          // writing archives, summed
-};
-void context_shader_cache_report(Context *ctx, ShaderCacheReport *out);
-
-// The directory the archives live in, or an empty string when the cache is
-// disabled (PPF_METAL_ARCHIVE=0) or has no home directory to use.
-const char *context_shader_cache_dir(Context *ctx);
-
-// The directory offline .metallib artifacts are read from, or "(disabled)".
-// $PPF_METAL_LIBRARY_DIR when set, otherwise the directory this backend's dylib
-// was loaded from, which is where the build installs the artifact.
+// The directory this backend's dylib was loaded from, which is where the build
+// installs the entry library, or "(disabled)" when the loader cannot name it.
 const char *context_prebuilt_library_dir(Context *ctx);
 
 // Device memory. The arena allocator (arena.hpp) is the intended caller: it
@@ -148,7 +77,6 @@ const char *context_prebuilt_library_dir(Context *ctx);
 unsigned context_new_buffer(Context *ctx, unsigned long long length,
                             std::string *err);
 void *context_buffer_contents(Context *ctx, unsigned buffer_id);
-unsigned long long context_buffer_length(Context *ctx, unsigned buffer_id);
 
 // Fills [offset, offset + length) of a buffer with a repeated byte, through a
 // blit encoder, then commits and waits and checks both halves exactly as
@@ -250,17 +178,5 @@ void context_abandon_command(Context *ctx, unsigned cmd);
 // that condition is keyed to kSynchronousExecution in backend/backend.mm
 // instead.
 unsigned context_live_commands(Context *ctx);
-
-// The two always-on numeric sentinels from plan Section 5. They cost
-// nothing and they are the only thing standing between a lost mathMode flag
-// and a silently wrong solver. Run both at startup; either failing is fatal.
-//   kahan:         a shader Kahan sum of [1e8, 1.0 x 4095] must return
-//                  100004096. Returning 100000000 means compensation was
-//                  optimized away, which is what fast math does.
-//   reassociation: (a+b)+c must DIFFER from a+(b+c) for a=1e8, b=-1e8, c=1.
-// The sentinel's own library, pipeline and two small buffers stay resident
-// for the life of the context (about 16 KB), since there is no teardown for
-// an individual object and the check runs once.
-bool context_check_math_mode(Context *ctx, std::string *err);
 
 }  // namespace metal_backend

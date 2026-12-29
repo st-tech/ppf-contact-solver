@@ -33,6 +33,74 @@ def linked_data_refusal(objects) -> str:
     ).format(objects=", ".join(held))
 
 
+def linked_action_refusal(objects) -> str:
+    """Why keyframes cannot be written for the *objects* a bake keys, or "".
+
+    A mesh's baked keys go into the action of its shape keys, a curve's into
+    the action of its data.
+    """
+    return _linked_actions(
+        (obj, obj.data.shape_keys if obj.type == "MESH" else obj.data)
+        for obj in objects
+    )
+
+
+def linked_data_action_refusal(obj) -> str:
+    """Why the keyframes of *obj*'s data (a mesh's vertex keys) cannot be
+    written or removed, or ""."""
+    return _linked_actions([(obj, obj.data)])
+
+
+def _linked_actions(owners) -> str:
+    """The refusal for every ``(object, owner of the keys)`` whose action
+    belongs to another .blend: Blender either skips a key there or takes the
+    change and drops it at save."""
+    held = []
+    for obj, owner in owners:
+        animation = None if owner is None else owner.animation_data
+        action = None if animation is None else animation.action
+        if action is not None and not action.is_editable:
+            held.append(f"{obj.name} ({action.name})")
+    if not held:
+        return ""
+    return iface_(
+        "The keyframes of {objects} go into an action linked from another "
+        ".blend (in brackets), so they would be lost. Make the action local "
+        "first, or unlink it."
+    ).format(objects=", ".join(held))
+
+
+def linked_object_action_refusal(objects) -> str:
+    """Why the keyframes of *objects* themselves (the action on the object, not
+    on its data) cannot be written, or ""."""
+    return _linked_actions((obj, obj) for obj in objects)
+
+
+def linked_key_removal_refusal(entries) -> str:
+    """Why keyframes cannot be removed, or "".
+
+    *entries* are ``(name, owner, doomed)``: the F-curves of *owner* for which
+    ``doomed(fcurve)`` is true are about to go. Out of an action linked from
+    another .blend they go only until the next load.
+    """
+    from .utils import get_id_fcurves
+
+    held = []
+    for name, owner, doomed in entries:
+        animation = owner.animation_data
+        action = None if animation is None else animation.action
+        if (action is not None and not action.is_editable
+                and any(doomed(fc) for fc in get_id_fcurves(owner))):
+            held.append(f"{name} ({action.name})")
+    if not held:
+        return ""
+    return iface_(
+        "The keyframes of {objects} are in an action linked from another "
+        ".blend (in brackets), so removing them would be undone when the file "
+        "is reopened. Make the action local first, or unlink it."
+    ).format(objects=", ".join(held))
+
+
 def shared_data_refusal(objects) -> str:
     """Why the data of *objects* cannot be written, or "" if it can.
 

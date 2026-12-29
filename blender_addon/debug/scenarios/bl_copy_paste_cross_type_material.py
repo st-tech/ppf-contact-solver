@@ -185,7 +185,8 @@ try:
     for name in locks:
         setattr(a, name, False)
         setattr(b, name, False)
-    all_scalar = sorted(set(all_scalar) - {"object_type"} - set(locks))
+    # The identity behind `fluid_sim`, which the paste carries as that parameter.
+    all_scalar = sorted(set(all_scalar) - {"object_type", "fluid_sim_name", "fluid_sim_uuid"} - set(locks))
 
     excluded = set(introspect.MATERIAL_CLIPBOARD_EXCLUDE)
     copyable = sorted(set(introspect.list_copyable_params(

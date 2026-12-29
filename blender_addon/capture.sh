@@ -190,7 +190,8 @@ OPTIONS
     --crop MODE         With --action: "changed" (default, the rectangle the
                         action changed: a popup or dialog), "section" (the
                         part of the sidebar it changed, over a plain
-                        viewport), "viewport", "sidebar" or "window".
+                        viewport), "viewport", "sidebar", "editor" (the
+                        largest editor, and one of its size beside it) or "window".
 
     -h, --help          Show this help and exit.
 
@@ -383,7 +384,7 @@ if [ "$PANEL_ONLY" -eq 1 ] && [ "${#ALL_PANELS[@]}" -eq 0 ] && [ "${#TARGETS[@]}
     exit 1
 fi
 
-case "$CROP" in changed|section|viewport|sidebar|window) ;; *) echo "Error: unknown --crop $CROP" >&2; exit 1 ;; esac
+case "$CROP" in changed|section|viewport|sidebar|editor|window) ;; *) echo "Error: unknown --crop $CROP" >&2; exit 1 ;; esac
 if [ -n "$ACTION" ] && [ ! -f "$ACTION" ]; then
     echo "Error: --action '$ACTION' does not exist" >&2; exit 1
 fi
@@ -502,22 +503,45 @@ def _open_closed_panels(panel_ids):
     bl_order is preserved across the round trip, so panels keep their
     place in the sidebar rather than jumping to the bottom.
     """
+    wanted = {}
     for pid in sorted(set(panel_ids)):
-        cls = getattr(bpy.types, pid, None)
-        if cls is None:
-            print(f"capture.sh: no panel {pid} to open")
-            continue
-        opts = set(getattr(cls, "bl_options", None) or set())
-        if "DEFAULT_CLOSED" not in opts:
-            continue
-        opts.discard("DEFAULT_CLOSED")
-        try:
-            bpy.utils.unregister_class(cls)
-            cls.bl_options = opts
-            bpy.utils.register_class(cls)
-            print(f"capture.sh: opened {pid}")
-        except Exception as e:
-            print(f"capture.sh: could not open {pid}: {e}")
+        # A panel inside another shows only while that one is open too.
+        while pid:
+            cls = getattr(bpy.types, pid, None)
+            if cls is None:
+                print(f"capture.sh: no panel {pid} to open")
+                break
+            wanted[pid] = cls
+            pid = getattr(cls, "bl_parent_id", "")
+    closed = [c for c in wanted.values()
+              if "DEFAULT_CLOSED" in (getattr(c, "bl_options", None) or set())]
+    # Unregistering a panel cuts off the panels inside it, so they go with it.
+    inside = [c for c in _addon_panels()
+              if getattr(c, "bl_parent_id", "") in {k.bl_idname for k in closed} and c not in closed]
+
+    def open_up(cls):
+        if cls in closed:
+            cls.bl_options = set(cls.bl_options) - {"DEFAULT_CLOSED"}
+            print(f"capture.sh: opened {cls.bl_idname}")
+    _register_again(closed + inside, open_up)
+
+
+def _addon_panels():
+    category = bpy.types.MAIN_PT_RemotePanel.bl_category
+    return [c for c in (getattr(bpy.types, n) for n in dir(bpy.types))
+            if getattr(c, "bl_category", "") == category and hasattr(c, "bl_idname")]
+
+
+def _register_again(classes, change):
+    """Unregister *classes*, change each, and register them, a panel before
+    the panels inside it."""
+    order = sorted(classes, key=lambda c: (bool(getattr(c, "bl_parent_id", "")),
+                                           getattr(c, "bl_order", 0)))
+    for cls in reversed(order):
+        bpy.utils.unregister_class(cls)
+    for cls in order:
+        change(cls)
+        bpy.utils.register_class(cls)
 
 
 def _setup_sidebar():
@@ -653,6 +677,11 @@ def _run_action():
             # to the next, which would be read as part of the section.
             area.spaces.active.overlay.show_overlays = False
             area.spaces.active.show_gizmo = False
+            # A section that opens pushes the panels below it down, and their
+            # headers would be read as part of the section too.
+            tailor = getattr(bpy.types, "TAILOR_PT_Tailor", None)
+            if tailor:
+                bpy.utils.unregister_class(tailor)
         cap.force_redraw(iterations=3)
         before = os.path.join(scratch, "before.png")
         cap.screenshot(before)
@@ -699,6 +728,13 @@ def _grab_action():
                                 threshold=5, roi=roi)
         elif CROP == "window":
             box = cap.Rect(0, 0, width, height)
+        elif CROP == "editor":
+            areas = bpy.context.window_manager.windows[0].screen.areas
+            a = max(areas, key=lambda a: a.width * a.height)
+            # With the one beside it, when the two share a workspace evenly.
+            pair = [b for b in areas if (b.y, b.height) == (a.y, a.height) and b.width > a.width // 2]
+            box = cap.Rect(min(b.x for b in pair), height - a.y - a.height,
+                           max(b.x + b.width for b in pair), height - a.y)
         else:
             _, _, r = _view3d_region("WINDOW" if CROP == "viewport" else "UI")
             box = cap.Rect(r.x, height - r.y - r.height, r.x + r.width, height - r.y)
@@ -747,14 +783,9 @@ def _hideable_poll(original):
     return classmethod(poll)
 
 def _make_hideable():
-    category = bpy.types.MAIN_PT_RemotePanel.bl_category
-    classes = [c for c in (getattr(bpy.types, n) for n in dir(bpy.types))
-               if getattr(c, "bl_category", "") == category and hasattr(c, "bl_idname")]
-    for cls in sorted(classes, key=lambda c: getattr(c, "bl_order", 0)):
-        original = cls.__dict__.get("poll")
-        bpy.utils.unregister_class(cls)
-        cls.poll = _hideable_poll(original)
-        bpy.utils.register_class(cls)
+    def hideable(cls):
+        cls.poll = _hideable_poll(cls.__dict__.get("poll"))
+    _register_again(_addon_panels(), hideable)
 
 def _do_capture():
     _make_hideable()
@@ -828,7 +859,12 @@ def _do_capture():
     for panel, items in by_panel.items():
         # Hide every addon panel EXCEPT the target one
         _HIDDEN.clear()
-        _HIDDEN.update(p for p in all_addon_panels if p != panel)
+        # and the panels it is inside.
+        shown, pid = set(), panel
+        while pid:
+            shown.add(pid)
+            pid = getattr(getattr(bpy.types, pid, None), "bl_parent_id", "")
+        _HIDDEN.update(p for p in all_addon_panels if p not in shown)
         _HIDDEN.update(p for p in HIDE_PANELS if p)
 
         cap.force_redraw(iterations=5)
@@ -1233,7 +1269,7 @@ results = data.get('results', [])
 
 from PIL import Image as _Image
 
-def _optimize(path):
+def _optimize(path, colors=32):
     '''Palette-quantize + optimize a PNG in place.
     UI screenshots are mostly flat colors, so 32 colors is visually
     lossless for typical addon panels and ~4x smaller than truecolor PNG.
@@ -1241,7 +1277,9 @@ def _optimize(path):
     try:
         src_size = os.path.getsize(path)
         img = _Image.open(path).convert('RGB')
-        q = img.quantize(colors=32, method=_Image.Quantize.FASTOCTREE)
+        q = img.quantize(colors=colors, method=_Image.Quantize.FASTOCTREE)
+        # The octree sends a rare color to entry 0. This picks the nearest entry.
+        q = img.quantize(palette=q, dither=_Image.Dither.NONE)
         q.save(path, optimize=True)
         dst_size = os.path.getsize(path)
         return src_size, dst_size
@@ -1261,7 +1299,7 @@ for r in results:
         baseline = os.path.join(scratch, r.get('baseline', 'baseline.png'))
         out_path = os.path.join(outdir, r['file'])
         _Image.open(baseline).crop(tuple(crop.expand(8))).save(out_path)
-        s0, s1 = _optimize(out_path)
+        s0, s1 = _optimize(out_path, 256 if '$CROP' == 'editor' else 32)
         size_note = f'{s0//1024}K->{s1//1024}K' if isinstance(s1, int) else str(s1)
         print(f'  [+] {panel:30s} {r[\"file\"]} ({size_note})')
         continue

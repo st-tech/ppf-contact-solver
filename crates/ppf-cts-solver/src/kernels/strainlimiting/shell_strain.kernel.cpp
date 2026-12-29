@@ -171,7 +171,123 @@ shell_strain_diff_table(const Vec2f &shifted_sigma,
                                       shifted_sigma, limit);
 }
 
-// THE WHOLE LIMITER IN ONE KERNEL, which is what
+// The part of a woven face's limit, before it, that the limit's barrier acts
+// in. Below it the cloth is the membrane's: yarns turn on each other freely until
+// they jam, and a barrier from zero on, which a face without a shear limit has,
+// would hold the bias stiff at any limit.
+[[seam::device_fn]] inline float shell_woven_band(float limit) {
+    return 0.25f * limit;
+}
+
+// The limiter of a woven face, against its deformation gradient: a barrier on the
+// strain along warp, one along weft, and one on the sine of the shear angle.
+// `stretch_scale` and `shear_scale` are the stiffnesses the two kinds take. The
+// shear's Hessian is the outer product of its gradient alone, positive
+// semidefinite as it stands.
+[[seam::device_fn]] inline void shell_woven_limit(
+    const Mat3x2f &deformation, const Vec2f &stretch, float shear, float limit,
+    float shear_limit, float stretch_scale, float shear_scale, Barrier barrier,
+    Mat3x2f &force, Mat6x6f &hessian) {
+    force = Mat3x2f::Zero();
+    hessian = Mat6x6f::Zero();
+    const Vec3f fiber[2] = {deformation.col(0).normalized(),
+                            deformation.col(1).normalized()};
+    const float inverse_norm[2] = {fmath::div(1.0f, stretch[0] + 1.0f),
+                                   fmath::div(1.0f, stretch[1] + 1.0f)};
+    for (unsigned i = 0; i < 2; ++i) {
+        const float gap = limit - stretch[i];
+        const float band = shell_woven_band(limit);
+        if (gap < band) {
+            const float slope = -barrier_gradient(gap, band, 0.0f, barrier);
+            const float curvature = barrier_curvature(gap, band, 0.0f, barrier);
+            const Mat3x3f along = fiber[i] * fiber[i].transpose();
+            const Vec3f pull = stretch_scale * slope * fiber[i];
+            const Mat3x3f block =
+                stretch_scale *
+                (curvature * along +
+                 slope * inverse_norm[i] * (Mat3x3f::Identity() - along));
+            for (unsigned row = 0; row < 3; ++row) {
+                force(row, i) += pull[row];
+                for (unsigned column = 0; column < 3; ++column) {
+                    hessian(3 * i + row, 3 * i + column) += block(row, column);
+                }
+            }
+        }
+    }
+    const float gap = shear_limit - fmath::abs(shear);
+    const float band = shell_woven_band(shear_limit);
+    if (gap < band) {
+        const float slope = -barrier_gradient(gap, band, 0.0f, barrier);
+        const float curvature = barrier_curvature(gap, band, 0.0f, barrier);
+        const float sign = shear > 0.0f ? 1.0f : -1.0f;
+        const Vec3f by_warp =
+            sign * inverse_norm[0] * (fiber[1] - shear * fiber[0]);
+        const Vec3f by_weft =
+            sign * inverse_norm[1] * (fiber[0] - shear * fiber[1]);
+        Vec6f direction;
+        for (unsigned row = 0; row < 3; ++row) {
+            direction[row] = by_warp[row];
+            direction[3 + row] = by_weft[row];
+            force(row, 0) += shear_scale * slope * by_warp[row];
+            force(row, 1) += shear_scale * slope * by_weft[row];
+        }
+        for (unsigned row = 0; row < 6; ++row) {
+            for (unsigned column = 0; column < 6; ++column) {
+                hessian(row, column) += shear_scale * curvature *
+                                        direction[row] * direction[column];
+            }
+        }
+    }
+}
+
+// The limiter of a woven face, from its deformation gradient to the scatter.
+[[seam::device_fn]] inline void shell_woven_embed(
+    const Mat3x2f &gradient_f, const Vec3f &current0, const Vec3f &current1,
+    const Vec3f &current2, const unsigned *face_slots,
+    const Mat2x2f &inverse_rest, const FaceProp &prop, const FaceParam &param,
+    unsigned barrier, const unsigned *reference_index,
+    const unsigned *reference_offset, const float *reference_value,
+    unsigned reference_rows, compute::atomic_float_t *force,
+    const unsigned *fixed_index, const unsigned *fixed_offset,
+    compute::atomic_float_t *fixed_value, unsigned row_count,
+    compute::atomic_uint_t *refused, unsigned *witness, unsigned element) {
+    const float limit = shell_effective_strain_limit(
+        param.strainlimit, param.shrink_x, param.shrink_y);
+    Vec2f stretch;
+    float shear;
+    shell_woven_strain(gradient_f, stretch, shear);
+    const float size = fmath::abs(shear);
+    if (!(limit - stretch.maxCoeff() < shell_woven_band(limit)) &&
+        !(param.shear_limit - size < shell_woven_band(param.shear_limit))) {
+        return;
+    }
+    const float stretch_scale = shell_strain_stiffness_gated(
+        current0, current1, current2, face_slots, element, reference_index,
+        reference_offset, reference_value, reference_rows, prop.mass, stretch,
+        limit);
+    const float shear_scale = shell_strain_stiffness_gated(
+        current0, current1, current2, face_slots, element, reference_index,
+        reference_offset, reference_value, reference_rows, prop.mass,
+        Vec2f(size, size), param.shear_limit);
+    Mat3x2f force_f;
+    Mat6x6f hessian_f;
+    shell_woven_limit(gradient_f, stretch, shear, limit, param.shear_limit,
+                      stretch_scale, shear_scale,
+                      static_cast<Barrier>(barrier), force_f, hessian_f);
+    const Mat3x3f gradient_x = face_convert_force(force_f, inverse_rest);
+    const Mat9x9f hessian_x = face_convert_hessian(hessian_f, inverse_rest);
+    Vec3u triple;
+    unsigned slots[3];
+    for (unsigned k = 0; k < 3u; ++k) {
+        slots[k] = face_slots[3u * element + k];
+        triple[k] = slots[k];
+    }
+    face_atomic_embed_force(triple, gradient_x, force);
+    fixed_push_blocks_thread(slots, hessian_x.m, 3u, fixed_index, fixed_offset,
+                             fixed_value, row_count, refused, witness);
+}
+
+// THE WHOLE LIMITER IN ONE KERNEL, which is what the reference's
 // `embed_strainlimiting_force_hessian` is: one `DISPATCH_START(shell_face_count)`
 // running the gate, the deformation gradient, the SVD, the diff table, the
 // stiffness, the force and Hessian and both embeds. Splitting those steps into
@@ -235,6 +351,14 @@ shell_strain_diff_table(const Vec2f &shifted_sigma,
     }
     const Mat3x2f gradient_f =
         face_deformation_gradient(x0, x1, x2, inverse_rest);
+    if (param.shear_limit > 0.0f) {
+        shell_woven_embed(gradient_f, current0, current1, current2, face_slots,
+                          inverse_rest, prop, param, barrier, reference_index,
+                          reference_offset, reference_value, reference_rows,
+                          force, fixed_index, fixed_offset, fixed_value,
+                          row_count, refused, witness, element);
+        return;
+    }
     Mat3x2f u;
     Vec2f shifted_sigma;
     Mat2x2f vt;

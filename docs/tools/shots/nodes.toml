@@ -1,0 +1,160 @@
+[[shot]]
+image = "workflow/node_editor.png"
+panel = "WINDOW"
+shows = ["NODES_PT_ppf_setup"]
+action = "open_node_editor.py"
+crop = "editor"
+
+[[shot]]
+image = "workflow/node_maps.png"
+panel = "WINDOW"
+action = "open_node_maps.py"
+crop = "editor"
+
+[[shot]]
+image = "workflow/node_actions.png"
+panel = "WINDOW"
+action = "open_node_actions.py"
+env = { PPF_BLENDER_WINDOW = "1600x700" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_add_menu.png"
+panel = "WINDOW"
+pre = "node_editor_scene.py"
+action = "open_node_add_menu.py"
+
+[[shot]]
+image = "nodes/objects.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Output,Objects", PPF_NODE_COLUMNS = "3", PPF_BLENDER_WINDOW = "1100x560" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/group.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Group", PPF_NODE_COLUMNS = "4", PPF_BLENDER_WINDOW = "1300x620" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/pins.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Pins", PPF_NODE_COLUMNS = "2", PPF_BLENDER_WINDOW = "800x520" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/object_settings.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Object Settings", PPF_NODE_COLUMNS = "5", PPF_BLENDER_WINDOW = "1500x800" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/scene.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Scene", PPF_NODE_COLUMNS = "5", PPF_BLENDER_WINDOW = "1500x1100" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/values.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Value,Input", PPF_NODE_COLUMNS = "5", PPF_BLENDER_WINDOW = "1400x700" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/maps.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Maps", PPF_NODE_COLUMNS = "3", PPF_BLENDER_WINDOW = "1000x720" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/math.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Math", PPF_NODE_COLUMNS = "5", PPF_BLENDER_WINDOW = "1500x900" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/graph_actions.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Graph,Actions", PPF_NODE_COLUMNS = "3", PPF_BLENDER_WINDOW = "1000x520" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_varies.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "varies", PPF_BLENDER_WINDOW = "1500x700" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_pin.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "pin", PPF_BLENDER_WINDOW = "1500x800" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_check.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "check", PPF_BLENDER_WINDOW = "1600x700" }
+crop = "editor"
+
+[[shot]]
+image = "workflow/node_error.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "error", PPF_BLENDER_WINDOW = "1300x600" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_scene.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "scene", PPF_BLENDER_WINDOW = "1100x900" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "nodes/force.png"
+panel = "WINDOW"
+action = "open_node_gallery.py"
+env = { PPF_NODE_CATEGORIES = "Force", PPF_NODE_COLUMNS = "3", PPF_BLENDER_WINDOW = "1000x560" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_force.png"
+panel = "WINDOW"
+action = "open_node_example.py"
+env = { PPF_NODE_EXAMPLE = "force", PPF_BLENDER_WINDOW = "1600x700" }
+crop = "editor"
+trim = true
+
+[[shot]]
+image = "workflow/node_review.png"
+panel = "WINDOW"
+pre = "node_review_scene.py"
+action = "open_node_review.py"
+crop = "changed"

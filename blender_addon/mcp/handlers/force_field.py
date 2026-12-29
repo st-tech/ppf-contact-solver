@@ -24,6 +24,7 @@ def _settings(state) -> dict:
     }
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_force_field_settings
 @mcp_handler
 def get_force_field_settings():
@@ -91,6 +92,55 @@ def get_force_field_settings():
     }
 
 
+def _checked_settings(
+    state, collection=None, script_text=None, script_source=None,
+    visualize=None, preview_resolution=None, new_script=False,
+):
+    """Every refusal of set_force_field_settings, and the collection and Text
+    it chooses. The node editor's Check asks it too."""
+
+    def lookup(kind, name):
+        if name == "":
+            return None
+        found = getattr(bpy.data, kind).get(name)
+        if found is None:
+            raise MCPError(f"no {kind[:-1]} named {name!r}")
+        return found
+
+    if preview_resolution is not None and (
+        len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution)
+    ):
+        raise MCPError(
+            "preview_resolution takes three counts, each at least 2, got "
+            f"{preview_resolution!r}")
+    shown = state.force_field_visualize if visualize is None else visualize
+    # get_force_field_settings reports the resolution while it is not drawn, so
+    # writing the report back names it; the value it holds is not a change.
+    if (
+        preview_resolution is not None
+        and not shown
+        and [int(v) for v in preview_resolution]
+        != list(state.force_field_preview_resolution)
+    ):
+        _refuse_unshown(
+            ["preview_resolution"], "while visualize is on",
+            "pass visualize true, which the same call may",
+        )
+    if new_script and script_text is not None:
+        raise MCPError("new_script creates the script, so script_text cannot name one")
+    chosen_collection = None if collection is None else lookup("collections", collection)
+    chosen_text = None if script_text is None else lookup("texts", script_text)
+    if script_source is not None and not new_script:
+        target = state.force_field_script if script_text is None else chosen_text
+        if target is not None and target.library is not None:
+            raise MCPError(
+                f"Text {target.name!r} is linked from another .blend, so source "
+                "written into it is lost when the file is reopened; edit it in "
+                "that file, or pass new_script"
+            )
+    return chosen_collection, chosen_text
+
+
 # [feature] tool:set_force_field_settings
 @mcp_handler
 def set_force_field_settings(
@@ -113,7 +163,7 @@ def set_force_field_settings(
     - Shape: Point or Plane only. Falloff: Sphere, Tube or Cone; weight W from Falloff Power, Min and Max Distance. A Cone's Radial Min and Max are degrees. Z Direction keeps one side of the XY plane.
     - Gravitation multiplies by 1/d^2, unbounded by Min Distance. A vertex exactly at the center or plane stops the run with an error naming the field.
     - Force: s W toward or away from the center (a Plane pushes from its plane), in m/s^2.
-    - Wind: air velocity s W m/s along Z, through air drag. Needs positive Air Density. Flow and Wind Factor are unused.
+    - Wind: air velocity s W m/s along Z, through air drag. Needs positive Air Drag. Flow and Wind Factor are unused.
     - Vortex: a Point swirls at `s W |p|` around Z, Strength in 1/s^2, p in the field's frame. Inflow damps velocity by Inflow W. A Plane drives velocity toward swirl s F(r) r (Strength in 1/s), always damping.
     - Turbulence: this add-on's own noise, swirls Size across, in m/s^2. Size 0 is refused.
     - Magnetic: s W (v x t) on a Point (t: tangent around Z), s W (v x z) on a Plane, in 1/s. Cloth at rest feels nothing.
@@ -188,46 +238,9 @@ def set_force_field_settings(
             "(get_force_field_settings reads them)"
         )
     state = get_addon_data(bpy.context.scene).state
-
-    def lookup(kind, name):
-        if name == "":
-            return None
-        found = getattr(bpy.data, kind).get(name)
-        if found is None:
-            raise MCPError(f"no {kind[:-1]} named {name!r}")
-        return found
-
-    if preview_resolution is not None and (
-        len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution)
-    ):
-        raise MCPError(
-            "preview_resolution takes three counts, each at least 2, got "
-            f"{preview_resolution!r}")
-    shown = state.force_field_visualize if visualize is None else visualize
-    # get_force_field_settings reports the resolution while it is not drawn, so
-    # writing the report back names it; the value it holds is not a change.
-    if (
-        preview_resolution is not None
-        and not shown
-        and [int(v) for v in preview_resolution]
-        != list(state.force_field_preview_resolution)
-    ):
-        _refuse_unshown(
-            ["preview_resolution"], "while visualize is on",
-            "pass visualize true, which the same call may",
-        )
-    if new_script and script_text is not None:
-        raise MCPError("new_script creates the script, so script_text cannot name one")
-    chosen_collection = None if collection is None else lookup("collections", collection)
-    chosen_text = None if script_text is None else lookup("texts", script_text)
-    if script_source is not None and not new_script:
-        target = state.force_field_script if script_text is None else chosen_text
-        if target is not None and target.library is not None:
-            raise MCPError(
-                f"Text {target.name!r} is linked from another .blend, so source "
-                "written into it is lost when the file is reopened; edit it in "
-                "that file, or pass new_script"
-            )
+    chosen_collection, chosen_text = _checked_settings(
+        state, collection, script_text, script_source, visualize,
+        preview_resolution, new_script)
 
     if collection is not None:
         state.force_field_collection = chosen_collection
@@ -305,6 +318,7 @@ def _require_targets_shown(scene, state, source) -> None:
             [source.name], "for a field Transfer can send", str(refusal))
 
 
+# [node] force_field_target
 # [feature] tool:set_force_field_targets
 @mcp_handler
 def set_force_field_targets(source: str, group_uuids: Optional[list[str]] = None):

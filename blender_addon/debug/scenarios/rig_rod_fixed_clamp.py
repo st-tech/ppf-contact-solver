@@ -80,7 +80,7 @@ PULL = 1.0e4               # N/m, the control clamp's spring: stiff enough that 
 DT = 1e-2
 FPS = 60.0
 FRAMES = 150
-AIR = 0.2                  # times a vertex's mass: about critical damping for this rod at DT
+AIR = 0.2                  # times a vertex's mass: about critical damping for this rod
 DISCRETE_TOLERANCE = 0.03  # relative, of the tip drop, against the elastica: the discrete rod droops about 2 %
                            # more, its clamp's edge being uncertain by about half a segment
 CLAMP_AGREEMENT = 0.01     # relative, of the tip drop, between the two clamps

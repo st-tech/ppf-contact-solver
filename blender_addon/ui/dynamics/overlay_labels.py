@@ -15,7 +15,8 @@ def draw_overlay_labels(overlay_cache):
     op_labels = overlay_cache.get("op_labels", [])
     vel_labels = overlay_cache.get("velocity_labels", [])
     violation_labels = (overlay_cache.get("violation_labels", [])
-                        + overlay_cache.get("exemption_labels", []))
+                        + overlay_cache.get("exemption_labels", [])
+                        + overlay_cache.get("start_labels", []))
     if not dir_labels and not op_labels and not vel_labels and not violation_labels:
         return
 
@@ -86,6 +87,6 @@ def _draw_centered_labels(font_id, region, rv3d, labels, size, lift):
             r, g, b, a = data["color"]
             text = data["text"]
             tw, _th = blf.dimensions(font_id, text)
-            blf.position(font_id, center_2d.x - tw / 2, center_2d.y + lift, 0)
+            blf.position(font_id, center_2d.x - tw / 2, center_2d.y + lift + data.get("raise", 0), 0)
             blf.color(font_id, r, g, b, a)
             blf.draw(font_id, text)

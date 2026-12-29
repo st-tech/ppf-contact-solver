@@ -44,6 +44,7 @@ def _resolve(self, context):
     return group, spec, allowance_objects(group, spec)
 
 
+# [node] allow_intersection
 # [feature] op:object.add_intersection_allowance_objects
 @refuse_when_unavailable
 class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
@@ -111,6 +112,7 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
         return {"FINISHED"}
 
 
+# [node] allow_intersection
 # [feature] op:object.remove_intersection_allowance_object
 class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
     """Remove the selected object from this allowance"""
@@ -144,6 +146,7 @@ class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
         return {"FINISHED"}
 
 
+# [node] allow_intersection
 # [feature] op:object.clear_intersection_allowance_objects
 class OBJECT_OT_ClearIntersectionAllowanceObjects(Operator):
     """Remove every object from this allowance"""

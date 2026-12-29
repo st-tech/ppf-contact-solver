@@ -17,6 +17,15 @@
 #      the object has a deformation cache, and not before or after.
 #   E. capture_names_the_ops_it_replaces -- capture_static_deformation warns
 #      when the object has static ops.
+#   F. named_file_is_written_on_a_bound_row -- the Save button given a file
+#      and an entry writes those, not the entry the row is bound to.
+#   G. dialog_of_a_replaced_group_is_refused -- a profile dialog accepted
+#      after its group left the slot reads and writes nothing.
+#   H. confirm_for_another_group_is_refused -- Delete Group accepted after
+#      the slot it was opened on holds another group deletes nothing.
+#   I. confirm_for_another_target_is_refused -- Bake Animation, Convert To
+#      Solid Particle Mesh and a repair accepted after what they were opened
+#      on changed do nothing.
 
 from __future__ import annotations
 
@@ -122,9 +131,60 @@ try:
               {"mcp": over_mcp.get("message"), "panel": panel_error[-300:],
                "unchanged": read(keyed) == original})
 
+    bound = read(keyed)
+    named = os.path.join(folder, "named.toml")
+    # The row is bound to `path` or `keyed` by now; either way it stays as it is.
+    held_before = read(path)
+    bpy.ops.object.save_material_profile(
+        "EXEC_DEFAULT", group_index=0, filepath=named, entry_name="Denim")
+    mcp_check(result, "F_named_file_is_written_on_a_bound_row",
+              os.path.exists(named) and set(parse(named)) == {"Denim"}
+              and read(keyed) == bound and read(path) == held_before,
+              {"named": parse(named)})
+
+    refusals = []
+    for operator in (bpy.ops.object.save_material_profile,
+                     bpy.ops.object.open_material_profile):
+        stale = os.path.join(folder, "stale.toml")
+        try:
+            operator("EXEC_DEFAULT", group_index=0, filepath=stale,
+                     group_uuid="a-group-since-deleted")
+            refusals.append("ran")
+        except RuntimeError as exc:
+            refusals.append(str(exc))
+    mcp_check(result, "G_dialog_of_a_replaced_group_is_refused",
+              all("deleted or replaced" in text for text in refusals)
+              and not os.path.exists(stale),
+              {"refusals": [text[-200:] for text in refusals]})
+
+    kept = str(call("get_active_groups"))
+    try:
+        bpy.ops.object.delete_group("EXEC_DEFAULT", group_index=0,
+                                    opened_for="a-group-since-deleted")
+        refusal = "ran"
+    except RuntimeError as exc:
+        refusal = str(exc)
+    mcp_check(result, "H_confirm_for_another_group_is_refused",
+              "has changed" in refusal and cloth in str(call("get_active_groups"))
+              and cloth in kept,
+              {"refusal": refusal[-200:]})
+
     bpy.ops.mesh.primitive_cube_add(size=0.5)
     cube = bpy.context.active_object
     cube.name = "Collider"
+    refusals = []
+    for operator, extra in ((bpy.ops.object.bake_animation, {"group_index": 0}),
+                            (bpy.ops.ppf.convert_to_particle_mesh, {}),
+                            (bpy.ops.object.merge_by_distance, {"acknowledge": True})):
+        try:
+            operator("EXEC_DEFAULT", opened_for="something-else", **extra)
+            refusals.append("ran")
+        except RuntimeError as exc:
+            refusals.append(str(exc))
+    mcp_check(result, "I_confirm_for_another_target_is_refused",
+              all("has changed" in text for text in refusals)
+              and len(cube.data.vertices) == 8 and len(cube.data.polygons) == 6,
+              {"refusals": [text[-200:] for text in refusals]})
     static = call("create_group", {"name": "Col", "type": "STATIC"})["group_uuid"]
     call("add_objects_to_group", {"group_uuid": static, "object_names": ["Collider"]})
     where = {"group_uuid": static, "object_name": "Collider"}

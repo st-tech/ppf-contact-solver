@@ -14,10 +14,10 @@
 //
 // `enum class Model` in data_records.hpp is the source of this numbering: each
 // value below is the position of the matching enumerator there, and the two
-// must move together. The list is restated here because the Metal shader is
-// handed one concatenated string in which a record header need not appear, so a
-// shader knows an element's model only as the `unsigned` its parameter record
-// carries, and because MSL rejects a `constexpr` variable at program scope,
+// must move together. The list is restated here because this body includes no
+// record header, so it knows an element's model only as the `unsigned` its
+// parameter record carries, and because MSL rejects a `constexpr` variable at
+// program scope,
 // which is why these are enumerators with a fixed underlying type rather than
 // constants.
 //

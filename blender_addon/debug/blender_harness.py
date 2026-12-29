@@ -519,22 +519,49 @@ _BOOTSTRAP_TEMPLATE = """\
 import bpy, sys, json, traceback
 
 # A scenario that never writes its result leaves a Blender with nothing to
-# say: no exit, no output. faulthandler's watchdog is C code that needs no
-# GIL, so it can still print every thread's Python stack when the main thread
-# sits inside a native call. It writes to stderr (blender_stderr.log, which a
-# failing result carries): on a fatal signal, every {dump_every:g} s of the
-# process's life (the only way on Windows), and on SIGUSR1 (POSIX), which the
-# harness sends when its wait for the result runs out.
+# say: no exit, no output. faulthandler can print every thread's Python stack
+# to stderr (blender_stderr.log, which a failing result carries): on a fatal
+# signal, and when the harness's wait for the result runs out. NEVER ON A
+# TIMER OF ITS OWN: the dump reads the stacks of running threads, and one that
+# hits a healthy Blender can crash it (dumped every 20 ms, Blender segfaulted
+# in 6 runs of 6). On POSIX the harness sends SIGUSR1 at its deadline; Windows
+# has no such signal, so _arm_deadline_dump sets one dump just before it.
 import faulthandler
 faulthandler.enable(all_threads=True)
-faulthandler.dump_traceback_later({dump_every!r}, repeat=True)
 if hasattr(faulthandler, "register"):
     import signal
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
+# Every worker on a box shares one extensions directory, and the warmup has
+# installed the wheels there already. Blender syncs them again whenever an
+# add-on is disabled or enabled through its preferences: a disable deletes the
+# wheels and an enable writes them anew, under workers that are importing them,
+# which then die of a bus error. So a worker never syncs them. An add-on reload
+# still unregisters and registers as it does for a user.
+import addon_utils
+if not hasattr(addon_utils, "_extension_sync_wheels"):
+    raise RuntimeError("bootstrap: this Blender has no addon_utils._extension_sync_wheels to hold still")
+addon_utils._extension_sync_wheels = lambda *args, **kwargs: None
+
 PROBE_DIR = {probe_dir!r}
 RESULT_PATH = {result_path!r}
 DRIVER_PATH = {driver_path!r}
+DEADLINE_PATH = {deadline_path!r}
+
+
+def _arm_deadline_dump():
+    if hasattr(faulthandler, "register"):
+        return
+    import time
+    try:
+        with open(DEADLINE_PATH, encoding="utf-8") as f:
+            deadline = float(f.read())
+    except (OSError, ValueError) as exc:
+        print(f"bootstrap: no result deadline, so a hang leaves no stacks: {{exc}}",
+              file=sys.stderr, flush=True)
+        return
+    faulthandler.dump_traceback_later(
+        max(deadline - {dump_lead!r} - time.time(), 1.0))
 
 
 def _write_result(result):
@@ -610,6 +637,7 @@ def _start():
             "PROBE_DIR": PROBE_DIR,
             "RESULT_PATH": RESULT_PATH,
         }}
+        _arm_deadline_dump()
         exec(driver_src, exec_globals)
 
         # A driver that has to be answered FROM OUTSIDE Blender (another
@@ -758,8 +786,13 @@ else:
 """
 
 
-# Seconds between the stack dumps a running Blender prints on its own.
-THREAD_DUMP_EVERY_S = 300.0
+# How long before the harness's deadline a Blender that cannot be signalled
+# (Windows) prints its stacks.
+DUMP_LEAD_S = 10.0
+
+
+def _deadline_path(spec: BlenderSpec) -> str:
+    return os.path.join(spec.workspace, "result_deadline")
 
 
 def _bootstrap_source(spec: BlenderSpec) -> str:
@@ -767,7 +800,8 @@ def _bootstrap_source(spec: BlenderSpec) -> str:
         probe_dir=spec.probe_dir,
         result_path=spec.result_path,
         driver_path=spec.driver_path,
-        dump_every=THREAD_DUMP_EVERY_S,
+        deadline_path=_deadline_path(spec),
+        dump_lead=DUMP_LEAD_S,
     )
 
 
@@ -793,6 +827,10 @@ def spawn(spec: BlenderSpec) -> subprocess.Popen:
     # (which reads back as utf-8) chokes on byte 0x97.
     with open(spec.driver_path, "w", encoding="utf-8") as f:
         f.write(spec.driver_source)
+
+    # An earlier Blender's deadline is not this one's.
+    if os.path.exists(_deadline_path(spec)):
+        os.remove(_deadline_path(spec))
 
     # Drop the bootstrap onto disk so Blender's --python flag can find it.
     bootstrap_path = os.path.join(spec.workspace, "bootstrap.py")
@@ -926,6 +964,9 @@ def wait_for_result(spec: BlenderSpec, proc: subprocess.Popen, *,
     cleanup handle the stuck process.
     """
     import json
+    # For the bootstrap of a Blender that cannot be signalled at the deadline.
+    with open(_deadline_path(spec), "w", encoding="utf-8") as f:
+        f.write(repr(time.time() + timeout))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if os.path.exists(spec.result_path):
@@ -969,7 +1010,7 @@ def _explain_hang(proc: subprocess.Popen, spec: BlenderSpec) -> None:
     """Make a Blender that missed its deadline say where it is.
 
     SIGUSR1 makes its bootstrap print every thread's Python stack to stderr
-    (Windows has no such signal; the periodic dump covers it). The kernel's
+    (Windows has no such signal; see _arm_deadline_dump in the bootstrap). The kernel's
     view of each thread (state, and the call it sleeps in) is appended after
     it: a stack that ends in a bpy call does not say whether that call is
     spinning, waiting on a lock or stopped by a signal, and /proc does.

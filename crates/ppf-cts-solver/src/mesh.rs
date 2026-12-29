@@ -19,6 +19,17 @@ pub struct MeshInfo {
     pub rod_count: usize,
 }
 
+impl MeshInfo {
+    /// Whether this mesh was built from exactly these rods, faces and tets.
+    /// The rods lead `edge` (see `compute_edge`).
+    pub fn has_elements(&self, rod: &Matrix2xX<usize>, face: &Matrix3xX<usize>, tet: &Matrix4xX<usize>) -> bool {
+        self.rod_count == rod.ncols()
+            && self.edge.columns(0, self.rod_count) == *rod
+            && self.face == *face
+            && self.tet == *tet
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct VertexNeighbor {
     pub face: Vec<Vec<usize>>,
@@ -361,6 +372,24 @@ fn count_interior_verts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_knows_its_elements_from_a_renumbered_copy() {
+        let rod = Matrix2xX::<usize>::from_column_slice(&[0, 1]);
+        let face = Matrix3xX::<usize>::from_column_slice(&[2, 3, 4, 2, 4, 5]);
+        let tet = Matrix4xX::<usize>::from_column_slice(&[2, 3, 4, 5]);
+        let mesh = Mesh::new(rod.clone(), face.clone(), tet.clone(), 0, 6).mesh;
+        assert!(mesh.has_elements(&rod, &face, &tet));
+        // The same shapes with two vertices swapped: every count agrees.
+        let swap = |v: usize| match v {
+            2 => 3,
+            3 => 2,
+            v => v,
+        };
+        assert!(!mesh.has_elements(&rod, &face.map(swap), &tet.map(swap)));
+        assert!(!mesh.has_elements(&Matrix2xX::from_column_slice(&[1, 0]), &face, &tet));
+        assert!(!mesh.has_elements(&Matrix2xX::zeros(0), &face, &tet));
+    }
 
     #[test]
     fn compute_edge_emits_edges_in_face_walk_order() {

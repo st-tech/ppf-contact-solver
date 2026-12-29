@@ -64,7 +64,35 @@ _LIST_SOLVER_KEYS = {
     "AIR_DENSITY": "air-density",
     "AIR_FRICTION": "air-friction",
     "VERTEX_AIR_DAMP": "isotropic-air-friction",
+    "STEP_SIZE": "dt",
 }
+
+
+# The keyframe types of the settings that Real Air has values of its own for.
+REAL_AIR_REPLACES = ("AIR_DENSITY", "AIR_FRICTION")
+
+# The keyframe type of each setting that another one can stand in for.
+REPLACEABLE_SETTINGS = {
+    "gravity": "GRAVITY", "gravity_3d": "GRAVITY",
+    "air_density": "AIR_DENSITY", "air_friction": "AIR_FRICTION",
+}
+
+
+def setting_not_in_use(param_type: str, switched) -> str:
+    """Why no keyframe of *param_type* is used, or "": another setting stands in
+    for it. *switched* gives the value of a switch by its name."""
+    if param_type == "GRAVITY" and switched("use_scene_gravity"):
+        return iface_(
+            "Take Gravity from Scene is on, so no gravity keyframe of the add-on "
+            "is used; turn use_scene_gravity off first"
+        )
+    if param_type in REAL_AIR_REPLACES and switched("real_air"):
+        setting = iface_("Air Drag") if param_type == "AIR_DENSITY" else iface_("Air Friction")
+        return iface_(
+            "Real Air is on, so no keyframe of {setting} is used; turn real_air "
+            "off first"
+        ).format(setting=setting)
+    return ""
 
 
 def keyed_scene_settings(scene) -> dict:
@@ -108,11 +136,9 @@ def unused_list_entry_reason(scene, state, param_type: str) -> str | None:
     spec = SCENE_ANIM_KEYS.get(_LIST_SOLVER_KEYS.get(param_type))
     if spec is None:
         return None
-    if param_type == "GRAVITY" and state.use_scene_gravity:
-        return (iface_(
-            "Take Gravity from Scene is on, so no gravity keyframe of the add-on "
-            "is used; turn use_scene_gravity off first"
-        ))
+    refusal = setting_not_in_use(param_type, lambda name: getattr(state, name))
+    if refusal:
+        return refusal
     keyed = [p for p in spec["props"] if p in keyed_scene_settings(scene)]
     if keyed:
         return (iface_(
@@ -193,7 +219,19 @@ def wind_sample_refusal(scene, state, curves=None, extra_frames=()) -> str | Non
     if refusal or not by_prop:
         return refusal
     start = resolve_start_frame(state)
-    frames = {start + i for i in range(max(1, int(state.frame_count)))}
+    end = start + max(1, int(state.frame_count)) - 1
+    keys = [float(kp.co[0]) for fc in by_prop.values() for kp in fc.keyframe_points]
+    first, last = start, end
+    if all(
+        isinstance(fc, ConstantCurve)
+        or (fc.extrapolation == "CONSTANT" and not fc.modifiers)
+        for fc in by_prop.values()
+    ):
+        # Every curve is flat outside its keys, so the frames out there read
+        # what the two ends of the solve read.
+        first = max(start, int(min(keys, default=start)))
+        last = min(end, int(max(keys, default=start)) + 1)
+    frames = set(range(first, last + 1)) | {start, end}
     frames.update(float(f) for f in extra_frames)
     for fc in by_prop.values():
         frames.update(float(kp.co[0]) for kp in fc.keyframe_points)
@@ -247,6 +285,9 @@ def encode_scene_param_anim(state, fps, start_frame, frame_count):
         # Under Take Gravity from Scene the add-on's Gravity field is not in
         # use, so neither are its keyframes (`resolve_gravity_3d`).
         if spec["kind"] == "gravity" and state.use_scene_gravity:
+            continue
+        # Real Air has its own values, which stay the same over the solve.
+        if state.real_air and key in (_LIST_SOLVER_KEYS[k] for k in REAL_AIR_REPLACES):
             continue
         values = []
         for frame in frames:

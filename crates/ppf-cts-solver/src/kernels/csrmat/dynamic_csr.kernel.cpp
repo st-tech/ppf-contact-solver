@@ -156,80 +156,110 @@ dynamic_csr_block_is_zero(const Mat3x3f *value,
     return true;
 }
 
-// Whether entry `a` sorts after entry `b`: by column, and between two blocks of
-// one column by the blocks' own numbers. The blocks of a column are summed in the
-// sorted order, and each came to its slot through a claim, so without the second
-// rule the order, and with it the sum's last bits, is the order the claims fell.
+// Whether entry `a` of the parallel arrays sorts after entry `b`: by column,
+// then by arrival, or with `by_value` first by the numbers of the two blocks.
+// A repeatable run asks for that: each block came to its slot through a claim, so
+// by arrival the last bits of a column's sum follow the order the claims fell.
 [[seam::host_device_fn]] inline bool
-dynamic_csr_pair_after(const unsigned *index, const Mat3x3f *value, unsigned a,
-                       unsigned b) {
+dynamic_csr_arrival_after(const unsigned *index, const unsigned *arrival,
+                          const Mat3x3f *value, unsigned by_value, unsigned a,
+                          unsigned b) {
     if (index[a] != index[b]) {
         return index[a] > index[b];
     }
-    const Mat3x3f p = value[a];
-    const Mat3x3f q = value[b];
-    for (unsigned column = 0; column < 3; ++column) {
-        for (unsigned row = 0; row < 3; ++row) {
-            if (p(row, column) != q(row, column)) {
-                return p(row, column) > q(row, column);
+    if (by_value != 0u) {
+        const Mat3x3f p = value[arrival[a]];
+        const Mat3x3f q = value[arrival[b]];
+        for (unsigned element = 0; element < 9; ++element) {
+            if (p.m[element] != q.m[element]) {
+                return p.m[element] > q.m[element];
             }
         }
     }
-    return false;
+    return arrival[a] > arrival[b];
 }
 
-// Restore the heap property at `root` over the parallel arrays
-// `index[0, count)` and `value[0, count)`, ordering on the index and carrying
-// the block with it.
 [[seam::host_device_fn]] inline void
-dynamic_csr_pair_sift(unsigned *index,
-                          Mat3x3f *value, unsigned count,
-                          unsigned root) {
+dynamic_csr_arrival_swap(unsigned *index, unsigned *arrival, unsigned a,
+                         unsigned b) {
+    const unsigned column = index[a];
+    index[a] = index[b];
+    index[b] = column;
+    const unsigned order = arrival[a];
+    arrival[a] = arrival[b];
+    arrival[b] = order;
+}
+
+// Restore the heap property at `root` over `index[0, count)` and
+// `arrival[0, count)`.
+[[seam::host_device_fn]] inline void
+dynamic_csr_arrival_sift(unsigned *index, unsigned *arrival,
+                         const Mat3x3f *value, unsigned by_value,
+                         unsigned count, unsigned root) {
     for (;;) {
         unsigned largest = root;
         const unsigned left = 2 * root + 1;
         const unsigned right = left + 1;
-        if (left < count && dynamic_csr_pair_after(index, value, left, largest)) {
+        if (left < count &&
+            dynamic_csr_arrival_after(index, arrival, value, by_value, left,
+                                      largest)) {
             largest = left;
         }
         if (right < count &&
-            dynamic_csr_pair_after(index, value, right, largest)) {
+            dynamic_csr_arrival_after(index, arrival, value, by_value, right,
+                                      largest)) {
             largest = right;
         }
         if (largest == root) {
             return;
         }
-        const unsigned temporary_index = index[root];
-        index[root] = index[largest];
-        index[largest] = temporary_index;
-        const Mat3x3f temporary_value = value[root];
-        value[root] = value[largest];
-        value[largest] = temporary_value;
+        dynamic_csr_arrival_swap(index, arrival, root, largest);
         root = largest;
     }
 }
 
-// Sort `index[0, count)` ascending, carrying `value[0, count)` alongside. In
-// place, no scratch, no recursion, and the same n log n on every input, which
-// is the point: the counts this runs over are usually tiny but are not
-// bounded.
+// Sort `index[0, count)` ascending, carrying `value[0, count)` alongside.
+// ENTRIES OF ONE COLUMN KEEP THE ORDER THEY ARRIVED IN, which a heap alone
+// does not do: `arrival` is scratch of the same length that breaks the ties.
+// `by_value` puts them in the order of their numbers instead.
+// No recursion, and the same n log n on every input, which is the point: the
+// counts this runs over are usually tiny but are not bounded. The blocks move
+// once each, after the order is known.
 [[seam::host_device_fn]] inline void
-dynamic_csr_sort_pairs(unsigned *index,
-                           Mat3x3f *value, unsigned count) {
+dynamic_csr_sort_pairs(unsigned *index, unsigned *arrival,
+                           Mat3x3f *value, unsigned count, unsigned by_value) {
     if (count < 2) {
         return;
     }
+    for (unsigned i = 0; i < count; ++i) {
+        arrival[i] = i;
+    }
     for (unsigned i = count / 2; i-- > 0;) {
-        dynamic_csr_pair_sift(index, value, count, i);
+        dynamic_csr_arrival_sift(index, arrival, value, by_value, count, i);
     }
     for (unsigned end = count; end-- > 1;) {
-        const unsigned temporary_index = index[0];
-        index[0] = index[end];
-        index[end] = temporary_index;
-        const Mat3x3f temporary_value = value[0];
-        value[0] = value[end];
-        value[end] = temporary_value;
-        dynamic_csr_pair_sift(index, value, end, 0);
+        dynamic_csr_arrival_swap(index, arrival, 0, end);
+        dynamic_csr_arrival_sift(index, arrival, value, by_value, end, 0);
+    }
+    // Slot `k` takes the block that arrived at `arrival[k]`, one cycle of the
+    // permutation at a time.
+    for (unsigned start = 0; start < count; ++start) {
+        if (arrival[start] == start) {
+            continue;
+        }
+        const Mat3x3f held = value[start];
+        unsigned slot = start;
+        for (;;) {
+            const unsigned source = arrival[slot];
+            arrival[slot] = slot;
+            if (source == start) {
+                value[slot] = held;
+                break;
+            }
+            const Mat3x3f moved = value[source];
+            value[slot] = moved;
+            slot = source;
+        }
     }
 }
 
@@ -257,6 +287,12 @@ dynamic_csr_sort_pairs(unsigned *index,
 // is the difference between a row costing microseconds and a row costing tens
 // of seconds.
 //
+// A COLUMN'S SUM DOES NOT DEPEND ON WHICH PART IT IS IN, to the bit: the fill
+// adds a carried column's blocks in arrival order and the zero test then reads
+// the sum, so an appended column's are folded in arrival order and tested
+// after. A run resumed from a checkpoint starts with no pattern, and it has to
+// assemble the matrix the uninterrupted run did.
+//
 // Both produce the same set of columns, each holding the same sum, but NOT in
 // the same order: the surviving carried entries keep the order they arrived
 // in, and the appended ones come out sorted. Every reader of a row walks all
@@ -270,9 +306,9 @@ dynamic_csr_sort_pairs(unsigned *index,
 // `appended_begin` reports where the surviving carried entries end and the
 // surviving appended ones start.
 [[seam::host_device_fn]] inline unsigned
-dynamic_csr_finalize(unsigned *index,
+dynamic_csr_finalize(unsigned *index, unsigned *arrival,
                          Mat3x3f *value, unsigned nnz,
-                         unsigned carried,
+                         unsigned carried, unsigned by_value,
                          unsigned &appended_begin) {
     // THREAD SPACE, BECAUSE THE CALLER PASSES A LOCAL. MSL has separate address
     // spaces and `&local` is a `thread unsigned *`, which does not convert to a
@@ -292,8 +328,8 @@ dynamic_csr_finalize(unsigned *index,
         }
     }
     // Everything from here on is an appended entry, so it only ever has to be
-    // reconciled against the other appended entries. Gather the ones that
-    // survive, order them, and fold equal neighbors: n log n in the count of
+    // reconciled against the other appended entries. Order them, fold equal
+    // neighbors and keep the sums that are not zero: n log n in the count of
     // NEW columns, with no case where it degrades. Searching each one against
     // the ones already kept would be simpler to read, but it is quadratic in
     // that count, and the count is only small while the pattern is warm. The
@@ -301,31 +337,20 @@ dynamic_csr_finalize(unsigned *index,
     // already in contact) has every column new at once, and that is exactly
     // where a row of tens of thousands would cost hundreds of millions of
     // comparisons on a single thread.
-    const unsigned first_appended = out;
-    appended_begin = first_appended;
-    for (unsigned i = carried; i < nnz; ++i) {
-        if (!dynamic_csr_block_is_zero(value, i)) {
-            if (out != i) {
-                index[out] = index[i];
-                value[out] = value[i];
-            }
-            ++out;
-        }
-    }
-    dynamic_csr_sort_pairs(index + first_appended, value + first_appended,
-                               out - first_appended);
-    unsigned kept = first_appended;
-    for (unsigned k = first_appended; k < out; ++k) {
-        if (kept > first_appended && index[kept - 1] == index[k]) {
-            Mat3x3f sum = value[kept - 1];
+    appended_begin = out;
+    dynamic_csr_sort_pairs(index + carried, arrival + carried, value + carried,
+                               nnz - carried, by_value);
+    unsigned kept = out;
+    for (unsigned k = carried; k < nnz;) {
+        const unsigned column = index[k];
+        Mat3x3f sum = value[k];
+        for (++k; k < nnz && index[k] == column; ++k) {
             const Mat3x3f contribution = value[k];
             sum += contribution;
-            value[kept - 1] = sum;
-        } else {
-            if (kept != k) {
-                index[kept] = index[k];
-                value[kept] = value[k];
-            }
+        }
+        index[kept] = column;
+        value[kept] = sum;
+        if (!dynamic_csr_block_is_zero(value, kept)) {
             ++kept;
         }
     }
@@ -676,8 +701,8 @@ dyn_push_pass(const unsigned *fixed_offset,
 
 // One row, compacted.
 //
-// `Row::finalize`. `dynamic_csr_finalize` drops the blocks that stayed zero,
-// folds repeated columns, and reports where the surviving carried run ends and
+// `Row::finalize`. `dynamic_csr_finalize` folds repeated columns, drops the
+// blocks that stayed zero, and reports where the surviving carried run ends and
 // the surviving appended run begins. The width it returns replaces the row's
 // head, and the scan that follows turns those widths into the next step's
 // pattern offsets.
@@ -701,9 +726,10 @@ dyn_row_compact_pass(const unsigned *fixed_offset,
                      const unsigned *fixed_index,
                      const unsigned *dyn_offset,
                      unsigned *dyn_index,
+                     unsigned *dyn_arrival,
                      Mat3x3f *dyn_value,
                      unsigned *head,
-                     unsigned *split, unsigned row,
+                     unsigned *split, unsigned by_value, unsigned row,
                      DiagHandle diag) {
     const unsigned begin = fixed_offset[row];
     const unsigned carried = fixed_offset[row + 1] - begin;
@@ -711,7 +737,8 @@ dyn_row_compact_pass(const unsigned *fixed_offset,
     const unsigned nnz = head[row];
     unsigned appended_begin = 0;
     const unsigned kept = dynamic_csr_finalize(
-        dyn_index + base, dyn_value + base, nnz, carried, appended_begin);
+        dyn_index + base, dyn_arrival + base, dyn_value + base, nnz, carried,
+        by_value, appended_begin);
     for (unsigned k = appended_begin; k < kept; ++k) {
         const unsigned column = dyn_index[base + k];
         DIAG_ASSERT4(diag,

@@ -8,9 +8,9 @@
 
 // QUOTED AND UNCONDITIONAL, because this header names `proximity::` and the
 // shader compiler has to see it. `common.hpp` and `data.hpp` stay behind the
-// guard: `vec/vec.hpp` spells a raw `T *`, which has no address space, so MSL
-// cannot read them in any position.
+// guard: MSL cannot read them in any position.
 #include "../../contact/distance.hpp"
+#include "air_damper.hpp"
 #ifndef SM_MSL_CONCAT
 #include "../../common.hpp"
 #include "../../data.hpp"
@@ -72,26 +72,28 @@ SM_INLINE Mat3x3f hessian(float dt) {
 // independent of any surface the vertex belongs to, so unlike the aerodynamic
 // term in air_damper.hpp it reaches every free vertex including one that
 // carries no area. `y` is the Newton iterate and `x` the start-of-step
-// position, so the difference is the step the drag opposes.
+// position, so the force is the coefficient times the vertex's velocity over
+// `air_damper::drag_time`, whatever the step.
 SM_INLINE Vec3f isotropic_drag_gradient(float dt, SM_THREAD const Vec3f &y,
                                          SM_THREAD const Vec3f &x,
                                          float isotropic_air_friction) {
-    return isotropic_air_friction * (y - x) / (dt * dt);
+    return isotropic_air_friction * (y - x) / (dt * air_damper::drag_time());
 }
 
 // PSD for any isotropic_air_friction >= 0: a non-negative multiple of the
 // identity.
 SM_INLINE Mat3x3f isotropic_drag_hessian(float dt,
                                           float isotropic_air_friction) {
-    return SM_DIV(isotropic_air_friction, dt * dt) * Mat3x3f::Identity();
+    return SM_DIV(isotropic_air_friction, dt * air_damper::drag_time()) *
+           Mat3x3f::Identity();
 }
 
-// The `fix-xz` drag holds a vertex's horizontal position still once the vertex
-// rises above `threshold`, and it is TWO halves: the position-side half moves
-// the accepted step's x and z back toward the previous pose, and the momentum
-// side below is the force and Hessian the Newton system carries for the same
-// threshold. A backend that applies one without the other solves a system that
-// does not describe the step it then takes, so the two ship together.
+// The `fix-xz` hold: above `threshold` a force opposes a vertex's horizontal
+// motion over the step, `ramp * mass * (y - x) / dt^2` in x and z. It is part
+// of the system the step solves and nothing else: moving the solved pose back
+// as well once undid every contact push above the threshold, so a body driven
+// into the held vertices closed the gap until the line search could not move,
+// or the surfaces crossed.
 //
 // The predicate is separate from the two terms because the caller must skip
 // both when it is false: below the threshold the term is absent, not zero.
@@ -117,16 +119,15 @@ SM_INLINE Vec3f fix_xz_gradient(float dt, SM_THREAD const Vec3f &y,
 // P, which drops the vertical component and leaves the horizontal one. The
 // branch that reaches it gives t > 0.
 //
-// The dt factor here scales OPPOSITELY to the gradient's, which divides. Both
-// backends carry this expression, byte for byte, from the one source above; if
-// it is ever changed it has to be changed for both at once, with the CUDA
-// reference re-baselined first, never on one side to make a parity check pass.
+// The derivative of the gradient above in x and z. The ramp's own change with
+// the height is left out: it would couple the height to the horizontal pull
+// with no matching term the other way, and the block would not be symmetric.
 SM_INLINE Mat3x3f fix_xz_hessian(float dt, SM_THREAD const Vec3f &y,
                                   float mass, float threshold) {
     float t = fix_xz_ramp(y, threshold);
     Vec3f n(0.0f, 1.0f, 0.0f);
     Mat3x3f P = Mat3x3f::Identity() - n * n.transpose();
-    return P * t * mass * (dt * dt);
+    return P * t * mass / (dt * dt);
 }
 
 } // namespace momentum

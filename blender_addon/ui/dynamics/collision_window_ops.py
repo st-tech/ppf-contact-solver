@@ -4,6 +4,7 @@
 # License: GPL-3.0-or-later
 import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
+from ...core.availability import refuse_when_unavailable
 from ...i18n.text import iface_
 
 from ...core.utils import redraw_all_areas
@@ -16,6 +17,7 @@ def _get_selected_assigned(group):
     return get_assigned_by_selection_uuid(group, "collision_window_object_selection")
 
 
+# [node] collision_window
 # [feature] op:object.add_collision_window
 class OBJECT_OT_AddCollisionWindow(Operator):
     """Add a collision active window"""
@@ -62,7 +64,9 @@ class OBJECT_OT_AddCollisionWindow(Operator):
         return {"FINISHED"}
 
 
+# [node] collision_window
 # [feature] op:object.remove_collision_window
+@refuse_when_unavailable
 class OBJECT_OT_RemoveCollisionWindow(Operator):
     """Remove the selected collision window"""
 
@@ -72,6 +76,12 @@ class OBJECT_OT_RemoveCollisionWindow(Operator):
 
     # [feature] prop:OBJECT_OT_RemoveCollisionWindow.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        from .list_buttons import collision_window_rows, some_row_acts
+
+        return some_row_acts(context.scene, collision_window_rows)
 
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)

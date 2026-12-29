@@ -121,6 +121,7 @@ try:
             runner._anim_map = {"rig-uuid": numpy.zeros(1, dtype=numpy.int64)}
             runner._anim_upload_id = "u1"
             runner._anim_statistics_manifest = b""
+            runner._ensure_fluid_scene = lambda *_: b""
             runner._anim_frames.append(
                 (5, numpy.zeros((1, 3), dtype=numpy.float32), [], None))
         record.clear_fetched_frames()

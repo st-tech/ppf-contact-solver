@@ -48,6 +48,19 @@ class SSHCommand:
     proxy_jump: Optional[str] = None
 
 
+def split_command(command: str, *, windows: bool) -> List[str]:
+    """The arguments of *command*. POSIX splitting reads a backslash as an
+    escape, so ``C:\\Users\\me\\id_rsa`` came out as ``C:Usersmeid_rsa``: on
+    Windows a backslash is kept, and a quoted argument loses its quotes."""
+    if not windows:
+        return shlex.split(command)
+    tokens = shlex.split(command, posix=False)
+    return [
+        t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t
+        for t in tokens
+    ]
+
+
 def parse_ssh_command(command: str) -> SSHCommand:
     """Parse an ``ssh ...`` command line.
 
@@ -58,7 +71,7 @@ def parse_ssh_command(command: str) -> SSHCommand:
     guessing past it would open a connection the user did not ask for.
     """
     try:
-        tokens = shlex.split(command)
+        tokens = split_command(command, windows=os.name == "nt")
     except ValueError as exc:
         raise ValueError(f"Cannot split the command into arguments: {exc}") from exc
 
@@ -132,6 +145,10 @@ def _apply_option(result: SSHCommand, letter: str, value: str) -> None:
     The first occurrence wins, which is how ssh treats a setting given twice,
     and it is also what lets ``-p`` outrank a later ``-o Port=``.
     """
+    if letter == "F":
+        # Read nowhere: the alias would resolve against ~/.ssh/config, to
+        # another host than the command names.
+        raise ValueError("The -F option (another ssh config file) is not supported")
     if letter == "p":
         _set_once(result, "port", _parse_port(value))
     elif letter == "i":

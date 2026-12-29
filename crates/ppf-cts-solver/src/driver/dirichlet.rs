@@ -27,8 +27,8 @@
 //!
 //! A removed row's right-hand side must carry the increment and NOTHING else.
 //! The lifts are scatters into other rows, so a lift issued while pass two is
-//! running could land on a row that has already been prescribed. main.cu splits
-//! them into two dispatches for that reason and so does this.
+//! running could land on a row that has already been prescribed. The reference
+//! splits them into two dispatches for that reason and so does this.
 
 use ppf_cts_compute::Device;
 use super::kernels::{DirichletLiftRowArgs, DirichletPrescribeGatedArgs};
@@ -42,7 +42,7 @@ use super::state::SolverState;
 /// array, which this modifies in place. It is called once per matrix, because
 /// the Newton system has two: the contact matrix, whose pattern is discovered
 /// per step, and the fixed-pattern one carrying the elastic, stitch,
-/// strain-limit and pin-barrier blocks. `main.cu` walks the two inside one
+/// strain-limit and pin-barrier blocks. The reference walks the two inside one
 /// dispatch; here they are two calls, which changes only the order in which the
 /// lifts accumulate into `force`, and that order is an atomic scatter there.
 ///

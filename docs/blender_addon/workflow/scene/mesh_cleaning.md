@@ -310,8 +310,7 @@ After a run:
 | *Last run: M of N pair(s) still overlap* | `M` of `N` pairs still overlap. |
 | *N object(s) moved, by at most D* | `D` is the largest vertex travel, in scene units. |
 | *N object(s) held in place* | See **What stays in place**. |
-| *N object(s) left out: surface not closed* | Scan them with **Mesh Cleaning** above, then use **Recalculate Outside**. | <!-- [feature] hint:draw_intersection_correction.scan_them_with_mesh_cleaning_above -->
-| *N object(s) left out: surface not closed* | See **What it leaves out**. |
+| *N object(s) left out: surface not closed* | Scan them with **Mesh Cleaning** above, then use **Recalculate Outside**. See **What it leaves out**. | <!-- [feature] hint:draw_intersection_correction.scan_them_with_mesh_cleaning_above -->
 
 **What takes part.** Included meshes of active **Solid** and **PDRD** groups. For
 **Shell**, use [**Resolve All Intersections**](#resolve-all-intersections).
@@ -475,30 +474,36 @@ persist in the `.blend`. Only objects whose count changed are cleared.
 
 ## Python / MCP API
 
-<!-- [feature] tool:delete_duplicate_faces --> <!-- [feature] tool:triangulate_for_solver --> <!-- [feature] tool:recalculate_normals_outside --> <!-- [feature] tool:symmetric_triangulate -->
-MCP has thirteen tools. Eight take object names instead of the selection:
-`scan_meshes`, `merge_by_distance`, `remove_loose_vertices`,
-`dissolve_degenerate_faces`, `delete_duplicate_faces`, `triangulate_for_solver`,
-`recalculate_normals_outside` and `symmetric_triangulate`.
+MCP has thirteen tools for this page.
 
-- `scan_meshes` returns the panel's report, including what a count change would
-  invalidate.
-- The ninth, `get_mesh_scan_reports`, reads held reports without rescanning, listing
-  unscanned meshes in `unscanned`. <!-- [feature] tool:get_mesh_scan_reports -->
+| Tool | What it does |
+| ---- | ------------ |
+| `scan_meshes` | Returns the panel's report, including what a count change would invalidate. |
+| `merge_by_distance` | **Merge by Distance**. |
+| `remove_loose_vertices` | **Remove Loose Vertices**. |
+| `dissolve_degenerate_faces` | **Dissolve Degenerate**. |
+| `delete_duplicate_faces` | **Delete Duplicate Faces**. <!-- [feature] tool:delete_duplicate_faces --> |
+| `triangulate_for_solver` | **Triangulate**. <!-- [feature] tool:triangulate_for_solver --> |
+| `recalculate_normals_outside` | **Recalculate Outside**. <!-- [feature] tool:recalculate_normals_outside --> |
+| `symmetric_triangulate` | **Symmetric Triangulate**. <!-- [feature] tool:symmetric_triangulate --> |
+| `get_mesh_scan_reports` | Reads held reports without rescanning, listing unscanned meshes in `unscanned`. <!-- [feature] tool:get_mesh_scan_reports --> |
+| `triangulate_degenerate_faces` | **Triangulate Faces**. It takes no object list, and is refused if nothing is repairable. <!-- [feature] tool:triangulate_degenerate_faces --> |
+| `resolve_intersections` | **Resolve Intersections**, [below](#resolve-intersections-arguments-and-returns). <!-- [feature] tool:resolve_intersections --> |
+| `resolve_all_intersections` | **Resolve All Intersections**, [below](#resolve-all-intersections-arguments-and-returns). |
+| `get_resolve_intersections_report` | Reads both resolve tools' last results, [below](#reading-the-last-resolve-results). |
+
+The first eight take object names instead of the selection.
+
 - Over MCP, the three count-changing repairs require `acknowledge: true`, or are
   refused, naming what would be invalidated.
+- The report's `defects` table has every finding above plus
+  `degenerate_tessellation`: `count`, thin `polygons` and `repairable_polygons`
+  (fixable by **Triangulate Faces**). It counts toward `n_errors`.
 
-The report's `defects` table has every finding above plus
-`degenerate_tessellation`: `count`, thin `polygons` and `repairable_polygons`
-(fixable by **Triangulate Faces**). It counts toward `n_errors`.
+### Resolve Intersections: Arguments and Returns
 
-<!-- [feature] tool:triangulate_degenerate_faces -->
-The tenth, `triangulate_degenerate_faces`, is **Triangulate Faces**. It takes no
-object list, and is refused if nothing is repairable.
-
-<!-- [feature] tool:resolve_intersections -->
-The eleventh, `resolve_intersections`, is **Resolve Intersections** (see
-[Intersection Correction](#intersection-correction)):
+`resolve_intersections` is the tool for
+[Intersection Correction](#intersection-correction).
 
 <!-- [feature] api:_Solver.resolve_intersections -->
 - Arguments: `object_names` (movable objects; omit for all free ones),
@@ -514,8 +519,10 @@ The eleventh, `resolve_intersections`, is **Resolve Intersections** (see
   closed **Solid** or **PDRD** objects, one free. From Python, a `clearance`
   above 10 counts as 10.
 
-The twelfth, `resolve_all_intersections`, is
-[Resolve All Intersections](#resolve-all-intersections):
+### Resolve All Intersections: Arguments and Returns
+
+`resolve_all_intersections` is the tool for
+[Resolve All Intersections](#resolve-all-intersections).
 
 <!-- [feature] api:_Solver.resolve_all_intersections -->
 - Arguments as `resolve_intersections`; with names given, all others are held.
@@ -531,12 +538,18 @@ The twelfth, `resolve_all_intersections`, is
 - Refused for a missing or non-mesh name or out-of-range argument. Also refused
   with no deformable **Shell** and no movable closed **Solid** or **PDRD** pair.
 
-The thirteenth, `get_resolve_intersections_report`, reads both tools' last results,
-as in the **Last run** boxes. After a panel run, wait until
-`get_modal_job_status` shows it stopped. Each entry has its tool's return
-fields. Entries are `null` if no run was made on
-this file or the last press was refused. `running` is `true` during a background
-run.
+### Reading the Last Resolve Results
+
+`get_resolve_intersections_report` reads both tools' last results, as in the
+**Last run** boxes.
+
+- After a panel run, wait until `get_modal_job_status` shows it stopped.
+- Each entry has its tool's return fields.
+- Entries are `null` if no run was made on this file or the last press was
+  refused.
+- `running` is `true` during a background run.
+
+### From Python
 
 The eight object-list tools are also `solver` methods; `scan_meshes` returns the
 report. No `acknowledge` is needed there. Both surfaces take

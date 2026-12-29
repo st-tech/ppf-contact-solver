@@ -179,6 +179,11 @@ _SCENE_PARAM_FIELDS = {
     "step_size": "step_size",
     "min_newton_steps": "min_newton_steps",
     "air_density": "air_density",
+    "real_air": "real_air",
+    "real_air_density": "real_air_density",
+    "real_air_drag": "real_air_drag",
+    "real_air_low_speed": "real_air_low_speed",
+    "real_air_friction": "real_air_friction",
     "air_friction": "air_friction",
     "gravity": "gravity_3d",
     "use_scene_gravity": "use_scene_gravity",
@@ -189,6 +194,7 @@ _SCENE_PARAM_FIELDS = {
     "use_scene_fps": "use_scene_fps",
     "time_scale": "time_scale",
     "inactive_momentum_frames": "inactive_momentum_frames",
+    "sew_first_frames": "sew_first_frames",
     "wind_direction": "wind_direction",
     "wind_strength": "wind_strength",
     "vertex_air_damp": "vertex_air_damp",
@@ -252,6 +258,8 @@ _MATERIAL_PARAM_FIELDS = {
     "shrink_y": "shrink_y",
     "enable_strain_limit": "enable_strain_limit",
     "strain_limit_percent": "strain_limit_percent",
+    "shear_limit_degrees": "shear_limit_degrees",
+    "ease_in": "ease_in",
     "enable_inflate": "enable_inflate",
     "inflate_pressure": "inflate_pressure",
     "enable_skin": "enable_skin",
@@ -262,6 +270,7 @@ _MATERIAL_PARAM_FIELDS = {
     "enable_soft_constraint": "enable_soft_constraint",
     "soft_constraint_stiffness": "soft_constraint_stiffness",
     "stitch_stiffness": "stitch_stiffness",
+    "stitch_weld": "stitch_weld",
     "enable_plasticity": "enable_plasticity",
     "plasticity": "plasticity",
     "plasticity_threshold": "plasticity_threshold",
@@ -283,9 +292,20 @@ _MATERIAL_PARAM_FIELDS = {
     "allow_existing_intersection": "allow_existing_intersection",
     "bend_warp": "bend_warp",
     "bend_weft": "bend_weft",
+    "warp_scale": "warp_scale",
+    "weft_scale": "weft_scale",
+    "enable_shear_ratio": "enable_shear_ratio",
+    "shear_ratio": "shear_ratio",
+    "keep_folds": "keep_folds",
+    "fold_radius": "fold_radius",
+    "fold_share": "fold_share",
+    "bend_friction": "bend_friction",
+    "bend_friction_range": "bend_friction_range",
     "bending_damping": "bending_damping",
     "deformation_damping": "deformation_damping",
     "force_field_weight": "force_field_weight",
+    "fluid_sim": "fluid_sim",
+    "strand_diameter": "strand_diameter",
     "length_factor": "length_factor",
     "pdrd_density": "pdrd_density",
     "pdrd_restitution": "pdrd_restitution",
@@ -303,9 +323,26 @@ _LEGACY_SCENE_PARAM_KEYS = {
 }
 
 
+def _clear_scene_schedules(state) -> None:
+    """Delete the keys of every setting a profile's keyframe lists schedule."""
+    from .encoder.scene_anim import keyed_scene_settings
+    from .scene_schedule import PARAM_FIELDS, param_props
+
+    keyed = keyed_scene_settings(state.id_data)
+    for param_type in PARAM_FIELDS:
+        for prop in param_props(param_type):
+            times = {p.co[0] for c in keyed.get(prop, []) for p in c.keyframe_points}
+            for time_ in sorted(times):
+                state.keyframe_delete(data_path=prop, frame=time_)
+
+
 def apply_scene_profile(profile: dict, state) -> bool:
     """Apply a scene param profile dict to State properties."""
     profile = dict(profile)
+    # The profile's keyframe lists replace the timeline schedules, whose
+    # curves go first so that the profile's own values are what is written.
+    if "dyn_params" in profile:
+        _clear_scene_schedules(state)
     for old_key, new_key in _LEGACY_SCENE_PARAM_KEYS.items():
         if old_key in profile and new_key not in profile:
             profile[new_key] = profile.pop(old_key)
@@ -339,9 +376,18 @@ def apply_scene_profile(profile: dict, state) -> bool:
                         elif "scalar_value" in kf_entry:
                             kf.scalar_value = kf_entry["scalar_value"]
         state.dyn_params_index = 0 if len(state.dyn_params) > 0 else -1
+        # Onto the sliders' curves, which the panel shows, as opening a file
+        # does with a list.
+        from .migrate_dyn_params import convert_legacy_dyn_params
+
+        convert_legacy_dyn_params(state.id_data, least=1)
     # Restore invisible colliders
     if "colliders" in profile:
         apply_collider_profile(profile, state)
+    if "fluid_sims" in profile:
+        from ..models.fluid_sims import apply_profile_rows
+
+        apply_profile_rows(state, profile["fluid_sims"])
     return True
 
 
@@ -457,9 +503,28 @@ def read_scene_profile(state) -> dict:
         if prop_name in _VECTOR_PROPERTIES:
             val = list(val)
         result[toml_key] = val
-    # Dynamic parameters: grouped by param_type with nested keyframes
+    # Dynamic parameters: grouped by param_type with nested keyframes. A
+    # keyed setting's value is the one at the starting frame, followed by its
+    # curve; an unconverted list from an older file is written as it is.
+    from .encoder import resolve_start_frame
+    from .scene_schedule import (
+        PARAM_FIELDS, key_frames, param_props, profile_entry, value_at)
+
+    scene = state.id_data
+    start = resolve_start_frame(state)
+    toml_keys = {prop: key for key, prop in _SCENE_PARAM_FIELDS.items()}
     dyn_entries = []
+    keyed_types = set()
+    for param_type in PARAM_FIELDS:
+        if not key_frames(scene, param_type):
+            continue
+        keyed_types.add(param_type)
+        for prop in param_props(param_type):
+            result[toml_keys[prop]] = value_at(scene, state, prop, start)
+        dyn_entries.append(profile_entry(scene, state, param_type, start))
     for dyn_item in state.dyn_params:
+        if dyn_item.param_type in keyed_types:
+            continue
         param_entry = {"param_type": dyn_item.param_type, "keyframes": []}
         for i, kf in enumerate(dyn_item.keyframes):
             kf_entry = {"frame": kf.frame}
@@ -481,6 +546,10 @@ def read_scene_profile(state) -> dict:
     collider_data = read_collider_profile(state)
     if "colliders" in collider_data:
         result["colliders"] = collider_data["colliders"]
+    if len(state.fluid_sims):
+        from ..models.fluid_sims import read_profile_rows
+
+        result["fluid_sims"] = read_profile_rows(state)
     return result
 
 
@@ -655,8 +724,12 @@ def pin_motion_refusal(pin_item, op_types) -> str | None:
     A keyframed or captured pin moves through its EMBEDDED_MOVE row, which
     points at keyframes or a capture of that pin only. Replacing the rows
     would drop the pin's motion, and copying the row would give another pin a
-    motion it has no data for.
+    motion it has no data for. A pin that follows a surface takes none.
     """
+    from .pin_follow import PIN_FOLLOWS, follows
+
+    if op_types and follows(pin_item):
+        return PIN_FOLLOWS
     if pin_item.has_captured_anim or any(
         op.op_type == "EMBEDDED_MOVE" for op in pin_item.operations
     ):

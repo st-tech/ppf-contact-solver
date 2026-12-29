@@ -171,6 +171,15 @@ unsafe fn stage<D: Device, T: ppf_cts_compute::Pod + Default>(
 }
 
 impl State {
+    /// Mark every vertex a Cosserat edge covers.
+    pub fn mark_vertices(&self, mark: &mut [bool]) {
+        if self.slots > 0 {
+            for (mark, covered) in mark.iter_mut().zip(self.covered.host()) {
+                *mark |= *covered != 0;
+            }
+        }
+    }
+
     /// Stage the scene's frames and size every per-iteration buffer.
     ///
     /// THE SCENE'S ARRAYS ARE CHECKED AGAINST ONE ANOTHER BEFORE ANY IS STAGED.

@@ -87,6 +87,23 @@
 #include "main/dump_linsys.entry.cpp"
 #include "schwarz/schwarz.entry.cpp"
 #include "multigrid/multigrid.entry.cpp"
+#include "fluid/fluid_advect.entry.cpp"
+#include "fluid/fluid_ask.entry.cpp"
+#include "fluid/fluid_band.entry.cpp"
+#include "fluid/fluid_beside.entry.cpp"
+#include "fluid/fluid_emit.entry.cpp"
+#include "fluid/fluid_grid.entry.cpp"
+#include "fluid/fluid_hair.entry.cpp"
+#include "fluid/fluid_pocket.entry.cpp"
+#include "fluid/fluid_pressure.entry.cpp"
+#include "fluid/fluid_refine.entry.cpp"
+#include "fluid/fluid_report.entry.cpp"
+#include "fluid/fluid_rub.entry.cpp"
+#include "fluid/fluid_solid.entry.cpp"
+#include "fluid/fluid_surface.entry.cpp"
+#include "fluid/fluid_tree.entry.cpp"
+#include "fluid/fluid_vorticity.entry.cpp"
+#include "fluid/fluid_wall.entry.cpp"
 
 // The accept lerp: commit the fraction of the proposed motion the CCD line
 // search certified. Two positions in, one position out.
@@ -135,14 +152,6 @@
 // this body writes all three on every path.
 #include "main/velocity.entry.cpp"
 
-// The `fix-xz` horizontal drag, position half: pull a risen vertex's x and z
-// back toward its previous pose, leaving a DOF-removed vertex alone. Two
-// positions and the DOF mask in, one position out, on the same buffer. The
-// mask is read per element rather than spent on a launcher predicate, because
-// a generated entry always writes what the body returns and the body returns
-// the skipped vertex's own position.
-#include "main/fix_xz_drag.entry.cpp"
-
 // The Newton seed: where an unconstrained vertex would be at the end of the
 // step under its own momentum and gravity, and exactly its prescribed position
 // when the vertex is fix-pinned. Three element gathers into one element
@@ -175,12 +184,7 @@
 #include "utility/svd3x2.entry.cpp"
 #include "utility/svd3x3.entry.cpp"
 
-// The tet spectral Hessian.
-#include "eigenanalysis/tet_eigenanalysis.entry.cpp"
-
-// The tet material-frame converter, which takes a quantity in the element's
-// own frame and its inverse rest shape to the world frame, and beside it the
-// tet deformation gradient, which reads its four positions THROUGH the
+// The tet deformation gradient, which reads its four positions THROUGH the
 // element's index list.
 #include "utility/tet_convert.entry.cpp"
 
@@ -191,21 +195,6 @@
 // of the face's authored shrink factors, two element gathers in and two
 // non-const element gathers out, because a scatter carries one return value.
 #include "utility/face_deformation.entry.cpp"
-
-// The material diff table, one entry per element arity: four element gathers
-// into this element's own slot in two destinations, plus the verdict on its
-// model id as the scatter. The verdict is the RETURN value because a scatter
-// carries one and the table's two halves cannot both be it, and the caller must
-// honor it: a table the dispatch did not write holds the zero fill, which is
-// not a zero contribution.
-//
-// IT BRINGS `model/{arap,stvk,snhk,detsqr}.hpp` INTO THIS TRANSLATION UNIT.
-// Those four declared their functions without `inline` until this entry existed
-// and now say `SM_INLINE`, for the reason `model/fix.hpp` states in its own
-// header: a definition without it is a duplicate symbol at link rather than a
-// compile error, so the failure appears only once a second includer exists, and
-// a generated entry point is what makes a second includer.
-#include "energy/model/material_diff_table.entry.cpp"
 
 // The two bending stiffnesses, one per element arity: per-element floats in,
 // one float out. The shell form folds the directional warp and weft weights in
@@ -251,7 +240,7 @@
 
 // THE SHELL MEMBRANE AND PRESSURE LAYER OF ONE FACE, EVALUATED AND EMBEDDED,
 // on the same terms as the solid one above and from the same reference block:
-// `embed_face_force_hessian` runs elasticity and pressure as two sibling
+// the reference's `embed_face_force_hessian` runs elasticity and pressure as two sibling
 // terms and embeds each itself. The deformation gradient, the SVD, the
 // material diff table, the spectral force, the PSD-projected 6x6 Hessian, the
 // material-frame conversion and the Rayleigh damping block stay in the thread,
@@ -348,7 +337,6 @@
 // vocabulary, which is what a generated entry point's parameter type needs: the
 // transcompiler splits a parameter list on its top-level commas and refuses a
 // template spelling saying so.
-#include "utility/hinge_scatter.entry.cpp"
 #include "utility/collision_window.entry.cpp"
 #include "utility/rod_scatter.entry.cpp"
 #include "utility/stitch_scatter.entry.cpp"
@@ -399,19 +387,6 @@
 // to remember to do. The fold underneath is `compute::atomic_add`, so this row
 // carries the same serial-or-disjoint rule as the scatters above.
 #include "csrmat/fixed_csr.entry.cpp"
-
-// Rayleigh stiffness damping for the tet, the one arity that is still its own
-// entry (the face, rod, hinge and rod-bend members are called inside the fused
-// element passes). It reads two position buffers THROUGH the element's own
-// slots, the per-element damping coefficient as a gather, and the gradient and
-// Hessian as NON-CONST gathers, which is the write.
-//
-// READ-MODIFY-WRITE, NOT A FILL. This pass adds its force into the gradient the
-// elastic assembly left and scales that Hessian in place, so the two gathered
-// elements carry a value in as well as out. It is `Scatter::Disjoint` all the
-// same: an element entry covers one ELEMENT per thread and each element owns
-// its own slot in both destinations, so no two threads name the same one.
-#include "utility/tet_damping.entry.cpp"
 
 // The friction's coupling across Cosserat frames in the augmented solve's
 // operator (`contact/friction_frame`).

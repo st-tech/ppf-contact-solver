@@ -19,10 +19,10 @@
 // file supplies them and not in what a body may write.
 //
 // A NAME ADDED HERE HAS TO BE ADDED TO THE METAL PROLOGUE IN THE SAME CHANGE,
-// or a body naming it compiles on two backends out of three and the shader
-// compile fails at run time, after every build leg has gone green. Rule 6 of
-// check-shared-wiring.py reads this file as part of the reference table for
-// exactly that reason, so the omission fails the build rather than the run.
+// or a body naming it compiles for the other targets and fails the Metal shader
+// compile. Rule 6 of check-shared-wiring.py reads this file as part of the
+// reference table for exactly that reason, so the omission is reported without
+// a Mac.
 #ifndef SM_MSL_CONCAT
 
 #include <cassert>

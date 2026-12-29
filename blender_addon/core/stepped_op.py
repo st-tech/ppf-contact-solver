@@ -5,10 +5,12 @@
 #
 # The operator side of ``stepped``: what a button does with a step generator.
 
+import contextlib
 import time
 
 import bpy  # pyright: ignore
 
+from .op_reports import hearing, told
 from ..i18n.text import iface_
 from . import stepped
 from .timer_failures import report_timer_failure
@@ -28,6 +30,87 @@ def history_moves() -> int:
     """How many undos, redos and file loads there have been."""
     from ..mcp.undo_steps import history_moves as moves
     return moves()
+
+
+def read_after(after, result):
+    """The steps of *after*, a caller's read of what an operator that ended
+    with *result* did: none where it did nothing."""
+    if after is None or "FINISHED" not in result:
+        return
+    try:
+        yield from after()
+    except Exception:
+        from ..mcp.undo_steps import mark_written
+
+        mark_written()
+        raise
+
+
+class StepOwner:
+    """Who pressed a stepped operator from outside the panel and waits for its
+    run to end (``mcp.deferred``), with the interface turning meanwhile.
+
+    ``before`` and ``after``, when given, are functions returning step
+    generators, what the caller reads of the scene on either side of the work:
+    they run as steps of the same run, so they are sliced with it. ``after``
+    runs only where the work ended FINISHED, so one that raises leaves the undo
+    step of what was done.
+
+    A run that does not end in its first slice sets ``taken`` and goes modal.
+    ``done(outcome)`` is then called once, inside *around* as every slice is.
+    :meth:`cancel` ends the run at its next event, as Esc does.
+    """
+
+    taken = False
+    cancelled = False
+
+    def __init__(self, done, around=contextlib.nullcontext, before=None, after=None):
+        self.done = done
+        self.around = around
+        self.before = before
+        self.after = after
+
+    def bracket(self, steps):
+        """*steps* with ``before`` run ahead of them and ``after`` behind."""
+        if self.before is not None:
+            yield from self.before()
+        result = yield from steps
+        yield from read_after(self.after, result)
+        return result
+
+    def cancel(self) -> None:
+        """Callable from any thread: the next event of the run reads it."""
+        self.cancelled = True
+
+
+class Outcome:
+    """How a run a :class:`StepOwner` waits for ended: ``result`` is the
+    operator's result set, ``error`` the text of its ERROR reports, ``raised``
+    the exception a slice ended with, ``canceled`` whether it was stopped, ``stale`` whether by an undo,
+    redo or file load, and ``wrote`` whether it had written something."""
+
+    def __init__(self, result=None, error="", canceled=False, stale=False,
+                 wrote=False, raised=None):
+        self.result = result
+        self.error = error
+        self.raised = raised
+        self.canceled = canceled
+        self.stale = stale
+        self.wrote = wrote
+
+
+_owner = None
+
+
+@contextlib.contextmanager
+def owned_by(owner: StepOwner):
+    """Make *owner* the owner of the stepped run started inside."""
+    global _owner
+    before, _owner = _owner, owner
+    try:
+        yield
+    finally:
+        _owner = before
 
 
 class SteppedOperator:
@@ -55,6 +138,12 @@ class SteppedOperator:
     _ended = 0.0
     #: How long the event loop was away before the last slice.
     _away = 0.0
+    #: The :class:`StepOwner` of this run, when somebody waits for its end.
+    _owner = None
+    #: The ERROR reports of an owned run since it went modal, which ``bpy.ops``
+    #: no longer raises to the caller. The steps make them through
+    #: ``told(...)`` so they are heard.
+    _errors = None
 
     def steps(self, context, job):
         raise NotImplementedError
@@ -68,9 +157,15 @@ class SteppedOperator:
         if refusal:
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
+        global _owner
+        # Only the operator pressed takes the owner, not one it presses.
+        owner, _owner = _owner, None
         job = stepped.Job(iface_(type(self).bl_label))
         steps = self.steps(context, job)
-        if not self._from_ui or bpy.app.background or context.window is None:
+        if owner is not None:
+            steps = owner.bracket(steps)
+        if ((owner is None and not self._from_ui) or bpy.app.background
+                or context.window is None):
             return stepped.drain(steps)
         runner = stepped.Runner(steps, job)
         done, result = runner.advance()
@@ -95,7 +190,28 @@ class SteppedOperator:
             self._played = True
         context.window_manager.progress_begin(0, 100)
         self._show(context)
+        if owner is not None:
+            owner.taken = True
+            self._owner = owner
+            self._errors = []
         return {"RUNNING_MODAL"}
+
+    def _around(self):
+        owner = self._owner
+        return contextlib.nullcontext() if owner is None else owner.around()
+
+    def _end_owned(self, **how):
+        """Tell the owner how the run ended. Returns whether there is one,
+        whose run then ends CANCELLED to Blender: the caller records its own
+        undo step, where a FINISHED modal would add the operator's."""
+        owner, self._owner = self._owner, None
+        if owner is None:
+            return False
+        error = "".join(f"Error: {text}\n" for text in self._errors or ())
+        if error:
+            how.setdefault("error", error)
+        owner.done(Outcome(wrote=self._runner.job.wrote, **how))
+        return True
 
     def _show(self, context):
         job = self._runner.job
@@ -134,13 +250,16 @@ class SteppedOperator:
             self._resume_playback(context)
         if runner.job.stale:
             result = {"CANCELLED"}
-        message = iface_("{operation} canceled.").format(operation=runner.job.label)
-        if "FINISHED" in result:
-            message = iface_(
-                "{operation} canceled. What it had already done stays; "
-                "undo takes it back."
-            ).format(operation=runner.job.label)
-        self.report({"WARNING"}, message)
+        with self._around():
+            message = iface_("{operation} canceled.").format(operation=runner.job.label)
+            if "FINISHED" in result:
+                message = iface_(
+                    "{operation} canceled. What it had already done stays; "
+                    "undo takes it back."
+                ).format(operation=runner.job.label)
+            told(self).report({"WARNING"}, message)
+        if self._end_owned(canceled=True, stale=runner.job.stale):
+            return {"CANCELLED"}
         return result
 
     def modal(self, context, event):
@@ -151,6 +270,8 @@ class SteppedOperator:
             # The data the steps hold is gone, with what they had written.
             runner.job.stale = True
             return self._stop(context)
+        if self._owner is not None and self._owner.cancelled:
+            return self._stop(context)
         # A TIMER event of another timer of the window is not this run's: a
         # slice on it would run a second one before the window is redrawn.
         if event.type == "TIMER" and self._timer.time_duration != self._fired:
@@ -159,19 +280,31 @@ class SteppedOperator:
             budget = stepped.slice_budget(away, self._away)
             self._away = away
             try:
-                done, result = runner.advance(budget)
+                with self._around(), hearing() as said:
+                    try:
+                        done, result = runner.advance(budget)
+                    finally:
+                        if self._owner is not None:
+                            self._errors.extend(said.of("ERROR"))
             except Exception as error:  # noqa: BLE001 - reported below
                 self._release(context)
                 self._resume_playback(context)
                 report_timer_failure(
                     f"{type(self).__name__} modal", error, repeating=False)
-                self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
-                    operation=runner.job.label, error=error))
+                # The panel's message. An owner words the exception itself,
+                # as ``bpy.ops`` would have raised it to it.
+                with self._around():
+                    told(self).report({"ERROR"}, iface_("{operation} failed: {error}").format(
+                        operation=runner.job.label, error=error))
+                if self._end_owned(raised=error):
+                    return {"CANCELLED"}
                 # What was written before the failure needs its undo step.
                 return {"FINISHED"} if runner.job.wrote else {"CANCELLED"}
             if done:
                 self._release(context)
                 self._resume_playback(context)
+                if self._end_owned(result=result):
+                    return {"CANCELLED"}
                 return result
             self._show(context)
             self._ended = time.monotonic()
@@ -194,3 +327,4 @@ class SteppedOperator:
                 self._runner.cancel()
             finally:
                 self._release(context)
+                self._end_owned(canceled=True, stale=self._runner.job.stale)

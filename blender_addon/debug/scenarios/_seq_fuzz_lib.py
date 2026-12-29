@@ -1508,7 +1508,7 @@ def effect_check_more(tool, args, reply, label, pre):
         rd = F("get_group", _GU(args))
         if ok(rd) and not _eq(args.get("enable"), rd["group"].get("use_collision_windows")):
             bad("use_collision_windows reads %r after %r" % (rd["group"].get("use_collision_windows"), args.get("enable")))
-    elif tool in ("set_object_included", "rename_group_object", "set_object_locks", "set_pdrd_hinge", "set_rest_shape_source",
+    elif tool in ("set_object_included", "rename_group_object", "set_object_locks", "set_pdrd_hinge", "set_rest_shape_source", "set_grain_angle",
                   "set_object_tet_settings", "set_bend_reference", "set_bend_reference_shape_key", "remove_all_objects_from_group"):
         rd = F("get_group_objects", _GU(args))
         if not ok(rd):
@@ -1536,6 +1536,8 @@ def effect_check_more(tool, args, reply, label, pre):
                 bad("pdrd_hinge.pca_axis reads %r after %r" % (h.get("pca_axis"), args["pca_axis"]))
         elif tool == "set_rest_shape_source" and not _eq(it.get("rest_shape_source"), args.get("source")):
             bad("rest_shape_source reads %r after %r" % (it.get("rest_shape_source"), args.get("source")))
+        elif tool == "set_grain_angle" and not _eq(it.get("grain_angle"), args.get("angle")):
+            bad("grain_angle reads %r after %r" % (it.get("grain_angle"), args.get("angle")))
         elif tool == "set_object_tet_settings" and args.get("tet_backend") is not None \
                 and not _eq((it.get("tet") or {}).get("backend"), args["tet_backend"]):
             bad("tet.backend reads %r after %r" % ((it.get("tet") or {}).get("backend"), args["tet_backend"]))

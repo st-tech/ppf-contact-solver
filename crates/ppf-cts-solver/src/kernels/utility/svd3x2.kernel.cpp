@@ -106,11 +106,12 @@ svd3x2(const Mat3x2f &input, Mat3x2f &u,
 // launcher, which is host logic in a backend entry point; they are here so the
 // three compilers build them from one set of bytes.
 //
-// THE ROUND TRIP IS NOT THE IDENTITY IN fp32, which is why the restore beside
-// it is a separate pass rather than a discarded intermediate: `sigma - 1` loses
-// the low bits of `sigma` once `|sigma - 1| > 1`, and adding one back does not
-// return them, so the spectral force and Hessian are evaluated at the restored
-// value and not at the value this factorization produced.
+// THE ROUND TRIP IS NOT THE IDENTITY IN fp32: `sigma - 1` loses the low bits of
+// `sigma` once `|sigma - 1| > 1`, and adding one back does not return them, so
+// the spectral force and Hessian are evaluated at the restored value
+// (`shell_strain_restore_sigma` below) and not at the value this factorization
+// produced.
+//
 // FIVE ELEMENT GATHERS AND NO SCATTER, for the reason `svd3x2`'s entry
 // above states: the body returns void and writes its four outputs through
 // references, and a gather hands the body `buffer[index]`, which is an lvalue.
@@ -127,27 +128,10 @@ svd3x2(const Mat3x2f &input, Mat3x2f &u,
 }
 
 // THE RESTORE, `sigma = shifted_sigma + 1`, which puts the singular values back
-// in the coordinate the two spectral stages read them in.
-//
-// IT IS A PASS AND NOT A DISCARDED INTERMEDIATE, for the reason the shift above
-// states: `sigma - 1` drops the low bits of `sigma` once the face is stretched
-// past two, and adding one back does not return them, so the spectral force and
-// Hessian are evaluated at THIS value rather than at the one the factorization
-// produced. Reconstructing it from the shift instead of storing it would put
-// the same rounding back.
-//
-// The arithmetic was spelled in the CPU backend's hand-written launcher, which
-// is a value the three compilers each have to agree on written in a place only
-// one of them reads. Here it is one body and one declaration.
+// in the coordinate the two spectral stages read them in. It does not return
+// the bits the shift dropped (see above), so reconstructing `sigma` any other
+// way would be a different number.
 [[seam::device_fn]] inline Vec2f shell_strain_restore_sigma(
     const Vec2f &shifted_sigma) {
     return shifted_sigma + Vec2f::Ones();
 }
-
-// ONE ELEMENT GATHER AND ONE ELEMENT SCATTER, the smallest shape an entry
-// declaration takes: the body is handed the element and its return value is the
-// destination.
-[[seam::entry(count)]] void shell_strain_restore_sigma(
-    const Vec2f *shifted,
-    Vec2f *restored,
-    unsigned count);

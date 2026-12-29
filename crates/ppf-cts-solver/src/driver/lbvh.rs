@@ -14,9 +14,9 @@
 //!
 //! | shared C++ | here, in Rust |
 //! |---|---|
-//! | the leaf and internal node, the split search, the depth walk (`lbvh.kernel.cpp`) | the loop bounds, the parent scatter, the level grouping, the buffers |
+//! | the leaf and internal node, the split search, each node's place and links (`lbvh.kernel.cpp`) | the loop bounds, the parent scatter, the level grouping, the buffers |
 //! | every box: make, merge, overlap (`aabb.kernel.cpp`) | which box, indexed how |
-//! | the traversal stack and its invariants (`aabb_traversal.kernel.cpp`) | which tree, which queries, where the pairs land |
+//! | the walk (`aabb_traversal.kernel.cpp`) | which tree, which queries, where the pairs land |
 //!
 //! **The tree's TOPOLOGY is a computed value, not a layout choice.** Two
 //! implementations of the split search are two different trees over the same
@@ -24,18 +24,18 @@
 //! whose fp32 assembly then sums differently. Nothing asserts. So the split
 //! search is shared even though what surrounds it is plain bookkeeping.
 //!
-//! # Node layout, which the shared bodies fix
+//! # Two layouts of one tree, which the shared bodies fix
 //!
-//! For `n` primitives there are `2n - 1` nodes (`1` when `n == 1`). Leaves
-//! occupy `[0, n)` IN SORTED ORDER, so leaf `i` holds primitive `order[i]`, and
-//! internal nodes occupy `[n, 2n - 1)`. Each node is two `u32`:
+//! The BUILD numbers nodes as Karras does. For `n` primitives there are
+//! `2n - 1` of them: leaves occupy `[0, n)` IN SORTED ORDER, so leaf `i` holds
+//! primitive `order[i]`, and internal nodes occupy `[n, 2n - 1)`. A leaf is
+//! `(primitive + 1, 0)` and an internal node `(left + 1, right + 1)`, so
+//! `second == 0` IS the leaf test. The leaf half is kept after the build: it is
+//! the order in which the primitives run as queries.
 //!
-//! - a leaf is `(primitive + 1, 0)`, so `second == 0` IS the leaf test and the
-//!   `+ 1` is what makes primitive 0 distinguishable from it;
-//! - an internal node is `(left + 1, right + 1)`.
-//!
-//! The root is the one internal node no other node points at, and it is
-//! reported rather than relocated: a query seeds its stack from `root`.
+//! The WALK reads `aabb`, the same nodes in PREORDER, the root first, one
+//! 32-byte [`TreeNode`] each: a box and two forward links, into the first child
+//! or past the subtree. `place` maps a build index to its position there.
 //!
 //! # Determinism
 //!
@@ -47,30 +47,32 @@
 //! done here.
 
 
-use ppf_cts_compute::{AllocLabel, Buffer, Device, EncoderExt, Fault, ReadbackBuffer};
+use ppf_cts_compute::{AllocLabel, Buffer, Device, EncoderExt, ReadbackBuffer};
+#[cfg(test)]
+use ppf_cts_compute::Fault;
 use super::kernels::{
-    AabbLeafEdgeArgs, AabbLeafFaceArgs, AabbLeafVertexArgs, AabbMergeLevelArgs, LbvhNodeDepthArgs,
+    AabbLeafEdgeArgs, AabbLeafFaceArgs, AabbLeafVertexArgs, AabbMergeLevelArgs, LbvhLayoutArgs,
     LbvhNodesArgs, VecFillU32Args, LbvhSetParentArgs, LbvhFindRootArgs,
     LbvhCountLevelsArgs, LbvhScatterLevelsArgs,};
 use super::scene::{Fatal, FatalResult};
+#[cfg(test)]
 use super::bvh;
 
-/// A traversal stack that ran out of room, or a node index past the end of the
-/// tree, as the shared traversal body recorded it.
+/// A link that points backward or past the end of the tree, as the shared
+/// traversal body recorded it.
 ///
-/// Every one of these is guarantee-class rather than cosmetic. The body's
-/// response to a full stack is to `break`, which abandons the unvisited
-/// subtrees, and an abandoned subtree is a candidate pair that was never
+/// Guarantee-class rather than cosmetic. The body's response is to stop, which
+/// abandons the unvisited subtrees, and an abandoned subtree is a candidate pair that was never
 /// generated: a missed contact, and therefore a possible penetration. So the
 /// channel exists and the caller raises on it; it is never counted and ignored.
 ///
 /// No PRODUCTION caller: the walk that raises one is reached from tests alone.
 /// What reads it is
 /// `a_walk_over_a_corrupt_tree_faults_rather_than_returning_a_short_list`, which
-/// points the root's left child past the end of the node array and requires an
+/// points the root's first link past the end of the tree and requires an
 /// error carrying the shared body's own file, line and failure count, rather
 /// than the short pair list an abandoned walk would otherwise return.
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraversalFault {
     /// How many checks failed in total, across every chunk.
@@ -89,6 +91,7 @@ pub struct TraversalFault {
     pub transport: Option<String>,
 }
 
+#[cfg(test)]
 impl TraversalFault {
     /// A walk that could not be PERFORMED, carrying the fault verbatim.
     ///
@@ -108,7 +111,7 @@ impl TraversalFault {
     /// asserts from the other side: that fixture corrupts the tree, so the
     /// device records a real failing check and the fault it reads must carry
     /// `transport: None` and the shared body's own file and line.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn transport(error: impl std::fmt::Display) -> Self {
         Self {
             fail_count: 0,
@@ -126,7 +129,7 @@ impl TraversalFault {
     /// `a_walk_over_a_corrupt_tree_faults_rather_than_returning_a_short_list`,
     /// which requires the message to say the pair list is "incomplete", so a
     /// walk that abandoned subtrees cannot be read as an ordinary short result.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         if let Some(detail) = &self.transport {
             return format!(
@@ -157,7 +160,7 @@ impl TraversalFault {
 /// A re-export rather than a second declaration. The record is TRANSPORT, so it
 /// belongs to `ppf-cts-compute` with the merge rule that reads it, and a mirror
 /// pair here would be two declarations that can disagree with nothing to catch
-/// it. What names it here is `the_diag_record_matches_cpp`, which compares this
+/// it. What names it here is `the_aabb_mirror_matches_cpp`, which compares this
 /// size against the C++ compiler's own answer, so the alias is `#[cfg(test)]`
 /// and the release build carries no import for it.
 #[cfg(test)]
@@ -190,6 +193,21 @@ pub struct Aabb {
 // reads `min`, `max` and `active`, and nothing reads between them.
 unsafe impl ppf_cts_compute::Pod for Aabb {}
 
+/// The Rust mirror of `TreeNode` in `src/kernels/data_records.hpp`, compared
+/// against the C++ layout by `the_aabb_mirror_matches_cpp`.
+#[repr(C, align(32))]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct TreeNode {
+    pub lower: [f32; 3],
+    pub child: u32,
+    pub upper: [f32; 3],
+    pub next: u32,
+}
+
+// SAFETY: eight words and no padding, compared against the C++ layout by the
+// test named above.
+unsafe impl ppf_cts_compute::Pod for TreeNode {}
+
 // Written out rather than derived, because what matters is not the values but
 // WHY they are these values, and the derive would carry no explanation of it.
 #[allow(clippy::derivable_impls)]
@@ -208,70 +226,55 @@ impl Default for Aabb {
     }
 }
 
-// WHAT REMAINS A DIRECT CALL HERE, AND WHY.
-//
-// NONE OF THE SEVEN IS A DISPATCH: six layout queries and one two-box
-// predicate, each taking scalars or two structs and returning one scalar, with
-// no thread index, no extent and no buffer. Five of the six queries are what
-// `the_aabb_mirror_matches_cpp` compares this module's Rust mirror of the
-// device-only `AABB` against, and nothing else compares those two layouts, so a
-// drift there is a silent wrong answer rather than a link error; the sixth is
-// the traversal stack depth, which a test reads to check the stack is deep
-// enough for the trees this backend builds. All seven are the same category as
-// `super::pcg`'s per-block inverse and `super::step`'s domain query, and they
-// move when `Device` grows a query surface, with those two and not before.
-//
-// The walk itself is not among them: it goes through `Device::launch` like
-// every other pass here, on the per-query slot layout written at [`walk`].
+// WHAT REMAINS A DIRECT CALL HERE: layout queries and one two-box predicate.
+// None is a dispatch, each takes scalars or two structs and returns one scalar,
+// and tests alone call them. The layout queries are the only thing that compares
+// this module's mirrors of the device-only structs with the C++ ones.
 extern "C" {
     /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` requires
     /// `size_of::<Aabb>()` to equal the C++ compiler's own answer, which is the
     /// only check that a device allocation of `Aabb` and the shared bodies'
     /// view of it are the same bytes.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn aabb_sizeof_abi() -> u32;
     /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` requires
     /// `offset_of!(Aabb, min)` to equal this, so the minimum Rust carries and
     /// the one the shared bodies read are the same field.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn aabb_offset_min_abi() -> u32;
     /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` requires
     /// `offset_of!(Aabb, max)` to equal this, on the same terms as
     /// `aabb_offset_min_abi`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn aabb_offset_max_abi() -> u32;
     /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` requires
     /// `offset_of!(Aabb, active)` to equal this. That flag decides whether a
     /// box takes part in the broad phase at all, so a drift in its offset reads
     /// a padding byte and admits or prunes leaves at random.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn aabb_offset_active_abi() -> u32;
     /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` requires
     /// `size_of::<Diag>()` to equal the C++ record's size, so a traversal fault
     /// is read out of the bytes the shared body wrote rather than out of the
     /// wrong ones.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn diag_sizeof_abi() -> u32;
-    fn aabb_max_query_abi() -> u32;
+    /// No PRODUCTION caller: `the_aabb_mirror_matches_cpp` compares the
+    /// [`TreeNode`] mirror against these four.
+    #[cfg(test)]
+    fn tree_node_sizeof_abi() -> u32;
+    #[cfg(test)]
+    fn tree_node_offset_child_abi() -> u32;
+    #[cfg(test)]
+    fn tree_node_offset_upper_abi() -> u32;
+    #[cfg(test)]
+    fn tree_node_offset_next_abi() -> u32;
     /// No PRODUCTION caller: it is the sole implementation behind [`overlap`],
     /// which `a_traversal_finds_exactly_the_overlapping_pairs` builds its
     /// brute-force expectation from, so the tree walk is compared against the
     /// shared predicate rather than against a second implementation of it.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn aabb_overlap_abi(a: *const Aabb, b: *const Aabb) -> i32;
-}
-
-/// The traversal stack depth the shared body was compiled with.
-///
-/// Read from C++ rather than restated, because a stack overflow is a silent
-/// truncation of the walk and the number that decides it must have one home.
-///
-/// No PRODUCTION caller: the depth is enforced inside the shared traversal body,
-/// which records a fault rather than asking anyone. What reads it here is the
-/// test that checks the stack is deep enough for the trees this backend builds.
-#[allow(dead_code)]
-pub fn max_query_depth() -> u32 {
-    unsafe { aabb_max_query_abi() }
 }
 
 /// Two boxes overlap, as the shared body decides it.
@@ -283,7 +286,7 @@ pub fn max_query_depth() -> u32 {
 /// phase, and `a_traversal_finds_exactly_the_overlapping_pairs` builds its
 /// brute-force expectation from it, so the walk is checked against the shared
 /// predicate rather than against a second implementation of it.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn overlap(a: &Aabb, b: &Aabb) -> bool {
     unsafe { aabb_overlap_abi(a, b) != 0 }
 }
@@ -296,14 +299,15 @@ pub fn overlap(a: &Aabb, b: &Aabb) -> bool {
 #[cfg(test)]
 pub(crate) struct TreeHost {
     pub node: Vec<u32>,
-    pub aabb: Vec<Aabb>,
+    pub aabb: Vec<TreeNode>,
+    pub place: Vec<u32>,
     pub level_data: Vec<u32>,
 }
 
 #[cfg(test)]
 pub(crate) fn tree_host(device: &mut impl Device, tree: &mut Tree) -> TreeHost {
     let mut node = vec![0u32; tree.node.len()];
-    let mut aabb = vec![Aabb::default(); tree.aabb.len()];
+    let mut aabb = vec![TreeNode::default(); tree.aabb.len()];
     if !node.is_empty() {
         tree.node.download(device).expect("the nodes read back");
         node.copy_from_slice(tree.node.host());
@@ -319,12 +323,39 @@ pub(crate) fn tree_host(device: &mut impl Device, tree: &mut Tree) -> TreeHost {
             .read(device, 0, &mut level_data)
             .expect("the levels read back");
     }
+    let mut place = vec![0u32; tree.place.len()];
+    if !place.is_empty() {
+        tree.place
+            .read(device, 0, &mut place)
+            .expect("the places read back");
+    }
     TreeHost {
         node,
         aabb,
+        place,
         level_data,
     }
 }
+
+/// Leaf boxes for a fixture, written straight into the tree; an inactive one is
+/// inverted, as `aabb_leaf_active` leaves it. The caller propagates.
+#[cfg(test)]
+pub(crate) fn write_leaf_boxes(device: &mut impl Device, tree: &mut Tree, boxes: &[Aabb]) {
+    let host = tree_host(device, tree);
+    let mut nodes = host.aabb;
+    for node in nodes.iter_mut().filter(|node| node.child & TREE_LEAF != 0) {
+        let source = &boxes[(node.child & !TREE_LEAF) as usize];
+        node.lower = if source.active { source.min } else { [1.0e8; 3] };
+        node.upper = if source.active { source.max } else { [-1.0e8; 3] };
+    }
+    tree.aabb
+        .write(device, 0, &nodes)
+        .expect("the fixture seeds the leaf boxes");
+}
+
+/// `TREE_LEAF` in `src/kernels/data_records.hpp`.
+#[cfg(test)]
+pub(crate) const TREE_LEAF: u32 = 0x8000_0000;
 
 /// The buffers one tree BUILD stages through.
 ///
@@ -335,14 +366,14 @@ pub(crate) fn tree_host(device: &mut impl Device, tree: &mut Tree) -> TreeHost {
 /// arrays the level pass fills.
 #[derive(Default)]
 pub struct BuildScratch {
-    /// The tree's parent links, its root and the level bins, all device
-    /// resident: the four passes that fill them are kernels
-    /// (`src/kernels/lbvh/lbvh.kernel.cpp`). `root` carries the index in slot 0
-    /// and the number of roots found in slot 1, so a tree that produced two
-    /// roots is still detectable from the host without downloading the node
-    /// array.
+    /// The tree's parent links, the leaves under each node, the root and the
+    /// level bins, all filled on the device
+    /// (`src/kernels/lbvh/lbvh.kernel.cpp`).
     pub parent_device: Buffer<u32>,
-    pub root: ReadbackBuffer<u32>,
+    pub extent: Buffer<u32>,
+    pub root: Buffer<u32>,
+    /// One count per level, then the number of roots found: everything the
+    /// host reads of a build, in one read.
     pub level_counts: ReadbackBuffer<u32>,
     pub level_cursor: Buffer<u32>,
     /// The per-level starts the scatter reads, staged from the host scan.
@@ -357,14 +388,14 @@ pub struct BuildScratch {
     /// No PRODUCTION caller: the per-step path sorts on the device and reaches
     /// [`build_presorted`] with handles, so [`build`] is the only writer, and
     /// `build` backs the `tree_of` fixture in this module's tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub sorted_codes: Buffer<u32>,
     /// That caller's permutation, staged beside `sorted_codes` and on the same
     /// terms: written by [`build`] alone, which the `tree_of` fixture in this
     /// module's tests reads.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub order: Buffer<u32>,
-    /// KERNEL-WRITTEN AND KERNEL-READ. `lbvh_node_depth` fills it and
+    /// KERNEL-WRITTEN AND KERNEL-READ. `lbvh_layout` fills it and
     /// `lbvh_count_levels` and `lbvh_scatter_levels` read it; nothing on the
     /// host does, so no pass downloads the array.
     pub depth: ReadbackBuffer<u32>,
@@ -384,7 +415,7 @@ pub struct BuildScratch {
 /// two in `driver/intersection.rs` bind one to walk a scan's tree themselves,
 /// `a_face_and_an_edge_sharing_a_vertex_are_never_reported` and
 /// `edge_edge_reports_each_unordered_pair_once`.
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Default)]
 pub struct WalkScratch {
     /// `2 * queries * capacity` slots, each query owning its own run.
@@ -400,26 +431,20 @@ pub struct WalkScratch {
 /// alias rather than a copy.
 #[derive(Debug, Default)]
 pub struct Tree {
-    /// Two `u32` per node, as the shared bodies encode them.
-    ///
-    /// DEVICE-RESIDENT, which the traversal being a dispatch is what allows. A
-    /// `walk` that descended on the host would address these directly, so a
-    /// handle would cost a whole-tree download per query pass; `aabb::query` is
-    /// a device body instead. No production code reads either array on the
-    /// host.
-    /// KERNEL-WRITTEN AND KERNEL-READ. `lbvh_nodes` writes it and
-    /// `lbvh_set_parent` reads it on the device to find each node's parent.
-    /// Nothing downloads the whole array between those two: only `tree_host`
-    /// takes one and it is `#[cfg(test)]`.
+    /// Two `u32` per node in the build's numbering. Its first `n` entries are
+    /// the leaves, which is the order this tree's primitives run in as queries.
+    /// Device-resident; only a test downloads it.
     pub node: ReadbackBuffer<u32>,
     /// `2n - 1`, or `1` for a single primitive, or `0` for none.
     pub node_count: u32,
-    /// Where a query seeds its stack.
-    pub root: u32,
+    /// Where each node lies in [`Self::aabb`], by build index. The first `n` are
+    /// the leaves, which is where a leaf refresh writes.
+    pub place: Buffer<u32>,
     /// `level_offset[d] .. level_offset[d + 1]` indexes `level_data` for depth
     /// `d`. Depth 0 holds the root alone.
     pub level_offset: Vec<u32>,
-    /// Node indices grouped by depth.
+    /// The internal nodes a merge forms, by their place, grouped by depth. A
+    /// node with few leaves is linked past and is in no group.
     ///
     /// THE ORDER WITHIN A DEPTH IS NOT FIXED, and does not need to be: a
     /// level's nodes are independent, each box depending only on children a
@@ -431,9 +456,9 @@ pub struct Tree {
     /// and from there only `propagate` reads it, one `span` per level. Nothing
     /// reads it on the host.
     pub level_data: Buffer<u32>,
-    /// One box per node. Leaves are written by a `refresh_*` call and internal
-    /// nodes by `propagate`. Device-resident, as [`Self::node`].
-    pub aabb: Buffer<Aabb>,
+    /// The tree the walks read, in preorder. The links are written by the build,
+    /// leaf boxes by a `refresh_*` call and internal boxes by `propagate`.
+    pub aabb: Buffer<TreeNode>,
 }
 
 impl Tree {
@@ -542,7 +567,7 @@ pub unsafe fn sort_morton<D: Device>(
 /// # Safety
 /// As [`build_presorted`]: the two slices are staged into `scratch` here, and
 /// the handles this hands on name those allocations for the call.
-#[allow(dead_code)]
+#[cfg(test)]
 pub unsafe fn build<D: Device>(
     device: &mut D,
     scratch: &mut BuildScratch,
@@ -611,7 +636,6 @@ pub unsafe fn build_presorted<D: Device>(
         // are unreachable, and dropping a live handle here would leak the span
         // this function exists not to leak.
         tree.node_count = 0;
-        tree.root = 0;
         tree.level_offset = vec![0];
         return Ok(());
     }
@@ -623,6 +647,15 @@ pub unsafe fn build_presorted<D: Device>(
             "solver driver: cannot size the tree's nodes: {error:?}"
         )))?;
 
+    scratch
+        .extent
+        .size(device, 2 * node_count, AllocLabel("lbvh.extent"))
+        .and_then(|()| tree.place.size(device, node_count, AllocLabel("lbvh.place")))
+        .and_then(|()| tree.aabb.size(device, node_count, AllocLabel("lbvh.aabb")))
+        .map_err(|error| Fatal::out_of_memory(format!(
+            "solver driver: cannot size the tree's layout: {error:?}"
+        )))?;
+
     // Node `i` writes only slot `i` (its leaf) and slot `n + i` (the internal
     // node above it), so the row is `Scatter::Disjoint` and the backend may cut
     // the range where it likes.
@@ -631,6 +664,7 @@ pub unsafe fn build_presorted<D: Device>(
         sorted,
         primitive_count: n as u32,
         nodes: node.handle(),
+        extent: scratch.extent.handle(),
         count: n as u32,
         seam_arena_count: 0,
     };
@@ -639,36 +673,18 @@ pub unsafe fn build_presorted<D: Device>(
     // `build_levels` takes `&mut tree` for the level arrays.
     let node_handle = node.handle();
 
-    // THE PARENT LINKS, THE ROOT AND THE LEVELS, ALL ON THE DEVICE. What
-    // crosses back is the root and its count, and the per-level counts. The node
-    // array itself does NOT: downloading it whole and folding it serially would
-    // move a device pass onto the host.
-    let (level_offset, root) =
-        build_levels(device, scratch, tree, node_handle, n, node_count)?;
-
-    let aabb = &mut tree.aabb;
-    aabb.size(device, node_count, AllocLabel("lbvh.aabb"))
-        .map_err(|error| Fatal::out_of_memory(format!(
-            "solver driver: cannot size the tree's boxes: {error:?}"
-        )))?;
+    tree.level_offset = build_levels(device, scratch, tree, node_handle, n, node_count)?;
     tree.node_count = node_count as u32;
-    tree.root = root;
-    tree.level_offset = level_offset;
     Ok(())
 }
 
-/// The parent links, the root and the level runs, on the device.
+/// The parent links, the root, the walk's layout and the level runs, on the
+/// device.
 ///
-/// FOUR KERNELS AND A SMALL SCAN. The alternative shape is three host folds over
-/// a downloaded node array, a serial parent sweep, a serial root search and a
-/// counting sort by depth, and calling those "index bookkeeping rather than a
-/// kernel" does not make them cheap: each one is O(node_count) on the host and
-/// each one needs the whole node array copied back first.
-///
-/// WHAT CROSSES TO THE HOST is the root and its count, then the per-level
-/// counts: two words and `LEVEL_CAPACITY` words, against the node array's `2n`.
-/// The scan that follows runs over the LEVELS rather than over the nodes, so it
-/// is a fixed 64-step loop whatever the scene's size.
+/// ONE REGION, ONE READ, THEN THE SCATTER. The passes that need nothing from the
+/// host go in one submit, and what comes back is the level counts and the number
+/// of roots. The host scans the counts, a fixed number of levels whatever the
+/// scene's size, and the scatter groups the nodes with them.
 ///
 /// # Safety
 /// As [`build`]: `nodes` names `2 * node_count` words the caller keeps alive.
@@ -679,28 +695,38 @@ unsafe fn build_levels<D: Device>(
     nodes: ppf_cts_compute::Handle,
     n: usize,
     node_count: usize,
-) -> FatalResult<(Vec<u32>, u32)> {
+) -> FatalResult<Vec<u32>> {
     /// The deepest tree the level bins are sized for.
     ///
     /// A balanced Morton tree over `n` primitives is `log2(n)` deep, so 64 is
     /// unreachable by construction; a degenerate tree that reached it is a
-    /// defect to report rather than a size to grow.
+    /// defect to report rather than a size to grow, and `lbvh_count_levels`
+    /// reports it.
     const LEVEL_CAPACITY: usize = 64;
 
     scratch
         .parent_device
         .size(device, node_count, AllocLabel("lbvh.parent"))
-        .and_then(|()| scratch.root.size(device, 2, AllocLabel("lbvh.root")))
+        .and_then(|()| scratch.root.size(device, 1, AllocLabel("lbvh.root")))
         .and_then(|()| scratch.depth.size(device, node_count, AllocLabel("lbvh.depth")))
         .and_then(|()| {
             scratch
                 .level_counts
-                .size(device, LEVEL_CAPACITY, AllocLabel("lbvh.level_counts"))
+                .size(device, LEVEL_CAPACITY + 1, AllocLabel("lbvh.level_counts"))
         })
         .and_then(|()| {
             scratch
                 .level_cursor
                 .size(device, LEVEL_CAPACITY, AllocLabel("lbvh.level_cursor"))
+        })
+        .and_then(|()| {
+            scratch
+                .level_offset_device
+                .size(device, LEVEL_CAPACITY + 1, AllocLabel("lbvh.level_offset"))
+        })
+        .and_then(|()| {
+            tree.level_data
+                .size(device, node_count, AllocLabel("lbvh.level_data"))
         })
         .map_err(|error| {
             Fatal::out_of_memory(format!(
@@ -708,174 +734,118 @@ unsafe fn build_levels<D: Device>(
             ))
         })?;
 
+    let fill = |array, value, count: usize| VecFillU32Args {
+        array,
+        value,
+        count: count as u32,
+        seam_arena_count: 0,
+    };
+    let parent = scratch.parent_device.handle();
+    let root = scratch.root.handle();
+    let depth = scratch.depth.handle();
     // THE SENTINEL FIRST, because `lbvh_set_parent` writes only the slots a
     // parent claims and `lbvh_find_root` reads every slot to find the one that
     // was never claimed.
-    let fill = VecFillU32Args {
-        array: scratch.parent_device.handle(),
-        value: u32::MAX,
-        count: node_count as u32,
-        seam_arena_count: 0,
-    };
-    device.launch("lbvh.parent_init", &fill, node_count as u32)?;
-
-    let parent = scratch.parent_device.handle();
+    let no_parent = fill(parent, u32::MAX, node_count);
+    // A single primitive has no internal node to find: its leaf, node 0, is the
+    // root this writes.
+    let first_root = fill(root, 0, 1);
+    let no_counts = fill(scratch.level_counts.handle(), 0, LEVEL_CAPACITY + 1);
+    let no_cursor = fill(scratch.level_cursor.handle(), 0, LEVEL_CAPACITY);
     let set = LbvhSetParentArgs {
         nodes,
         parent,
         count: node_count as u32,
         seam_arena_count: 0,
     };
-    device.launch("lbvh.set_parent", &set, node_count as u32)?;
-
-    // A SINGLE PRIMITIVE HAS NO INTERNAL NODE, so there is nothing for the root
-    // search to find and the one leaf is the root. The shape is settled here,
-    // before anything is dispatched.
-    let root = if n == 1 {
-        let single = VecFillU32Args {
-            array: parent,
-            value: 0,
-            count: 1,
-            seam_arena_count: 0,
-        };
-        device.launch("lbvh.parent_single", &single, 1)?;
-        scratch.root.seed(device, &[0, 1]).map_err(|error| {
-            Fatal::invariant(format!("solver driver: cannot seed the root: {error:?}"))
-        })?;
-        0
-    } else {
-        scratch.root.seed(device, &[0, 0]).map_err(|error| {
-            Fatal::invariant(format!("solver driver: cannot clear the root: {error:?}"))
-        })?;
-        let internal = (n - 1) as u32;
-        let find = LbvhFindRootArgs {
-            parent,
-            primitive_count: n as u32,
-            root: scratch.root.span(0, 1),
-            found: scratch.root.span(1, 1),
-            count: internal,
-            seam_arena_count: 0,
-        };
-        device.launch("lbvh.find_root", &find, internal)?;
-        scratch.root.download(device).map_err(|error| {
-            Fatal::invariant(format!(
-                "solver driver: cannot read back the tree's root: {error:?}"
-            ))
-        })?;
-        let found = scratch.root.host()[1];
-        // THE HOST'S OLD ASSERTION, KEPT. A serial scan could see every slot and
-        // say "the tree has two roots"; a kernel cannot, so the count is what
-        // carries the same guarantee. Either answer means the node array is not
-        // a tree and every traversal over it would be wrong in a way nothing
-        // downstream detects.
-        if found != 1 {
-            return Err(Fatal::invariant(format!(
-                "solver driver: the BVH node array names {found} roots rather than one, \
-                 so it is not a tree and every traversal over it would be wrong in a \
-                 way nothing downstream can detect"
-            )));
-        }
-        scratch.root.host()[0]
-    };
-
-    let depth_args = LbvhNodeDepthArgs {
+    let internal = (n - 1) as u32;
+    let find = LbvhFindRootArgs {
         parent,
-        root: scratch.root.span(0, 1),
-        depth: scratch.depth.handle(),
+        primitive_count: n as u32,
+        root,
+        found: scratch.level_counts.span(LEVEL_CAPACITY, 1),
+        count: internal,
+        seam_arena_count: 0,
+    };
+    let layout = LbvhLayoutArgs {
+        nodes,
+        extent: scratch.extent.handle(),
+        parent,
+        root,
+        depth,
+        place: tree.place.handle(),
+        tree: tree.aabb.handle(),
         count: node_count as u32,
         seam_arena_count: 0,
     };
-    device.launch("lbvh.depth", &depth_args, node_count as u32)?;
-
-    // A CLEAR, SO A MEMSET. `fill_zero` zeroes the counters on the device
-    // rather than copying a page of zeros across the seam, and the counts are
-    // read back after the kernel that fills them, so nothing reads the mirror in
-    // between.
-    {
-        let handle = scratch.level_counts.handle();
-        device
-            .fill_zero(handle, LEVEL_CAPACITY * std::mem::size_of::<u32>())
-            .map_err(|error| {
-                Fatal::invariant(format!(
-                    "solver driver: cannot clear the level counts: {error:?}"
-                ))
-            })?;
-    }
-    let depth = scratch.depth.handle();
     let counts = LbvhCountLevelsArgs {
         depth,
-        counts: scratch.level_counts.handle(),
+        counts: scratch.level_counts.span(0, LEVEL_CAPACITY),
         capacity: LEVEL_CAPACITY as u32,
         count: node_count as u32,
         seam_arena_count: 0,
     };
-    device.launch("lbvh.count_levels", &counts, node_count as u32)?;
+    device.run("lbvh.layout", |encoder| {
+        // Safety: every span is sized above and borrowed for the whole call.
+        unsafe {
+            encoder.elements(&no_parent, node_count as u32)?;
+            encoder.elements(&first_root, 1)?;
+            encoder.elements(&no_counts, LEVEL_CAPACITY as u32 + 1)?;
+            encoder.elements(&no_cursor, LEVEL_CAPACITY as u32)?;
+            encoder.elements(&set, node_count as u32)?;
+            if internal > 0 {
+                encoder.elements(&find, internal)?;
+            }
+            encoder.elements(&layout, node_count as u32)?;
+            encoder.elements(&counts, node_count as u32)
+        }
+    })?;
     scratch.level_counts.download(device).map_err(|error| {
         Fatal::invariant(format!(
-            "solver driver: cannot read back the level counts: {error:?}"
+            "solver driver: cannot read back the tree's level counts: {error:?}"
         ))
     })?;
-
-    // THE OFFSETS ARE SCANNED ON THE HOST, over the LEVELS and not over the
-    // nodes. `LEVEL_CAPACITY` is 64, so this is a fixed 64-step loop whatever
-    // the scene's size.
-    let host_counts = scratch.level_counts.host();
-    let levels = host_counts
+    let (level_counts, found) = scratch.level_counts.host().split_at(LEVEL_CAPACITY);
+    // Any other count means the node array is not a tree, and every traversal
+    // over it would be wrong in a way nothing downstream detects.
+    if internal > 0 && found[0] != 1 {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the BVH node array names {} roots rather than one, so it is \
+             not a tree and every traversal over it would be wrong in a way nothing \
+             downstream can detect",
+            found[0]
+        )));
+    }
+    let levels = level_counts
         .iter()
         .rposition(|&c| c != 0)
         .map_or(0, |last| last + 1);
     let mut level_offset = vec![0u32; levels + 1];
     for level in 0..levels {
-        level_offset[level + 1] = level_offset[level] + host_counts[level];
+        level_offset[level + 1] = level_offset[level] + level_counts[level];
     }
-    if level_offset[levels] as usize != node_count {
-        return Err(Fatal::invariant(format!(
-            "solver driver: the level bins hold {} of the tree's {node_count} nodes, so a \
-             node was counted into a level past the {LEVEL_CAPACITY} the bins carry and \
-             the propagation would skip it",
-            level_offset[levels]
-        )));
+    if levels == 0 {
+        return Ok(level_offset);
     }
-
-    let level_data = &mut tree.level_data;
-    level_data
-        .size(device, node_count, AllocLabel("lbvh.level_data"))
-        .map_err(|error| {
-            Fatal::out_of_memory(format!(
-                "solver driver: cannot size the tree's levels: {error:?}"
-            ))
-        })?;
     scratch
         .level_offset_device
-        .size(device, levels + 1, AllocLabel("lbvh.level_offset"))
-        .and_then(|()| scratch.level_offset_device.write(device, 0, &level_offset))
-        .and_then(|()| {
-            scratch
-                .level_cursor
-                .size(device, LEVEL_CAPACITY, AllocLabel("lbvh.level_cursor"))
-        })
+        .write(device, 0, &level_offset)
         .map_err(|error| {
-            Fatal::out_of_memory(format!(
+            Fatal::invariant(format!(
                 "solver driver: cannot stage the level offsets: {error:?}"
             ))
         })?;
-    let zero_cursor = VecFillU32Args {
-        array: scratch.level_cursor.handle(),
-        value: 0,
-        count: LEVEL_CAPACITY as u32,
-        seam_arena_count: 0,
-    };
-    device.launch("lbvh.level_cursor", &zero_cursor, LEVEL_CAPACITY as u32)?;
     let scatter = LbvhScatterLevelsArgs {
         depth,
+        place: tree.place.handle(),
         level_offset: scratch.level_offset_device.span(0, levels + 1),
         cursor: scratch.level_cursor.handle(),
-        level_data: level_data.handle(),
+        level_data: tree.level_data.handle(),
         count: node_count as u32,
         seam_arena_count: 0,
     };
     device.launch("lbvh.scatter_levels", &scatter, node_count as u32)?;
-    Ok((level_offset, root))
+    Ok(level_offset)
 }
 
 /// Refresh the leaf boxes of a FACE tree against a swept motion.
@@ -904,6 +874,9 @@ pub unsafe fn refresh_face_leaves<D: Device>(
     face: ppf_cts_compute::Handle,
     prop: ppf_cts_compute::Handle,
     params: ppf_cts_compute::Handle,
+    // The final gate's boxes, which carry a rounding margin and not the
+    // contact margin; see `aabb_gate_margin`.
+    gate: bool,
 ) -> FatalResult<()> {
     let n = tree.primitive_count();
     if n == 0 {
@@ -916,8 +889,10 @@ pub unsafe fn refresh_face_leaves<D: Device>(
         prop,
         params,
         nodes: tree.node.handle(),
+        place: tree.place.handle(),
         aabb: tree.aabb.span(0, tree.aabb.len()),
         extrapolate,
+        gate: u32::from(gate),
         count: n,
         seam_arena_count: 0,
     };
@@ -951,6 +926,7 @@ pub unsafe fn refresh_edge_leaves<D: Device>(
         prop,
         params,
         nodes: tree.node.handle(),
+        place: tree.place.handle(),
         aabb: tree.aabb.span(0, tree.aabb.len()),
         extrapolate,
         count: n,
@@ -983,6 +959,7 @@ pub unsafe fn refresh_vertex_leaves<D: Device>(
         prop,
         params,
         nodes: tree.node.handle(),
+        place: tree.place.handle(),
         aabb: tree.aabb.span(0, tree.aabb.len()),
         extrapolate,
         count: n,
@@ -1006,34 +983,22 @@ pub unsafe fn refresh_vertex_leaves<D: Device>(
 /// As [`refresh_face_leaves`].
 pub unsafe fn propagate<D: Device>(device: &mut D, tree: &mut Tree) -> FatalResult<()> {
     let levels = tree.level_offset.len().saturating_sub(1);
-    if levels <= 1 {
-        return Ok(()); // one node, or leaves only: nothing above them to merge
+    if levels == 0 {
+        return Ok(()); // one leaf: nothing above it to merge
     }
-    // EVERY LEVEL IN ONE BOUNDARY. A level's merge reads the level below it, so
-    // the passes must stay ORDERED, and consecutive entries of a region are
-    // ordered with a full barrier between them on every backend, which is
-    // exactly that. What a submit per level adds is a host STALL per level:
-    // `Device::launch` is `run` around a single `elements` and a backend
-    // synchronizes at the end of every submit, and `PPF_REGION_STATS` measured
-    // `lbvh.propagate` at 7,977 submits on ten frames of `drape`, 21.5 percent
-    // of every synchronize in the run.
+    // EVERY LEVEL IN ONE REGION. A level's merge reads the level below it, so
+    // the passes must stay ORDERED, and consecutive entries of a region are, on
+    // every backend. A submit per level would add a host stall per level on a
+    // backend that waits inside a submit.
     //
-    // `level_offset` IS A HOST ARRAY, not a readback, so nothing in this loop
-    // asks the device anything: the bounds come from the level scan that ran
-    // before it.
-    //
-    // TWO DEPTHS PER DISPATCH, AND NONE FOR THE DEEPEST. A dispatch over depth
-    // `d` with `fused` set also forms and writes the boxes of depth `d + 1`
-    // from depth `d + 2` (`aabb_merge_level`), which is the same call on the
-    // same operands the depth-`d + 1` dispatch made, so every box is the same
-    // bits and the refit costs half the dispatches. The deepest depth holds
-    // only leaves (a child is one deeper than its parent), so its dispatch
-    // returned on every thread and is not issued. Walking down from the
-    // deepest interior depth `levels - 2`, each fused dispatch sits one above
-    // the pair it covers; a single depth left over at the top is a plain one.
+    // TWO DEPTHS PER DISPATCH. A dispatch over depth `d` with `fused` set also
+    // forms the boxes of depth `d + 1` from depth `d + 2` (`aabb_merge_level`),
+    // so the refit costs half the dispatches. Walking up from the deepest
+    // group, each fused dispatch sits one above the pair it covers; a single
+    // depth left over at the top is a plain one.
     //
     device.run("lbvh.propagate", |encoder| {
-        let mut upper = levels as isize - 2;
+        let mut upper = levels as isize - 1;
         while upper >= 0 {
             let (level, fused) = if upper >= 1 {
                 ((upper - 1) as usize, 1u32)
@@ -1049,7 +1014,6 @@ pub unsafe fn propagate<D: Device>(device: &mut D, tree: &mut Tree) -> FatalResu
             }
             let args = AabbMergeLevelArgs {
                 level: tree.level_data.span(begin, size),
-                nodes: tree.node.handle(),
                 aabb: tree.aabb.span(0, tree.aabb.len()),
                 fused,
                 count: size as u32,
@@ -1091,7 +1055,7 @@ pub unsafe fn propagate<D: Device>(device: &mut D, tree: &mut Tree) -> FatalResu
 /// `edge_edge_reports_each_unordered_pair_once`: each requires the pair to be a
 /// candidate here, so the clean report they assert comes from the rule under
 /// test rather than from an empty candidate set.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn query_pairs<D: Device>(
     device: &mut D,
     tree: &mut Tree,
@@ -1111,7 +1075,7 @@ pub fn query_pairs<D: Device>(
 /// `an_overflowing_buffer_is_grown_rather_than_truncated`, whose sixty
 /// coincident boxes are sixty pairs per query against this four, so the walk
 /// must grow rather than return what fit.
-#[allow(dead_code)]
+#[cfg(test)]
 pub const DEFAULT_PAIRS_PER_QUERY: usize = 4;
 
 /// [`query_pairs`], with the caller keeping the measured capacity.
@@ -1128,7 +1092,7 @@ pub const DEFAULT_PAIRS_PER_QUERY: usize = 4;
 /// `an_overflowing_buffer_is_grown_rather_than_truncated` requires: sixty boxes
 /// on top of each other against a starting estimate of four must still return
 /// every one of the n^2 pairs.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn query_pairs_sized<D: Device>(
     device: &mut D,
     tree: &mut Tree,
@@ -1170,7 +1134,7 @@ pub fn query_pairs_sized<D: Device>(
 /// readers and tests alone reach them. The `Overflow` arm is what
 /// `an_overflowing_buffer_is_grown_rather_than_truncated` exercises, requiring
 /// the walk to report what it found rather than return the pairs that fit.
-#[allow(dead_code)]
+#[cfg(test)]
 enum Walk {
     Complete(Vec<u32>),
     Overflow { found: usize, chunk_span: usize },
@@ -1198,9 +1162,7 @@ enum Walk {
 ///
 /// Two other shapes, each weighed against what it would cost, and neither taken:
 ///
-/// - **Claim slots from a shared counter**, which is what `pair_cache_record`
-///   does here. That is
-///   `Scatter::Claim`, and a Claim through this seam is ONE SERIAL ASCENDING
+/// - **Claim slots from a shared counter**. That is `Scatter::Claim`, and a Claim through this seam is ONE SERIAL ASCENDING
 ///   PASS, because a slot assignment is reproducible only in ascending order.
 ///   The broad phase is the largest parallel region in a contact step, so that
 ///   trades a correct answer's speed for a smaller buffer.
@@ -1218,7 +1180,7 @@ enum Walk {
 /// which checks the walk against brute force, and
 /// `an_overflowing_buffer_is_grown_rather_than_truncated`, which requires the
 /// overflow arm here to report the requirement rather than return what fit.
-#[allow(dead_code)]
+#[cfg(test)]
 fn walk<D: Device>(
     device: &mut D,
     tree: &mut Tree,
@@ -1245,10 +1207,8 @@ fn walk<D: Device>(
         .and_then(|()| scratch.found.size(device, queries, AllocLabel("lbvh.walk_found")))
         .map_err(TraversalFault::transport)?;
     let args = super::kernels::AabbQueryPairsArgs {
-        node: tree.node.handle(),
         node_count: tree.node_count,
         aabb: tree.aabb.span(0, tree.aabb.len()),
-        root: tree.root,
         query,
         out: scratch.out.handle(),
         found: scratch.found.handle(),
@@ -1264,7 +1224,7 @@ fn walk<D: Device>(
     // structural rather than a call the caller must remember.
     // Safety: every handle names a live allocation and the count is the query
     // buffer's own length.
-    unsafe { device.launch("lbvh.query_pairs", &args, queries as u32) }.map_err(|fault| {
+    unsafe { device.launch_and_wait("lbvh.query_pairs", &args, queries as u32) }.map_err(|fault| {
         // THE DEVICE'S OWN RECORD, not a synthetic one. `Fault::Device` carries
         // the `Diag` the traversal wrote, and that record names the FILE and
         // LINE of the failing check inside the shared body. Replacing it with a
@@ -1334,7 +1294,7 @@ fn walk<D: Device>(
 ///
 /// # Safety
 /// As [`build`].
-#[allow(dead_code)]
+#[cfg(test)]
 pub unsafe fn build_from_centroids<D: Device>(
     device: &mut D,
     scratch: &mut BuildScratch,
@@ -1507,6 +1467,14 @@ mod tests {
             "the Rust mirror of the diagnostic record disagrees with C++, so a \
              traversal fault would be read out of the wrong bytes"
         );
+        assert_eq!(std::mem::size_of::<TreeNode>(), unsafe { tree_node_sizeof_abi() } as usize);
+        for (rust, cpp) in [
+            (std::mem::offset_of!(TreeNode, child), unsafe { tree_node_offset_child_abi() }),
+            (std::mem::offset_of!(TreeNode, upper), unsafe { tree_node_offset_upper_abi() }),
+            (std::mem::offset_of!(TreeNode, next), unsafe { tree_node_offset_next_abi() }),
+        ] {
+            assert_eq!(rust, cpp as usize, "a TreeNode field sits elsewhere in C++");
+        }
     }
 
     #[test]
@@ -1544,7 +1512,6 @@ mod tests {
         let mut device = device();
         let mut tree = tree_of(&mut device, &[7], &[0]);
         assert_eq!(tree.node_count, 1);
-        assert_eq!(tree.root, 0);
         let host = tree_host(&mut device, &mut tree);
         assert_eq!(leaf_primitive(&host, 0), Some(0));
         assert_eq!(tree.primitive_count(), 1);
@@ -1578,85 +1545,80 @@ mod tests {
         }
     }
 
+    /// The nodes a walk that touches every box visits, in its order.
+    fn full_walk(host: &TreeHost) -> Vec<usize> {
+        let mut visits = Vec::new();
+        let mut at = 0u32;
+        while (at as usize) < host.aabb.len() {
+            visits.push(at as usize);
+            let node = host.aabb[at as usize];
+            let to = if node.child & TREE_LEAF == 0 { node.child } else { node.next };
+            assert!(to > at, "node {at} links backward to {to}");
+            at = to;
+        }
+        assert_eq!(at, u32::MAX, "the walk ran past the end of the tree");
+        visits
+    }
+
     #[test]
-    fn the_tree_is_connected_and_acyclic_from_its_reported_root() {
-        // Reached exactly once each, from the root the query seeds its stack
-        // from. A node reachable twice would be traversed twice; one reachable
-        // not at all is a subtree the broad phase silently never visits.
+    fn a_walk_that_touches_every_box_reaches_every_leaf_once_in_leaf_order() {
+        // A leaf no link reaches is a primitive the broad phase never sees, and
+        // one reached twice is a contact assembled twice. The leaf order is the
+        // order the primitives run in as queries.
         let mut device = device();
-        for n in [2usize, 3, 17, 500, 2048] {
+        for n in [1usize, 2, 3, 4, 5, 6, 9, 17, 500, 2048] {
             let (cx, cy, cz) = cloud(n);
             let mut tree = tree_from_centroids(&mut device, &cx, &cy, &cz);
             let host = tree_host(&mut device, &mut tree);
-            let count = tree.node_count as usize;
-            let mut visits = vec![0u32; count];
-            let mut stack = vec![tree.root as usize];
-            let mut steps = 0usize;
-            while let Some(node) = stack.pop() {
-                steps += 1;
-                assert!(
-                    steps <= 4 * count,
-                    "the walk from the root did not terminate at n = {n}"
-                );
-                visits[node] += 1;
-                if host.node[2 * node + 1] != 0 {
-                    stack.push((host.node[2 * node] - 1) as usize);
-                    stack.push((host.node[2 * node + 1] - 1) as usize);
-                }
+            let reached: Vec<u32> = full_walk(&host)
+                .into_iter()
+                .filter(|&at| host.aabb[at].child & TREE_LEAF != 0)
+                .map(|at| host.aabb[at].child & !TREE_LEAF)
+                .collect();
+            let leaves: Vec<u32> = (0..n).map(|leaf| host.node[2 * leaf] - 1).collect();
+            assert_eq!(reached, leaves, "at n = {n}");
+            for (leaf, primitive) in leaves.iter().enumerate() {
+                let node = host.aabb[host.place[leaf] as usize];
+                assert_eq!(node.child, TREE_LEAF | primitive, "leaf {leaf} of {n} is misplaced");
             }
-            assert!(
-                visits.iter().all(|v| *v == 1),
-                "at n = {n} the tree is not a tree: {} nodes were reached a \
-                 number of times other than once",
-                visits.iter().filter(|v| **v != 1).count()
-            );
         }
     }
 
     #[test]
-    fn the_levels_group_every_node_by_its_distance_from_the_root() {
+    fn the_merge_groups_hold_every_internal_node_the_walk_uses_children_deeper() {
         let mut device = device();
-        for n in [2usize, 9, 333] {
+        for n in [2usize, 5, 9, 333, 2048] {
             let (cx, cy, cz) = cloud(n);
             let mut tree = tree_from_centroids(&mut device, &cx, &cy, &cz);
             let host = tree_host(&mut device, &mut tree);
-            let count = tree.node_count as usize;
-            assert_eq!(host.level_data.len(), count, "a node is missing a level");
-            let levels = tree.level_offset.len() - 1;
-            // Depth 0 is the root alone.
-            assert_eq!(tree.level_offset[1] - tree.level_offset[0], 1);
-            assert_eq!(host.level_data[0], tree.root);
-            // And a node's own depth, recomputed here from the parent links the
-            // tree does not keep, must match the level it was filed under.
-            let mut depth_of = vec![u32::MAX; count];
-            depth_of[tree.root as usize] = 0;
-            let mut stack = vec![tree.root as usize];
-            while let Some(node) = stack.pop() {
-                if host.node[2 * node + 1] == 0 {
+            let mut level_of = vec![usize::MAX; host.aabb.len()];
+            for level in 0..tree.level_offset.len() - 1 {
+                let run = tree.level_offset[level] as usize..tree.level_offset[level + 1] as usize;
+                for &at in &host.level_data[run] {
+                    assert_eq!(level_of[at as usize], usize::MAX, "node {at} is grouped twice");
+                    level_of[at as usize] = level;
+                }
+            }
+            assert_eq!(level_of[0], 0, "the root is the first group");
+            let mut used = 0u32;
+            for at in full_walk(&host) {
+                let node = host.aabb[at];
+                if node.child & TREE_LEAF != 0 {
+                    assert_eq!(level_of[at], usize::MAX, "leaf {at} is in a merge group");
                     continue;
                 }
-                for child in [host.node[2 * node] - 1, host.node[2 * node + 1] - 1] {
-                    depth_of[child as usize] = depth_of[node] + 1;
-                    stack.push(child as usize);
+                used += 1;
+                assert_ne!(level_of[at], usize::MAX, "node {at} is never merged");
+                let mut child = node.child;
+                while child != node.next {
+                    let part = host.aabb[child as usize];
+                    if part.child & TREE_LEAF == 0 {
+                        assert!(level_of[child as usize] > level_of[at]);
+                    }
+                    child = part.next;
                 }
             }
-            for level in 0..levels {
-                let begin = tree.level_offset[level] as usize;
-                let end = tree.level_offset[level + 1] as usize;
-                for node in &host.level_data[begin..end] {
-                    assert_eq!(
-                        depth_of[*node as usize], level as u32,
-                        "node {node} is at depth {} and was filed at level {level}",
-                        depth_of[*node as usize]
-                    );
-                }
-                // Ascending within a level, which is what makes the grouping
-                // reproducible where the device's atomic scatter is not.
-                assert!(
-                    host.level_data[begin..end].windows(2).all(|w| w[0] < w[1]),
-                    "level {level} is not in ascending node order"
-                );
-            }
+            assert_eq!(tree.level_offset.last(), Some(&used), "at n = {n}");
         }
     }
 
@@ -1677,7 +1639,7 @@ mod tests {
             let mut got = pool.install(|| tree_from_centroids(&mut device, &cx, &cy, &cz));
             let got_host = tree_host(&mut device, &mut got);
             assert_eq!(reference_host.node, got_host.node, "the tree moved at {threads} threads");
-            assert_eq!(reference.root, got.root);
+            assert_eq!(reference_host.aabb, got_host.aabb);
             assert_eq!(reference.level_offset, got.level_offset);
             assert_eq!(reference_host.level_data, got_host.level_data);
         }
@@ -1689,23 +1651,8 @@ mod tests {
     /// a traversal test needs boxes of a known shape, and the traversal cannot
     /// tell where a box came from.
     /// Seed the leaf boxes and merge them upward.
-    ///
-    /// THE TREE IS DEVICE-RESIDENT, so this reads the nodes back to find which
-    /// slots are leaves, builds the box array on the host, and writes it. That
-    /// is a fixture's business: production writes those boxes from a `refresh_*`
-    /// kernel and never assembles them here.
     fn set_leaf_boxes(device: &mut HostDevice, tree: &mut Tree, boxes: &[Aabb]) {
-        let host = tree_host(device, tree);
-        let mut aabb = host.aabb.clone();
-        for node in 0..tree.node_count as usize {
-            if host.node[2 * node + 1] == 0 {
-                let primitive = (host.node[2 * node] - 1) as usize;
-                aabb[node] = boxes[primitive];
-            }
-        }
-        tree.aabb
-            .write(device, 0, &aabb)
-            .expect("the fixture seeds the leaf boxes");
+        write_leaf_boxes(device, tree, boxes);
         unsafe { propagate(device, tree) }.expect("the boxes merge");
     }
 
@@ -1714,18 +1661,15 @@ mod tests {
         use crate::driver::kernels::AabbLeafActiveArgs;
         let mut device = device();
         let mut tree = tree_of(&mut device, &[0, 1, 2, 3], &[0, 1, 2, 3]);
-        let nodes = tree_host(&mut device, &mut tree).node;
         let mut active = Buffer::<u32>::default();
         active.size(&mut device, 4, AllocLabel("test.leaf_mask")).unwrap();
         for mask in [[0, 0, 0, 0], [0, 1, 0, 1], [1, 1, 1, 1]] {
             active.write(&mut device, 0, &mask).unwrap();
-            let mut seed = tree_host(&mut device, &mut tree).aabb;
-            for node in 0..tree.node_count as usize {
-                if nodes[2 * node + 1] == 0 {
-                    let primitive = nodes[2 * node] - 1;
-                    seed[node] = box_about([primitive as f32 * 100.0, 0.0, 0.0], 20.0);
-                }
-            }
+            let boxes: Vec<Aabb> = (0..4)
+                .map(|i| box_about([i as f32 * 100.0, 0.0, 0.0], 20.0))
+                .collect();
+            write_leaf_boxes(&mut device, &mut tree, &boxes);
+            let seed = tree_host(&mut device, &mut tree).aabb;
             let mut expected = None;
             for preliminary_merge in [true, false] {
                 tree.aabb.write(&mut device, 0, &seed).unwrap();
@@ -1735,6 +1679,7 @@ mod tests {
                 let args = AabbLeafActiveArgs {
                     active: active.handle(),
                     nodes: tree.node.handle(),
+                    place: tree.place.handle(),
                     aabb: tree.aabb.handle(),
                     count: 4,
                     seam_arena_count: 0,
@@ -1762,13 +1707,11 @@ mod tests {
             let mut device = device();
             let ids: Vec<u32> = (0..count as u32).collect();
             let mut tree = tree_of(&mut device, &ids, &ids);
-            let host = tree_host(&mut device, &mut tree);
-            let mut seed = host.aabb;
-            for node in 0..tree.node_count as usize {
-                if host.node[2 * node + 1] == 0 {
-                    seed[node] = box_about([host.node[2 * node] as f32 * 100.0, 0.0, 0.0], 20.0);
-                }
-            }
+            let boxes: Vec<Aabb> = (0..count)
+                .map(|i| box_about([i as f32 * 100.0, 0.0, 0.0], 20.0))
+                .collect();
+            write_leaf_boxes(&mut device, &mut tree, &boxes);
+            let seed = tree_host(&mut device, &mut tree).aabb;
             let mut active = Buffer::<u32>::default();
             active.size(&mut device, count, AllocLabel("test.mask")).unwrap();
             active.write(&mut device, 0, &ids.iter().map(|&i| i % 2).collect::<Vec<_>>()).unwrap();
@@ -1778,6 +1721,7 @@ mod tests {
                     tree.aabb.write(&mut device, 0, &seed).unwrap();
                     let args = AabbLeafActiveArgs {
                         active: active.handle(), nodes: tree.node.handle(),
+                        place: tree.place.handle(),
                         aabb: tree.aabb.handle(), count: count as u32, seam_arena_count: 0,
                     };
                     let start = std::time::Instant::now();
@@ -1867,130 +1811,74 @@ mod tests {
     fn a_traversal_finds_exactly_the_overlapping_pairs() {
         // The claim the broad phase rests on: the tree walk returns the same set
         // brute force does. Checked against the SHARED overlap predicate, not
-        // against a second implementation of it.
-        let n = 400usize;
-        let mut boxes = Vec::with_capacity(n);
-        let mut cx = Vec::new();
-        let mut cy = Vec::new();
-        let mut cz = Vec::new();
-        for i in 0..n {
-            let t = i as f32 * 0.11;
-            let c = [
-                t.sin() * 40_000.0,
-                (t * 1.3).cos() * 40_000.0,
-                (t * 0.7).sin() * 40_000.0,
-            ];
-            boxes.push(box_about(c, 3_000.0));
-            cx.push(c[0]);
-            cy.push(c[1]);
-            cz.push(c[2]);
-        }
+        // against a second implementation of it. Three shapes: a curve through
+        // space, a flat sheet, and points piled on a few spots; three box
+        // sizes, some leaves and some queries switched off; and counts on both
+        // sides of the size below which a node is linked past.
         let mut device = device();
-        let mut tree = tree_from_centroids(&mut device, &cx, &cy, &cz);
-        set_leaf_boxes(&mut device, &mut tree, &boxes);
-
-        // Query with the same boxes, so every primitive at least finds itself.
         let mut scratch = WalkScratch::default();
-        let mut qbuf = Buffer::<Aabb>::none();
-        let query = boxes_on_device(&mut device, &boxes, &mut qbuf);
-        let pairs = query_pairs(&mut device, &mut tree, query, boxes.len(), &mut scratch)
-            .expect("the traversal must not fault");
-        let mut found: Vec<(u32, u32)> = pairs.chunks(2).map(|p| (p[0], p[1])).collect();
-        found.sort_unstable();
-
-        let mut expected: Vec<(u32, u32)> = Vec::new();
-        for q in 0..n {
-            for p in 0..n {
-                if overlap(&boxes[p], &boxes[q]) {
-                    expected.push((q as u32, p as u32));
+        let mut random = 0x9e37_79b9u32;
+        let mut next = move || {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            (random >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for shape in 0..3 {
+            for n in [1usize, 2, 3, 4, 5, 6, 8, 11, 64, 700] {
+                let mut centers = Vec::with_capacity(n);
+                for i in 0..n {
+                    let t = i as f32 * 0.11;
+                    centers.push(match shape {
+                        0 => [t.sin(), (t * 1.3).cos(), (t * 0.7).sin()],
+                        1 => [next() * 4.0, next() * 1.0e-3, next()],
+                        _ => [(next() * 3.0).floor(), 0.0, (next() * 2.0).floor()],
+                    });
                 }
+                let column = |d: usize| centers.iter().map(|c| c[d]).collect::<Vec<f32>>();
+                let mut boxes: Vec<Aabb> = (0..n)
+                    .map(|i| box_about(centers[i], [0.003f32, 0.04, 0.3][i % 3]))
+                    .collect();
+                let mut queries: Vec<Aabb> = (0..n)
+                    .map(|i| box_about(centers[n - 1 - i], [0.1f32, 0.0, 0.02][i % 3]))
+                    .collect();
+                for i in 0..n {
+                    boxes[i].active = i % 11 != 3;
+                    queries[i].active = i % 13 != 5;
+                }
+                let mut tree =
+                    tree_from_centroids(&mut device, &column(0), &column(1), &column(2));
+                set_leaf_boxes(&mut device, &mut tree, &boxes);
+                let mut qbuf = Buffer::<Aabb>::none();
+                let query = boxes_on_device(&mut device, &queries, &mut qbuf);
+                let pairs = query_pairs(&mut device, &mut tree, query, n, &mut scratch)
+                    .expect("the traversal must not fault");
+                let mut found: Vec<(u32, u32)> =
+                    pairs.chunks(2).map(|p| (p[0], p[1])).collect();
+                found.sort_unstable();
+                let mut expected: Vec<(u32, u32)> = Vec::new();
+                for (q, query) in queries.iter().enumerate() {
+                    for (p, leaf) in boxes.iter().enumerate() {
+                        if overlap(leaf, query) {
+                            expected.push((q as u32, p as u32));
+                        }
+                    }
+                }
+                assert_eq!(
+                    found, expected,
+                    "shape {shape}, n = {n}: the walk and brute force disagree; a \
+                     MISSING pair is a contact the solver would never see"
+                );
+                assert!(n < 64 || expected.len() > n, "the fixture finds too few pairs");
             }
         }
-        expected.sort_unstable();
-        assert_eq!(
-            found, expected,
-            "the tree walk and brute force disagree; a MISSING pair here is a \
-             candidate contact the solver would never see"
-        );
-        assert!(
-            expected.len() > n,
-            "the fixture produced only the self-pairs, so it does not \
-             discriminate; make the boxes overlap"
-        );
-    }
-
-    /// The shipped walk's order, test at the pop (`walkPop` in the proof the
-    /// traversal cites), run on the host over the read-back tree.
-    fn pop_tested_walk(host: &TreeHost, root: usize, query: &Aabb) -> Vec<u32> {
-        let mut visits = Vec::new();
-        let mut stack = vec![root];
-        while let Some(index) = stack.pop() {
-            if !overlap(&host.aabb[index], query) {
-                continue;
-            }
-            let (first, second) = (host.node[2 * index], host.node[2 * index + 1]);
-            if second == 0 {
-                visits.push(first - 1);
-            } else {
-                stack.push(first as usize - 1);
-                stack.push(second as usize - 1);
-            }
-        }
-        visits
-    }
-
-    #[test]
-    fn the_walk_visits_what_the_pop_tested_walk_visits_in_its_order() {
-        // THE PUSH-TESTED WALK IS THE POP-TESTED ONE, ORDER INCLUDED: the
-        // shared body tests a child's box before pushing it, and the visitor
-        // must still be handed the same primitives in the same sequence,
-        // because a visitor that accumulates floats or keeps the first
-        // flagged overlap depends on the order and not only on the set.
-        // `query_pairs` lists each query's hits in visit order, so comparing it
-        // query by query against the host reference checks exactly that.
-        // Boxes of three sizes give leaves that pass, internal nodes that pass
-        // and fail, and queries that find nothing.
-        let n = 700usize;
-        let (cx, cy, cz) = cloud(n);
-        let boxes: Vec<Aabb> = (0..n)
-            .map(|i| box_about([cx[i], cy[i], cz[i]], [0.02f32, 0.3, 1.5][i % 3]))
-            .collect();
-        let queries: Vec<Aabb> = (0..n)
-            .map(|i| box_about([cy[i], cz[i] * 0.5, cx[i]], [0.05f32, 0.6, 0.01][i % 3]))
-            .collect();
-        let mut device = device();
-        let mut tree = tree_from_centroids(&mut device, &cx, &cy, &cz);
-        set_leaf_boxes(&mut device, &mut tree, &boxes);
-        let host = tree_host(&mut device, &mut tree);
-        let mut scratch = WalkScratch::default();
-        let mut qbuf = Buffer::<Aabb>::none();
-        let query = boxes_on_device(&mut device, &queries, &mut qbuf);
-        let pairs = query_pairs(&mut device, &mut tree, query, n, &mut scratch)
-            .expect("the traversal must not fault");
-        let mut walked: Vec<Vec<u32>> = vec![Vec::new(); n];
-        for pair in pairs.chunks(2) {
-            walked[pair[0] as usize].push(pair[1]);
-        }
-        let mut hits = 0usize;
-        for (q, box_q) in queries.iter().enumerate() {
-            let reference = pop_tested_walk(&host, tree.root as usize, box_q);
-            assert_eq!(
-                walked[q], reference,
-                "query {q}: the push-tested walk handed the visitor a different \
-                 sequence from the pop-tested walk"
-            );
-            hits += reference.len();
-        }
-        assert!(hits > n, "the fixture finds too few pairs to discriminate");
     }
 
     #[test]
     fn the_fused_refit_is_the_per_level_refit_bit_for_bit() {
         // TWO DEPTHS PER DISPATCH CHANGES NO BOX. `propagate` merges depth
-        // `d + 1` inside the depth-`d` dispatch and skips the deepest depth;
-        // the reference here is the shipped schedule, one unfused dispatch per
-        // depth from the deepest up, over the same leaves. Every box is
-        // compared bit for bit, the leaves' signed zeros included.
+        // `d + 1` inside the depth-`d` dispatch; the reference here is one
+        // unfused dispatch per depth from the deepest up, over the same leaves.
         let mut device = device();
         for n in [2usize, 3, 5, 64, 333, 1000] {
             let (cx, cy, cz) = cloud(n);
@@ -2020,7 +1908,6 @@ mod tests {
                             }
                             let args = AabbMergeLevelArgs {
                                 level: tree.level_data.span(begin, size),
-                                nodes: tree.node.handle(),
                                 aabb: tree.aabb.span(0, tree.aabb.len()),
                                 fused: 0,
                                 count: size as u32,
@@ -2033,8 +1920,8 @@ mod tests {
                     .expect("the per-level refit runs");
             }
             let per_level = tree_host(&mut device, &mut tree).aabb;
-            let bits = |b: &Aabb| {
-                (b.min.map(f32::to_bits), b.max.map(f32::to_bits), b.active)
+            let bits = |b: &TreeNode| {
+                (b.lower.map(f32::to_bits), b.upper.map(f32::to_bits), b.child, b.next)
             };
             for (node, (a, b)) in fused.iter().zip(&per_level).enumerate() {
                 assert_eq!(bits(a), bits(b), "n = {n}: node {node} differs");
@@ -2055,7 +1942,7 @@ mod tests {
         set_leaf_boxes(&mut device, &mut tree, &boxes);
         let mut scratch = WalkScratch::default();
         let mut qbuf = Buffer::<Aabb>::none();
-        let staged_boxes = boxes_on_device(&mut device, &boxes, &mut qbuf);
+        boxes_on_device(&mut device, &boxes, &mut qbuf);
 
         let mut query = boxes.clone();
         let active = boxes_on_device(&mut device, &query, &mut qbuf);
@@ -2145,29 +2032,19 @@ mod tests {
     }
 
     #[test]
-    fn the_traversal_stack_is_deep_enough_for_the_trees_this_backend_builds() {
-        // The shared body's stack is fixed at AABB_MAX_QUERY, and running
-        // out of it makes the walk ABANDON subtrees. A Morton-ordered tree over
-        // a degenerate cloud is the deep case, so it is the one measured.
-        let depth = max_query_depth();
-        assert!(depth >= 64, "the shared stack shrank to {depth}");
-        // Every primitive at one point: the codes are all equal, which is the
-        // worst case for the split search and the deepest tree it produces.
+    fn coincident_primitives_build_a_tree_the_level_bins_hold() {
+        // Every code equal is the worst case for the split search and the
+        // deepest tree it produces; `lbvh_count_levels` faults past its bins.
         let n = 5000usize;
-        let cx = vec![1.0f32; n];
-        let cy = vec![1.0f32; n];
-        let cz = vec![1.0f32; n];
+        let at = vec![1.0f32; n];
         let mut device = device();
-        let tree = tree_from_centroids(&mut device, &cx, &cy, &cz);
-        let levels = (tree.level_offset.len() - 1) as u32;
-        // The traversal pushes two children per pop, so it needs headroom of
-        // about two per level.
-        assert!(
-            2 * levels < depth,
-            "an all-equal Morton cloud of {n} primitives built a tree {levels} \
-             levels deep, and the shared traversal stack holds {depth}. A walk \
-             of it would overflow and silently abandon subtrees."
-        );
+        let mut tree = tree_from_centroids(&mut device, &at, &at, &at);
+        let host = tree_host(&mut device, &mut tree);
+        let leaves = full_walk(&host)
+            .into_iter()
+            .filter(|&node| host.aabb[node].child & TREE_LEAF != 0)
+            .count();
+        assert_eq!(leaves, n);
     }
 
     #[test]
@@ -2185,14 +2062,12 @@ mod tests {
         let mut scratch = WalkScratch::default();
         let mut qbuf = Buffer::<Aabb>::none();
         let staged_boxes = boxes_on_device(&mut device, &boxes, &mut qbuf);
-        // Point the root's left child past the end of the node array. The
-        // nodes are device-resident, so the poke is a read, an edit and a
-        // write rather than an assignment.
-        let root = tree.root as usize;
-        let mut nodes = tree_host(&mut device, &mut tree).node;
-        nodes[2 * root] = tree.node_count + 99;
-        tree.node
-            .seed(&mut device, &nodes)
+        // Point the root's first link past the end of the tree. The tree is
+        // device-resident, so the poke is a read, an edit and a write.
+        let mut nodes = tree_host(&mut device, &mut tree).aabb;
+        nodes[0].child = tree.node_count + 99;
+        tree.aabb
+            .write(&mut device, 0, &nodes)
             .expect("the fixture corrupts the tree");
         let fault = query_pairs(&mut device, &mut tree, staged_boxes, boxes.len(), &mut scratch).expect_err(
             "a node index past the end must be reported, not absorbed into a \
@@ -2269,15 +2144,15 @@ mod tests {
         }
         // READ BACK: the boxes are device-resident.
         let leaf = tree_host(&mut device, &mut tree).aabb[0];
-        assert!(leaf.active, "the leaf box was not written");
+        assert!(leaf.lower[0] <= leaf.upper[0], "the leaf box was not written");
         for axis in 0..3 {
             assert_eq!(
-                leaf.max[axis], expected,
+                leaf.upper[axis], expected,
                 "axis {axis}: the leaf half-width is {} and the shared body \
                  spells 0.5 * ghat + offset, which is {expected}",
-                leaf.max[axis]
+                leaf.upper[axis]
             );
-            assert_eq!(leaf.min[axis], -expected);
+            assert_eq!(leaf.lower[axis], -expected);
         }
     }
 }

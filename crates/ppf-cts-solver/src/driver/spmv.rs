@@ -21,18 +21,13 @@
 //! which rows a thread walks cannot change any row's value, which is why the
 //! partition is free and why the result does not depend on the thread count.
 
-// These are P1 components, landed ahead of the Newton driver that will call
-// them. Until `advance()` is built they have no caller outside their own tests,
-// which is dead code by the compiler's reckoning and deliberate by the plan's:
-// each slice lands with its own gates rather than waiting for a driver that
-// would then arrive untested. The allow is removed in the change that wires the
-// driver up, and it is scoped per module so a genuinely unused item elsewhere
-// still surfaces.
-#![allow(dead_code)]
-
+// Named only by the test-only `fixed_csr_spmv`.
+#[cfg(test)]
 use ppf_cts_compute::{Device, Fault};
+#[cfg(test)]
 use super::kernels::FixedCsrProductRowArgs;
 
+#[cfg(test)]
 // THE TWO ENTRY POINTS THIS MODULE NAMES DIRECTLY, AND THEY ARE ORACLES.
 //
 // The matvec itself is behind the seam: [`fixed_csr_spmv`] dispatches
@@ -80,6 +75,7 @@ pub struct FixedCsrView {
 ///
 /// # Safety
 /// Every slice must outlive the dispatch.
+#[cfg(test)]
 pub unsafe fn fixed_csr_spmv<D: Device>(
     device: &mut D,
     matrix: &FixedCsrView,
@@ -133,6 +129,7 @@ pub unsafe fn fixed_csr_spmv<D: Device>(
 }
 
 /// The shared 3x3 matvec, for callers that need one block rather than a row.
+#[cfg(test)]
 pub fn mat3_mul(matrix: &[f32; 9], vector: &[f32; 3]) -> [f32; 3] {
     let mut out = [0.0f32; 3];
     unsafe { mat3_mul_abi(matrix.as_ptr(), vector.as_ptr(), out.as_mut_ptr()) };
@@ -140,6 +137,7 @@ pub fn mat3_mul(matrix: &[f32; 9], vector: &[f32; 3]) -> [f32; 3] {
 }
 
 /// The shared transposed 3x3 matvec.
+#[cfg(test)]
 pub fn mat3_transpose_mul(matrix: &[f32; 9], vector: &[f32; 3]) -> [f32; 3] {
     let mut out = [0.0f32; 3];
     unsafe { mat3_transpose_mul_abi(matrix.as_ptr(), vector.as_ptr(), out.as_mut_ptr()) };
@@ -330,7 +328,7 @@ mod tests {
         };
         let mut result = vec![0.0f32; 3 * rows as usize];
         let x_d = on_device(&mut device, &x, "test.x");
-        let mut out_d = on_device(&mut device, &result, "test.result");
+        let out_d = on_device(&mut device, &result, "test.result");
         // Safety: every handle names a live allocation on this device.
         unsafe {
             fixed_csr_spmv(
@@ -440,7 +438,7 @@ mod tests {
         };
         let mut result = vec![0.0f32; 3];
         let x_d = on_device(&mut device, &x, "test.x");
-        let mut out_d = on_device(&mut device, &result, "test.result");
+        let out_d = on_device(&mut device, &result, "test.result");
         // Safety: every handle names a live allocation on this device.
         unsafe {
             fixed_csr_spmv(

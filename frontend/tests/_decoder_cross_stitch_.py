@@ -220,3 +220,22 @@ def test_an_unplaceable_loose_edge_stitch_is_refused():
             (np.array([[0, 1, 2, 3]]), np.array([[1.0, 0.4, 0.3, 0.3]])),
             CUBE_V, CUBE_V, degenerate,
         )
+
+
+def test_a_seam_rest_angle_is_carried_and_is_flat_when_absent():
+    _, out = _apply([_entry(bend_angle=-75.0), _entry(), _entry(bend_angle=[90.0, -90])])
+    assert [row["bend_angle"] for row in out] == [-75.0, 0.0, [90.0, -90.0]]
+    with pytest.raises(ValueError, match="bend_angle that is not a number"):
+        _apply([_entry(bend_angle="up")])
+    with pytest.raises(ValueError, match="nor a list of numbers"):
+        _apply([_entry(bend_angle=[90.0, "up"])])
+
+
+def test_a_seam_rest_angle_is_one_number_or_one_per_stitch_within_half_a_turn():
+    from frontend._scene_ import _seam_angle_rows
+
+    assert _seam_angle_rows(30.0, 3, "seam").tolist() == [30.0] * 3
+    assert _seam_angle_rows([1.0, -180.0], 2, "seam").tolist() == [1.0, -180.0]
+    for bad in ([1.0], 181.0, float("nan")):
+        with pytest.raises(ValueError, match="seam: "):
+            _seam_angle_rows(bad, 2, "seam")

@@ -7,9 +7,8 @@
 #define DETSQR_HPP
 
 // `Vec2f`, `Vec3f` and the two `DiffTable` spellings, unconditionally: this
-// header names them and the shader compiler cannot be handed `data.hpp`, which
-// is where a CUDA or host unit gets them from. The assembler neutralizes the
-// quoted line at splice time, so the shipped shader is unchanged.
+// header names them and the shader compiler cannot read `data.hpp`, which is
+// where a CUDA or host unit gets them from.
 #include "../../linalg/type_aliases.hpp"
 
 #ifndef SM_MSL_CONCAT

@@ -4,13 +4,9 @@
 #ifndef TRANSLATION_LOCK_MATH_HPP
 #define TRANSLATION_LOCK_MATH_HPP
 
-// THE SPELLINGS THIS FILE NAMES, QUOTED AND UNCONDITIONALLY. The run-time
-// shader assembler neutralizes a quoted include as it splices, so this line
-// costs the shipped shader nothing while an offline translation unit, which is
-// what compiles a generated entry rendering, follows it and resolves `Vec3f`.
-// It is deliberately NOT `data.hpp`: that header reaches `vec/vec.hpp`, whose
-// raw `T *` has no address space, and the shader compiler cannot read it in any
-// position.
+// THE SPELLINGS THIS FILE NAMES, QUOTED AND UNCONDITIONALLY, so a Metal entry
+// compile follows them and resolves `Vec3f`. It is deliberately NOT
+// `data.hpp`, which the shader compiler cannot read in any position.
 #include "../linalg/type_aliases.hpp"
 // `TranslationLock`, which the row builder reads.
 #include "../data_records.hpp"

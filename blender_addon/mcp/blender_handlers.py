@@ -136,6 +136,7 @@ class _CappedOutput(io.TextIOBase):
         return text
 
 
+# [node] action.run_python_script
 # [feature] tool:run_python_script
 @mcp_handler(
     annotations={
@@ -234,11 +235,14 @@ def _find_viewport_area():
     return None
 
 
+# [node] action.capture_viewport_image
 # [feature] tool:capture_viewport_image
 @mcp_handler
 def capture_viewport_image(filepath: str, max_size: int = 800):
-    """Save a screenshot of the 3D viewport to a file.
+    """Save a picture of the 3D viewport's objects to a file.
 
+    Leaves out what the add-on draws over them, such as the Flow View, pins and
+    arrows. save_flow_pictures saves the view with the flow.
     Needs a window with an OpenGL context, so Blender run with --background refuses it.
 
     Args:
@@ -360,6 +364,7 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
 MAX_BEVEL_DEPTH = 100.0
 
 
+# [node] action.create_curve
 # [feature] tool:create_curve
 @mcp_handler
 def create_curve(
@@ -435,6 +440,7 @@ def create_curve(
     }
 
 
+# [node] action.add_curve_spline
 # [feature] tool:add_curve_spline
 @mcp_handler
 def add_curve_spline(name: str, points: list[list[float]], closed: bool = False):
@@ -468,6 +474,7 @@ def add_curve_spline(name: str, points: list[list[float]], closed: bool = False)
     }
 
 
+# [node] action.set_curve_material
 # [feature] tool:set_curve_material
 @mcp_handler
 def set_curve_material(
@@ -511,6 +518,7 @@ def set_curve_material(
     }
 
 
+# [node] action.finalize_curve
 # [feature] tool:finalize_curve
 @mcp_handler
 def finalize_curve(name: str):
@@ -541,15 +549,16 @@ def finalize_curve(name: str):
 # The categories this tool reports under. Operators are grouped by the module
 # that registers them; properties are grouped by _categorize_state_property
 # and by the property group they live on.
-_UI_CATEGORIES = frozenset({"solver", "dynamics", "client", "debug"})
+_UI_CATEGORIES = frozenset({"solver", "dynamics", "client", "debug", "nodes"})
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_ui_element_status
 @mcp_handler
 def get_ui_element_status(
     element_type: Literal["operator", "property", "all"] = "all",
     element_name: Optional[str] = None,
-    category: Optional[Literal["solver", "dynamics", "client", "debug"]] = None,
+    category: Optional[Literal["solver", "dynamics", "client", "debug", "nodes"]] = None,
 ):
     """Get add-on UI elements: whether operators are clickable, and property values.
 
@@ -565,7 +574,7 @@ def get_ui_element_status(
         element_type: "operator", "property" or "all".
         element_name: One operator (class name or bl_idname) or property, as this
             tool reports it. Optional; an unknown name is an error.
-        category: "solver", "dynamics", "client" or "debug".
+        category: "solver", "dynamics", "client", "debug" or "nodes".
     """
     result = {"operators": [], "properties": []}
 
@@ -672,20 +681,38 @@ def _get_operator_status(
             solver,
             solver_control_ops,
         )
-        from ..ui.dynamics import force_field_ops, material_map_ops, statistics
+        from ..nodes import editor as node_editor
+        from ..nodes import nozzle as node_nozzle
+        from ..nodes import widgets as node_widgets
+        from ..ui.dynamics import (
+            flow_picture, fluid_sim_ops, force_field_ops, material_map_ops, nozzle_view, start_frame_ops,
+            statistics, tailor_mode, tailor_panel,
+        )
         from ..mesh_ops import (
+            angle_map_ops,
+            arrange_ops,
             cleaning_ops,
+            fasten_ops,
+            finished_ops,
+            fold_ops,
+            hold_ops,
             geometry_ref_ops,
             intersection_ops,
             merge_ops,
+            refine_ops,
+            seam_ops,
             shell_intersection_ops,
             snap_ops,
+            stitch_line_ops,
+            stitch_ops,
+            tack_ops,
+            turn_edge_ops,
             utility_ops,
         )
 
         # Every module that registers operators, grouped under the categories
         # this tool advertises. A category that named no module would report an
-        # empty list for a surface that exists, so the table covers all four.
+        # empty list for a surface that exists, so the table covers each.
         # `material_map_ops`, `force_field_ops` and `statistics` are named
         # explicitly because `ui.dynamics` does not re-export them, and the
         # Mesh Repair operators live outside `ui` altogether, so reaching any
@@ -695,12 +722,15 @@ def _get_operator_status(
         operator_modules = {
             "solver": (solver, solver_control_ops, jupyter_ops, main_panel, examples),
             "dynamics": (
-                dynamics, geometry_cleanup_ops, material_map_ops, force_field_ops,
-                statistics, cleaning_ops, geometry_ref_ops, intersection_ops,
-                merge_ops, shell_intersection_ops, snap_ops, utility_ops,
+                dynamics, geometry_cleanup_ops, material_map_ops, force_field_ops, fluid_sim_ops,
+                nozzle_view, flow_picture,
+                start_frame_ops, statistics, cleaning_ops, geometry_ref_ops, intersection_ops,
+                angle_map_ops, arrange_ops, fasten_ops, finished_ops, fold_ops, hold_ops, merge_ops, refine_ops, seam_ops, shell_intersection_ops, snap_ops,
+                stitch_line_ops, stitch_ops, tack_ops, turn_edge_ops, utility_ops, tailor_mode, tailor_panel,
             ),
             "client": (connection_ops, install_ops),
             "debug": (debug_ops, mcp_ops, addon_ops),
+            "nodes": (node_editor, node_widgets, node_nozzle),
         }
 
         # One operator is reported once, whichever module exposes it.
@@ -927,6 +957,7 @@ def _filter_properties(
 # ============================================================================
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_average_edge_length
 @mcp_handler
 def get_average_edge_length(object_name: str):
@@ -992,6 +1023,7 @@ def get_average_edge_length(object_name: str):
 _MEASURED_TYPES = ("MESH", "CURVE", "CURVES")
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
 # [feature] tool:get_object_bounding_box_diagonal
 @mcp_handler
 def get_object_bounding_box_diagonal(object_name: str):
@@ -1075,6 +1107,7 @@ def get_object_bounding_box_diagonal(object_name: str):
     }
 
 
+# [node] action.refresh_ui
 # [feature] tool:refresh_ui
 @mcp_handler
 def refresh_ui():

@@ -7,6 +7,7 @@ from bpy.app.handlers import persistent  # pyright: ignore
 from .ui import main_panel, console, solver, state, examples
 from .ui import dynamics  # Import the dynamics package
 from . import mesh_ops
+from . import nodes
 from . import i18n  # Import the localization package (bpy.app.translations catalogs)
 from .ops import zozo_contact_solver
 
@@ -163,12 +164,14 @@ def _migrate_scene_on_load(scene, console) -> list:
             migrate_bend_rest_reference,
             migrate_renamed_state_props,
             migrate_retired_connection,
+            migrate_retired_quantity,
         )
         return "; ".join(
             part
             for part in (
                 migrate_renamed_state_props(scene),
                 migrate_retired_connection(scene),
+                migrate_retired_quantity(scene),
                 migrate_bend_rest_reference(scene),
             )
             if part
@@ -193,9 +196,16 @@ def _migrate_scene_on_load(scene, console) -> list:
             return convert_legacy_dyn_params(scene)
         return ""
 
+    def looks():
+        # The scene held one look for its one finished view; each view has its own now.
+        from .mesh_ops.finished_ops import take_scene_look
+        moved = take_scene_look(scene)
+        return f"the look of {moved} finished view(s)" if moved else ""
+
     for what, step in (("renamed settings", renames),
                        ("identifiers", identifiers),
-                       ("scene-parameter list", parameter_list)):
+                       ("scene-parameter list", parameter_list),
+                       ("finished views", looks)):
         moved = attempt(what, step)
         if moved:
             console.write(f"{label}: {moved}")
@@ -307,6 +317,25 @@ def _release_force_field_cache_on_load(*_args):
     release_encode_cache()
 
 
+@persistent
+def _forget_reported_causes_on_load(*_args):
+    """load_pre hook: let the console report again the causes it reported once.
+
+    ``Console.write_once`` keeps each message it wrote so a redraw that meets
+    the same cause is not a line per redraw. The console text it wrote to is
+    the file's, so a file opened next (or the same one reverted) showed none of
+    them, and a cause still there stayed unsaid for the rest of the session.
+    The cache heal's once-per-file-and-error notes are kept the same way.
+    """
+    from .core import client, encode_progress
+    from .models.console import console
+
+    console.forget_reported()
+    client._heal_logged.clear()
+    # Why a Transfer or Run of the file left sent nothing is not this one's.
+    encode_progress.forget_refusal()
+
+
 def _register_deferred_timer(fn, first_interval: float) -> None:
     import bpy  # pyright: ignore
     # Persistent: a file loaded before it fires must not drop it.
@@ -370,6 +399,12 @@ def _register_body():
     # already localized when the user has interface translation enabled.
     i18n.register()
     i18n.join_operator_descriptions(__package__)
+    # Before any class is registered: Blender takes the poll it finds then.
+    from .core.availability import guard_scene_writes
+    from .nodes import editor as _node_editor  # noqa: F401  (guarded too)
+    from .nodes import widgets as _node_widgets  # noqa: F401  (guarded too)
+    from .ops import state_ops  # noqa: F401  (imported so it is guarded)
+    guard_scene_writes(__package__)
     state.register()
     main_panel.register()
     solver.register()
@@ -378,6 +413,7 @@ def _register_body():
     mesh_ops.register()
     console.register()
     zozo_contact_solver.register()
+    nodes.register()
 
     _warn_if_cbor2_missing()
 
@@ -543,6 +579,11 @@ def _register_body():
         for h in bpy.app.handlers.load_pre
     ):
         bpy.app.handlers.load_pre.append(_disconnect_on_load)
+    if not any(
+        getattr(h, "__name__", "") == "_forget_reported_causes_on_load"
+        for h in bpy.app.handlers.load_pre
+    ):
+        bpy.app.handlers.load_pre.append(_forget_reported_causes_on_load)
 
     # atexit: cover Blender shutdown (no quit_pre handler exists). Idempotent
     # under register/unregister churn — atexit dedupes on the function object.
@@ -632,6 +673,15 @@ def unregister():
     from .ui.dynamics.job_outcomes import record_cut_short_by_reload
     record_cut_short_by_reload()
 
+    # A frame apply left between two ticks is closed now, while the scene it
+    # moved is at hand.
+    try:
+        from .core.client import abandon_apply
+        abandon_apply()
+    except Exception as e:
+        from .core.timer_failures import report_timer_failure
+        report_timer_failure("closing the frame apply", e, repeating=False)
+
     # Let go of the cache files a run kept open for writing.
     try:
         from .core import cache_files
@@ -672,9 +722,12 @@ def unregister():
     # before calling addon_disable (which runs this function), so
     # popping here would drop the handoff the next register() needs to
     # rebuild the servers.
-    if reload_server:
-        reload_server.stop()
-        reload_server = None
+    # The one the panel's Start made as much as the one restarted after a
+    # reload: left listening, it runs the Python a client sends it with the
+    # add-on disabled.
+    from .core.reload_server import stop_reload_server
+    stop_reload_server()
+    reload_server = None
 
     # Remove handlers. Match by __name__ rather than object identity so
     # stale handlers from a previous module generation (before reload)
@@ -745,6 +798,7 @@ def unregister():
         for h in list(bpy.app.handlers.load_pre):
             if getattr(h, "__name__", "") in (
                 "_disconnect_on_load",
+                "_forget_reported_causes_on_load",
                 "forget_render_run_on_load",
             ):
                 bpy.app.handlers.load_pre.remove(h)
@@ -787,12 +841,18 @@ def unregister():
     except Exception as e:
         print(f"Error during MCP cleanup: {e}")
 
-    zozo_contact_solver.unregister()
-    console.unregister()
-    mesh_ops.unregister()
-    examples.unregister()
-    dynamics.unregister()
-    solver.unregister()
-    main_panel.unregister()
-    state.unregister()
-    i18n.unregister()
+    # Each module is taken down even when an earlier one raises: a register()
+    # that failed part way rolls back through here, with classes that were
+    # never registered, and the first raise left the rest (the panels, the
+    # property group, the catalogs) registered, so the next enable failed with
+    # "already registered". The first error is raised once all have run.
+    first_error = None
+    for module in (nodes, zozo_contact_solver, console, mesh_ops, examples,
+                   dynamics, solver, main_panel, state, i18n):
+        try:
+            module.unregister()
+        except Exception as e:  # noqa: BLE001 - re-raised below
+            if first_error is None:
+                first_error = e
+    if first_error is not None:
+        raise first_error

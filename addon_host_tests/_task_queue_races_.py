@@ -35,6 +35,7 @@ def ts(monkeypatch):
         tasks._mcp_running.clear()
         tasks._cancelled_tasks.clear()
         tasks._orphaned_tasks.clear()
+        tasks._stoppers.clear()
     return tasks
 
 
@@ -136,7 +137,8 @@ def _race(ts, monkeypatch, *, with_stop: bool, seed: int):
     assert len(verdicts) == THREADS * PER_THREAD
     with ts._mcp_lock:
         left = (list(ts._mcp_task_queue), set(ts._mcp_running), dict(ts._mcp_results),
-                set(ts._cancelled_tasks), set(ts._orphaned_tasks))
+                set(ts._cancelled_tasks), set(ts._orphaned_tasks),
+                dict(ts._stoppers))
     assert not any(left), f"tables not empty at the end: {left}"
 
 
@@ -244,7 +246,8 @@ def test_a_session_cancellation_races_the_post_and_the_pump(ts, monkeypatch):
     assert not session._in_flight
     with ts._mcp_lock:
         left = (list(ts._mcp_task_queue), set(ts._mcp_running), dict(ts._mcp_results),
-                set(ts._cancelled_tasks), set(ts._orphaned_tasks))
+                set(ts._cancelled_tasks), set(ts._orphaned_tasks),
+                dict(ts._stoppers))
     assert not any(left), left
 
 
@@ -309,3 +312,29 @@ def test_the_session_table_holds_its_bound_and_never_ends_a_busy_session(monkeyp
     for session in made:
         assert not session._in_flight and not session._streams, "a session was left holding"
     sessions.clear_all_sessions()
+
+
+def test_stop_keeps_the_add_ons_own_task(ts):
+    own = ts.post_mcp_task("x", {}, local=True)
+    asked = ts.post_mcp_task("x", {})
+    ts.refuse_queued_tasks()
+    assert [task["id"] for task in ts._mcp_task_queue] == [own]
+    with pytest.raises(Exception) as refused:
+        ts.try_get_mcp_result(asked)
+    assert type(refused.value).__name__ == "ProtocolError"
+    ts._mcp_task_queue.clear()
+
+
+def test_a_dropped_task_keeps_the_work_it_started(ts):
+    queued = ts.post_mcp_task("x", {})
+    ts.drop_mcp_task(queued)
+    assert not ts.mcp_task_pending(queued)
+    running = ts.post_mcp_task("x", {})
+    ts._take_next_task()
+    stopped = []
+    ts._hold_stopper(running, lambda: stopped.append(True))
+    ts.drop_mcp_task(running)
+    assert not stopped
+    ts._finish_task(running, {"status": "success"})
+    assert ts.try_get_mcp_result(running) == (False, None)
+    assert not ts._orphaned_tasks and not ts._stoppers

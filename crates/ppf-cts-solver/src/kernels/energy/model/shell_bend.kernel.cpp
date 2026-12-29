@@ -103,7 +103,8 @@ shell_bend_angle(const Vec3f &v0,
         x0, x1, x2, x3, angle_gradient, normal1_squared, normal2_squared,
         edge_norm);
     force =
-        (shell_bend_angle(x0, x1, x2, x3) - rest_angle) * angle_gradient;
+        bend_angle_deviation(shell_bend_angle(x0, x1, x2, x3), rest_angle) *
+        angle_gradient;
     return valid;
 }
 
@@ -149,7 +150,7 @@ shell_bend_angle(const Vec3f &v0,
 }
 
 // Exact force and unconditionally PSD-projected Hessian for
-// E = 1/2 (theta - theta0)^2. The exact Hessian is generally indefinite, so
+// E = 1/2 (theta - theta0)^2, the difference taken by `bend_angle_deviation`. The exact Hessian is generally indefinite, so
 // the projection uses the closed-form shell hinge eigensystem of Wu and Kim
 // 2023. It projects the six-mode F term and rank-four W term separately, then
 // adds them. The force remains exact.
@@ -204,7 +205,7 @@ shell_bend_angle(const Vec3f &v0,
                                      binormal_cross_norm);
     const float geometry_sign =
         binormal.dot(tangent) >= 0.0f ? 1.0f : -1.0f;
-    const float angle_difference = angle - rest_angle;
+    const float angle_difference = bend_angle_deviation(angle, rest_angle);
 
     Mat12x12f paper_hessian = Mat12x12f::Zero();
 
@@ -503,7 +504,7 @@ shell_bend_remap(const Vec4u &hinge) {
 // The same evaluation with the verdict RAISED ON THE DEVICE rather than
 // mirrored to the host.
 //
-// `energy.cu` answers all three degeneracies with a live release assert, so a
+// The reference answers all three degeneracies with a live release assert, so a
 // hinge whose dihedral angle is undefined stops the run where it is found. The
 // verdict beside this one is a word per hinge that the driver downloaded and
 // walked every pass to reach the same conclusion, which is a whole-hinge-set
@@ -515,11 +516,6 @@ shell_bend_remap(const Vec4u &hinge) {
 // squared normals or the shared edge length went to zero, without a record
 // field for any of them.
 //
-// THE REST ANGLE COMES OFF THE HINGE'S OWN RECORD, which is where plasticity
-// creeps it: a staged array beside the record was a copy of one field, refilled
-// and re-uploaded every pass out of the same `HingeProp` the device already
-// holds, and a copy of a crept field is a second place for it to go stale.
-//
 // `live` IS WHAT THE CALLER PRICES THIS HINGE BY, and it is a parameter because
 // the two poses price it differently: the iterate's evaluation is consumed
 // wherever the bending STIFFNESS is positive, and the start-of-step evaluation
@@ -530,10 +526,9 @@ shell_bend_remap(const Vec4u &hinge) {
 [[seam::device_fn]] inline void shell_bend_force_hessian_checked(
     const Vec3f &x0, const Vec3f &x1,
     const Vec3f &x2, const Vec3f &x3,
-    const HingeProp &prop, float live, float scale,
+    float rest_angle, float live, float scale,
     Mat3x4f &force, Mat12x12f &hessian,
     DiagHandle diag, unsigned element) {
-    const float rest_angle = prop.rest_angle;
     float normal1_squared = 0.0f;
     float normal2_squared = 0.0f;
     float shared_edge_norm = 0.0f;
@@ -569,8 +564,7 @@ shell_bend_remap(const Vec4u &hinge) {
 // all 144 back again, about 69 MB each way per assembly per Newton step for the
 // Hessian alone.
 //
-// THE GATE IS THE STIFFNESS, as `push_hinge_hessians` has it and for the reason
-// it gives: a hinge outside the run has no registered stencil, so pushing its
+// THE GATE IS THE STIFFNESS: a hinge outside the run has no registered stencil, so pushing its
 // zero blocks would count refusals over blocks nobody wanted.
 //
 // THE QUAD IS READ FROM THE DEVICE LIST BY THIS BODY, beside the four positions
@@ -592,6 +586,7 @@ shell_bend_remap(const Vec4u &hinge) {
     const unsigned *quad,
     const HingeProp &prop,
     const HingeParam *hinge_param,
+    const float *slider,
     const VertexProp *vertex_prop, unsigned kind,
     float dt, compute::atomic_float_t *force,
     const unsigned *fixed_index,
@@ -632,23 +627,43 @@ shell_bend_remap(const Vec4u &hinge) {
     // together: the term it scales is built from the stiffness-scaled
     // start-of-step Hessian, so a hinge carrying no bending stiffness has
     // nothing to damp.
-    const float damping = hinge_param[prop.param_index].bend_damping;
+    const HingeParam material = hinge_param[prop.param_index];
+    const float damping = material.bend_damping;
+    // THE REST ANGLE COMES OFF THE HINGE'S OWN RECORD, which is where plasticity
+    // creeps it.
+    float rest_angle = prop.rest_angle;
+    float scale = stiffness;
+    if (material.bend_friction > 0.0f) {
+        // The two springs are one, resting between the elastic rest angle and
+        // the slider, so the friction costs no second force and Hessian.
+        const float angle = shell_bend_angle(x0, x1, x2, x3);
+        const float stretch = bend_slider_stretch(angle, slider[element]);
+        const float ratio = bend_friction_ratio(
+            stretch,
+            bend_curvature_to_angle(material.bend_friction, prop.length,
+                                    prop.area),
+            bend_friction_reach(material.bend_friction_range, prop.length,
+                                prop.area));
+        const float deviation = bend_angle_deviation(angle, prop.rest_angle);
+        rest_angle = angle - fmath::div(deviation + ratio * stretch, 1.0f + ratio);
+        scale = stiffness * (1.0f + ratio);
+    }
     Mat3x4f gradient;
     Mat12x12f hessian;
     // THE ITERATE, checked and scaled by the shared body, so the degeneracy
     // verdict and the scaling have one statement.
-    shell_bend_force_hessian_checked(x0, x1, x2, x3, prop, stiffness,
-                                     stiffness, gradient, hessian, diag,
-                                     element);
+    shell_bend_force_hessian_checked(x0, x1, x2, x3, rest_angle, stiffness,
+                                     scale, gradient, hessian, diag, element);
     if (damping > 0.0f) {
-        // THE LAGGED POSE, scaled by the same stiffness, exactly as
-        // `energy.cu` forms `K_lag`. Its own degeneracy is gated on the
+        // THE LAGGED POSE, scaled by the same stiffness, exactly as the
+        // reference forms `K_lag`. Its own degeneracy is gated on the
         // damping here as the separate pass gated it, because a start-of-step
-        // hinge that damps by zero reaches no result.
+        // hinge that damps by zero reaches no result. The friction is no part
+        // of it: it dissipates by sliding, at any speed alike.
         Mat3x4f lagged_gradient;
         Mat12x12f lagged;
         shell_bend_force_hessian_checked(current0, current1, current2,
-                                         current3, prop, damping, stiffness,
+                                         current3, prop.rest_angle, damping, stiffness,
                                          lagged_gradient, lagged, diag,
                                          element);
         const Vec3f x[4] = {x0, x1, x2, x3};
@@ -663,7 +678,7 @@ shell_bend_remap(const Vec4u &hinge) {
         indices[k] = slots[k];
     }
     hinge_atomic_embed_force(indices, gradient, force);
-    // THE REFERENCE'S OWN BRANCH, `energy.cu:548`. `hinge_hess_slots` was built
+    // THE REFERENCE'S OWN BRANCH. `hinge_hess_slots` was built
     // in the SAME remapped (2,1,0,3) order `quad` carries, so `slot[ii*4+jj]`
     // targets the block the row search would have found for
     // `(slots[ii], slots[jj])`; the two orders agreeing is what makes the
@@ -686,6 +701,7 @@ shell_bend_remap(const Vec4u &hinge) {
     const unsigned *quad,
     const HingeProp *prop,
     const HingeParam *hinge_param,
+    const float *slider,
     const VertexProp *vertex_prop,
     const unsigned *kind,
     float dt,
@@ -710,6 +726,36 @@ shell_bend_remap(const Vec4u &hinge) {
     [[seam::indices(4)]] const unsigned *hinge,
     [[seam::bound]] unsigned vertex_count,
     float *angle,
+    unsigned count);
+
+// The bending friction's slider of one hinge after a step, in place, the four
+// vertices in the hinge's own order. A hinge with no friction holds none back,
+// so its slider goes with it, as every slider does when the friction begins
+// (`fresh`).
+[[seam::device_fn]] inline void shell_bend_slide(
+    const Vec3f &x0, const Vec3f &x1,
+    const Vec3f &x2, const Vec3f &x3,
+    const HingeProp &prop,
+    const HingeParam *hinge_param, unsigned fresh,
+    float &slider) {
+    const HingeParam material = hinge_param[prop.param_index];
+    const float angle = shell_bend_angle(x2, x1, x0, x3);
+    slider = fresh != 0u || !(material.bend_friction > 0.0f)
+                 ? angle
+                 : bend_slider_after(angle, slider,
+                                     bend_friction_reach(
+                                         material.bend_friction_range,
+                                         prop.length, prop.area));
+}
+
+[[seam::entry(count)]] void shell_bend_slide(
+    [[seam::through]] const Vec3f *x,
+    [[seam::indices(4)]] const unsigned *hinge,
+    [[seam::bound]] unsigned vertex_count,
+    const HingeProp *prop,
+    const HingeParam *hinge_param,
+    unsigned fresh,
+    float *slider,
     unsigned count);
 
 // THE HINGE REORDERING, which reads and writes index quadruples and touches no

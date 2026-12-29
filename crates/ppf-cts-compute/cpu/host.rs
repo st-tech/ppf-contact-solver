@@ -792,7 +792,7 @@ impl HostDevice {
             next_reserve: FIRST_RESERVE,
             generation: 0,
             counters: Counters::default(),
-            allow_record: std::env::var_os("PPF_CPU_NO_RECORD").is_none(),
+            allow_record: true,
         }
     }
 
@@ -823,22 +823,6 @@ impl HostDevice {
     /// `args` addresses the record `decl` declares and every buffer it names is
     /// live for the duration of the call.
     unsafe fn execute(&mut self, decl: &'static KernelDecl, extent: Extent, args: *const u8) -> Diag {
-        if !kstats::enabled() {
-            return unsafe { self.execute_inner(decl, extent, args) };
-        }
-        let at = std::time::Instant::now();
-        let diag = unsafe { self.execute_inner(decl, extent, args) };
-        let items = match extent {
-            Extent::Elements { count } => count as u64,
-            Extent::Groups { groups, .. } => groups as u64,
-        };
-        kstats::charge(decl.name, items, at.elapsed().as_nanos() as u64,
-            !matches!(decl.scatter, Scatter::Disjoint));
-        diag
-    }
-
-    /// The dispatch itself, timed by [`Self::execute`] when the tally is on.
-    unsafe fn execute_inner(&mut self, decl: &'static KernelDecl, extent: Extent, args: *const u8) -> Diag {
         self.counters.dispatches += 1;
         // THE GROUP SHAPE RUNS ITS LANES ONE AFTER ANOTHER, one whole group
         // per step, which is what `device.rs` states and what makes it exact
@@ -883,9 +867,6 @@ impl HostDevice {
 
         let small = sched::should_run_serially(decl.nanos_per_item, total);
         if decl.speculate && decl.diag && !small && group_width == 0 {
-            if kstats::speculate_check() {
-                return unsafe { self.execute_speculative_checked(decl, launch, args, count) };
-            }
             return unsafe { self.execute_speculative(decl, launch, args, count) };
         }
 
@@ -1006,14 +987,12 @@ impl HostDevice {
         // ascending overall because the chunks are consecutive.
         let mut claim: Option<(u32, DiagRecord)> = None;
         let mut failures: u64 = 0;
-        let mut set_aside: u64 = 0;
         for (raw, room) in raws.iter().zip(deferred.chunks(chunk as usize)) {
             failures += raw.fail_count as u64;
             if raw.claimed != 0 && claim.map_or(true, |(at, _)| raw.spec_claim < at) {
                 claim = Some((raw.spec_claim, *raw));
             }
             for &element in &room[..raw.spec_count as usize] {
-                set_aside += 1;
                 let mut own = DiagRecord::default();
                 // Safety: as `execute`'s serial pass, over one element.
                 unsafe { launch(args, element, element + 1, 0, &mut own as *mut DiagRecord) };
@@ -1023,75 +1002,12 @@ impl HostDevice {
                 }
             }
         }
-        if kstats::enabled() {
-            kstats::charge_deferred(decl.name, set_aside);
-        }
         // A count with no claimant reports clean, as `merge_records` does.
         let Some((_, record)) = claim else {
             return Diag::default();
         };
         let mut diag = merge_records(std::slice::from_ref(&record));
         diag.failures = failures;
-        diag
-    }
-
-    /// `PPF_SPECULATE_CHECK`: run the dispatch BOTH ways from one state and
-    /// compare every byte of every arena and the diagnostic report.
-    ///
-    /// The serial pass runs first over a copy of the arenas taken before it;
-    /// its result is copied aside, the arenas are put back, and the speculative
-    /// schedule runs. A difference is counted and named on stderr. What this
-    /// cannot see is a write through a host address rather than a handle,
-    /// because the arenas are all it copies.
-    ///
-    /// # Safety
-    /// As [`Self::execute_speculative`].
-    unsafe fn execute_speculative_checked(
-        &mut self,
-        decl: &'static KernelDecl,
-        launch: Launch,
-        args: *const u8,
-        count: u32,
-    ) -> Diag {
-        let spans: Vec<(usize, usize)> = self
-            .arenas
-            .iter()
-            .map(|a| (a.base, a.bump as usize))
-            .collect();
-        let copy = |spans: &[(usize, usize)]| -> Vec<Vec<u8>> {
-            spans
-                .iter()
-                // Safety: `[base, base + bump)` is the arena's handed-out prefix.
-                .map(|&(base, len)| unsafe { std::slice::from_raw_parts(base as *const u8, len) }.to_vec())
-                .collect()
-        };
-        let before = copy(&spans);
-        let mut raw = DiagRecord::default();
-        // Safety: as `execute`'s serial pass.
-        unsafe { launch(args, 0, count, 0, &mut raw as *mut DiagRecord) };
-        let serial_diag = merge_records(std::slice::from_ref(&raw));
-        let serial = copy(&spans);
-        for (&(base, len), bytes) in spans.iter().zip(&before) {
-            // Safety: as above, and nothing else runs meanwhile.
-            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), base as *mut u8, len) };
-        }
-        let diag = unsafe { self.execute_speculative(decl, launch, args, count) };
-        let after = copy(&spans);
-        let mut differing = 0usize;
-        for (a, b) in serial.iter().zip(&after) {
-            differing += a.iter().zip(b).filter(|(x, y)| x != y).count();
-        }
-        let same_diag = serial_diag.failures == diag.failures
-            && serial_diag.first.as_ref().map(|f| (f.line, f.payload.map(f32::to_bits)))
-                == diag.first.as_ref().map(|f| (f.line, f.payload.map(f32::to_bits)));
-        kstats::charge_check(decl.name, differing != 0 || !same_diag);
-        if differing != 0 || !same_diag {
-            eprintln!(
-                "PPF_SPECULATE_CHECK: {} differs from its serial pass: {differing} arena bytes, \
-                 diag serial {} speculative {}",
-                decl.name, serial_diag.failures, diag.failures
-            );
-        }
         diag
     }
 
@@ -1259,102 +1175,6 @@ impl HostDevice {
 
 /// One key per live span. The arena id is never reused, so a pair is unique for
 /// the allocator's whole life.
-/// Wall time per KERNEL on the host target, off unless `PPF_KERNEL_STATS` is
-/// set. A profiling instrument: the dispatch, not the host work around it.
-pub mod kstats {
-    use std::collections::BTreeMap;
-    use std::sync::{Mutex, OnceLock};
-
-    /// Whether the tally is on, read once.
-    pub fn enabled() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("PPF_KERNEL_STATS").is_some())
-    }
-
-    type Row = (u64, u64, u64, bool);
-    static TALLY: OnceLock<Mutex<BTreeMap<&'static str, Row>>> = OnceLock::new();
-    static DEFERRED: OnceLock<Mutex<BTreeMap<&'static str, u64>>> = OnceLock::new();
-
-    /// Whether `PPF_SPECULATE_CHECK` asks every speculative dispatch to be
-    /// compared against its serial pass.
-    pub fn speculate_check() -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("PPF_SPECULATE_CHECK").is_some())
-    }
-
-    static CHECKED: OnceLock<Mutex<BTreeMap<&'static str, (u64, u64)>>> = OnceLock::new();
-
-    /// Count one compared dispatch, and whether it differed.
-    pub fn charge_check(name: &'static str, differed: bool) {
-        let map = CHECKED.get_or_init(|| Mutex::new(BTreeMap::new()));
-        if let Ok(mut guard) = map.lock() {
-            let row = guard.entry(name).or_insert((0, 0));
-            row.0 += 1;
-            row.1 += differed as u64;
-        }
-    }
-
-    /// Print the comparison tally, whether or not the timing tally is on.
-    pub fn dump_check() {
-        let Some(map) = CHECKED.get() else { return };
-        let Ok(guard) = map.lock() else { return };
-        for (name, (checked, differed)) in guard.iter() {
-            eprintln!("PPF_SPECULATE_CHECK {name}: {checked} dispatches compared, {differed} differ");
-        }
-    }
-
-    /// Count the elements a speculative dispatch set aside for its serial phase.
-    pub fn charge_deferred(name: &'static str, elements: u64) {
-        let map = DEFERRED.get_or_init(|| Mutex::new(BTreeMap::new()));
-        if let Ok(mut guard) = map.lock() {
-            *guard.entry(name).or_insert(0) += elements;
-        }
-    }
-
-    /// Charge one dispatch.
-    pub fn charge(name: &'static str, items: u64, nanos: u64, serial: bool) {
-        let map = TALLY.get_or_init(|| Mutex::new(BTreeMap::new()));
-        if let Ok(mut guard) = map.lock() {
-            let row = guard.entry(name).or_insert((0, 0, 0, serial));
-            row.0 += 1;
-            row.1 += items;
-            row.2 += nanos;
-        }
-    }
-
-    /// Print the tally, longest first.
-    pub fn dump() {
-        if !enabled() {
-            return;
-        }
-        let Some(map) = TALLY.get() else { return };
-        let Ok(guard) = map.lock() else { return };
-        let mut rows: Vec<_> = guard.iter().map(|(k, v)| (*k, *v)).collect();
-        rows.sort_by(|a, b| b.1 .2.cmp(&a.1 .2));
-        let total: u64 = rows.iter().map(|r| r.1 .2).sum();
-        eprintln!("\n=== PPF_KERNEL_STATS: host kernel wall time ===");
-        eprintln!("{:<44} {:>9} {:>12} {:>10} {:>7} {:>8} {}", "kernel", "calls", "items", "seconds", "share", "ns/item", "serial");
-        for (name, (calls, items, nanos, serial)) in &rows {
-            eprintln!(
-                "{:<44} {:>9} {:>12} {:>10.3} {:>6.1}% {:>8.1} {}",
-                name, calls, items, *nanos as f64 / 1e9,
-                if total > 0 { 100.0 * *nanos as f64 / total as f64 } else { 0.0 },
-                if *items > 0 { *nanos as f64 / *items as f64 } else { 0.0 },
-                if *serial { "S" } else { "" }
-            );
-        }
-        eprintln!("{:<44} {:>9} {:>12} {:>10.3}", "TOTAL", "", "", total as f64 / 1e9);
-        if let Some(map) = DEFERRED.get() {
-            if let Ok(guard) = map.lock() {
-                for (name, deferred) in guard.iter() {
-                    let items = rows.iter().find(|r| r.0 == *name).map_or(0, |r| r.1 .1);
-                    eprintln!("speculative {name}: {deferred} of {items} elements set aside");
-                }
-            }
-        }
-    }
-}
-
 fn span_key(arena: u32, off: u64) -> u64 {
     ((arena as u64) << 32) | off
 }

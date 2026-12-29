@@ -211,11 +211,20 @@ right-click cancels a long run, and objects already baked stay baked.
 
 ## Status Bar Reports
 
+Reports after a bake runs, then reports for a bake that is refused or stopped.
+
+### Results
+
 | Action | Report |
 | ------ | ------ |
 | **Bake Animation** (one object or all) | *Baked N frame(s) for M object(s)*. *Bake aborted* after **Abort**. |
 | **Bake Single Frame** (one object) | *Baked the pose of frame F as the shape of 'Cloth'*, where F is the frame the playhead was on. *No animation data on 'Cloth'* without fetched animation. *No object selected* or *Object 'Cloth' not found* without a usable list selection. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.baked_the_pose_of_frame_as -->
 | **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* plus names of objects not matched to the add-on's record. | <!-- [feature] msg:SOLVER_OT_BakeAllSingleFrame.uuid_resolve_failed_for -->
+
+### Refusals and Errors
+
+| Action | Report |
+| ------ | ------ |
 | Any bake button | *Cannot bake, and nothing was changed:* with each object and why, such as *its cache holds 120 points and the object has 100* (mesh edited), an unreadable cache, or a solve still in a renamed `.blend`'s old `data` folder (migrate first). Otherwise restore the object, fetch again, or **Clear Local Animation**. |
 | Either **Bake Animation** | *No bakeable objects* (no mesh or curve to queue: selection gone or wrong type, or no active group holds one). *Another bake job is in progress*. *Static-collider capture is in progress; wait for it to finish* (or the pin-capture one) during **Capture Deformation**. |
 | Either **Bake Single Frame** | *'...' is disabled in viewports* (enable it) or *evaluates to N vertices where its mesh has M* (disable the modifier that changes the count). |

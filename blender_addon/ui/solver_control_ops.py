@@ -16,6 +16,7 @@ from ..core.availability import not_taken_up, refuse_when_unavailable
 from ..core.utils import redraw_all_windows
 
 
+# [node] action.show_console
 # [feature] op:solver.show_console
 class SOLVER_OT_ShowConsole(Operator):
     """Show a console window with read-only text."""
@@ -28,6 +29,7 @@ class SOLVER_OT_ShowConsole(Operator):
         return {"FINISHED"}
 
 
+# [node] none: opens the desktop's file browser
 # [feature] op:solver.open_session_folder
 @refuse_when_unavailable
 class SOLVER_OT_OpenSessionFolder(Operator):
@@ -99,6 +101,7 @@ def refusal_asks_for_terminate() -> bool:
     )
 
 
+# [node] action.terminate_simulation
 # [feature] op:solver.terminate
 @refuse_when_unavailable
 class SOLVER_OT_Terminate(Operator):
@@ -116,11 +119,15 @@ class SOLVER_OT_Terminate(Operator):
             run_is_simulating() or refusal_asks_for_terminate())
 
     def execute(self, _):
+        from ..nodes import passes
+
+        passes.abandon()
         if not com.terminate():
             return not_taken_up(self)
         return {"FINISHED"}
 
 
+# [node] action.save_and_quit_simulation
 # [feature] op:solver.save_quit
 @refuse_when_unavailable
 class SOLVER_OT_SaveAndQuit(Operator):
@@ -141,6 +148,9 @@ class SOLVER_OT_SaveAndQuit(Operator):
         )
 
     def execute(self, _):
+        from ..nodes import passes
+
+        passes.abandon()
         if not com.save_and_quit():
             # [feature] msg:SOLVER_OT_SaveAndQuit.no_simulation_is_running_to_save
             self.report({"ERROR"}, iface_("No simulation is running to save"))
@@ -150,6 +160,7 @@ class SOLVER_OT_SaveAndQuit(Operator):
         return {"FINISHED"}
 
 
+# [node] action.update_remote_status
 # [feature] op:solver.update_status
 @refuse_when_unavailable
 class SOLVER_OT_UpdateStatus(Operator):
@@ -175,6 +186,7 @@ class SOLVER_OT_UpdateStatus(Operator):
         return {"FINISHED"}
 
 
+# [node] action.kill_other_solvers
 # [feature] op:solver.kill_other_solvers
 @refuse_when_unavailable
 class SOLVER_OT_KillOtherSolvers(Operator):

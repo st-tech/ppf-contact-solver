@@ -29,12 +29,15 @@ import time
 
 from typing import TYPE_CHECKING, Any, Optional
 
+import numpy as np
 from tqdm.auto import tqdm
 
 from . import _rust  # type: ignore[attr-defined]
 
 from ._contact_gap_ import refuse_unsolvable_scene
+from ._fluid_sim_ import strand_notes
 from ._preconditioner_ import refuse_unsolvable_preconditioner
+from ._resume_locks_ import resume_lock_refusal, resume_vertex_refusal
 from ._scene_ import FixedScene
 from ._session_inspect_ import (
     CONSOLE_STYLE,
@@ -178,6 +181,74 @@ def _solver_bound_to_caller(process: subprocess.Popen):
             signal.signal(signum, previous)
 
 
+# How long a solver told to stop has to exit before it is killed.
+_RELEASE_GRACE_S = 3.0
+
+
+def _run_alive(output: str, previous) -> bool:
+    """Whether the session writing into ``output`` runs: the process its
+    :meth:`FixedSession.start` launched, or a solver naming that directory,
+    whoever started it."""
+    if previous is not None and previous.poll() is None:
+        return True
+    return bool(_rust.project_solver_pids(output))
+
+
+def _signal_run(output: str, previous) -> None:
+    """Tell the run of the session writing into ``output`` to stop, and no
+    other: its solver, or the launched process whose solver has not started."""
+    if _rust.terminate_project_solvers(output):
+        return
+    if previous is None or previous.poll() is not None:
+        return
+    if os.name == "posix":
+        # start() makes every solver it launches the leader of a session of
+        # its own, so its group is it and its shell.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(previous.pid, signal.SIGTERM)
+    else:
+        previous.terminate()
+
+
+def _await_released(output: str, previous, say, grace: float = _RELEASE_GRACE_S) -> None:
+    """Wait until the run told to stop has exited and nothing holds the
+    session's liveness lock (``status.lock``). No time limit: a solver still
+    there a grace after it was told is killed (its process group with SIGKILL
+    when this session started it, otherwise told to stop again), which
+    releases its lock.
+
+    Raises:
+        RuntimeError: the lock is held with no solver left to wait for (a
+            process that is not a solver holds it), which no wait ends.
+    """
+    told = time.monotonic()
+    announced = False
+    while True:
+        exited = previous is None or previous.poll() is not None
+        held = _rust.build_refusal(output)
+        if exited and not held:
+            return
+        if exited and not _rust.project_solver_pids(output):
+            raise RuntimeError(
+                f"{os.path.join(output, 'status.lock')} is held by a process "
+                f"that is not a solver ({held}); nothing was started. End that process, "
+                "then start again."
+            )
+        if not announced:
+            say("Waiting for the previous solver of this session to exit...")
+            announced = True
+        if time.monotonic() - told >= grace:
+            if previous is not None and not exited and os.name == "posix":
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(previous.pid, signal.SIGKILL)
+            elif previous is not None and not exited:
+                previous.kill()
+            else:
+                _rust.terminate_project_solvers(output)
+            told = time.monotonic()
+        time.sleep(0.05)
+
+
 # [feature] frontend:SessionManager
 class SessionManager:
     """Class to manage simulation sessions.
@@ -246,6 +317,53 @@ class SessionManager:
         _rust.scene_validate_session_exists(name in self._sessions, name)
         return self._sessions[name]
 
+    # [feature] frontend:SessionManager.multipass
+    def multipass(
+        self,
+        scene,
+        passes: int = 3,
+        setup=None,
+        name: str = "pass",
+        max_increase: float = 3.0,
+        objects: Optional["list[str]"] = None,
+    ) -> "list[FixedSession]":
+        """Run a scene several times, each time with finer folds and wrinkles.
+
+        The first pass runs the cloth as it is. Every later one runs it from
+        the start again, cut finer where the passes before could not resolve
+        its folds (:meth:`Scene.refine`). Each call blocks until all passes are done.
+
+        Args:
+            scene (Scene): The scene, not yet built.
+            passes (int): How many runs, the first included. Defaults to 3.
+            setup (Optional[Callable]): Called with each :class:`Session` before
+                it is built, to set its parameters.
+            name (str): The sessions are named ``<name>-1``, ``<name>-2``, ...
+            max_increase (float): How many times the triangles of the first pass
+                the last one may have, all the cloth together: 2 allows twice as
+                many. The passes between take equal steps. Defaults to 3.
+            objects (Optional[list[str]]): The names of the shells to refine. The
+                others keep their mesh in every pass. Defaults to every
+                simulated shell.
+
+        Returns:
+            list[FixedSession]: The finished runs, coarsest first.
+
+        Raises:
+            RuntimeError: A pass ended before its last frame.
+
+        Example:
+            Three passes of 100 frames::
+
+                runs = app.session.multipass(
+                    scene, passes=3, max_increase=4, setup=lambda s: s.param.set("frames", 100)
+                )
+                runs[-1].preview()
+        """
+        from ._multipass_ import run_passes
+
+        return run_passes(self, scene, passes, setup, name, max_increase, objects)
+
     # [feature] frontend:SessionManager.create
     def create(self, scene: FixedScene, name: str = "") -> "Session":
         """Create a new session.
@@ -299,21 +417,34 @@ class SessionManager:
         self._sessions[name] = session
         return session.init(scene)
 
-    def _terminate_or_raise(self, force: bool):
-        """Terminate the solver if it is running, or raise if ``force`` is ``False``.
+    def _terminate_or_raise(self, force: bool, sessions: list):
+        """End the runs of ``sessions``, or raise if ``force`` is ``False``.
+
+        Only those sessions' own solvers are looked at and ended: a run of
+        another session, notebook or project is left running.
 
         Args:
-            force (bool): If ``True``, terminate a running solver; otherwise
-                raise a ``ValueError``.
+            force (bool): If ``True``, end a running solver of these sessions;
+                otherwise raise a ``ValueError``.
+            sessions (list): The sessions about to be deleted.
 
         Raises:
-            ValueError: If the solver is running and ``force`` is ``False``.
+            ValueError: If one of them is running and ``force`` is ``False``.
         """
-        if Utils.busy():
-            if force:
-                Utils.terminate()
-            else:
-                raise ValueError("Solver is running. Terminate first.")
+        running = []
+        for session in sessions:
+            fixed = session.fixed_session
+            output = os.path.join(session.app_root, session.name, "output")
+            previous = None if fixed is None else fixed._process
+            if _run_alive(output, previous):
+                running.append((output, fixed, previous))
+        if running and not force:
+            raise ValueError("Solver is running. Terminate first.")
+        for output, fixed, previous in running:
+            _signal_run(output, previous)
+            _await_released(output, previous, print)
+            if fixed is not None:
+                fixed._process = None
 
     # [feature] frontend:SessionManager.delete
     def delete(self, name: str, force: bool = True):
@@ -329,8 +460,8 @@ class SessionManager:
 
                 app.session.delete("run-A", force=True)
         """
-        self._terminate_or_raise(force)
         if name in self._sessions:
+            self._terminate_or_raise(force, [self._sessions[name]])
             self._sessions[name].delete()
             del self._sessions[name]
 
@@ -347,7 +478,7 @@ class SessionManager:
 
                 app.session.clear(force=True)
         """
-        self._terminate_or_raise(force)
+        self._terminate_or_raise(force, list(self._sessions.values()))
         for session in self._sessions.values():
             session.delete()
         self._sessions = {}
@@ -427,6 +558,42 @@ class SessionInfo:
         return self._path
 
 
+def kept_vertex_order(session_path: str) -> Optional[dict[str, np.ndarray]]:
+    """The vertex order the frames kept in a session are written in.
+
+    The solver writes a frame and a checkpoint in its own vertex order, and the
+    session's ``map.pickle`` says which vertex each entry is.
+
+    Args:
+        session_path (str): The session directory.
+
+    Returns:
+        Optional[dict[str, np.ndarray]]: One array of solver indices per
+        object; None when the session holds neither frames nor checkpoints.
+
+    Raises:
+        RuntimeError: The session holds some and its map cannot be read, so
+            nothing says which vertex an entry is.
+    """
+    from . import _cbor_bridge_ as _cbor
+
+    output = os.path.join(session_path, "output")
+    if not _disk_.isdir(output) or not any(
+        name.startswith(("vert_", "state_")) for name in _disk_.listdir(output)
+    ):
+        return None
+    try:
+        with _disk_.open(os.path.join(session_path, "map.pickle"), "rb") as f:
+            return _cbor.loads_vertex_map(f.read())
+    except (OSError, ValueError, _cbor.cbor2.CBORDecodeError, _cbor.CborSchemaError) as e:
+        raise RuntimeError(
+            "The saved frames and checkpoints of this session cannot be kept: its "
+            f"map.pickle, which says their vertex order, cannot be read ({e}). "
+            "Press Transfer and run again, which discards them (from Python: build "
+            "without preserve_output)."
+        ) from e
+
+
 # [feature] frontend:FixedSession
 class FixedSession:
     """Class to manage a fixed simulation session.
@@ -497,6 +664,32 @@ class FixedSession:
             refusal = _rust.build_refusal(self.output.path)
             if refusal:
                 raise RuntimeError(refusal)
+            if preserve_output:
+                refusal = resume_lock_refusal(
+                    self.output.path,
+                    self.fixed_scene._translation_lock,
+                    self.fixed_scene._translation_lock_mode,
+                    self.fixed_scene._lock_group,
+                    self.fixed_scene._dmap_labels,
+                ) or resume_vertex_refusal(
+                    self.output.path,
+                    os.path.join(self.info.path, "info.toml"),
+                    len(self.fixed_scene._vert[1]),
+                )
+                if refusal:
+                    raise RuntimeError(refusal)
+            # Frames read through the map of another order show scrambled
+            # objects, and a checkpoint continues as one, so the two are never
+            # left side by side.
+            kept = kept_vertex_order(self.info.path) if preserve_output else None
+            if kept is not None and not self.fixed_scene._has_vertex_order(kept):
+                raise RuntimeError(
+                    "The saved frames and checkpoints of this session are in another "
+                    "vertex order than the updated scene: the update changed which "
+                    "objects are solved, or another version built the session. They can "
+                    "be neither shown nor resumed with it. Press Transfer and run again, which discards them (from "
+                    "Python: build without preserve_output)."
+                )
             # A fluid the scene reads back from this session's files must
             # outlive the directory being cleared, and one that no copy holds
             # any more fails here, before the session is deleted.
@@ -512,7 +705,7 @@ class FixedSession:
     def __getstate__(self):
         # The solver's process handle belongs to the Python process that
         # started it and does not pickle; a session read back finds a running
-        # solver through `is_running`'s fallback.
+        # solver by the output directory it writes into.
         state = self.__dict__.copy()
         state["_process"] = None
         return state
@@ -603,13 +796,14 @@ class FixedSession:
 
     # [feature] frontend:FixedSession.is_running
     def is_running(self) -> bool:
-        """Check if the solver process is running.
+        """Check if this session's solver is running.
 
-        This method first checks the stored process handle (most reliable),
-        then falls back to Utils.busy() for broader detection.
+        The process :meth:`start` launched counts, and so does a solver writing
+        into this session's output, whoever started it. Another session's
+        solver does not: see :meth:`other_solvers`.
 
         Returns:
-            bool: True if the solver is running, False otherwise.
+            bool: True if this session's solver is running, False otherwise.
 
         Example:
             Poll the solver state after launching non-blocking::
@@ -629,8 +823,8 @@ class FixedSession:
                 # Process handle became invalid
                 self._process = None
 
-        # Fall back to Utils.busy() for cases where process was started externally
-        return Utils.busy()
+        # One started externally, or before this object was read back.
+        return _run_alive(self.output.path, None)
 
     # [feature] frontend:FixedSession.other_solvers
     def other_solvers(self) -> list[int]:
@@ -672,48 +866,31 @@ class FixedSession:
         """
         return int(_rust.terminate_solver_pids(self.other_solvers()))
 
-    # How long a solver told to stop has to exit before it is killed.
-    _RELEASE_GRACE_S = 3.0
+    _RELEASE_GRACE_S = _RELEASE_GRACE_S
 
     def _await_session_released(self, previous) -> None:
-        """Wait until this session's previous solver has exited and nothing
-        holds the session's liveness lock (``status.lock``), after it was
-        told to stop. No time limit: a solver still there a grace after it was
-        told is killed (its process group with SIGKILL when this session
-        started it, otherwise told to stop again), which releases its lock.
+        """:func:`_await_released` for this session's previous solver."""
+        _await_released(self.output.path, previous, self.print, self._RELEASE_GRACE_S)
 
-        Raises:
-            RuntimeError: the lock is held with no solver left to wait for (a
-                process that is not a solver holds it), which no wait ends.
-        """
-        told = time.monotonic()
-        announced = False
-        while True:
-            exited = previous is None or previous.poll() is not None
-            held = _rust.build_refusal(self.output.path)
-            if exited and not held:
-                return
-            if exited and not Utils.busy():
-                raise RuntimeError(
-                    f"{os.path.join(self.output.path, 'status.lock')} is held by a process "
-                    f"that is not a solver ({held}); nothing was started. End that process, "
-                    "then start again."
-                )
-            if not announced:
-                self.print("Waiting for the previous solver of this session to exit...")
-                announced = True
-            if time.monotonic() - told >= self._RELEASE_GRACE_S:
-                if previous is not None and not exited and os.name == "posix":
-                    # start() makes every solver it launches the leader of a
-                    # session of its own, so its group is it and its shell.
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(previous.pid, signal.SIGKILL)
-                elif previous is not None and not exited:
-                    previous.kill()
-                else:
-                    Utils.terminate()
-                told = time.monotonic()
-            time.sleep(0.05)
+    def _end_own_run(self) -> None:
+        """What a forced start does before it launches: end this session's
+        solver, and say which solvers it leaves running beside the new one.
+        Sessions share nothing but the machine's memory: each locks its own
+        output directory."""
+        previous = self._process
+        _signal_run(self.output.path, previous)
+        self._process = None
+        # The solver refuses to start while another of the session holds its
+        # liveness lock, so the new one is launched only once the old one has
+        # let go.
+        self._await_session_released(previous)
+        others = self.other_solvers()
+        if others:
+            pids = ", ".join(str(p) for p in others)
+            self.print(
+                f"Starting beside another solver on this host (pid {pids}), which "
+                "is not this session's and is left running; both share its memory."
+            )
 
     def _report_other_solvers(self) -> bool:
         """Say that the solver running is not this session's, and offer to
@@ -749,9 +926,8 @@ class FixedSession:
     def run(self, blocking: Optional[bool] = None) -> "FixedSession":
         """Idempotent launcher: ensure the solver is running.
 
-        - If the solver is already running (this process or another host
-          process detected via ``Utils.busy()``), return without
-          relaunching.
+        - If a solver is already running (this session's, or another one
+          detected via ``Utils.busy()``), return without relaunching.
         - Otherwise, start a fresh simulation from frame 0.
 
         To pick up a previously-saved state, use :meth:`resume` explicitly,
@@ -771,14 +947,14 @@ class FixedSession:
 
                 session.run(blocking=True)
         """
-        if self.is_running():
+        if self.is_running() or Utils.busy():
             # Not this session's: say so, since returning as if this
             # session ran would leave the caller waiting on another run.
             self._report_other_solvers()
             return self
         # force=True here bypasses start()'s auto-resume branch so we
         # always begin from frame 0. It won't terminate anything because
-        # is_running() was just False.
+        # no solver was running just now.
         return self.start(force=True, blocking=blocking)
 
     def _analyze_solver_error(self, log_lines, err_lines):
@@ -921,9 +1097,11 @@ class FixedSession:
         :meth:`resume` from the latest saved frame.
 
         Args:
-            force (bool, optional): If ``True``, terminate any running
-                solver and skip the auto-resume branch. Defaults to
-                ``False``.
+            force (bool, optional): If ``True``, terminate this session's
+                running solver and skip the auto-resume branch. Defaults to
+                ``False``. A solver that is not this session's is never
+                terminated: ``True`` starts beside it and says so, and
+                ``False`` does not start.
             blocking (Optional[bool], optional): Whether to block until the
                 solver finishes. Defaults to ``None`` (auto-detect based on
                 Jupyter).
@@ -1012,15 +1190,9 @@ class FixedSession:
                 _disk_.remove(stale_path)
         self._hold_pending = False
         self._check_ready()
-        if self.is_running():
+        if self.is_running() or Utils.busy():
             if force:
-                previous = self._process
-                Utils.terminate()
-                self._process = None
-                # The solver refuses to start while another of the session
-                # holds its liveness lock, so the new one is launched only
-                # once the old one has let go.
-                self._await_session_released(previous)
+                self._end_own_run()
             else:
                 if self._report_other_solvers():
                     return self
@@ -1047,12 +1219,16 @@ class FixedSession:
 
             log_path, err_path = _rust.stdout_error_log_paths(self.info.path)
             which = Utils.platform_which()
-            command = _rust.solver_subprocess_command(self._cmd_path, load, which)
+            command, launcher_env = _rust.solver_subprocess_command(
+                self._cmd_path, load, which
+            )
             with _disk_.open(log_path, "w") as stdout_file, _disk_.open(err_path, "w") as stderr_file:
                 if platform.system() == "Windows":  # Windows
+                    # The command line starts cmd.exe itself and takes the
+                    # script's path from the environment.
                     self._process = subprocess.Popen(
                         command,
-                        shell=True,
+                        env={**os.environ, **launcher_env},
                         stdout=stdout_file,
                         stderr=stderr_file,
                         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,  # pyright: ignore[reportAttributeAccessIssue]
@@ -1243,10 +1419,10 @@ class FixedSession:
             async def _terminate_async(button):
                 button.disabled = True
                 button.description = "Terminating..."
-                Utils.terminate()
-                self._process = None
-                while self.is_running():
+                _signal_run(self.output.path, self._process)
+                while _run_alive(self.output.path, self._process):
                     await asyncio.sleep(0.25)
+                self._process = None
                 button.description = "Terminated"
 
             def _terminate(button):
@@ -2268,6 +2444,10 @@ class Session:
             # The same for a preconditioner the scene cannot be solved with,
             # or one that is not a preconditioner at all.
             refuse_unsolvable_preconditioner(self._fixed_scene, self._param)
+            # A rope with a hair's diameter would catch far too much wind, so the
+            # log says what each rod in a fluid sim stands for.
+            for note in strand_notes(self._fixed_scene._fluid_sim):
+                print(note)
         self._fixed_session = FixedSession(self, preserve_output=preserve_output)
         symlink_name = _rust.session_build_symlink_name(
             self._app_name,

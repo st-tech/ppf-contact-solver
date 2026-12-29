@@ -7,6 +7,8 @@ For the latest highlights, please see the [README](../README.md).
 
 ### 2026
 
+- **(2026.12.28)** Added a [node interface](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/node_editor.html) to the Blender Add-on: a node graph can hold the whole solver setup in place of the sidebar panels.
+- **(2026.12.28)** Added a [fluid simulator](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/params/fluid_simulator.html): air that pushes cloth and soft bodies, and is pushed by them.
 - **(2026.09.18)** Added support for Apple (Metal) and AMD (ROCm) GPUs, and CPU support for x86_64 and aarch64 with SIMD optimization (AVX2 and NEON).
 - **(2026.07.09)** Added a [performance article](./performance.md) benchmarking the speedup across all examples.
 - **(2026.06.30)** Added rigidbody support based on [Painless Differentiable Rotation Dynamics](https://dl.acm.org/doi/10.1145/3730944).

@@ -27,6 +27,14 @@
 #   C. editable_scene_accepted: with a scene of the file shown the same three
 #      edits succeed, and what they wrote reads back from Blender.
 #
+#   E. buttons_refused: the panel's operators, the tool operators and the
+#      "set" operator fail their poll on the linked scene, and Populate does
+#      for the current scene and not for a new one; nothing is written.
+#   F. python_api_refused: solver.create_group, add_wall, a scene parameter
+#      and clear raise, and nothing is written.
+#   G. editable_buttons_accepted: with a scene of the file shown the same
+#      buttons pass and write.
+#
 # Pure UI scenario: no server, no solver, no transfer.
 
 from __future__ import annotations
@@ -127,8 +135,93 @@ try:
               and held(linked) == before,
               {"built": built, "fresh": [s.name for s in fresh]})
 
+    def ran_op(op, **kwargs):
+        # (could it run, what stopped it)
+        if not op.poll():
+            return False, "poll"
+        try:
+            return "FINISHED" in op(**kwargs), "report"
+        except RuntimeError as exc:
+            return False, str(exc)
+
+    window.scene = linked
+    bpy.context.view_layer.update()
+    groups_before = held(linked)
+    examples_state = import_module(pkg + ".ui.examples").get_state(bpy.context)
+
+    def buttons():
+        return {
+            "create_group": ran_op(bpy.ops.object.create_group),
+            "add_collider": ran_op(bpy.ops.scene.add_invisible_collider),
+            "add_dyn_param": ran_op(bpy.ops.scene.add_dyn_param,
+                                    param_type="WIND"),
+            "tool_operator": ran_op(bpy.ops.zozo_contact_solver.create_group,
+                                    name="Y"),
+            "set_operator": ran_op(bpy.ops.zozo_contact_solver.set,
+                                   key="frame_count", value="33"),
+        }
+
+    examples_state.target = "CURRENT"
+    current_poll = bpy.ops.examples.populate.poll()
+    examples_state.target = "NEW"
+    new_poll = bpy.ops.examples.populate.poll()
+    pressed = buttons()
+    availability = import_module(pkg + ".core.availability")
+    unguarded = []
+    pending = list(bpy.types.Operator.__subclasses__())
+    while pending:
+        cls = pending.pop()
+        pending.extend(cls.__subclasses__())
+        if not (cls.__module__.startswith(pkg + ".") and cls.is_registered
+                and "bl_idname" in cls.__dict__):
+            continue
+        name = cls.__dict__["bl_idname"]
+        # The tool operators pass the tool's own gate, seen below.
+        if name.startswith("zozo_contact_solver.") and name != "zozo_contact_solver.set":
+            continue
+        if ("UNDO" in (availability._declared(cls, "bl_options") or ())
+                and "_ppf_scene_guarded" not in cls.__dict__):
+            unguarded.append(name)
+    mcp_check(result, "E_every_undoable_operator_guarded", not unguarded,
+              {"unguarded": unguarded})
+    mcp_check(result, "E_buttons_refused",
+              not any(v[0] for v in pressed.values())
+              and not current_poll and new_poll
+              and held(linked) == groups_before,
+              {"pressed": pressed, "current": current_poll, "new": new_poll,
+               "after": held(linked)})
+
+    solver = import_module(pkg + ".ops.api").solver
+
+    def raised(run):
+        try:
+            run()
+        except (ValueError, RuntimeError) as exc:
+            return str(exc)
+        return ""
+
+    def set_frames():
+        solver.param.frame_count = 41
+
+    said = {
+        "create_group": raised(lambda: solver.create_group("Z")),
+        "add_wall": raised(lambda: solver.add_wall((0, 0, 0), (0, 0, 1))),
+        "set_param": raised(set_frames),
+        "clear": raised(solver.clear),
+    }
+    mcp_check(result, "F_python_api_refused",
+              all("linked" in v for v in said.values())
+              and held(linked) == groups_before,
+              {"said": said, "after": held(linked)})
+
     window.scene = home
     bpy.context.view_layer.update()
+    start = held(home)
+    pressed = buttons()
+    mcp_check(result, "G_editable_buttons_accepted",
+              all(v[0] for v in pressed.values()) and held(home) != start,
+              {"pressed": pressed, "start": start, "after": held(home)})
+
     base = held(home)
     made_group = call("create_group", {"name": "X"})
     changed = call("set_scene_parameters", {"frame_count": base[2] + 7})

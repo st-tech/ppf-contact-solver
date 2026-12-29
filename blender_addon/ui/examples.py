@@ -41,7 +41,7 @@ from bpy.types import Operator, Panel, PropertyGroup  # pyright: ignore
 
 from ..core import example_catalog as catalog
 from ..core.availability import refuse_when_unavailable
-from ..core.utils import get_category_name
+from ..core.utils import get_category_name, ui_scale
 
 # Each ERROR_ template of the example catalog, as the catalog text it is shown
 # with: the catalog reads scripts where nothing translates and keeps English.
@@ -104,6 +104,7 @@ class EXAMPLES_PG_Param(PropertyGroup):
     label: StringProperty(options={"HIDDEN"})
     # [feature] prop:EXAMPLES_PG_Param.optional
     optional: BoolProperty(options={"HIDDEN"})
+    # [node] none: a field of the Examples form
     # [feature] prop:EXAMPLES_PG_Param.use_value
     use_value: BoolProperty(
         name="Set",
@@ -122,6 +123,7 @@ class EXAMPLES_PG_Param(PropertyGroup):
 
 
 class EXAMPLES_PG_State(PropertyGroup):
+    # [node] none: a field of the Examples form
     # [feature] prop:EXAMPLES_PG_State.example
     example: EnumProperty(
         name="Example",
@@ -129,6 +131,7 @@ class EXAMPLES_PG_State(PropertyGroup):
         items=_example_items,
         update=_on_example_changed,
     )
+    # [node] none: a field of the Examples form
     # [feature] prop:EXAMPLES_PG_State.target
     target: EnumProperty(
         name="Target",
@@ -141,6 +144,18 @@ class EXAMPLES_PG_State(PropertyGroup):
              "as running the script from the Scripting workspace does"),
         ),
         default="NEW",
+    )
+    # [node] none: a field of the Examples form
+    # [feature] prop:EXAMPLES_PG_State.setup
+    setup: EnumProperty(
+        name="Setup",
+        description="Where the example's solver setup is edited afterwards",
+        items=(
+            ("PANELS", "Panels", "The sidebar panels hold the setup"),
+            ("NODES", "Node Graph",
+             "A Contact Solver node graph describes the setup, and Apply in the node editor writes its edits"),
+        ),
+        default="PANELS",
     )
     # [feature] prop:EXAMPLES_PG_State.params
     params: CollectionProperty(type=EXAMPLES_PG_Param)
@@ -255,6 +270,25 @@ def build_refusal(example: catalog.Example, values: dict) -> str | None:
     return None
 
 
+def example_graph(title: str):
+    """Hand the active scene's setup to a new node graph called *title*.
+
+    The graph has to say all of it: a setting it left out would be one the
+    artist cannot find in the graph, so that is an error."""
+    from ..nodes.scene_graph import graph_from_scene
+    from ..nodes.tree import scene_nodes
+
+    made = scene_nodes().tree
+    if made is not None:
+        return made  # The script sets its scene up with a graph of its own.
+    # Which solver and project run it is the panels' to say, as for any example.
+    tree, left = graph_from_scene(title, backend=False)
+    if left:
+        bpy.data.node_groups.remove(tree)
+        raise RuntimeError(iface_("Not in the graph: {items}").format(items="; ".join(left)))
+    return tree
+
+
 def _unique_scene_name(base: str) -> str:
     if base not in bpy.data.scenes:
         return base
@@ -273,20 +307,23 @@ def populate(context, state: EXAMPLES_PG_State) -> bpy.types.Scene:
         raise LookupError(f"no example named '{state.example}'")
     if state.loaded != state.example:
         load_params(state)
-    return populate_example(context, example, build_kwargs(state), state.target)
+    return populate_example(context, example, build_kwargs(state), state.target, state.setup)
 
 
 def populate_example(context, example: catalog.Example, kwargs: dict,
-                     target: str) -> bpy.types.Scene:
+                     target: str, setup: str = "PANELS") -> bpy.types.Scene:
     """Build *example* with *kwargs*, into a new scene or the current one.
 
     What the Populate button and the MCP tool ``populate_example`` both run.
     *target* is ``"NEW"`` (a new scene, switched to) or ``"CURRENT"`` (this
-    scene's solver setup is cleared first, as the script itself does). A
+    scene's solver setup is cleared first, as the script itself does).
+    *setup* is ``"PANELS"``, or ``"NODES"`` to describe the setup with a node
+    graph that manages it from then on (:func:`example_graph`). A
     parameter *kwargs* leaves out takes the script's own default. Returns the
     populated scene; raises on any failure, after removing a scene it created
     for the attempt.
     """
+    from ..nodes.tree import scene_nodes
     from ..ops.api import solver
     from .state import carry_backend_settings
 
@@ -295,6 +332,8 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
             title=example.title, error=example_error(example)))
     if target not in ("NEW", "CURRENT"):
         raise ValueError(f"target must be NEW or CURRENT, got {target!r}")
+    if setup not in ("PANELS", "NODES"):
+        raise ValueError(f"setup must be PANELS or NODES, got {setup!r}")
     values = {p.name: p.default for p in example.params}
     values.update(kwargs)
     refusal = build_refusal(example, values)
@@ -321,7 +360,13 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
         with context.temp_override(scene=scene, view_layer=scene.view_layers[0]):
             module = _load_module(example)
             solver.clear()
+            # A graph that managed this scene describes what was just cleared.
+            # It stays in the file; the scene is no longer its to answer for.
+            nodes = scene_nodes(scene)
+            nodes.tree, nodes.record = None, "{}"
             module.build(**kwargs)
+            if setup == "NODES":
+                example_graph(example.title)
     except Exception:
         if target == "NEW":
             if window is not None:
@@ -331,6 +376,7 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
     return scene
 
 
+# [node] action.populate_example
 # [feature] op:examples.populate
 @refuse_when_unavailable
 class EXAMPLES_OT_Populate(Operator):
@@ -411,6 +457,7 @@ class EXAMPLES_OT_Populate(Operator):
         return {"FINISHED"}
 
 
+# [node] action.list_examples
 # [feature] op:examples.refresh
 class EXAMPLES_OT_Refresh(Operator):
     """Read the example scripts again, picking up added or edited ones"""
@@ -427,6 +474,7 @@ class EXAMPLES_OT_Refresh(Operator):
         return {"FINISHED"}
 
 
+# [node] none: resets the fields of the panel's form
 # [feature] op:examples.reset_params
 class EXAMPLES_OT_ResetParams(Operator):
     """Set every parameter back to the script's own default"""
@@ -514,13 +562,10 @@ class EXAMPLES_PT_Examples(Panel):
             bpy.app.timers.register(
                 _sync_params, first_interval=0.0, persistent=True)
 
-        # `ui_scale` reads 0 in a Blender with no window (background mode on
-        # Windows), so it falls back to 1 rather than dividing by it.
-        scale = context.preferences.system.ui_scale or 1.0
-        width = max(20, int(context.region.width / (7.0 * scale)))
+        width = max(20, int(context.region.width / (7.0 * ui_scale(context))))
         if example.description:
             col = layout.column(align=True)
-            for line in textwrap.wrap(example.description, width, break_on_hyphens=False):
+            for line in textwrap.wrap(example.description.replace("``", ""), width, break_on_hyphens=False):
                 col.label(text=line, translate=False)
         if example.error:
             layout.label(text=example_error(example), icon="ERROR", translate=False)
@@ -541,6 +586,7 @@ class EXAMPLES_PT_Examples(Panel):
             )
 
         layout.row().prop(state, "target", expand=True)
+        layout.row().prop(state, "setup", expand=True)
         layout.operator(EXAMPLES_OT_Populate.bl_idname, icon="SCENE_DATA")
 
 
