@@ -461,6 +461,9 @@ class TailorSession:
             "ease": self.ease_mode, "power": self.ease_power, "pleated": self.pleated,
             "find": [self._ghost(g) for g in self.suggestions if not g["keep"]] if self.suggestions else None,
             "editing": self.editing,
+            # Undone with the fold that turned the pair's Weld on, or a Weld
+            # turned on by hand later would be turned off by laying it flat.
+            "fold_welded": sorted(list(uuids) for uuids in self.fold_welded),
         }
 
     def store_picks(self):
@@ -476,6 +479,7 @@ class TailorSession:
         """Take the picks the scene holds, those of this run of the mode."""
         self.clear()
         self.suggestions = []
+        self.fold_welded = set()
         text = get_addon_data(self.scene).state.tailor_picks if has_addon_data(self.scene) else ""
         held = json.loads(text) if text else {}
         if held.get("run") != self.run:
@@ -489,6 +493,7 @@ class TailorSession:
         self.reverse, self.stride = held["reverse"], held["stride"]
         self.ease_mode, self.ease_power = held["ease"], held["power"]
         self.pleated = held["pleated"]
+        self.fold_welded = {tuple(uuids) for uuids in held["fold_welded"]}
         self.update_preview()
         if held["editing"]:
             a, b, chain_a, chain_b = held["editing"]
@@ -1057,6 +1062,8 @@ class TailorSession:
         pairs = []
         if has_addon_data(self.scene):
             pairs = get_addon_data(self.scene).state.merge_pairs
+        # A Weld turned off elsewhere is no longer the one Fold turned on.
+        self.fold_welded &= {(p.object_a_uuid, p.object_b_uuid) for p in pairs if p.weld}
         for pi, pair in enumerate(pairs):
             raw = pair.seams_json
             if not raw:
@@ -2416,6 +2423,9 @@ def register():
 
 
 def unregister():
+    from .utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(classes)
     _release()
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)

@@ -47,7 +47,7 @@ READS = frozenset({
     "list_collision_windows", "list_dynamic_params", "list_examples",
     "list_group_material_keyframes", "list_invisible_colliders",
     "list_material_maps", "list_material_presets", "list_merge_pairs",
-    "list_fastened", "list_fluid_sims", "list_fold_lines", "list_held_edges", "list_tacks", "list_turned_edges", "list_pin_operations", "list_pins",
+    "list_fastened", "list_finished_views", "list_fluid_sims", "list_fold_lines", "list_held_edges", "list_tacks", "list_turned_edges", "list_pin_operations", "list_pins",
     "list_profiles", "list_rest_angle_maps", "list_seams",
     "list_save_checkpoint_frames", "list_scene_keyframes",
     "list_solver_builds", "list_solver_gpus", "list_static_ops",
@@ -200,6 +200,7 @@ NEW_CURVE = frozenset({"create_curve"})
 # after it wrote (``mark_written``).
 EDITS = frozenset({
     "add_stitch_line", "remove_stitch_line", "set_stitch_line",
+    "make_body", "make_cloth", "select_fold_lines", "select_node_objects", "select_seam", "select_stitch_line",
     "refine_shells", "restore_original_meshes",
     "add_rest_angle_map", "key_rest_angle_map", "remove_rest_angle_map", "set_rest_angle_map",
     "add_collider_keyframe", "add_collision_window", "add_dynamic_param",

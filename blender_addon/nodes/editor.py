@@ -262,15 +262,20 @@ class NODES_OT_SelectObjects(_RowOperator, bpy.types.Operator):
     index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
+        return self.select(context, _tree(context), self._node(context), self.index)
+
+    def select(self, context, tree, node, index):
+        """Select the objects *node* gives, or those of row *index* of an
+        Objects node. Reports through ``self.report``, which is all of *self*
+        it uses: the MCP tool runs it with no node editor."""
         from .evaluate import listed
         from .tree import library, read_graph
         from .world import World
 
-        tree, node = _tree(context), self._node(context)
         if node.type_id == "objects" and not node.inputs["names"].is_linked:
             names = pickers.names_of(node)
-            if self.index >= 0:
-                names = [node.object_rows[self.index].shown]
+            if index >= 0:
+                names = [node.object_rows[index].shown]
         else:
             try:
                 names = listed(catalog(), read_graph(tree), World(context.scene), library,
@@ -290,7 +295,7 @@ class NODES_OT_SelectObjects(_RowOperator, bpy.types.Operator):
             return {"CANCELLED"}
         if context.view_layer.objects.active is None or context.view_layer.objects.active.mode == "OBJECT":
             for obj in context.view_layer.objects:
-                obj.select_set(obj in found)
+                obj.select_set(obj in found, view_layer=context.view_layer)
             context.view_layer.objects.active = found[0]
             return {"FINISHED"}
         # [feature] msg:NODES_OT_SelectObjects.leave_the_current_mode_first
@@ -1252,6 +1257,9 @@ def unregister():
     for menus in (_menus, _menus_of_actions):
         while menus:
             bpy.utils.unregister_class(menus.pop())
-    for cls in reversed(_classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(_classes)
     forget_checks()

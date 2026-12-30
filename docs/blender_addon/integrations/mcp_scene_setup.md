@@ -116,8 +116,9 @@ Setting the current frame is refused:
 | --- | --- |
 | Snap and merge pairs | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` | <!-- [feature] tool:add_merge_pair --> <!-- [feature] tool:remove_merge_pair --> <!-- [feature] tool:snap_to_vertices --> <!-- [feature] tool:set_merge_pair_properties --> <!-- [feature] tool:resnap_merge_pair -->
 | Seams | `get_edge_run`, `sew_seam`, `list_seams`, `update_seam`, `remove_seam`, `rebuild_seams`, `suggest_seams` |
-| Placing pieces and finished views | `bring_pieces_together`, `arrange_on`, `add_finished_view`, `remove_finished_view` |
+| Placing pieces and finished views | `bring_pieces_together`, `arrange_on`, `add_finished_view`, `remove_finished_view`, `list_finished_views` |
 | Fastening and stitching | `fasten`, `sew_trimming`, `unfasten`, `list_fastened`, `topstitch`, `bar_tack`, `buttonhole`, `tack`, `remove_tack`, `list_tacks` | <!-- [feature] tool:sew_trimming -->
+| Cloth, body and selections | `make_cloth`, `make_body`, `select_seam`, `select_fold_lines`, `select_stitch_line`, `select_node_objects` |
 | Turned and held edges | `turn_edge`, `list_turned_edges`, `hold_edge`, `release_edge`, `list_held_edges` |
 | Start pose and pattern | `start_from_frame`, `back_to_first_start`, `flatten_to_pattern` |
 | Folds inside a piece | `set_fold_lines`, `list_fold_lines` |
@@ -146,6 +147,7 @@ input first, for example:
 - a missing object or vertex group
 - a merge of an object with itself
 - a sphere radius that is not positive
+- a pin vertex group whose name contains `][`
 
 `add_pin_operation` and `add_static_op` check their arguments.
 

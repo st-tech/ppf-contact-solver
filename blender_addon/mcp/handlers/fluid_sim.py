@@ -345,7 +345,7 @@ def add_air_nozzle(
         radius: Radius of a round opening. Left out, 0.05. Not for a slot.
         width: Width of a slot. Left out, 0.1. Not for a round opening.
         height: Height of a slot. Left out, 0.02. Not for a round opening.
-        length: Length of the body behind the opening. Left out, 6 cells of the simulator.
+        length: Length of the body behind the opening. Left out, 6 times the simulator's cell_size setting.
         speed: Speed in m/s at which it blows.
         location: Where the middle of the opening is [x, y, z]. Left out, the 3D cursor.
         direction: Where it blows [x, y, z] in Blender's world axes. Left out, +X.

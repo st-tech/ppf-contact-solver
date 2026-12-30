@@ -61,7 +61,8 @@ ACTION_MENU = (
     ("Tailoring", (
         "flatten_to_pattern", "arrange_on", "bring_pieces_together", "suggest_seams", "rebuild_seams",
         "remove_seam", "remove_stitch_line", "topstitch", "bar_tack", "buttonhole", "turn_edge",
-        "remove_tack", "fasten", "unfasten", "add_finished_view", "remove_finished_view"
+        "remove_tack", "fasten", "unfasten", "add_finished_view", "remove_finished_view", "select_seam",
+        "select_fold_lines", "select_stitch_line"
     )),
     ("Pins and Objects", (
         "select_pin_vertices", "create_vertex_group", "rename_pin_vertex_group", "move_pin_vertex_group",

@@ -5,6 +5,8 @@ garment instead of its pieces: seams joined, cloth smooth, with a thickness. The
 button stays pressed in while the view is on. Press it again
 (**Remove Finished View**) to turn the view off; the pieces come back as they were. <!-- [feature] op:object.tailor_finished_view --> <!-- [feature] op:object.tailor_remove_finished_view -->
 
+MCP `list_finished_views` lists each view, its pieces and look, and why one is out of date. <!-- [feature] tool:list_finished_views -->
+
 ## What the View Shows
 
 - It adds one object, *Finished View*, that follows the pieces on every frame.

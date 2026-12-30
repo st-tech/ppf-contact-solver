@@ -16,6 +16,8 @@
 #      MCP tool and the Python API, and refuses a size of 0 leaving nothing.
 #   D. the_handles_and_aim: what the two viewport handles and Aim at Point
 #      write.
+#   E. a_modal_ends_with_its_nozzle: Aim at Point and the handle drag end, and
+#      clear their text, when their nozzle is deleted or another is selected.
 
 from __future__ import annotations
 
@@ -131,6 +133,48 @@ try:
               (origin - Vector((1, 0, 0))).length < 1e-6 and (axis - Vector((0, 0, -1))).length < 1e-6
               and abs(seen["size"] - 0.03) < 1e-4 and "above 0" in why
               and seen["left"][0] == seen["left"][1], seen)
+
+    # ----- E --------------------------------------------------------
+    # The modal methods, run against a stand-in window: a background Blender
+    # has no events.
+    from types import SimpleNamespace as NS
+
+    view = mod("ui.dynamics.nozzle_view")
+    shown = []
+
+    class Window:
+        region_data = True
+        window_manager = NS(modal_handler_add=lambda op: None)
+        area = NS(header_text_set=shown.append)
+        workspace = NS(status_text_set=shown.append)
+
+        def __getattr__(self, name):
+            return getattr(bpy.context, name)
+
+    def run(cls, lose):
+        bpy.ops.object.select_all(action="DESELECT")
+        target = scene.objects[solver.add_air_nozzle(sim.name, speed=3.0)]
+        op = NS(what="SPEED", axis=0, _along=lambda c, e: 0.0, execute=lambda c: None)
+        op.cancel = lambda c: cls.cancel(op, c)
+        shown.clear()
+        started = cls.invoke(op, Window(), NS())
+        lose(target)
+        ended = cls.modal(op, Window(), NS(type="MOUSEMOVE", value="NOTHING", ctrl=False))
+        return {"started": sorted(started), "ended": sorted(ended), "text": shown[-1:]}
+
+    def delete(target):
+        bpy.data.objects.remove(target)
+
+    def another(target):
+        solver.add_air_nozzle(sim.name, speed=9.0)
+
+    seen = {f"{cls.__name__}_{lose.__name__}": run(cls, lose)
+            for cls in (view.SCENE_OT_FluidNozzleAim, view.SCENE_OT_FluidNozzleDrag)
+            for lose in (delete, another)}
+    dh.record("E_a_modal_ends_with_its_nozzle",
+              all(v["started"] == ["RUNNING_MODAL"] and v["text"] == [None]
+                  and v["ended"] != ["RUNNING_MODAL"] and v["ended"] != ["PASS_THROUGH"]
+                  for v in seen.values()), seen)
 except Exception:
     result["errors"].append(traceback.format_exc())
 """

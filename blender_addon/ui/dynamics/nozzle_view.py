@@ -136,6 +136,7 @@ class SCENE_OT_FluidNozzleDrag(Operator):
         if context.region_data is None:
             return {"CANCELLED"}
         _, emitter, obj = nozzle.active_nozzle(context)
+        self.target = obj.session_uid
         self.origin, x, z = nozzle.frame(obj)
         side = x if self.axis == 0 else z.cross(x)
         self.direction = z if self.what == "SPEED" else side
@@ -152,19 +153,22 @@ class SCENE_OT_FluidNozzleDrag(Operator):
 
     def modal(self, context, event):
         found = nozzle.active_nozzle(context)
-        if found is None:
-            return {"CANCELLED"}
+        if found is None or found[2].session_uid != self.target:
+            # Deleted or deselected under the drag (a tool's call): what it
+            # wrote so far stays, as an undo step.
+            self.cancel(context)
+            return {"FINISHED"}
         _, emitter, obj = found
         if event.type in {"ESC", "RIGHTMOUSE"}:
             emitter.speed, obj.scale = self.speed, self.scale
             from ...nodes import nozzle as nozzle_nodes
 
             nozzle_nodes.restore_speed(self.node_speeds)
-            context.area.header_text_set(None)
+            self.cancel(context)
             redraw_all_areas(context)
             return {"CANCELLED"}
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
-            context.area.header_text_set(None)
+            self.cancel(context)
             return {"FINISHED"}
         if event.type == "MOUSEMOVE":
             along = self._along(context, event)
@@ -191,6 +195,11 @@ class SCENE_OT_FluidNozzleDrag(Operator):
                 self.execute(context)
                 context.area.header_text_set(text)
         return {"RUNNING_MODAL"}
+
+    def cancel(self, context):
+        """Also Blender's own end of the drag, as when its window closes."""
+        if context.area is not None:
+            context.area.header_text_set(None)
 
 
 # [node] none: a click in the viewport; the object's rotation is Blender's own
@@ -227,23 +236,31 @@ class SCENE_OT_FluidNozzleAim(Operator):
         return {"FINISHED"}
 
     def invoke(self, context, event):
+        self.target = nozzle.active_nozzle(context)[2].session_uid
         context.window_manager.modal_handler_add(self)
         context.workspace.status_text_set(iface_("Click a surface to aim at; Esc cancels"))
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if event.type in {"ESC", "RIGHTMOUSE"}:
-            context.workspace.status_text_set(None)
+        found = nozzle.active_nozzle(context)
+        # A nozzle deleted or deselected while the click is awaited: left
+        # running, this would swallow every click with nothing to aim.
+        if (found is None or found[2].session_uid != self.target
+                or event.type in {"ESC", "RIGHTMOUSE"}):
+            self.cancel(context)
             return {"CANCELLED"}
         if event.type != "LEFTMOUSE" or event.value != "PRESS":
             return {"PASS_THROUGH"}
         hit = _surface_under(context, event)
-        found = nozzle.active_nozzle(context)
-        if hit is None or found is None:
+        if hit is None:
             return {"RUNNING_MODAL"}
         self.point = hit
-        context.workspace.status_text_set(None)
+        self.cancel(context)
         return self.execute(context)
+
+    def cancel(self, context):
+        if context.workspace is not None:
+            context.workspace.status_text_set(None)
 
 
 def _surface_under(context, event):
@@ -380,5 +397,8 @@ def unregister():
     if _draw_handle[0] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw_handle[0], "WINDOW")
         _draw_handle[0] = None
-    for cls in reversed(_classes):
-        bpy.utils.unregister_class(cls)
+    from .utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(_classes)

@@ -409,7 +409,8 @@ cloth.create_pin("Shirt", "BandPins").torque(magnitude=2.0, axis_component="PC1"
 ```
 
 Pinning an already-pinned vertex group raises `ValueError`, unless `indices`
-rewrite points. Get existing proxies from `group.get_pins()`.
+rewrite points. So does a vertex group whose name contains `][`. Get existing
+proxies from `group.get_pins()`.
 
 `move_by`, `spin`, `scale` and `torque` each add at the top of **Operations**.
 The list order is the apply order, so the **last** call applies first (above,

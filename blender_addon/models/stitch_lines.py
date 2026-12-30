@@ -27,7 +27,12 @@ def _redraw(_self, _context):
 def _own_name(self, _context):
     """The tools find a line by its name, so no two of an object share one."""
     others = [item.name for item in self.id_data.ppf_stitch_lines if item.line_id != self.line_id]
-    if self.name in others:
+    name = self.name.strip() or next(
+        f"Line {k}" for k in range(1, len(others) + 2) if f"Line {k}" not in others)
+    if name != self.name:
+        # A tool strips the name it looks a line up by.
+        self.name = name
+    elif self.name in others:
         base, n = self.name, 2
         while f"{base} {n}" in others:
             n += 1

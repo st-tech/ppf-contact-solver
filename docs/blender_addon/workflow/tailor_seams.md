@@ -92,6 +92,7 @@ a turned lapel. It must be in a **Shell** group. No seam or **Weld** is needed.
 - The panel lists the lines of the active piece, one row for each angle. The
   buttons of a row are **Flip Fold Lines**, **Select Fold Lines** and **Remove
   Fold Lines**. <!-- [feature] op:object.tailor_flip_fold_lines --> <!-- [feature] op:object.tailor_select_fold_lines --> <!-- [feature] op:object.tailor_remove_fold_lines --> <!-- [feature] prop:_FoldRowOperator.angle -->
+- MCP `select_fold_lines` selects the lines of one angle in Edit Mode. <!-- [feature] tool:select_fold_lines -->
 - These edges keep their angle whatever the **Rest Angle** of the group is. The
   **Bend Stiffness** of the group says how firmly.
 - The lines are stored on the mesh. They stay with their edges when you add or

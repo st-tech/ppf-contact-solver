@@ -715,6 +715,17 @@ def stop_work(encoding: bool) -> str:
     return tool
 
 
+def step_refusal() -> str:
+    """Why a graph's run forbids an edit or a solver request now, or "": it is
+    between two steps, or waiting out what one started. A step's own call may
+    go through whatever operators its tool is made of."""
+    from ..i18n.text import iface_
+
+    if not running() or _run.task is not None:
+        return ""
+    return iface_("The actions of a node graph are running")
+
+
 def in_step(tool: str) -> bool:
     """Whether the step under way of a graph's run called *tool*."""
     return running() and _run.task is not None and _run.tool == tool

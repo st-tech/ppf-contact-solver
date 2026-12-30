@@ -871,7 +871,8 @@ def _formatted(result) -> dict[str, Any]:
 _STOPS_ONLY = frozenset({
     "abort_bake", "abort_operation", "abort_pin_deformation_capture",
     "abort_resolve_intersections", "abort_static_deformation_capture",
-    "save_and_quit_simulation", "stop_node_actions", "stop_render_animation",
+    "force_terminate_server", "kill_other_solvers", "save_and_quit_simulation",
+    "stop_node_actions", "stop_remote_server", "stop_render_animation",
     "terminate_simulation",
 })
 

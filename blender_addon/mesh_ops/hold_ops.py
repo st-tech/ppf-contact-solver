@@ -126,7 +126,11 @@ def _writable(scene, obj, vertices):
     if linked:
         raise ValueError(linked)
     seam_ops._sync_edit(obj)
-    seam_ops._check_range(vertices, len(obj.data.vertices), obj)
+    count = len(obj.data.vertices)
+    for vertex in sorted(vertices):
+        if not 0 <= vertex < count:
+            raise ValueError(iface_("'{object}' has {count} vertices; no vertex {vertex}").format(
+                object=obj.name, count=count, vertex=vertex))
     return group
 
 

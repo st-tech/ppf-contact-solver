@@ -144,7 +144,7 @@ try:
         with open(script, "w") as f:
             f.write(CHILD)
         done = subprocess.run(
-            [bpy.app.binary_path, "--factory-startup", "--enable-event-simulate", "--window-geometry", "0", "0", "900", "700",
+            [bpy.app.binary_path, "--factory-startup", *EVENT_WINDOW, "--window-geometry", "0", "0", "900", "700",
              "--python", script, "--", out, pkg], capture_output=True, text=True, timeout=120)
         seen = json.load(open(out)) if os.path.exists(out) else {"error": (done.stdout + done.stderr)[-1500:]}
     dh.record("A_a_click_in_the_view_stays_with_tack",

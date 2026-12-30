@@ -13,6 +13,7 @@
 #   A. an_inward_cube_is_reported_changed: the faces face outward afterwards,
 #      and the tool lists the object and returns FINISHED.
 #   B. an_outward_cube_is_left_alone: a second call changes nothing and says so.
+#   C. the_faces_are_read_in_slices: the repair yields while it reads them.
 
 from __future__ import annotations
 
@@ -64,6 +65,23 @@ try:
     check("B_an_outward_cube_is_left_alone",
           outward() == 6 and second.get("changed_count") == 0,
           {"reply": str(second)})
+
+    # The faces are read before and after in slices, so the button stays live.
+    import types
+
+    cleaning = __import__(pkg + ".mesh_ops.cleaning_ops", fromlist=["_CHUNK"])
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=20, y_subdivisions=20)
+    grid = bpy.context.active_object
+    cleaning._CHUNK, chunk = 10, cleaning._CHUNK
+    try:
+        steps = cleaning.MESH_OT_PPFRecalcNormals.repair_steps(
+            types.SimpleNamespace(_edit=cleaning._edit_bmesh), grid)
+        yields = sum(1 for _ in steps)
+    finally:
+        cleaning._CHUNK = chunk
+    faces = len(grid.data.polygons)
+    check("C_the_faces_are_read_in_slices", yields >= 2 * faces // 10,
+          {"yields": yields, "faces": faces})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

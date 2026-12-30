@@ -85,6 +85,7 @@ UNBOUNDED = {
     # checked by the handler against the object or the setting named
     "add_pin_operation.spin_center_vertex", "add_pin_operation.scale_center_vertex",
     "set_pin_operation.spin_center_vertex", "set_pin_operation.scale_center_vertex",
+    "select_fold_lines.angle",
     "fasten.vertex", "tack.vertex_a", "tack.vertex_b",
     "add_material_map.target_value", "set_material_map.target_value",
     "set_group_material_keyframe.value", "set_scene_keyframe.value",

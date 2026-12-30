@@ -60,6 +60,8 @@ _generation = 0
 # Frames read for the overlay, newest last, by (folder, generation, frame).
 _read: OrderedDict = OrderedDict()
 _KEEP_READ = 3
+# The generation that last put each frame in place.
+_placed: dict = {}
 # (folder, generation) and what it lists.
 _listing: list = [None, None]
 # (folder, generation) and what `signatures` answers.
@@ -237,6 +239,7 @@ def commit(staged: Staged) -> None:
         if staged.surface_path:
             _place(staged.surface_path, os.path.join(folder, f"surface_{n}.bin"))
     _bump()
+    _placed[n] = _generation
 
 
 def _place(source: str, target: str) -> None:
@@ -389,6 +392,12 @@ def extents() -> dict:
 
 # Bumped when frames are removed or replaced by another run's.
 _cleared = 0
+
+
+def frame_version(frame: int) -> tuple:
+    """Changes when *frame*'s own file may hold other air. Frames fetched
+    beside it change ``generation`` and leave this."""
+    return _cleared, _placed.get(frame, 0)
 
 
 def drop_frames_after(solver_frame: int) -> None:

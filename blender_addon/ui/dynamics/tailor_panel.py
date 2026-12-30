@@ -23,6 +23,7 @@ from bpy.props import IntProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator, Panel  # pyright: ignore
 
 from ...core import edit_sync, seam_joins, selection, sew_first
+from ...core.op_reports import told
 from ...core.selection import selected_objects
 from ...core.availability import refuse_when_unavailable
 from ...core.utils import get_category_name
@@ -1241,7 +1242,7 @@ class OBJECT_OT_TailorMakeCloth(_MakeMembers, Operator):
         elif not made:
             return
         # [feature] msg:OBJECT_OT_TailorMakeCloth.so_the_fabric_is_cotton_for
-        self.report({"WARNING"}, iface_(
+        told(self).report({"WARNING"}, iface_(
             "{why}, so the fabric is Cotton. For Cotton Poplin, unwrap it and choose it again"
         ).format(why=missing[0]))
 
@@ -1266,7 +1267,7 @@ class OBJECT_OT_TailorMakeBody(_MakeMembers, Operator):
         return iface_("Select the figure first")
 
 
-# [node] none: which seam the panel edits is not a setting
+# [node] action.select_seam
 # [feature] op:object.tailor_activate_seam
 class OBJECT_OT_TailorActivateSeam(Operator):
     bl_idname = "object.tailor_activate_seam"

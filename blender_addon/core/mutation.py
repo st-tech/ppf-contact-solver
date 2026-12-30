@@ -393,6 +393,10 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
         refusal = new_pin_refusal(group, bpy.data.objects.get(object_name))
         if refusal is not None:
             raise MutationError(refusal)
+        from .pin_rename import pin_name_refusal
+        refusal = pin_name_refusal(vertex_group_name)
+        if refusal:
+            raise MutationError(refusal)
         obj, obj_uuid = _resolve_writable(object_name)
         if obj.type == "MESH":
             if vertex_group_name not in [vg.name for vg in obj.vertex_groups]:

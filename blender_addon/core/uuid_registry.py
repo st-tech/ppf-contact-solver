@@ -819,7 +819,14 @@ def resolve_vg_name(obj: bpy.types.Object, stored_name: str, stored_hash: int) -
     # with the same contents (a Copy Vertex Group) cannot say which one was
     # renamed, so only a unique match is followed; otherwise the stored name
     # stays, finds no group, and the encoder refuses the pin by name.
+    from .pin_rename import pin_name_refusal
+
     matches = [name for name, h in _iter_vg_candidates(obj) if h == stored_hash]
+    # A name a pin cannot hold ("][") is not followed: stored, it would read
+    # back as another object's pin. The pin stays on the old name and shows as
+    # missing, with why.
+    if len(matches) == 1 and pin_name_refusal(matches[0]):
+        return stored_name
     return matches[0] if len(matches) == 1 else stored_name
 
 

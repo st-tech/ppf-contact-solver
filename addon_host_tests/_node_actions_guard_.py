@@ -7,6 +7,7 @@
 # (nodes/guard.py). The button and its dialog are the rig's to check
 # (bl_nodes_actions_guard).
 
+import ast
 import importlib.util
 from pathlib import Path
 
@@ -80,3 +81,17 @@ def test_only_a_setting_that_says_where_or_what_is_asked_about():
     moved = guard.redirect_lines(quiet + [{"setting": "host", "from": "", "to": "evil"}])
     assert "host: evil" in moved and "ping_interval: 2" in moved
     assert guard.redirect_lines([{"setting": "added_later", "from": "", "to": "x"}])
+
+
+def _names(path: str, name: str) -> set:
+    """The strings of the frozenset *name* that the add-on's *path* assigns."""
+    source = (Path(__file__).resolve().parents[1] / "blender_addon" / path).read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
+            return set(ast.literal_eval(node.value.args[0]))
+    raise AssertionError(f"{path} assigns no {name}")
+
+
+def test_a_stop_is_not_refused_under_a_buttons_run():
+    # A graph calls these at once, without waiting for what is under way.
+    assert _names("nodes/actions.py", "STOPS") - _names("mcp/decorators.py", "_STOPS_ONLY") == set()

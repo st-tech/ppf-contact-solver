@@ -319,6 +319,7 @@ UNBOUNDED_BY_DESIGN = {
     ("set_flow_view_settings", "tracer_frame"): "a timeline frame; no tracer is released where none was fetched",
     ("set_flow_view_settings", "tracer_life"): "frames a tracer lives; the fetched frames end it, whatever it is",
     ("sew_seam", "stitch_stiffness"): _SOLVER,
+    ("select_fold_lines", "angle"): "names lines that rest at it; refused when none does",
     ("fasten", "vertex"): "one vertex, refused when the piece has none of that number",
     ("tack", "vertex_a"): "one vertex, refused when the piece has none of that number",
     ("tack", "vertex_b"): "one vertex, refused when the piece has none of that number",

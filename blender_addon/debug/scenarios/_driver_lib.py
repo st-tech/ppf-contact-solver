@@ -315,6 +315,14 @@ def connect_platform_native(com, pkg, ssh_state, path, port, device=None):
 FLUID_BAKE_LIB = r"""
 import bpy, os
 import numpy as np
+import sys
+
+# The flags of a second Blender that takes simulated events. Without a GPU,
+# Blender 5.3 on Linux starts with a "Failed to load using Vulkan" popup that
+# swallows every event, so OpenGL is asked for outright.
+EVENT_WINDOW = ["--enable-event-simulate"]
+if sys.platform.startswith("linux"):
+    EVENT_WINDOW += ["--gpu-backend", "opengl"]
 
 
 def _baked_non_finite(dom):

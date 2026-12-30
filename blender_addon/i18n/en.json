@@ -3665,5 +3665,6 @@
   "Select the nozzle this node names, which shows its handles in the 3D viewport": "Select the nozzle this node names, which shows its handles in the 3D viewport",
   "The node names no object of this view layer": "The node names no object of this view layer",
   "Apply the graph first: '{name}' is no nozzle yet": "Apply the graph first: '{name}' is no nozzle yet",
-  "Leave Edit Mode to select a nozzle": "Leave Edit Mode to select a nozzle"
+  "Leave Edit Mode to select a nozzle": "Leave Edit Mode to select a nozzle",
+  "A pin cannot be named '{vg_name}': a pin is stored as [object][name], which '][' in the name would split in another place": "A pin cannot be named '{vg_name}': a pin is stored as [object][name], which '][' in the name would split in another place"
 }

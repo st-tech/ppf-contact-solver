@@ -1904,7 +1904,7 @@ class OBJECT_OT_TailorClearNotches(_SeamOperator):
         return {"FINISHED"}
 
 
-# [node] none: selects the edges of a seam in the viewport
+# [node] action.select_seam
 # [feature] op:object.tailor_select_seam
 @refuse_when_unavailable
 class OBJECT_OT_TailorSelectSeam(_SeamOperator):
@@ -1938,7 +1938,7 @@ class OBJECT_OT_TailorSelectSeam(_SeamOperator):
             return _fail(self, exc)
         _select_chain(source, seam["a"])
         _select_chain(target, seam["b"])
-        self.report({"INFO"}, iface_("Selected seam '{name}'").format(name=seam["name"]))
+        told(self).report({"INFO"}, iface_("Selected seam '{name}'").format(name=seam["name"]))
         return {"FINISHED"}
 
 

@@ -1816,7 +1816,7 @@ class _Solver:
             radius: Radius of a round opening; 0.05 when left out. Not for a slot.
             width: Width of a slot; 0.1 when left out. Not for a round opening.
             height: Height of a slot; 0.02 when left out. Not for a round opening.
-            length: Length of the body; 6 cells of the simulator when left out.
+            length: Length of the body; 6 times the simulator's cell_size when left out.
             speed: Speed in m/s at which it blows.
             location: Middle of the opening; the 3D cursor when left out.
             direction: Where it blows, in world axes; +X when left out.

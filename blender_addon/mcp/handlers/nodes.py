@@ -24,7 +24,7 @@ GRAPH_TOOLS = frozenset({
     "delete_node_graph", "set_node_graph", "edit_node_graph", "check_node_graph", "apply_node_graph",
     "node_graph_from_scene", "run_node_actions", "stop_node_actions", "get_node_actions_status",
     "list_map_recipes", "get_node_maps", "show_node_map", "set_node_graph_auto_apply",
-    "rename_node_graph", "detach_node_graph",
+    "rename_node_graph", "detach_node_graph", "select_node_objects",
 })
 
 
@@ -487,6 +487,37 @@ def detach_node_graph():
     detach(bpy.context.scene)
     mark_written()
     return {"message": f"Detached node graph '{name}'"}
+
+
+# [node] none: the node editor's own tool
+# [feature] tool:select_node_objects
+@mcp_handler
+def select_node_objects(name: str, node: str):
+    """Select in the viewport the objects a node gives, as the node's Select button does. The first becomes the active object.
+
+    A node of a list, such as find_objects, gives the objects it finds now.
+
+    Args:
+        name: Graph name from list_node_graphs.
+        node: Id of a node that lists objects, such as an objects node.
+    """
+    from ...nodes.editor import NODES_OT_SelectObjects
+
+    tree = _tree(name)
+    found = tree.nodes.get(node)
+    if found is None:
+        raise MCPError(f"there is no node '{node}'{near(node, list(tree.nodes.keys()))}")
+
+    refusals: list = []
+
+    class Said:
+        def report(self, _level, message):
+            refusals.append(str(message))
+
+    result = NODES_OT_SelectObjects.select(Said(), bpy.context, tree, found, -1)
+    if "FINISHED" not in result:
+        raise MCPError(" ".join(refusals))
+    return {"objects": [o.name for o in bpy.context.view_layer.objects if o.select_get()]}
 
 
 # [node] none: the node editor's own tool

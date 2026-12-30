@@ -101,8 +101,10 @@ its right.
 
 ### Action Buttons
 
-**Add** registers the shown vertex group as a pin. The
-row below holds:
+**Add** registers the shown vertex group as a pin. A vertex group whose name
+contains `][` cannot be pinned. Rename it first.
+
+The row below holds:
 - **Remove**: deletes the selected pin and its operations; the vertex group
   stays on the mesh. The next pin below (else the new last one) is selected.
   Grayed out with no selection.
@@ -123,6 +125,8 @@ shows:
 
 A deleted vertex group shows as `[Object][VertexGroup] (Missing)` with an
 error icon. Remove the row, or recreate the group under the same name.
+A group renamed to a name containing `][` is not followed. The pin keeps the
+old name, shows as missing, and gives the reason.
 Deleting the object removes its pins.
 
 The list follows renames of the object or vertex group. A renamed group is

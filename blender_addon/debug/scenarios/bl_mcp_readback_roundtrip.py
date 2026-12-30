@@ -518,6 +518,7 @@ try:
         "list_node_graphs": "a listing of the file's graphs",
         "list_node_types": "a catalogue",
         "list_profiles": "entries of a file, which load_profile takes by name",
+        "list_finished_views": "the views make_finished_view builds; bl_mcp_tailor_presses reads them back",
         "list_fold_lines": "the fold lines set_fold_lines writes; bl_fold_lines reads them back",
         "list_seams": "the seams sew_seam and update_seam write; bl_tailor_seam reads them back",
         "list_stitch_lines": "the lines add_stitch_line draws; bl_stitch_lines reads them back",

@@ -188,7 +188,10 @@ def _add_pin_vertex_group_impl(
     group = get_active_group_by_uuid_helper(group_uuid)
     obj_name, vg_name = _parse_pin_identifier(vertex_group_identifier)
     # Before a curve's pin points are written below.
-    refusal = new_pin_refusal(group, bpy.data.objects.get(obj_name))
+    from ...core.pin_rename import pin_name_refusal
+
+    refusal = (new_pin_refusal(group, bpy.data.objects.get(obj_name))
+               or pin_name_refusal(vg_name) or None)
     if refusal is not None:
         raise ValidationError(refusal)
 
@@ -945,6 +948,87 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         "notes": notes,
         "group_uuid": group_uuid,
     }
+
+
+def _make_members(operator, object_type, object_names, said) -> dict:
+    """Press Make Cloth or Make Body with *object_names* selected."""
+    from ...models.groups import get_active_group_by_uuid, get_addon_data
+    from ...ui.dynamics.group_ops import assignment_refusal_text
+    from ...core.utils import assignment_refusal
+
+    if isinstance(object_names, str):
+        object_names = [n.strip() for n in object_names.split(",") if n.strip()]
+    if not object_names:
+        raise MCPError("object_names must name one or more meshes")
+    from ...mesh_ops.snap_ops import snap_refusal
+
+    refusal = snap_refusal()
+    if refusal:
+        raise MCPError(refusal)
+    scene = bpy.context.scene
+    pieces = []
+    # The button skips what it cannot take and adds the rest. Refused here,
+    # before anything is written, so that an error leaves the scene alone.
+    for name in dict.fromkeys(object_names):
+        obj = bpy.data.objects.get(name)
+        if obj is None or obj.type != "MESH":
+            raise MCPError(f"'{name}' is not a mesh in the scene")
+        if obj.library is not None:
+            raise MCPError(f"Object '{name}' is library-linked and cannot be assigned")
+        refusal = assignment_refusal(obj, object_type)
+        if refusal is not None:
+            raise MCPError(assignment_refusal_text(obj, refusal))
+        pieces.append(obj)
+    _check_selectable(pieces)
+    with bpy.context.temp_override(selected_objects=pieces):
+        try:
+            _refuse_cancelled(operator(), said.refusal("Nothing was added"))
+        except RuntimeError as exc:
+            raise MCPError(str(exc).removeprefix("Error: ").strip()) from None
+    group = get_active_group_by_uuid(scene, get_addon_data(scene).state.current_group_uuid)
+    return {
+        "message": f"Added {len(pieces)} objects to group '{group.name}'",
+        "group_uuid": group.uuid,
+        "group": group.name,
+        "added_objects": [o.name for o in pieces],
+        "warnings": said.of("WARNING"),
+    }
+
+
+# [node] group
+# [feature] tool:make_cloth
+@group_handler
+def make_cloth(object_names: list[str] | str):
+    """Make cloth of flat pieces in one step, as the Tailor panel's Cloth button does.
+
+    The pieces go into a Shell group, the one that holds one of them or was last worked on, else a new "Cloth" group.
+    They leave their other groups, which drops what was solved there.
+    A new group gets the Cotton Poplin preset. Each flat piece without a UV map gets one that gives the directions of its threads.
+    Where a piece is curved and has no UV map, the fabric is Cotton instead, and ``warnings`` says so.
+
+    Refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
+    Args:
+        object_names: Names of the meshes, as a list or comma-separated text.
+    """
+    with hearing() as said:
+        return _make_members(bpy.ops.object.tailor_make_cloth, "SHELL", object_names, said)
+
+
+# [node] group
+# [feature] tool:make_body
+@group_handler
+def make_body(object_names: list[str] | str):
+    """Make the body the cloth lies on in one step, as the Tailor panel's Body button does.
+
+    The meshes go into a Static group, the one that holds one of them or was last worked on, else a new "Body" group.
+    They leave their other groups, which drops what was solved there.
+
+    Refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
+    Args:
+        object_names: Names of the meshes, as a list or comma-separated text.
+    """
+    with hearing() as said:
+        return _make_members(bpy.ops.object.tailor_make_body, "STATIC", object_names, said)
 
 
 # [node] group.objects

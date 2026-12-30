@@ -15,6 +15,7 @@ from ...i18n.text import iface_
 
 from ...core.hair_curves import pin_is_weighted
 from ...core.pattern import missing_layer
+from ...core.pin_rename import pin_name_refusal
 from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix
 from ...core.uuid_registry import _vg_slot_exists, get_object_by_uuid
 from ...models.groups import (
@@ -278,6 +279,24 @@ def pin_missing_note(pin_item, obj):
                  name=obj.name if obj is not None else "?", group=name)
 
 
+def pin_unfollowable_note(pin_item, obj):
+    """Why a missing pin did not follow a rename: a group or point set of the
+    object carries a name no pin can be stored under."""
+    if obj is None or pin_missing_note(pin_item, obj) is None:
+        return None
+    if obj.type == "MESH":
+        names = [group.name for group in obj.vertex_groups]
+    elif obj.type == "CURVES":
+        names = [attribute.name for attribute in obj.data.attributes]
+    else:
+        return None
+    for name in names:
+        refusal = pin_name_refusal(name)
+        if refusal:
+            return _note("ERROR", refusal)
+    return None
+
+
 def allowance_entry_notes(group, spec) -> list:
     """The narrowed-object rows that reach nothing, as the list draws them."""
     from ...models.intersection_allowances import allowance_fixed_on
@@ -301,6 +320,7 @@ def pin_notes(group, pin_idx, pin_item) -> list:
     obj = get_object_by_uuid(pin_item.object_uuid) if pin_item.object_uuid else None
     found = (
         pin_missing_note(pin_item, obj),
+        pin_unfollowable_note(pin_item, obj),
         pin_coverage_note(group, pin_item),
         pin_plasticity_note(group, pin_item),
         pin_weight_note(pin_item, obj),

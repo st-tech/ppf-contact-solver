@@ -26,7 +26,10 @@
 #      time of the fetched frames, and a solve cut short even while closed.
 #   G. ``clear_local_animation_removes_it`` -- the operator leaves no file
 #      and no drawing.
-#   J. ``tracers_follow_the_frames`` -- frames fetched without the surfaces
+#   N. ``a_frame_added_beside_rebuilds_nothing`` -- while frames arrive, the
+#      drawing keeps its key until the frame shown, the box of the air or the
+#      last color changes.
+#   J. ``tracers_follow_the_frames``-- frames fetched without the surfaces
 #      ask for one more fetch. With them the tracers are followed beside the
 #      interface, those of a frame are the same after a jump, a released box is
 #      read from an object that stays and refused from one that moves, and a
@@ -354,6 +357,31 @@ try:
     finally:
         picture._view_area = found
     check("M_still_air_has_no_slice_to_look_at", not offered, {"offered": offered})
+
+    # --- N
+    # A fetch adds frames one by one.
+    fc.clear_fluid_cache()
+    fetch(1, ring(1))
+    state.flow_view_show, state.flow_view_auto_range = True, True
+
+    def keys():
+        return view.flow_view_key(scene, state), view.flow_objects_key(scene, state)
+
+    held, same = keys(), []
+    for n in (2, 3):
+        fetch(n, ring(1))
+        same.append(keys() == held)
+    changed = []
+    for n, air in (
+            (4, syn.vortex_ring(ff, 0.1, cell=0.05, half_blocks=2, strength=12.0)),
+            (5, syn.vortex_ring(ff, 0.1, cell=0.05, half_blocks=2, center=(1.0, 0.0, 0.0))),
+            (1, ring(1))):
+        fetch(n, air)
+        now_keys = keys()
+        changed.append(now_keys[0] != held[0])
+        held = now_keys
+    check("N_a_frame_added_beside_rebuilds_nothing",
+          None not in held and all(same) and all(changed), {"same": same, "changed": changed})
     fc.clear_fluid_cache()
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))

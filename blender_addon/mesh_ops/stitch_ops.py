@@ -544,7 +544,7 @@ class OBJECT_OT_TailorTopstitch(Operator):
         return {"FINISHED"}
 
 
-# [node] bar_tack, bar_tack.width, bar_tack.thread
+# [node] bar_tack, bar_tack.width, bar_tack.thread, bar_tack.vertices
 # [feature] op:object.tailor_bar_tack
 @refuse_when_unavailable
 class OBJECT_OT_TailorBarTack(Operator):
@@ -589,7 +589,7 @@ class OBJECT_OT_TailorBarTack(Operator):
         return {"FINISHED"}
 
 
-# [node] buttonhole, buttonhole.eye, buttonhole.width, buttonhole.thread
+# [node] buttonhole, buttonhole.eye, buttonhole.width, buttonhole.thread, buttonhole.vertices
 # [feature] op:object.tailor_buttonhole
 @refuse_when_unavailable
 class OBJECT_OT_TailorButtonhole(Operator):

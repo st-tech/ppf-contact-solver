@@ -36,7 +36,8 @@
 #      a scene profile restores the settings and keeps the group's pick.
 #   H. show_grid_needs_no_simulation: the preview has three sizes or more and
 #      the legend's counts add up to its cells; it follows a setting and an
-#      object that moved, and is not built again when nothing changed; the
+#      object that moved, and is not built again when nothing changed or only
+#      an object outside the simulator moved; the
 #      smallest triangle sets the cell within both limits, the panel says which
 #      rule decided, and Transfer sends that very size.
 #   I. solids_and_rigid_bodies_take_part: a Solid and a Rigid group each show the
@@ -456,6 +457,12 @@ try:
         first.grid, first.box, 1, 0.5)
     facts = {"kept": now() is first, "cells": first.grid.cells, "counts": counts,
              "drawn": [int(c) for _, _, c in drawn.sizes]}
+    # An object the simulator never sees, moved: the same triangles.
+    bystander = bpy.data.objects.new("Bystander", None)
+    bpy.context.scene.collection.objects.link(bystander)
+    now()
+    bystander.location.x = 3.0
+    facts["kept"] = facts["kept"] and now() is first
     sim.surface_cells = 12
     facts["margin"] = now().grid.cells
     sim.surface_cells = 4

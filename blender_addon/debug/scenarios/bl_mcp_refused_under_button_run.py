@@ -10,7 +10,7 @@
 # Assertions:
 #   A. ``edits_are_refused`` -- with a run claimed, a creating call and a
 #      deleting one are refused by name and change nothing.
-#   B. ``reads_and_stops_answer`` -- a reading call and an abort are not.
+#   B. ``reads_and_stops_answer`` -- a reading call and every stop tool are not.
 #   C. ``accepted_once_it_ends`` -- the same creating call then goes through.
 #
 # Pure UI scenario: no server, no solver.
@@ -46,6 +46,7 @@ try:
     bpy.context.object.name = "Kept"
     stepped = __import__(pkg + ".core.stepped", fromlist=["x"])
 
+    actions = __import__(pkg + ".nodes.actions", fromlist=["x"])
     job = stepped.Job("Arrange")
     stepped.claim(job)
     try:
@@ -53,6 +54,8 @@ try:
         gone = tool("delete_all_groups", {})
         read = tool("get_active_groups", {})
         stop = tool("stop_node_actions", {})
+        # What the actions of a graph send at once, a run under way or not.
+        stops = {n: tool(n, {}) for n in sorted(actions.STOPS)}
     finally:
         stepped.release(job)
 
@@ -65,8 +68,9 @@ try:
         {"made": made, "gone": gone, "read": read})
     dh.record(
         "B_reads_and_stops_answer",
-        not held(read) and read.get("status") != "error" and not held(stop),
-        {"read": read, "stop": stop})
+        not held(read) and read.get("status") != "error" and not held(stop)
+        and not any(held(reply) for reply in stops.values()),
+        {"read": read, "stop": stop, "stops": stops})
     after = tool("create_group", {"type": "SHELL"})
     dh.record("C_accepted_once_it_ends", bool(after.get("group_uuid")), after)
 

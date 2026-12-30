@@ -11,6 +11,7 @@ from typing import Literal
 
 import bpy  # pyright: ignore
 
+from ._press import activate, press
 from ..decorators import MCPError, mcp_handler
 
 
@@ -115,7 +116,7 @@ def add_stitch_line(
 def set_stitch_line(
     object_name: str,
     line: str,
-    preset: str = "",
+    preset: Literal["", "TOPSTITCH", "GATHER", "ELASTIC", "BONING"] = "",
     stretch: float | None = None,
     bend: float | None = None,
     shorten: float | None = None,
@@ -184,3 +185,27 @@ def list_stitch_lines(object_name: str):
     """
     obj = _mesh(object_name)
     return {"lines": _ops().describe(obj), "notes": _notes(obj)}
+
+
+# [node] action.select_stitch_line
+# [feature] tool:select_stitch_line
+@mcp_handler
+def select_stitch_line(object_name: str, line: str):
+    """Select in Edit Mode the edges of one stitch line, as the panel's Select button does.
+
+    The object becomes the active object and enters Edit Mode.
+
+    Args:
+        object_name: Name of the cloth mesh.
+        line: Name of the line, as list_stitch_lines reports it.
+    """
+    from ...core.op_reports import hearing
+
+    obj = _mesh(object_name)
+    index = next((i for i, item in enumerate(obj.ppf_stitch_lines) if item.name == line), None)
+    if index is None:
+        raise MCPError(f"'{object_name}' has no stitch line '{line}'; see list_stitch_lines")
+    activate(obj)
+    with hearing() as said:
+        press(bpy.ops.object.stitch_line_select, said, "The line could not be selected", index=index)
+    return {"message": f"Selected stitch line '{line}' of '{object_name}'"}

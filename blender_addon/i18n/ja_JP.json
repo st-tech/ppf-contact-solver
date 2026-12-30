@@ -3667,5 +3667,6 @@
   "Select the nozzle this node names, which shows its handles in the 3D viewport": "このノードが指定するノズルを選択し、3D ビューポートにハンドルを表示します",
   "The node names no object of this view layer": "このノードはこのビューレイヤーのオブジェクトを指定していません",
   "Apply the graph first: '{name}' is no nozzle yet": "先にグラフを適用してください: '{name}' はまだノズルではありません",
-  "Leave Edit Mode to select a nozzle": "ノズルを選択するには編集モードを終了してください"
+  "Leave Edit Mode to select a nozzle": "ノズルを選択するには編集モードを終了してください",
+  "A pin cannot be named '{vg_name}': a pin is stored as [object][name], which '][' in the name would split in another place": "ピンに '{vg_name}' という名前は使えません。ピンは [オブジェクト][名前] の形で保存されるため、名前に '][' があると別の位置で区切られます"
 }

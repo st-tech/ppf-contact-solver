@@ -59,6 +59,8 @@ from . import bl_mcp_fetch_refuses_linked_object_action
 from . import bl_mcp_fluid_air_guards
 from . import bl_mcp_nozzle
 from . import bl_mcp_force_field
+from . import bl_mcp_pin_unfollowable_name
+from . import bl_mcp_hold_vertex_range
 from . import rig_lock_axes_projector
 from . import rig_intersection_allowances
 from . import rig_intersection_allowance_isolation
@@ -670,7 +672,14 @@ from . import bl_tailor_tack
 from . import bl_tailor_weld_closed
 from . import bl_tailor_weld_run
 from . import bl_tailor_tack_clicks
+from . import bl_undo_modal_tools
+from . import bl_load_node_widgets
+from . import bl_undo_node_widgets
 from . import bl_undo_over_node_field
+from . import bl_undo_over_panel_timers
+from . import bl_undo_start_frame_modal
+from . import bl_undo_over_panel_field
+from . import bl_load_over_panel_field
 from . import bl_tailor_any_frame
 from . import bl_tailor_any_frame_part2
 from . import bl_tailor_any_frame_part3
@@ -688,6 +697,8 @@ from . import bl_tailor_finished_drag
 from . import bl_tailor_finished_look
 from . import bl_tailor_finished_view
 from . import bl_tailor_finished_view_run
+from . import bl_tailor_finished_view_remade
+from . import bl_tailor_fold_weld_undo
 from . import bl_tailor_mode_state
 from . import bl_tailor_render_spikes
 from . import bl_tailor_smooth_triangles
@@ -746,6 +757,7 @@ from . import bl_cbor_arrays
 from . import bl_mcp_staged_tools_headless
 from . import bl_mcp_abort_overtakes_own_encode
 from . import bl_mcp_encode_progress
+from . import bl_mcp_reload_during_sliced_tool
 from . import bl_mcp_reload_during_staged_call
 from . import bl_mcp_sliced_readbacks_yield
 from . import bl_mcp_sliced_tools_yield
@@ -1038,7 +1050,9 @@ from . import bl_mcp_scene_inspection
 from . import bl_mcp_scene_parameters
 from . import bl_mcp_seam_refusals
 from . import bl_mcp_trim_refusals
+from . import bl_mcp_pin_and_line_names
 from . import bl_mcp_seam_edits
+from . import bl_mcp_tailor_presses
 from . import bl_mcp_statistics
 from . import bl_mcp_bake_refuses_misfit_cache
 from . import bl_mcp_bake_single_frame_pose
@@ -1223,6 +1237,8 @@ REGISTRY = {
     "bl_mcp_fluid_air_guards": bl_mcp_fluid_air_guards,
     "bl_mcp_nozzle": bl_mcp_nozzle,
     "bl_mcp_force_field": bl_mcp_force_field,
+    "bl_mcp_pin_unfollowable_name": bl_mcp_pin_unfollowable_name,
+    "bl_mcp_hold_vertex_range": bl_mcp_hold_vertex_range,
     "rig_lock_axes_projector": rig_lock_axes_projector,
 
     # The issue-#138 intersection allowances, at their gates: the solver's
@@ -1915,7 +1931,14 @@ REGISTRY = {
     "bl_tailor_kept_looks": bl_tailor_kept_looks,
     "bl_tailor_tack": bl_tailor_tack,
     "bl_tailor_tack_clicks": bl_tailor_tack_clicks,
+    "bl_load_node_widgets": bl_load_node_widgets,
+    "bl_undo_node_widgets": bl_undo_node_widgets,
     "bl_undo_over_node_field": bl_undo_over_node_field,
+    "bl_undo_over_panel_timers": bl_undo_over_panel_timers,
+    "bl_undo_modal_tools": bl_undo_modal_tools,
+    "bl_undo_start_frame_modal": bl_undo_start_frame_modal,
+    "bl_undo_over_panel_field": bl_undo_over_panel_field,
+    "bl_load_over_panel_field": bl_load_over_panel_field,
     "bl_tailor_any_frame": bl_tailor_any_frame,
     "bl_tailor_any_frame_part2": bl_tailor_any_frame_part2,
     "bl_tailor_any_frame_part3": bl_tailor_any_frame_part3,
@@ -1933,6 +1956,8 @@ REGISTRY = {
     "bl_tailor_finished_look": bl_tailor_finished_look,
     "bl_tailor_finished_view": bl_tailor_finished_view,
     "bl_tailor_finished_view_run": bl_tailor_finished_view_run,
+    "bl_tailor_finished_view_remade": bl_tailor_finished_view_remade,
+    "bl_tailor_fold_weld_undo": bl_tailor_fold_weld_undo,
     "bl_tailor_mode_state": bl_tailor_mode_state,
     "bl_tailor_render_spikes": bl_tailor_render_spikes,
     "bl_tailor_smooth_triangles": bl_tailor_smooth_triangles,
@@ -1945,7 +1970,9 @@ REGISTRY = {
     "bl_tailor_idle_edit": bl_tailor_idle_edit,
     "bl_mcp_seam_refusals": bl_mcp_seam_refusals,
     "bl_mcp_trim_refusals": bl_mcp_trim_refusals,
+    "bl_mcp_pin_and_line_names": bl_mcp_pin_and_line_names,
     "bl_mcp_seam_edits": bl_mcp_seam_edits,
+    "bl_mcp_tailor_presses": bl_mcp_tailor_presses,
     "bl_weld_stitch": bl_weld_stitch,
     "bl_blender_examples": bl_blender_examples,
     "bl_blender_examples_part8": bl_blender_examples_part8,
@@ -1994,6 +2021,7 @@ REGISTRY = {
     "bl_mcp_staged_tools_headless": bl_mcp_staged_tools_headless,
     "bl_mcp_abort_overtakes_own_encode": bl_mcp_abort_overtakes_own_encode,
     "bl_mcp_encode_progress": bl_mcp_encode_progress,
+    "bl_mcp_reload_during_sliced_tool": bl_mcp_reload_during_sliced_tool,
     "bl_mcp_reload_during_staged_call": bl_mcp_reload_during_staged_call,
     "bl_mcp_sliced_readbacks_yield": bl_mcp_sliced_readbacks_yield,
     "bl_mcp_sliced_tools_yield": bl_mcp_sliced_tools_yield,

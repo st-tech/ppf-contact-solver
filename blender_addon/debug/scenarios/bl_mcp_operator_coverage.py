@@ -98,6 +98,7 @@ OPERATOR_ROUTES = {
     "ppf_nodes.remove_setting": "edit_node_graph",  # set, with null
     "ppf_nodes.use_selected": "edit_node_graph",  # add an objects node
     "ppf_nodes.add_objects": "edit_node_graph",  # set names
+    "ppf_nodes.select_objects": "select_node_objects",  # runs the operator class's body
     "ppf_nodes.add_object_row": "edit_node_graph",  # set names, once picked
     "ppf_nodes.remove_object": "edit_node_graph",  # set names
     "ppf_nodes.add_starter": "create_node_graph",  # the same nodes, as JSON
@@ -224,8 +225,6 @@ OPERATOR_ROUTES = {
     "solver.jupyter_open": "get_connection_info",  # jupyter.url
     # Tailoring: the seam tools take the pair and seam by name and number
     # where the panel's buttons act on the selected seam.
-    "object.tailor_make_cloth": "add_objects_to_group",  # after create_group (SHELL) and apply_material_preset
-    "object.tailor_make_body": "add_objects_to_group",  # after create_group (STATIC)
     "object.tailor_trim_thread": "fasten",  # its thread and thread_as_placed arguments
     "solver.select_start_finding": "check_start_pose",  # its rows name the vertices
     "solver.select_squeezed": "check_start_pose",  # its rows name the patch's vertices
@@ -291,14 +290,9 @@ OPERATOR_ROUTES = {
 # reload tooling; or an internal operator no panel draws.
 OPERATOR_EXCLUDED = {
     "ppf_nodes.select_nozzle": "selects the nozzle for its viewport handles; set_fluid_emitter sets what they drag",
-    "ppf_nodes.select_objects": "selects in the viewport; an Objects node's names are in get_node_graph, and a list node's in check_node_graph's lists",
     "ppf_nodes.show_node": "scrolls the node editor to a node; check_node_graph names the node of each error",
     "object.stitch_line_draw": "an interactive drawing mode in the viewport; add_stitch_line takes the points",
-    "object.stitch_line_select": "selects the line's edges in Edit Mode for the eye; list_stitch_lines reports the vertices",
     "object.tailor_mode": "an interactive picking mode in the viewport; sew_seam names the runs it would pick, and get_edge_run finds them",
-    "object.tailor_activate_seam": "which seam the panel edits; every seam tool takes the seam number",
-    "object.tailor_select_fold_lines": "selects the lines' edges in Edit Mode for the eye; list_fold_lines reports the vertices",
-    "object.tailor_select_seam": "selects the seam's edges in Edit Mode for the eye; list_seams reports the vertices",
     "mcp.start_server": "the MCP server's own lifecycle: a client reaches it only once it is started",
     "mcp.stop_server": "the MCP server's own lifecycle: stopping it would cut the calling client off",
     "addon.start_reload_server": "developer hot-reload tooling, served by its own debug port",

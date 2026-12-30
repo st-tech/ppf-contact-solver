@@ -1612,16 +1612,21 @@ class MESH_OT_PPFRecalcNormals(_RepairBase):
     def repair_steps(self, obj):
         with _edit_bmesh(obj) as bm:
             yield
-            before = [tuple(v.index for v in f.verts) for f in bm.faces]
+            before = []
+            for i, f in enumerate(bm.faces):
+                if not i % _CHUNK:
+                    yield
+                before.append(tuple(v.index for v in f.verts))
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
             yield
             # The faces turned over, not the edge disagreements resolved: a
             # surface wound consistently inward has none of those and is
             # still rewritten, which must be reported and take an undo step.
-            found = sum(
-                tuple(v.index for v in f.verts) != old
-                for f, old in zip(bm.faces, before)
-            )
+            found = 0
+            for i, (f, old) in enumerate(zip(bm.faces, before)):
+                if not i % _CHUNK:
+                    yield
+                found += tuple(v.index for v in f.verts) != old
         return found
 
 

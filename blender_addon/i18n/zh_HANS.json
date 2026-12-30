@@ -3667,5 +3667,6 @@
   "Select the nozzle this node names, which shows its handles in the 3D viewport": "选中此节点指定的喷嘴，在 3D 视口中显示其控制柄",
   "The node names no object of this view layer": "此节点未指定当前视图层中的任何物体",
   "Apply the graph first: '{name}' is no nozzle yet": "请先应用节点图：'{name}' 还不是喷嘴",
-  "Leave Edit Mode to select a nozzle": "请退出编辑模式再选择喷嘴"
+  "Leave Edit Mode to select a nozzle": "请退出编辑模式再选择喷嘴",
+  "A pin cannot be named '{vg_name}': a pin is stored as [object][name], which '][' in the name would split in another place": "固定点不能命名为 '{vg_name}':固定点以 [物体][名称] 的形式存储,名称中的 '][' 会使其在别处被拆分"
 }

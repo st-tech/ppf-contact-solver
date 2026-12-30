@@ -12,7 +12,8 @@ from typing import Literal
 
 import bpy  # pyright: ignore
 
-from ...core import seam_joins
+from ...core import edit_sync, seam_joins
+from ._press import activate, press
 from ..decorators import MCPError, group_handler, mcp_handler
 from ..deferred import Press
 
@@ -400,6 +401,35 @@ def remove_seam(object_a: str, object_b: str, index: int):
     if left and not pair.cross_stitch_json:
         message += "; the seams left cannot be built, so the pair has no stitch (see list_seams)"
     return {"message": message, "seams_left": left}
+
+
+# [node] action.select_seam
+# [feature] tool:select_seam
+@mcp_handler
+def select_seam(object_a: str, object_b: str, index: int):
+    """Make a seam the one the Tailor panel edits and select its edges on both pieces, as the panel's buttons do.
+
+    The edges show in Edit Mode. Refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
+
+    Args:
+        object_a: Name of one object in the pair.
+        object_b: Name of the other, in either order.
+        index: Seam number, as list_seams reports it.
+    """
+    from ...core.op_reports import hearing
+    from ...models.groups import get_addon_data
+
+    _refuse_during_job()
+    ops = _seam_ops()
+    pair = _pair(object_a, object_b)
+    if not 0 <= index < len(ops.read_seams(pair)):
+        raise MCPError(f"The pair has no seam {index}; see list_seams")
+    number = list(get_addon_data(bpy.context.scene).state.merge_pairs).index(pair)
+    with hearing() as said:
+        press(bpy.ops.object.tailor_select_seam, said, "The seam could not be selected",
+              pair_index=number, seam_index=index)
+        bpy.ops.object.tailor_activate_seam(pair_index=number, seam_index=index)
+    return {"message": f"Selected seam {index}", "index": index, "notes": said.of("INFO")}
 
 
 # [node] seam
@@ -857,6 +887,25 @@ def add_finished_view(
     return {"message": f"Finished view of {len(done['pieces'])} pieces, {done['seams_joined']} seams joined", **done}
 
 
+# [node] none: a query; it changes nothing, so a step of it would do nothing
+# [feature] tool:list_finished_views
+@mcp_handler
+def list_finished_views():
+    """List the finished views, one for each garment, with the look of each as the Tailor panel shows it.
+
+    Each view has its ``name``, the ``pieces`` it shows, the ``firm`` pieces, the ``plies`` other than 1, and the look settings of add_finished_view.
+    ``problem`` says why the view no longer shows the garment as it is sewn (the panel's button turns red); add_finished_view makes it again. Else it is null.
+    ``wear_missing`` and ``fuzz_missing`` say why there are no creases or fibers.
+    ``deleted_view`` says that a view was deleted by hand, so that its pieces do not render; add_finished_view or remove_finished_view repairs that. Else it is null.
+    """
+    from ...mesh_ops import finished_ops
+
+    scene = bpy.context.scene
+    views = [finished_ops.described(scene, view) for view in finished_ops.finished_views(scene)]
+    lost = None if views else finished_ops.view_problem(scene) or None
+    return {"views": views, "count": len(views), "deleted_view": lost}
+
+
 # [feature] tool:remove_finished_view
 @mcp_handler
 def remove_finished_view(view: str = ""):
@@ -1137,18 +1186,39 @@ def _path(value) -> list:
     return points
 
 
+def _ends(obj, a, b, vertices) -> list:
+    """The two ends on the flat pattern, given as points or as vertices."""
+    if vertices is None:
+        if a is None or b is None:
+            raise MCPError("Give a and b, or vertices")
+        return _path([a, b])
+    if a is not None or b is not None:
+        raise MCPError("Give either vertices or a and b, not both")
+    from ...mesh_ops import stitch_ops
+
+    ends = _numbers(vertices, "vertices")
+    if len(ends) != 2 or ends[0] == ends[1]:
+        raise MCPError("vertices must name two different vertices, the two ends")
+    edit_sync.sync(obj)
+    outside = [v for v in ends if not 0 <= v < len(obj.data.vertices)]
+    if outside:
+        raise MCPError(f"'{obj.name}' has no vertex {outside[0]}")
+    return _call(stitch_ops.places, bpy.context.scene, obj, ends)
+
+
 # [feature] tool:bar_tack
 @mcp_handler
 def bar_tack(
     piece: str,
-    a: list[float],
-    b: list[float],
+    a: list[float] | None = None,
+    b: list[float] | None = None,
     width: float = 0.002,
     thread: float = 0.0004,
     name: str = "",
     material: str | None = None,
     inside: bool | None = None,
     lift: float | None = None,
+    vertices: list[int] | str | None = None,
 ):
     """Draw a bar tack on a piece of cloth: a short dense zigzag, as at the corners of a pocket or on a belt loop.
 
@@ -1166,13 +1236,14 @@ def bar_tack(
         material: Name of the thread's material. Left out, one made again keeps its own.
         inside: Whether it is on the side towards the body.
         lift: Height above the cloth, in meters, as for a row through a layer fastened on top. Left out, 0, or as it was when made again.
+        vertices: Two vertices of the piece, in place of a and b. Each is one end.
     """
     from ...mesh_ops import stitch_ops
 
     _refuse_during_job()
     obj = _object(piece)
     _check_thread_material(material)
-    done = _call(stitch_ops.bar_tack, bpy.context.scene, obj, *_path([a, b]), width, thread, name,
+    done = _call(stitch_ops.bar_tack, bpy.context.scene, obj, *_ends(obj, a, b, vertices), width, thread, name,
                  None if material is None else bpy.data.materials[material], inside, lift)
     return {"message": f"Bar tack of {done['stitches']} stitches on '{done['piece']}'", **done}
 
@@ -1181,8 +1252,8 @@ def bar_tack(
 @mcp_handler
 def buttonhole(
     piece: str,
-    a: list[float],
-    b: list[float],
+    a: list[float] | None = None,
+    b: list[float] | None = None,
     eye: bool = True,
     width: float = 0.0016,
     thread: float = 0.0004,
@@ -1190,6 +1261,7 @@ def buttonhole(
     material: str | None = None,
     inside: bool | None = None,
     lift: float | None = None,
+    vertices: list[int] | str | None = None,
 ):
     """Draw a worked buttonhole on a piece of cloth: threads side by side round a slit that is a little open and dark.
 
@@ -1208,13 +1280,14 @@ def buttonhole(
         material: Name of the thread's material. A touch lighter than the cloth looks right. Left out, one made again keeps its own.
         inside: Whether it is on the side towards the body.
         lift: Height above the cloth, in meters, as for one through a layer fastened on top. Left out, 0, or as it was when made again.
+        vertices: Two vertices of the piece, in place of a and b. The first is where the button sits.
     """
     from ...mesh_ops import stitch_ops
 
     _refuse_during_job()
     obj = _object(piece)
     _check_thread_material(material)
-    done = _call(stitch_ops.buttonhole, bpy.context.scene, obj, *_path([a, b]), eye, width, thread, name,
+    done = _call(stitch_ops.buttonhole, bpy.context.scene, obj, *_ends(obj, a, b, vertices), eye, width, thread, name,
                  None if material is None else bpy.data.materials[material], inside, lift)
     return {"message": f"Buttonhole of {1e3 * done['length']:.1f} mm on '{done['piece']}'", **done}
 
@@ -1684,3 +1757,34 @@ def list_fold_lines(group_uuid: str, object_name: str):
         "lines": _fold_lines_of(obj),
         "problem": problem,
     }
+
+
+# [node] action.select_fold_lines
+# [feature] tool:select_fold_lines
+@group_handler
+def select_fold_lines(group_uuid: str, object_name: str, angle: float):
+    """Select in Edit Mode the edges of the fold lines of a piece that rest at one angle, as the panel's Select button does.
+
+    The Fold button takes that angle.
+
+    The piece becomes the active object and enters Edit Mode.
+    Refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
+
+    Args:
+        group_uuid: UUID of the group.
+        object_name: Name of the assigned mesh object.
+        angle: Angle of the lines in degrees, as list_fold_lines reports it.
+    """
+    from ...core.op_reports import hearing
+    from .object_ops import _resolve_assigned
+
+    _refuse_during_job()
+    _resolve_assigned(group_uuid, object_name)
+    obj = _object(object_name)
+    at = next((line["angle"] for line in _fold_lines_of(obj) if abs(line["angle"] - angle) < 1e-3), None)
+    if at is None:
+        raise MCPError(f"'{object_name}' has no fold line at {angle:g} degrees; see list_fold_lines")
+    activate(obj)
+    with hearing() as said:
+        press(bpy.ops.object.tailor_select_fold_lines, said, "The fold lines could not be selected", angle=at)
+    return {"message": f"Selected the fold lines of '{object_name}' at {at:g} degrees"}

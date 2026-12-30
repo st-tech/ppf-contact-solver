@@ -479,12 +479,15 @@ def _tick_frames(context, *, budget_ms: int) -> bool:
         return False
     # The panel stays live while the job runs, so what was refused at the
     # start can be added since.
+    from ...core.pin_follow import other_motion_refusal
+
     for entry in _capture_job["entries"]:
         pin_item = _live_pin(context.scene, entry)
-        torque = "" if pin_item is None else _torque_refusal(
-            pin_item, entry["vg_name"], entry["obj_name"])
-        if torque:
-            _capture_job["error"] = torque
+        refusal = "" if pin_item is None else _torque_refusal(
+            pin_item, entry["vg_name"], entry["obj_name"]
+        ) or other_motion_refusal(pin_item)
+        if refusal:
+            _capture_job["error"] = refusal
             _capture_job["aborted"] = True
             return False
     scene = context.scene

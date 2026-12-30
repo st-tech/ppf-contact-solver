@@ -497,5 +497,8 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(classes)

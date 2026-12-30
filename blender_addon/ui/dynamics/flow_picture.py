@@ -398,5 +398,8 @@ def unregister():
                 and getattr(h, "__module__", "") == forget_views.__module__]:
         bpy.app.handlers.load_post.remove(old)
     _before.clear()
-    for cls in reversed(_classes):
-        bpy.utils.unregister_class(cls)
+    from .utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(_classes)

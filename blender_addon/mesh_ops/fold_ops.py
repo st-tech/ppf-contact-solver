@@ -377,7 +377,7 @@ class OBJECT_OT_TailorRemoveFoldLines(_FoldRowOperator):
         return self.store(context, obj, runs, 0.0) if runs else {"CANCELLED"}
 
 
-# [node] none: selects edges in the viewport
+# [node] action.select_fold_lines
 # [feature] op:object.tailor_select_fold_lines
 @refuse_when_unavailable
 class OBJECT_OT_TailorSelectFoldLines(_FoldRowOperator):

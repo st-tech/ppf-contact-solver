@@ -236,6 +236,11 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             # [feature] msg:OBJECT_OT_CreatePinVertexGroup.name_cannot_be_empty
             self.report({"ERROR"}, iface_("Name cannot be empty"))
             return {"CANCELLED"}
+        from ...core.pin_rename import pin_name_refusal
+        refusal = pin_name_refusal(name)
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         stored = (
             obj.vertex_groups.get(name) is not None if obj.type == "MESH"
             else obj.data.attributes.get(name) is not None if obj.type == "CURVES"
@@ -357,6 +362,17 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
         from ...core.uuid_registry import get_or_create_object_uuid, compute_vg_hash, get_object_by_uuid
 
         obj_name, vg_name = decode_vertex_group_identifier(identifier)
+        # A vertex group name holding "][" decodes as another pair, so it is
+        # read from the identifier by the object's own name.
+        from ...core.pin_rename import pin_name_refusal
+        for assigned in group.assigned_objects:
+            candidate = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+            prefix = f"[{candidate.name}][" if candidate is not None else ""
+            if prefix and identifier.startswith(prefix):
+                refusal = pin_name_refusal(identifier[len(prefix):-1])
+                if refusal:
+                    self.report({"ERROR"}, refusal)
+                    return {"CANCELLED"}
         # The identifier came from the UUID-keyed vertex-group dropdown
         # (get_vertex_group_items).  Resolve by iterating assigned
         # objects purely by UUID + vertex-group existence.

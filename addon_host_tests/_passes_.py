@@ -301,3 +301,24 @@ def test_every_bake_makes_the_refined_mesh_final():
     assert len(after) == 3
     assert sum("_write_pose(obj, " in part for part in after) == 2
     assert sum('entry["frames_done"] > 0' in part for part in after) == 1
+
+
+def test_a_graphs_run_keeps_the_solver_between_its_steps(played):
+    actions = sys.modules[PKG + ".nodes.actions"]
+    run = actions.Steps(played.scene, [{"node": "", "kind": "action", "tool": "transfer_data", "until": "", "args": {}}])
+    refused = "The actions of a node graph are running"
+    assert played.passes.step_refusal("transfer_data") == ""
+    actions._run = run
+    # Between two steps nothing may edit or ask the solver, whatever the tool.
+    assert played.passes.step_refusal() == refused and played.passes.step_refusal("transfer_data") == refused
+    # The step's own call goes through the operators its tool is made of.
+    run.task = "posted"
+    assert played.passes.step_refusal() == played.passes.step_refusal("transfer_data") == ""
+    run.task = None
+    # Passes a step started allow their own steps, and nothing else.
+    played.passes._run = played.passes.Passes(played.scene, played.passes._steps(2, 2.0), [])
+    played.passes._run.task, played.passes._run.tool = "posted", "transfer_data"
+    assert played.passes.step_refusal("transfer_data") == ""
+    assert played.passes.step_refusal("run_simulation") == "The passes are running"
+    run.state = played.passes._run.state = "FINISHED"
+    assert played.passes.step_refusal() == ""

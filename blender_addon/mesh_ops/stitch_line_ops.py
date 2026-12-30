@@ -549,6 +549,10 @@ def set_line(scene, obj, line, *, stretch=None, bend=None, shorten=None, new_nam
         item.shorten if shorten is None else shorten,
     )
     _check_color(color)
+    if new_name and not new_name.strip():
+        raise ValueError("new_name is blank: a name has to show something to pick the line by")
+    # Stored as add_line stores a name, which is how it looks one up again.
+    new_name = new_name.strip()
     if new_name and new_name != item.name:
         if any(other.name == new_name for other in obj.ppf_stitch_lines):
             raise ValueError(f"'{obj.name}' already has a stitch line '{new_name}'")
@@ -806,7 +810,7 @@ class OBJECT_OT_StitchLineRemove(_RowOperator):
         return {"FINISHED"}
 
 
-# [node] none: selects edges in the viewport
+# [node] action.select_stitch_line
 # [feature] op:object.stitch_line_select
 @refuse_when_unavailable
 class OBJECT_OT_StitchLineSelect(_RowOperator):
@@ -888,6 +892,9 @@ def unregister():
     drawing.clear()
     if _forget_drawing in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_forget_drawing)
-    for cls in reversed(_CLASSES):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(_CLASSES)
     stitch_models.unregister()

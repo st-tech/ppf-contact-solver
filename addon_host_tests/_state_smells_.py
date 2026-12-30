@@ -159,6 +159,8 @@ MODULE_STATE = {
         "_read": "keyed on the folder and a counter every change of the files "
                  "bumps, a file load among them; at most three entries",
         "_listing": "one entry, keyed like _read",
+        "_placed": "one number a frame, read only beside the counter of clears, "
+                   "which a load bumps",
         "_signatures": "one entry, keyed like _read",
         "_extents": "one entry, keyed on the folder and the counter a load, a "
                     "clear and a cut bump",

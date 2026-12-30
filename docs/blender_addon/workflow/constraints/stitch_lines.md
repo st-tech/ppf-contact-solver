@@ -89,6 +89,7 @@ A [topstitched row](../tailor_trimmings.md#simulated-trimmings) drawn without a 
 To give it one, make the line first, then show its thread.
 
 The arrow button (**Select Stitch Line**) selects a line's edges. <!-- [feature] op:object.stitch_line_select -->
+MCP: `select_stitch_line`. <!-- [feature] tool:select_stitch_line -->
 The minus button (**Remove Stitch Line**) makes the line plain cloth again. The mesh keeps its vertices. <!-- [feature] op:object.stitch_line_remove -->
 
 ## Automate It
@@ -99,7 +100,7 @@ Applying the graph again leaves a line that is there already. An **Action** node
 | MCP tool | Python API | What it does |
 | -------- | ---------- | ------------ |
 | `add_stitch_line` <!-- [feature] tool:add_stitch_line --> | `solver.add_stitch_line` <!-- [feature] api:_Solver.add_stitch_line --> | Makes a line from points, a curve or edges. |
-| `set_stitch_line` <!-- [feature] tool:set_stitch_line --> | `solver.set_stitch_line` <!-- [feature] api:_Solver.set_stitch_line --> | Changes the thread or the name. |
+| `set_stitch_line` <!-- [feature] tool:set_stitch_line --> | `solver.set_stitch_line` <!-- [feature] api:_Solver.set_stitch_line --> | Changes the thread or the name. Spaces around a name are dropped; a blank one is refused. |
 | `remove_stitch_line` <!-- [feature] tool:remove_stitch_line --> | `solver.remove_stitch_line` <!-- [feature] api:_Solver.remove_stitch_line --> | Makes a line plain cloth. |
 | `list_stitch_lines` <!-- [feature] tool:list_stitch_lines --> | `solver.get_stitch_lines` <!-- [feature] api:_Solver.get_stitch_lines --> | Lists lines, edges and lengths. |
 

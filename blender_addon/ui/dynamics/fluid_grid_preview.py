@@ -8,14 +8,15 @@
 # grid out, this module reads the scene for it and keeps the last answer, which
 # the viewport, the panel and the MCP tool share.
 #
-# The meshes are read again only after one of them changed, and the grid is
-# built again only when they or a setting it depends on did.
+# The meshes are read again only after an object changed, and the grid is built
+# again only when their triangles or a setting it depends on did.
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import bpy  # pyright: ignore
+import numpy as np
 
 from ...core import fluid_grid
 from ...core.fluid_sim import cell_choice, surface_objects, surfaces
@@ -25,7 +26,7 @@ from ...models.groups import get_addon_data
 # Counts the changes of any object's place or shape.
 _changes = [0]
 _meshes: dict = {}      # {"key", "value"} of the last `surfaces`
-_answer: dict = {}      # {"key", "value"} of the last Preview
+_answer: dict = {}      # {"settings", "meshes", "value"} of the last Preview
 
 
 @dataclass
@@ -73,24 +74,30 @@ def _surfaces(context, sim, groups):
     key = (context.scene.name, sim.uuid, _changes[0], context.scene.frame_current,
            tuple(tuple(obj.session_uid for obj in part)
                  for part in surface_objects(context, sim, groups)))
-    return _kept(_meshes, key, lambda: surfaces(context, sim, groups)), key
+    return _kept(_meshes, key, lambda: surfaces(context, sim, groups))
 
 
 def preview(context, sim) -> Preview:
     """The starting grid of *sim*, from the last answer where nothing changed."""
     groups = model.influenced_groups(context.scene, sim)
     try:
-        meshes, key = _surfaces(context, sim, groups)
+        meshes = _surfaces(context, sim, groups)
     except (RuntimeError, ValueError) as e:
         return Preview(error=str(e))
     settings = (sim.cell_from, sim.cell_size, sim.cells_per_edge, sim.smallest_cell,
                 sim.object_share, sim.max_cells, sim.surface_cells, sim.levels)
-    return _kept(_answer, (key, settings), lambda: _build(sim, *meshes))
+    # Moving a camera or an object the simulator never sees reads the meshes
+    # again and finds the same triangles.
+    held = _answer.get("meshes")
+    if _answer.get("settings") != settings or (
+            held is not meshes and not all(map(np.array_equal, held, meshes))):
+        _answer.clear()
+        _answer.update(settings=settings, value=_build(sim, *meshes))
+    _answer["meshes"] = meshes
+    return _answer["value"]
 
 
 def _build(sim, influenced, emitters, walls) -> Preview:
-    import numpy as np
-
     everything = np.concatenate([influenced, emitters])
     within = everything if len(everything) else walls
     if not len(within):

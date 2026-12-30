@@ -21,6 +21,10 @@
 #      and no cache exists, read back from Blender.
 #   B. same_vertices_is_written -- create_vertex_group with replace and the
 #      SAME vertices mid-capture changes nothing, and the capture writes.
+#   F. follow_set_mid_capture -- set_pin_settings makes the pin follow a
+#      surface mid-capture; the capture ends with the reason and writes
+#      nothing. The capture's start refuses a following pin, and Follow
+#      Surface refuses a captured one; only mid-job did both get through.
 #   C. snap_waits_for_render -- while Render Animation runs, the Snap A to B
 #      and Re-snap polls are false, snap_to_vertices and resnap_merge_pair are
 #      refused naming it, and object A has not moved.
@@ -148,6 +152,36 @@ try:
               b.get("aborted") is False and b["edit"][0] is False
               and b.get("written", [0])[0] == 1 and b.get("cache") is True
               and b.get("members") == [2, 3], b)
+
+    bpy.ops.mesh.primitive_plane_add(size=4.0, location=(3.0, 0.0, -1.0))
+    ctx.active_object.name = "Floor"
+    floor_group = solver_api.create_group("FloorG", "STATIC")
+    floor_group.add("Floor")
+    pc2.remove_pin_anim_pc2(cloth, "PinVG")
+    pin = imp(".models.groups").get_active_group_by_uuid(
+        scene, group.uuid).pin_vertex_groups[0]
+    pin.has_captured_anim = False
+    pin.operations.clear()
+    ok, err = pc.start_capture_for_pins(ctx, pc.collect_capturable_pins(ctx))
+    pc._tick_job(ctx, budget_ms=1)
+    _p, refused, text = call(url, "set_pin_settings",
+                             {"group_uuid": group.uuid,
+                              "vertex_group_identifier": "PinCloth::PinVG",
+                              "follow_surface": "Floor"}, 60)
+    more, aborted, error = pc.advance_pin_capture(ctx)
+    n = 0
+    while more and n < 2000:
+        more, aborted, error = pc.advance_pin_capture(ctx)
+        n += 1
+    if not aborted:
+        pc.finalize_pin_capture(ctx)
+    pc.cleanup_pin_capture(ctx)
+    mcp_check(result, "F_follow_set_mid_capture",
+              ok and not refused and aborted and "follows a surface" in error
+              and not pc2.has_pin_anim_pc2(cloth, "PinVG")
+              and not pin.has_captured_anim,
+              {"start": err, "reply": text[:200], "aborted": aborted,
+               "error": error, "cache": bool(pc2.has_pin_anim_pc2(cloth, "PinVG"))})
 
     bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0.0, 0.0, 2.0))
     ctx.active_object.name = "SnapA"

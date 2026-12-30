@@ -197,6 +197,9 @@ solver.buttonhole("Front L", (0.02, 0.30), (0.048, 0.30), material="Coat thread"
 solver.buttonhole("Placket", (0.0, 0.1), (0.0, 0.115), eye=False, width=0.001, thread=0.00025)
 ```
 
+MCP `bar_tack` and `buttonhole` take two points `a` and `b`, or two `vertices`.
+For a buttonhole, the first vertex is where the button sits.
+
 ### Turned Edges
 
 A hem, a neckline, a cuff or the edge of a collar is turned back, so the cloth lies

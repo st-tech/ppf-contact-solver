@@ -3667,5 +3667,6 @@
   "Select the nozzle this node names, which shows its handles in the 3D viewport": "이 노드가 지정한 노즐을 선택해 3D 뷰포트에 핸들을 표시합니다",
   "The node names no object of this view layer": "이 노드는 현재 뷰 레이어의 오브젝트를 지정하지 않았습니다",
   "Apply the graph first: '{name}' is no nozzle yet": "먼저 그래프를 적용하세요: '{name}'은(는) 아직 노즐이 아닙니다",
-  "Leave Edit Mode to select a nozzle": "노즐을 선택하려면 편집 모드를 종료하세요"
+  "Leave Edit Mode to select a nozzle": "노즐을 선택하려면 편집 모드를 종료하세요",
+  "A pin cannot be named '{vg_name}': a pin is stored as [object][name], which '][' in the name would split in another place": "'{vg_name}'은(는) 핀 이름으로 쓸 수 없습니다. 핀은 [오브젝트][이름] 형태로 저장되므로 이름에 ']['가 있으면 다른 위치에서 나뉩니다"
 }

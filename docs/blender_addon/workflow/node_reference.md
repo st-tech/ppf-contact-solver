@@ -47,6 +47,7 @@ Each row of an **Objects** node holds one object. To edit the rows:
 - **Add Object Row**, the **+** button, adds an empty row. <!-- [feature] op:ppf_nodes.add_object_row -->
 - **X** takes a row off. The object stays in the scene. <!-- [feature] op:ppf_nodes.remove_object -->
 - **Select Objects**, the arrow, selects the object, or all of them, in the viewport. <!-- [feature] op:ppf_nodes.select_objects -->
+  MCP `select_node_objects` does the same for a node. <!-- [feature] tool:select_node_objects -->
   It can read *None of them is in the view layer* <!-- [feature] msg:NODES_OT_SelectObjects.none_of_them_is_in_the -->
   or *Leave the current mode first*. <!-- [feature] msg:NODES_OT_SelectObjects.leave_the_current_mode_first -->
 

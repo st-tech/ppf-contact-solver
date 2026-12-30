@@ -1374,6 +1374,24 @@ def _kept(obj, what, inputs, make):
     return held[1]
 
 
+def _nearness(objects, flats, borders, runs, points, folded) -> dict:
+    """``finished.nearness`` of the pieces *objects*, kept as long as all it is
+    made of stays: a view made again for another look or a firm edge has the
+    same cloth and the same seams."""
+    names = list(objects)
+    parts = {n: _parts(o) for n, o in objects.items()}
+    inputs = [a for n in names for a in (flats[n], parts[n], points[n], np.array(sorted(borders[n]), dtype=np.int64),
+                                          np.array(folded[n], dtype=np.int64))]
+    inputs += [a for run in runs for name, vertices in run
+               for a in (np.array(names.index(name)), np.asarray(vertices, dtype=np.int64))]
+
+    def measured():
+        near = finished.nearness(flats, parts, borders, runs, points, folded)
+        return [near[n] for n in names]           # by place: a piece may be renamed
+
+    return dict(zip(names, _kept(objects[names[0]], "nearness", inputs, measured)))
+
+
 def _made_facing(obj, flat, tri, islands, free, weights) -> np.ndarray:
     """The painted *weights* of a piece evened out and ended at one distance from
     its *free* edges (``core.finished``)."""
@@ -1729,8 +1747,13 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
     before = [obj for obj in scene.objects if PIECE in obj and obj not in others]
     _show_again(scene, others)
     _show_only_in(pieces)
-    bpy.context.view_layer.update()
+    # The view to be replaced reads the pieces just changed. It is not built
+    # again for them: that costs as much as a playback step of a large garment.
+    idle = [] if old is None else [(mod, mod.show_viewport) for mod in old.modifiers]
+    for mod, _shown in idle:
+        mod.show_viewport = False
     try:
+        bpy.context.view_layer.update()
         for piece in pieces:
             try:
                 _refuse_other_points([piece])
@@ -1743,6 +1766,9 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
         _show_only_in(before)
         draw_pieces(scene)
         raise
+    finally:
+        for mod, shown in idle:
+            mod.show_viewport = shown
     if any(name in alone for name in kept_out):
         alone = [name for name in alone if name not in kept_out]
         seams = _joined_seams(scene, set(names), alone)
@@ -1770,9 +1796,8 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
     seams["turned"] ^= caught
     numbers = finished.seam_numbers({n: points[n][0] for n in counts}, [
         () if (a[0] in caught) != (b[0] in caught) else (a, b) for a, b in seams["runs"]])
-    near = finished.nearness(seams["flats"], {n: _parts(o) for n, o in seams["objects"].items()}, seams["borders"],
-                             seams["runs"], {n: points[n][0] for n in counts},
-                             {n: _folded_over(o) for n, o in seams["objects"].items()})
+    near = _nearness(seams["objects"], seams["flats"], seams["borders"], seams["runs"], {n: points[n][0] for n in counts},
+                     {n: _folded_over(o) for n, o in seams["objects"].items()})
     around = finished.cloth_around([seams["flats"][n] for n in counts], [_face_corners(o) for o in seams["objects"].values()],
                                    [points[n][0] for n in counts])
     # A firm piece outweighs every side that is not.
@@ -1859,6 +1884,20 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
             "plies": {o.name: round(o.ppf_tailor.plies, 4) for o in pieces if o.ppf_tailor.plies != 1.0},
             **({"wear_missing": wear_ops.missing(view)} if wear_ops.missing(view) else {}),
             **({"fuzz_missing": fuzz_ops.missing(view)} if fuzz_ops.missing(view) else {})}
+
+
+def described(scene, view) -> dict:
+    """What the Tailor panel shows of *view*."""
+    from . import fuzz_ops, wear_ops
+
+    pieces = _pieces_of(view)
+    look = {name: value if name not in ("lining", "edge") else value.name if value else ""
+            for name, value in _look_of(view).items()}
+    return {"name": view.name, "pieces": [o.name for o in pieces], "firm": firm_pieces(scene, view), **look,
+            "plies": {o.name: round(o.ppf_tailor.plies, 4) for o in pieces if o.ppf_tailor.plies != 1.0},
+            "problem": view_problem(scene, view) or None,
+            "wear_missing": wear_ops.missing(view) or None,
+            "fuzz_missing": fuzz_ops.missing(view) or None}
 
 
 def _tint_groups() -> None:

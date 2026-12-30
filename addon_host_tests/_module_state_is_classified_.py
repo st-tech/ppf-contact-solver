@@ -83,6 +83,7 @@ STATE = {
     "ui/dynamics/fluid_grid_preview._meshes": "CLEARED_ON_LOAD",
     "ui/dynamics/fluid_grid_preview._answer": "CLEARED_ON_LOAD",
     "core/fluid_cache._listing": "CHECKED_ON_READ",
+    "core/fluid_cache._placed": "CHECKED_ON_READ",
     "core/fluid_cache._extents": "CHECKED_ON_READ",
     "core/fluid_cache._signatures": "CHECKED_ON_READ",
     "core/force_field.NOT_YET": "CHECKED_ON_READ",

@@ -41,6 +41,7 @@ tailor_messages
 
 - **Cloth** makes a **Shell** group with the **Cotton Poplin** preset. **Body** makes a **Static** group.
 - Each object leaves its other group. Each press is one undo step.
+- MCP: `make_cloth` and `make_body`. <!-- [feature] tool:make_cloth --> <!-- [feature] tool:make_body -->
 - The ![](../images/snap_merge/icons/fabric.png){width=22px} menu below is the [fabric](params/fabric_presets.md).
 - **Cotton Poplin** needs a UV map for the thread directions. A flat piece without one gets **Cut**, warp up.
 - A curved piece without one gets **Cotton**, and the message names it. Unwrap it, then choose **Cotton Poplin**. <!-- [feature] msg:OBJECT_OT_TailorMakeCloth.so_the_fabric_is_cotton_for -->
@@ -289,6 +290,7 @@ objects. The pair is made if there is none. Nothing moves. <!-- [feature] op:obj
 - **Select Seam**, **Remove Seam**, **Rebuild Seams**: pick a seam's edges,
   delete it, or tie it again after the meshes change. <!-- [feature] op:object.tailor_select_seam --> <!-- [feature] op:object.tailor_remove_seam --> <!-- [feature] op:object.tailor_reverse_seam --> <!-- [feature] op:object.tailor_rebuild_seams -->
 - **Rename Seam** (pencil), **Remove Notch** (the X beside each listed notch) and **Remove All Seams of the Pair** (trash; Undo restores them). <!-- [feature] op:object.tailor_rename_seam --> <!-- [feature] prop:OBJECT_OT_TailorRenameSeam.pair_index --> <!-- [feature] prop:OBJECT_OT_TailorRenameSeam.seam_index --> <!-- [feature] prop:OBJECT_OT_TailorRenameSeam.name --> <!-- [feature] op:object.tailor_remove_notch --> <!-- [feature] prop:OBJECT_OT_TailorRemoveNotch.pair_index --> <!-- [feature] prop:OBJECT_OT_TailorRemoveNotch.seam_index --> <!-- [feature] prop:OBJECT_OT_TailorRemoveNotch.notch_index --> <!-- [feature] op:object.tailor_remove_pair_seams --> <!-- [feature] prop:OBJECT_OT_TailorRemovePairSeams.pair_index -->
+- MCP `select_seam` makes a seam active and selects its edges on both pieces. <!-- [feature] tool:select_seam -->
 - Clicking a seam in the list runs **Activate Seam**: it becomes the one the panel edits (**Active Seam**). <!-- [feature] op:object.tailor_activate_seam --> <!-- [feature] prop:OBJECT_OT_TailorActivateSeam.pair_index --> <!-- [feature] prop:OBJECT_OT_TailorActivateSeam.seam_index --> <!-- [feature] prop:OBJECT_OT_TailorStepStride.pair_index --> <!-- [feature] prop:OBJECT_OT_TailorStepStride.seam_index --> <!-- [feature] prop:OBJECT_OT_TailorStepStride.delta -->
 
 **How seams are addressed and stored**

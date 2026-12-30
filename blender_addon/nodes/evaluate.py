@@ -1210,6 +1210,13 @@ def _stitching(ev, node_id, ctx):
         values = {k: v for k, v in values.items() if k not in ("seam", "runs", "path", "stitch_line") or k in along}
         if len(along) != 1:
             raise GraphError("give one of seam, runs, path and stitch line", node_id, "runs")
+    else:
+        points = [values.get(k) not in (None, "", []) for k in ("a", "b")]
+        if values.get("vertices") in (None, "", []):
+            if not all(points):
+                raise GraphError("give both A and B, or two vertices", node_id, "b" if points[0] else "a")
+        elif any(points):
+            raise GraphError("give A and B or vertices, not both", node_id, "vertices")
     values["name"] = values.get("name") or ev.view.nodes[node_id].get("label") or node_id
     return [{"tailor": [{"kind": kind, "node": node_id, "objects": pieces, "values": values}]}]
 

@@ -178,10 +178,13 @@ def forget_ended() -> None:
 
 
 def step_refusal(*tools: str) -> str:
-    """Why the passes forbid it now, or "". Between two steps the solver is
-    idle and nothing else says the scene and the server are taken. *tools* are
-    the steps that do this very thing, which is allowed while one is under way."""
-    if not running() or any(in_step(tool) for tool in tools):
+    """Why the passes, or a node graph's actions, forbid it now, or "".
+    Between two steps the solver is idle and nothing else says the scene and
+    the server are taken. *tools* are the pass steps that do this very thing,
+    which is allowed while one is under way."""
+    if not running():
+        return actions.step_refusal()
+    if any(in_step(tool) for tool in tools):
         return ""
     return iface_("The passes are running")
 

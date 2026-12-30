@@ -27,6 +27,7 @@ from bpy.types import Operator  # pyright: ignore
 
 from ...core.angle_maps import interior_edges
 from ...core.async_op import AsyncOperator
+from ...core.stepped_op import history_moves
 from ...core.availability import not_taken_up, refuse_when_unavailable
 from ...core.client import communicator as com
 from ...core.encoder import resolve_start_frame
@@ -558,6 +559,7 @@ class OBJECT_OT_StartFromFrame(AsyncOperator):
         self.pieces = ",".join(self._uids)
         self.frame = self._n + resolve_start_frame(get_addon_data(context.scene).state)
         self._reading = read_start(context, pieces, self._n)
+        self._history = history_moves()
         clear_outcome(START_FRAME)
         if not self._ask(next(self._reading)):
             return not_taken_up(self)
@@ -573,6 +575,11 @@ class OBJECT_OT_StartFromFrame(AsyncOperator):
     def is_complete(self) -> bool:
         if com.busy():
             return False
+        # The interface runs between two files, and the reading holds the
+        # scene's settings, groups and pieces: an undo or a redo frees them.
+        if history_moves() != self._history:
+            report_outcome(self, START_FRAME, "ERROR", iface_("An undo or redo was made while preparing; run it again"))
+            return True
         missing = (com.error or "").startswith(("Server error: File not found", "File not found: "))
         if com.session_id != self._session or com.data is self._before and not (missing and self._optional):
             report_outcome(self, START_FRAME, "ERROR", iface_("The solved frame did not arrive: {reason}").format(
@@ -664,5 +671,8 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from .utils import unregister_classes
+
+    # Ends a running modal first: Blender frees one of an unregistered class
+    # without calling its cancel().
+    unregister_classes(classes)

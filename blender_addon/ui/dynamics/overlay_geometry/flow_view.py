@@ -7,8 +7,9 @@
 # frame, and its legend. `core/fluid_view.py` makes the arrays; this module
 # reads the settings, puts the arrays on the graphics card and draws them.
 #
-# The air is built again when the frame shown, a setting or the fetched files
-# change (`flow_view_key`), never on a zoom or an orbit. The outlines of the
+# The air is built again when the frame shown, a setting, the air of that frame
+# or what all fetched frames span together changes (`flow_view_key`), never on a
+# zoom or an orbit, nor for each frame a fetch adds. The outlines of the
 # objects a slice cuts are built apart (`flow_objects_key`), so an object that
 # moves does not have the air read again.
 
@@ -108,8 +109,29 @@ def flow_view_key(scene, state):
 
         return (fluid_cache.directory(), fluid_cache.generation(), shown, v.kind, v.top,
                 flow_tracers.key(scene, state, shown))
-    return (fluid_cache.directory(), fluid_cache.generation(), shown, objects,
+    return (fluid_cache.directory(), _air_version(shown, v), shown, objects,
             v.kind, v.quantity, v.axis, v.position, v.density, v.opacity, v.top)
+
+
+def _boxes(extents) -> tuple:
+    """The box of each simulator's air over all fetched frames."""
+    return tuple(sorted(
+        (index, None if e.lower is None else (tuple(e.lower), tuple(e.upper)))
+        for index, e in extents.items()))
+
+
+def _air_version(shown: int, view) -> tuple:
+    """What a drawing of frame *shown* reads of the fetched files: that frame,
+    the boxes of the air and the value of the last color."""
+    try:
+        extents = fluid_cache.extents()
+    except (OSError, FluidFrameError):
+        # The build says why; asked again after any change of the files.
+        return (fluid_cache.generation(),)
+    top = view.top
+    if top is None and view.quantity != "vorticity":
+        top = fluid_view.automatic_top(view.quantity, (), [e.tops for e in extents.values()])
+    return fluid_cache.frame_version(shown), _boxes(extents), top
 
 
 def flow_objects_key(scene, state):
@@ -118,11 +140,12 @@ def flow_objects_key(scene, state):
 
     if not state.flow_view_show or state.flow_view_kind in ("STREAMLINES", "TRACERS"):
         return None
-    if fluid_cache.shown_frame(solver_frame(scene, state)) is None:
+    shown = fluid_cache.shown_frame(solver_frame(scene, state))
+    if shown is None:
         return None
     return (scene.session_uid, scene.frame_current, scene.frame_subframe,
             object_update_epoch(), state.overlay_version,
-            fluid_cache.directory(), fluid_cache.generation(),
+            fluid_cache.directory(), _air_version(shown, settings_view(state)),
             state.flow_view_axis, state.flow_view_position,
             # Picking a simulator, hiding an object or renaming a simulator
             # changes none of the counters above.

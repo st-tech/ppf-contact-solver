@@ -14,11 +14,26 @@ from .capture_names import rename_name_refusal
 from .pc2 import has_pin_anim_pc2, pin_anim_key_clash
 
 
+def pin_name_refusal(vg_name: str) -> str:
+    """Why no pin can be kept on a vertex group (or point set) *vg_name*, or "".
+
+    A pin is stored as ``[object][name]``, and that reads back as another pair
+    when the name holds ``][``.
+    """
+    if "][" not in vg_name:
+        return ""
+    return iface_(
+        "A pin cannot be named '{vg_name}': a pin is stored as [object][name], "
+        "which '][' in the name would split in another place"
+    ).format(vg_name=vg_name)
+
+
 def rename_target_refusal(obj, vg_name: str, new_name: str) -> str:
     """Why the pin *vg_name* on *obj* cannot be renamed to *new_name*, or ""."""
     from .display_names import name_text_refusal
 
-    unreadable = name_text_refusal(iface_("The new pin name"), new_name)
+    unreadable = (name_text_refusal(iface_("The new pin name"), new_name)
+                  or pin_name_refusal(new_name))
     if unreadable:
         return unreadable
     # A mesh's vertex group and a Hair Curves pin attribute live in the data; a
