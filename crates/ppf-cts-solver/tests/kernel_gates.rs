@@ -122,6 +122,19 @@ fn the_pierce_predicate_does_not_underflow() {
     );
 }
 
+/// On a slender triangle the predicate must not report a crossing for an edge
+/// that passes a few micrometers outside it: the final gate would abort a step
+/// that penetrates nothing.
+#[test]
+fn the_pierce_predicate_holds_on_slender_triangles() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("pierce_slender");
+    assert!(out.contains("PASS"), "{out}");
+}
+
 /// The Baraff-Witkin membrane's Hessian is the derivative of its gradient with
 /// the negative eigenvalues clamped. One projected in the wrong eigenbasis is
 /// still positive semidefinite, so nothing downstream reports it: it only turns

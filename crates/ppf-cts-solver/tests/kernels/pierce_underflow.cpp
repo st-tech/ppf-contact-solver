@@ -60,7 +60,7 @@ inline bool pierce_product_form(const T *e0, const T *e1,
         T r[3] = {(T(1) - t) * a0[0] + t * a1[0],
                   (T(1) - t) * a0[1] + t * a1[1],
                   (T(1) - t) * a0[2] + t * a1[2]};
-        return isect::point_triangle_inside(r, d1, d2);
+        return isect::point_triangle_inside(r, d1, d2, n);
     }
     return false;
 }

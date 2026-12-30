@@ -43,29 +43,43 @@ ISECT_HD inline T dot3(SM_THREAD const T *a, SM_THREAD const T *b) {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-// True if `p` lies inside the triangle `(0, d1, d2)`. 2x2 Gram (Cramer)
-// solve; degenerate (zero-area) triangles return false.
+// `((b - a) x (p - a)) . n`: which side of the line through `a` and `b` the
+// point `p` lies on, seen along `n`. Positive is the triangle's side for each
+// of its edges taken in order.
+template <class T>
+ISECT_HD inline T edge_side(SM_THREAD const T *a, SM_THREAD const T *b,
+                            SM_THREAD const T *p, SM_THREAD const T *n) {
+    T u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    T q[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+    T c[3] = {u[1] * q[2] - u[2] * q[1], u[2] * q[0] - u[0] * q[2],
+              u[0] * q[1] - u[1] * q[0]};
+    return dot3(c, n);
+}
+
+// True if `p`, projected along the normal `n = d1 x d2`, lies inside the
+// triangle `(0, d1, d2)` or on its boundary; degenerate (zero-area) triangles
+// return false.
+//
+// The test is one side-of-edge sign per edge. It must not be written as a 2x2
+// Gram solve for the barycentric weights: that forms
+// `|d1|^2 |d2|^2 - (d1.d2)^2`, which squares the conditioning, and in fp32 a
+// slender triangle then reports a point several micrometers outside it as
+// inside. Here each edge is measured by itself, so the error stays at the
+// rounding of the coordinates and no vertex is special.
+//
+// Credit: keqingsdog reported the false crossings with captured pairs and a
+// reproducer (GitHub issue #181).
 template <class T>
 ISECT_HD inline bool
 point_triangle_inside(SM_THREAD const T *p, SM_THREAD const T *d1,
-                      SM_THREAD const T *d2) {
-    T a00 = dot3(d1, d1);
-    T a01 = dot3(d1, d2);
-    T a11 = dot3(d2, d2);
-    T b0 = dot3(d1, p);
-    T b1 = dot3(d2, p);
-    T det = a00 * a11 - a01 * a01;
-    if (det == T(0)) {
+                      SM_THREAD const T *d2, SM_THREAD const T *n) {
+    if (n[0] == T(0) && n[1] == T(0) && n[2] == T(0)) {
         return false;
     }
-    T w0 = SM_DIV(a11 * b0 - a01 * b1, det);
-    T w1 = SM_DIV(a00 * b1 - a01 * b0, det);
-    T w2 = T(1) - w0 - w1;
-    T wmin = w0 < w1 ? w0 : w1;
-    wmin = wmin < w2 ? wmin : w2;
-    T wmax = w0 > w1 ? w0 : w1;
-    wmax = wmax > w2 ? wmax : w2;
-    return wmin >= T(0) && wmax <= T(1);
+    const T zero[3] = {T(0), T(0), T(0)};
+    return edge_side(zero, d1, p, n) >= T(0) &&
+           edge_side(d1, d2, p, n) >= T(0) &&
+           edge_side(d2, zero, p, n) >= T(0);
 }
 
 // True iff segment `(e0, e1)` strictly crosses triangle `(v0, v1, v2)`.
@@ -117,7 +131,7 @@ ISECT_HD inline bool edge_triangle_intersect(
         T r[3] = {(T(1) - t) * a0[0] + t * a1[0],
                   (T(1) - t) * a0[1] + t * a1[1],
                   (T(1) - t) * a0[2] + t * a1[2]};
-        return point_triangle_inside(r, d1, d2);
+        return point_triangle_inside(r, d1, d2, n);
     }
     return false;
 }

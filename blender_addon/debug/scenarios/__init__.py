@@ -146,6 +146,7 @@ from . import rig_log_decoding
 from . import rig_solver_log_format
 from . import rig_remote_kill_port_scope
 from . import rig_session_artifact_identity
+from . import rig_slender_pierce
 from . import server_smoke
 from . import upload_id_changes
 from . import bl_connect_linux_native
@@ -1357,6 +1358,7 @@ REGISTRY = {
     # neither Blender nor a solver, so it runs wherever the rig does.
     "rig_solver_log_format": rig_solver_log_format,
     "rig_session_artifact_identity": rig_session_artifact_identity,
+    "rig_slender_pierce": rig_slender_pierce,
 
     # The remote kill ends the server on the port it was given and no
     # other, checked against stand-in processes. Needs neither Blender nor
