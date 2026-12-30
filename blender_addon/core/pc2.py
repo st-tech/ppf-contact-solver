@@ -2132,10 +2132,17 @@ def release_hair_playback_before_step(*_args):
 def request_heal_after_step(*_args):
     """``undo_post`` / ``redo_post`` handler: bind again the caches
     :func:`release_hair_playback_before_step` took off, and show the current
-    frame on every curve and hair object again."""
-    from .frame_pump import ensure_modal_running, request_heal
+    frame on every curve and hair object again.
+
+    The heal is only requested here: the persistent tick starts the frame pump
+    for it. Starting the pump is an operator call, and one made from a step
+    handler makes Blender finish the button under the mouse while that button
+    still points at data the step freed, which crashed Blender on undoing a
+    node's value with the mouse over its field."""
+    # Credit: MaxsonRichards reported the crash and traced it to the undo
+    # handlers (GitHub issue #182).
+    from .frame_pump import request_heal
     request_heal()
-    ensure_modal_running()
     # A step that brought back curve or hair data rewound its points to the
     # step's pose, and the frame-change dedup would keep it there until the
     # frame moves.

@@ -670,6 +670,7 @@ from . import bl_tailor_tack
 from . import bl_tailor_weld_closed
 from . import bl_tailor_weld_run
 from . import bl_tailor_tack_clicks
+from . import bl_undo_over_node_field
 from . import bl_tailor_any_frame
 from . import bl_tailor_any_frame_part2
 from . import bl_tailor_any_frame_part3
@@ -1914,6 +1915,7 @@ REGISTRY = {
     "bl_tailor_kept_looks": bl_tailor_kept_looks,
     "bl_tailor_tack": bl_tailor_tack,
     "bl_tailor_tack_clicks": bl_tailor_tack_clicks,
+    "bl_undo_over_node_field": bl_undo_over_node_field,
     "bl_tailor_any_frame": bl_tailor_any_frame,
     "bl_tailor_any_frame_part2": bl_tailor_any_frame_part2,
     "bl_tailor_any_frame_part3": bl_tailor_any_frame_part3,
