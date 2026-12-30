@@ -35,7 +35,7 @@ OWN_JOB: dict[str, str] = {
 #
 GUARDS = (
     "poll_mesh_edit", "mesh_edit_refusal", "populate_refusal", "can_clean", "_no_scene_job",
-    "capture_refusal", "scene_job_refusal", "_bake_poll_refused",
+    "capture_refusal", "capture_start_refusal", "scene_job_refusal", "_bake_poll_refused",
     "solver_cache_delete_refusal",
     # Start From This Frame reads the solver too, so it waits for that as well.
     "start_frame_refusal",

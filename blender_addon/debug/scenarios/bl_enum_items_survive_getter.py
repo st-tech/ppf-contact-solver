@@ -1,4 +1,4 @@
-# File: scenarios/bl_pin_vgroup_enum_ref.py
+# File: scenarios/bl_enum_items_survive_getter.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later

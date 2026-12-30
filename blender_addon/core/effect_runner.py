@@ -387,6 +387,9 @@ class EffectRunner:
         # Data result store
         self._data_lock = threading.Lock()
         self._received_data: bytes | None = None
+        # Counts what arrives of a fetch's downloads, for its watchdog
+        # (``facade._watchdog_check``).
+        self.fetch_beats = 0
         self._exec_output: dict | None = None
 
     # -- public API --
@@ -2510,6 +2513,22 @@ class EffectRunner:
             self._received_data = data
         self._report(ReceiveDataComplete(data=data, command_id=command_id))
 
+    def _receive_fetch(self, path: str, interrupt_cb=None, progress_cb=None) -> bytes:
+        """Download one file of a fetch, counting each part as it arrives.
+
+        The bar moves only with the frame files, so a map or a Fluid
+        Simulator file that took long over a slow link left it standing, and
+        the watchdog failed a fetch whose bytes were still arriving.
+        """
+        def arrived(p, t):
+            self.fetch_beats += 1
+            if progress_cb:
+                progress_cb(p, t)
+
+        return self._backend.receive_data(
+            path, self._project_name, chunk_size=self._chunk_size,
+            progress_cb=arrived, interrupt_cb=interrupt_cb)
+
     def _count_remote_frames(self, root: str) -> int:
         """Discover the max frame index from vert_*.bin files on the remote.
 
@@ -2642,7 +2661,7 @@ class EffectRunner:
         if not self._backend or not self._project_name:
             return
         map_path = _server_join(self._backend, root, "session", "map.pickle")
-        map_data = self._backend.receive_data(map_path, self._project_name, chunk_size=self._chunk_size)
+        map_data = self._receive_fetch(map_path)
         # CBOR, as ``frontend/_scene_.py:export_fixed`` writes it. These bytes
         # come from the server, so they are never unpickled: unpickling runs
         # whatever code the sender put in them.
@@ -2656,7 +2675,7 @@ class EffectRunner:
         surface_map = {}
         smap_path = _server_join(self._backend, root, "session", "surface_map.pickle")
         try:
-            smap_data = self._backend.receive_data(smap_path, self._project_name, chunk_size=self._chunk_size)
+            smap_data = self._receive_fetch(smap_path)
         except Exception as e:
             if str(e) not in ("Server error: File not found",
                               f"File not found: {smap_path}"):
@@ -2687,9 +2706,7 @@ class EffectRunner:
             self._backend, root, "session", "display_pin_map.pickle",
         )
         try:
-            dpin_data = self._backend.receive_data(
-                dpin_path, self._project_name, chunk_size=self._chunk_size,
-            )
+            dpin_data = self._receive_fetch(dpin_path)
         except Exception as e:
             raise RuntimeError(
                 "display_pin_map.pickle could not be read from the session; a "
@@ -2708,8 +2725,7 @@ class EffectRunner:
         session has none."""
         path = _server_join(self._backend, root, "session", "bin", *name)
         try:
-            return self._backend.receive_data(
-                path, self._project_name, chunk_size=self._chunk_size)
+            return self._receive_fetch(path)
         except Exception as e:
             # As for surface_map.pickle: this one answer means there is none.
             if str(e) not in ("Server error: File not found",
@@ -2756,9 +2772,7 @@ class EffectRunner:
             raise RuntimeError("no folder was chosen for the Fluid Simulator's frames")
         path = _server_join(self._backend, root, "session", "output", f"fluid_{frame}.bin")
         try:
-            blob = self._backend.receive_data(
-                path, self._project_name, chunk_size=self._chunk_size,
-                interrupt_cb=interrupt_cb)
+            blob = self._receive_fetch(path, interrupt_cb)
         except Exception as e:
             raise RuntimeError(
                 f"fluid_{frame}.bin of the Fluid Simulator could not be read: {e}") from e
@@ -2874,11 +2888,7 @@ class EffectRunner:
                     "statistics_manifest.cbor",
                 )
                 try:
-                    statistics_manifest = self._backend.receive_data(
-                        manifest_path,
-                        self._project_name,
-                        chunk_size=self._chunk_size,
-                    )
+                    statistics_manifest = self._receive_fetch(manifest_path)
                 except Exception as exc:
                     # Sessions produced before timeline statistics remain
                     # fetchable. Their panel reports that a rerun is required.
@@ -2972,11 +2982,9 @@ class EffectRunner:
 
                 filename = f"vert_{i}.bin"
                 path = _server_join(self._backend, root, "session", "output", filename)
-                data = self._backend.receive_data(
-                    path, self._project_name, chunk_size=self._chunk_size,
-                    progress_cb=inner_progress if not only_latest else None,
-                    interrupt_cb=interrupt_cb,
-                )
+                data = self._receive_fetch(
+                    path, interrupt_cb,
+                    inner_progress if not only_latest else None)
                 vert = numpy.frombuffer(data, dtype=numpy.float32).reshape(-1, 3)
                 # The frame's display pins (see _decode_display_pin_map_cbor):
                 # one byte per block, set while the block is still pinned,
@@ -2991,11 +2999,7 @@ class EffectRunner:
                         self._backend, root, "session", "output",
                         f"display_pin_{i}.bin",
                     )
-                    dpin_data = self._backend.receive_data(
-                        dpin_path, self._project_name,
-                        chunk_size=self._chunk_size,
-                        interrupt_cb=interrupt_cb,
-                    )
+                    dpin_data = self._receive_fetch(dpin_path, interrupt_cb)
                     if len(dpin_data) != n_blocks + 12 * n_total:
                         raise ValueError(
                             f"display_pin_{i}.bin holds {len(dpin_data)} bytes, "
@@ -3022,12 +3026,8 @@ class EffectRunner:
                             "output",
                             "statistics_0.cbor",
                         )
-                        statistics_data.append(self._backend.receive_data(
-                            zero_path,
-                            self._project_name,
-                            chunk_size=self._chunk_size,
-                            interrupt_cb=interrupt_cb,
-                        ))
+                        statistics_data.append(self._receive_fetch(
+                            zero_path, interrupt_cb))
                         includes_statistics_zero = True
                     statistics_path = _server_join(
                         self._backend,
@@ -3036,12 +3036,8 @@ class EffectRunner:
                         "output",
                         f"statistics_{i}.cbor",
                     )
-                    statistics_data.append(self._backend.receive_data(
-                        statistics_path,
-                        self._project_name,
-                        chunk_size=self._chunk_size,
-                        interrupt_cb=interrupt_cb,
-                    ))
+                    statistics_data.append(self._receive_fetch(
+                        statistics_path, interrupt_cb))
                 fluid = None
                 if fluid_scene:
                     fluid = self._stage_fluid_frame(

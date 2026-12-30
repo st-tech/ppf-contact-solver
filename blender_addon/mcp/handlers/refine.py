@@ -45,7 +45,7 @@ def refine_shells(object_names: list[str] | None = None, max_increase: float = 3
 
     objects = _objects(object_names)
     before = refine_ops.triangles(objects)
-    with _selected_exactly(objects), hearing() as said:
+    with _selected_exactly(objects, "refine_shells"), hearing() as said:
         try:
             status = yield Press(bpy.ops.object.refine_shells, max_increase=max_increase)
         except RuntimeError as exc:
@@ -79,7 +79,7 @@ def restore_original_meshes(object_names: list[str] | None = None):
         _resolve_meshes(object_names) if object_names else refine_ops.held(bpy.context.scene))
     if not objects:
         raise MCPError("No object here has a refined mesh")
-    with _selected_exactly(objects), hearing() as said:
+    with _selected_exactly(objects, "restore_original_meshes"), hearing() as said:
         try:
             status = bpy.ops.object.restore_original_meshes("EXEC_DEFAULT", selected_only=True)
         except RuntimeError as exc:

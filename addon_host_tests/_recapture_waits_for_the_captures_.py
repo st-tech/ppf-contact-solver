@@ -54,7 +54,7 @@ def scene(monkeypatch):
             "core": {"__path__": []},
             "core.utils": {"redraw_all_areas": lambda context: None},
             "ui.dynamics.static_deform_ops": {
-                "capture_refusal": lambda kind: refusal,
+                "capture_start_refusal": lambda kind: refusal,
                 "collect_capturable_static_objects": lambda c, allow_eval=False: list(statics),
                 "start_capture_for_objects": static.start, "advance_capture": static.advance,
                 "finalize_capture": static.finalize, "cleanup_capture": static.cleanup},

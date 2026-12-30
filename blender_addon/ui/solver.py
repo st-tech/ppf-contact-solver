@@ -92,6 +92,7 @@ from .dynamics.pin_capture_ops import (
 from .dynamics.static_deform_ops import (
     capture_progress_snapshot,
     capture_refusal,
+    capture_start_refusal,
     is_capture_running,
     scene_job_refusal,
 )
@@ -2337,7 +2338,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         # groups needs a deformation capture. Cheap, draw-safe predicates
         # only: this runs on every panel redraw. The running-job test is the
         # one each capture's start refuses on.
-        refusal = capture_refusal("STATIC")
+        refusal = capture_start_refusal("STATIC")
         if refusal:
             cls.poll_message_set(refusal)
             return False

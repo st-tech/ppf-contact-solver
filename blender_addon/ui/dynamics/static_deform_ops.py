@@ -179,6 +179,16 @@ def capture_refusal(kind: str) -> str:
     return _resolve_refusal()
 
 
+def capture_start_refusal(kind: str) -> str:
+    """:func:`capture_refusal` for a capture asked for from outside, which
+    the passes and a graph's run also refuse between their steps. A job's
+    later phase asks :func:`capture_refusal` alone: the step that started it
+    has been answered by then."""
+    from ...nodes import passes
+
+    return passes.step_refusal() or capture_refusal(kind)
+
+
 def _resolve_refusal() -> str:
     """Why a job that reads the scene's meshes cannot start while Resolve
     Intersections or Resolve All moves them, or ""."""
@@ -238,8 +248,11 @@ def capture_clear_refusal() -> str:
     simulation and a Run's start write the solver caches and the shapes, not
     the captures, so they do not stand in the way. Clear All Deformations and
     clearing one object's capture, as buttons and as MCP tools, read this.
+    The passes and a graph's run refuse it between their steps.
     """
-    return capture_refusal("OTHER")
+    from ...nodes import passes
+
+    return passes.step_refusal() or capture_refusal("OTHER")
 
 
 def poll_capture_clear(cls) -> bool:
@@ -935,7 +948,7 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
 
     @classmethod
     def poll(cls, context):
-        refusal = capture_refusal("STATIC")
+        refusal = capture_start_refusal("STATIC")
         if refusal:
             cls.poll_message_set(refusal)
             return False

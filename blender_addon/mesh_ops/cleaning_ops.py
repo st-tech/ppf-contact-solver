@@ -804,7 +804,7 @@ def vertex_count_dependents(obj, members: MemberLookup | None = None) -> list[st
 # ---------------------------------------------------------------------------
 
 
-def mesh_edit_refusal() -> str:
+def mesh_jobs_refusal() -> str:
     """Why an edit that rewrites a mesh cannot run now, or "".
 
     A bake, a capture, an encode, Render Animation and a Resolve run read or
@@ -823,10 +823,19 @@ def mesh_edit_refusal() -> str:
     return capture_refusal("OTHER") or run_start_refusal()
 
 
-def poll_mesh_edit(cls) -> bool:
+def mesh_edit_refusal(*tools: str) -> str:
+    """:func:`mesh_jobs_refusal` for an edit asked for from outside, which
+    the passes and a graph's run also refuse between their steps. *tools* are
+    the pass steps that are this very edit (``passes.step_refusal``)."""
+    from ..nodes import passes
+
+    return passes.step_refusal(*tools) or mesh_jobs_refusal()
+
+
+def poll_mesh_edit(cls, *tools: str) -> bool:
     """The poll of an operator that rewrites a mesh: false, with the reason as
     its poll message, while :func:`mesh_edit_refusal` refuses."""
-    refusal = mesh_edit_refusal()
+    refusal = mesh_edit_refusal(*tools)
     if refusal:
         cls.poll_message_set(refusal)
         return False

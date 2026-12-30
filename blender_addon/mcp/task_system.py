@@ -134,6 +134,13 @@ def mcp_task_pending(task_id) -> bool:
         )
 
 
+def mcp_task_running(task_id) -> bool:
+    """Whether the call *task_id* is at work: taken off the queue and not yet
+    answered. False while it waits its turn, and once its result is ready."""
+    with _mcp_lock:
+        return task_id in _mcp_running
+
+
 def preparing_step(task_id) -> str:
     """The step of the scene encode the call *task_id* is in, and how full the
     panel's bar is, or "" while it is in none. Any thread.

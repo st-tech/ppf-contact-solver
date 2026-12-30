@@ -645,8 +645,8 @@ class OBJECT_OT_CapturePinDeformation(Operator):
 
     @classmethod
     def poll(cls, context):
-        from .static_deform_ops import capture_refusal
-        refusal = capture_refusal("PIN")
+        from .static_deform_ops import capture_start_refusal
+        refusal = capture_start_refusal("PIN")
         if refusal:
             cls.poll_message_set(refusal)
             return False

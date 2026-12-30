@@ -95,7 +95,8 @@ try:
     solver = __import__(pkg + ".ui.solver", fromlist=["SOLVER_OT_Run"])
     solves = [("run_simulation", {}), ("transfer_data", {}), ("update_params", {}),
               ("resume_simulation", {}), ("resume_simulation_from", {"frame": 1})]
-    passes._run = types.SimpleNamespace(state="RUNNING", task=None, tool="")
+    passes._run = types.SimpleNamespace(state="RUNNING", task=None, tool="",
+                                        at_work=lambda: False)
     held_back = [call(tool, args).get("message", "") for tool, args in solves]
     buttons = [bpy.ops.solver.run.poll(), bpy.ops.solver.transfer.poll(), bpy.ops.solver.update_params.poll()]
     passes._run = None

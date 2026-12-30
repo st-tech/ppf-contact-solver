@@ -1031,7 +1031,10 @@ def _watchdog_check() -> None:
     # The fetch is part of the key: an Abort and a new Fetch All accepted
     # between two ticks leave activity and progress as they were, and the new
     # fetch would inherit the time the old one had been stalled.
-    key = (s.fetch_id, s.activity, round(s.progress, 3))
+    # While downloading, the bytes that arrive are progress too: the bar
+    # stands still through the maps and the Fluid Simulator's files.
+    beats = runner.fetch_beats if s.activity == Activity.FETCHING else 0
+    key = (s.fetch_id, s.activity, round(s.progress, 3), beats)
     now = _time.monotonic()
     from . import client as _client
     if s.activity == Activity.APPLYING and _client.waiting_for_scene:

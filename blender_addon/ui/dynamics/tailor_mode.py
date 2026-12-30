@@ -2071,8 +2071,10 @@ class OBJECT_OT_TailorMode(Operator):
         return context.area is not None and context.area.type == "VIEW_3D" and has_addon_data(context.scene)
 
     def invoke(self, context, event):
-        if _live["session"] is not None and self.find:
-            session = _live["session"]
+        session = _live["session"]
+        # A second window can show another scene, which the mode's search
+        # would pass over for its own.
+        if session is not None and self.find and session.scene_uid == context.scene.session_uid:
             session.sync()
             session.find_suggestions()
             self._step(session, "find")

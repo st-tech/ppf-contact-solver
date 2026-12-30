@@ -1,4 +1,4 @@
-# File: scenarios/bl_pin_vgroup_enum_ref.py
+# File: scenarios/bl_allowance_note_cases.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later

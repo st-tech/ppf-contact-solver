@@ -1,4 +1,4 @@
-# File: scenarios/bl_blender_examples_part26.py
+# File: scenarios/bl_blender_examples_part28.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later

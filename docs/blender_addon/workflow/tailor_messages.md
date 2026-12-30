@@ -4,7 +4,7 @@
 
 | Message | When | What to do |
 | --- | --- | --- |
-| *Tailor mode is already running* | The mode is on. | Press Esc first. <!-- [feature] msg:OBJECT_OT_TailorMode.tailor_mode_is_already_running --> |
+| *Tailor mode is already running* | The mode is on. **Find Seams** also says it in a window that shows another scene than the mode's. | Press Esc first. <!-- [feature] msg:OBJECT_OT_TailorMode.tailor_mode_is_already_running --> |
 | *Tailor mode ended: ...* | Its 3D view closed or changed, the scene switched, or Edit or Sculpt Mode came on. | Start it again. |
 | *Tailor mode works in Object Mode* | Edit or Sculpt Mode is on. | Return to Object Mode. <!-- [feature] msg:OBJECT_OT_TailorMode.tailor_mode_works_in_object_mode --> |
 | *No Shell pieces to sew: put the cloth meshes in a Shell group* | No piece is in a Shell group. | Select the meshes and press **Cloth**. <!-- [feature] msg:OBJECT_OT_TailorMode.no_shell_pieces_to_sew_put --> |

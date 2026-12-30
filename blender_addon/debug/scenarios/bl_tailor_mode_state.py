@@ -37,7 +37,8 @@
 #   M. sewing_ends_notch_and_pleats: neither stays on for the next seam.
 #   N. undo_and_redo_are_blenders: each action is one step, and the picks, the
 #      notches and the seams follow undo and redo. Find shows ghosts, also from
-#      the button while the mode runs.
+#      the button while the mode runs; pressed where another scene is shown,
+#      it is refused.
 #   O. sewn_seam_is_edited: a click selects a seam, in the panel too, and the
 #      panel's choice comes back; notches, direction, ease, pleats and fold go
 #      to that seam at once; the fold arc is dragged and flipped. Fold welds
@@ -770,12 +771,19 @@ try:
         bpy.ops.ed.redo()
         forth.append(now())
     session.suggestions = []
-    from_button = tm.OBJECT_OT_TailorMode.invoke(
-        NS(find=True, _step=op._step, report=op.report), None, None)
+    button = NS(find=True, _step=op._step, report=op.report)
+    # A second window can show another scene while the mode runs on this one.
+    elsewhere = bpy.data.scenes.new("Elsewhere")
+    from_elsewhere = tm.OBJECT_OT_TailorMode.invoke(button, NS(scene=elsewhere), None)
+    searched_elsewhere = len(session.suggestions)
+    bpy.data.scenes.remove(elsewhere)
+    from_button = tm.OBJECT_OT_TailorMode.invoke(button, NS(scene=bpy.context.scene), None)
     mcp_check(result, "N_undo_and_redo_are_blenders",
               states == want and back == want[-2::-1] and forth == want[1:]
-              and from_button == {"FINISHED"} and len(session.suggestions) > 0,
-              {"states": states, "back": back, "forth": forth, "button": sorted(from_button)})
+              and from_button == {"FINISHED"} and len(session.suggestions) > 0
+              and from_elsewhere == {"CANCELLED"} and searched_elsewhere == 0,
+              {"states": states, "back": back, "forth": forth, "button": sorted(from_button),
+               "elsewhere": [sorted(from_elsewhere), searched_elsewhere]})
     tm._remove_draw()
 
 except Exception as exc:

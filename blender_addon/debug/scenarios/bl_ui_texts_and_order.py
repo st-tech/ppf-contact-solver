@@ -1,4 +1,4 @@
-# File: scenarios/bl_pin_vgroup_enum_ref.py
+# File: scenarios/bl_ui_texts_and_order.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later

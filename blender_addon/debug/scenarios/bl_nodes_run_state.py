@@ -20,7 +20,10 @@
 #   J. an_ok_of_apply_writes_only_what_was_shown.
 #   K. a_map_of_a_deleted_graph_is_taken_off.
 #   L. between_two_steps_nothing_else_takes_the_solver: a button or a tool is
-#      refused while a run waits, and accepted once it is stopped.
+#      refused while a run waits, and accepted once it is stopped. Captures,
+#      Resolve and mesh edits are among them.
+#   M. a_call_not_at_work_lets_nothing_in: a step's call still queued, or
+#      answered and not collected, refuses as between two steps.
 #
 # No server, no solver.
 
@@ -45,6 +48,7 @@ _CHECKS = (
     "J_an_ok_of_apply_writes_only_what_was_shown",
     "K_a_map_of_a_deleted_graph_is_taken_off",
     "L_between_two_steps_nothing_else_takes_the_solver",
+    "M_a_call_not_at_work_lets_nothing_in",
 )
 
 _DRIVER_BODY = r"""
@@ -249,9 +253,14 @@ try:
     bake_ops, solver_ui = mod("ui.dynamics.bake_ops"), mod("ui.solver")
     transfer = mod("ui.dynamics.static_deform_ops")
 
+    resolve, cleaning = mod("mesh_ops.intersection_ops"), mod("mesh_ops.cleaning_ops")
+
     def reasons():
         return [bake_ops._bake_refusal(), solver_ui.solver_cache_delete_refusal(),
-                transfer.scene_job_refusal(), str(tool("bake_all_animation").get("message"))]
+                transfer.scene_job_refusal(), str(tool("bake_all_animation").get("message")),
+                transfer.capture_start_refusal("STATIC"), transfer.capture_start_refusal("PIN"),
+                transfer.capture_clear_refusal(), resolve.resolve_start_refusal(),
+                cleaning.mesh_edit_refusal()]
 
     actions.start(tree_mod.find_tree("Waiting"))
     drive(8)
@@ -262,6 +271,22 @@ try:
     record("L_between_two_steps_nothing_else_takes_the_solver",
            all(taken in r for r in held) and not any(taken in r for r in after),
            {"held": held, "after": after})
+
+    passes = mod("nodes.passes")
+    actions.start(chain("Queued", ["set_current_frame"]), actions.Plan(
+        [{"node": "s0", "kind": "action", "tool": "set_current_frame", "until": "", "args": {"frame": 1}}]))
+    for _ in range(12):
+        if actions._run.task is not None:
+            break
+        actions._run.tick()
+    queued = passes.step_refusal()
+    tasks.process_mcp_tasks()
+    answered = passes.step_refusal()
+    posted = actions._run.task is not None
+    said = drive()
+    record("M_a_call_not_at_work_lets_nothing_in",
+           posted and taken in queued and taken in answered and said["state"] == "FINISHED",
+           {"queued": queued, "answered": answered, "status": said})
 except Exception as exc:
     failed(exc)
 """

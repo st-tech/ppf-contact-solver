@@ -1,4 +1,4 @@
-# File: scenarios/bl_undo_over_node_field.py
+# File: scenarios/bl_undo_over_panel_timers.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later

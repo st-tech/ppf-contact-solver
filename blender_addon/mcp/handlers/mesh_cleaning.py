@@ -77,20 +77,20 @@ def _resolve_meshes(object_names: list[str]) -> list:
     return objects
 
 
-def _refuse_scene_job() -> None:
+def _refuse_scene_job(*tools: str) -> None:
     """Refuse while a bake, a capture, an encode, Render Animation or a Resolve
     run reads or moves the scene's meshes across timer ticks. The cleaning and
     Resolve operators' polls fail then, which bpy.ops would report only as an
     incorrect context."""
     from ...mesh_ops.cleaning_ops import mesh_edit_refusal
 
-    reason = mesh_edit_refusal()
+    reason = mesh_edit_refusal(*tools)
     if reason:
         raise MCPError(reason)
 
 
 @contextlib.contextmanager
-def _selected_exactly(objects):
+def _selected_exactly(objects, *tools: str):
     """Select exactly *objects* for the duration, then restore.
 
     The cleaning operators read ``context.selected_objects``, and their poll
@@ -112,7 +112,7 @@ def _selected_exactly(objects):
     and it runs while an error is propagating, so raising there would replace
     the reason the call failed.
     """
-    _refuse_scene_job()
+    _refuse_scene_job(*tools)
     view_layer = bpy.context.view_layer
 
     # Settle the view layer before reading anything off it. Both the membership

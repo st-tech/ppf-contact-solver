@@ -3098,8 +3098,8 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     # The button's own poll names the job in the way; bpy.ops would give only
     # "poll() failed" with the operator's name. Asked before the sampling
     # below, which steps the timeline under that very job.
-    from ...ui.dynamics.static_deform_ops import capture_refusal
-    refusal = capture_refusal("STATIC")
+    from ...ui.dynamics.static_deform_ops import capture_start_refusal
+    refusal = capture_start_refusal("STATIC")
     if refusal:
         raise MCPError(refusal)
 
@@ -3322,8 +3322,8 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
 
     pin_index = _resolve_pin_index(group, pin_item)
     group_index = get_group_index_by_uuid(group_uuid)
-    from ...ui.dynamics.static_deform_ops import capture_refusal
-    refusal = capture_refusal("PIN")
+    from ...ui.dynamics.static_deform_ops import capture_start_refusal
+    refusal = capture_start_refusal("PIN")
     if refusal:
         raise MCPError(refusal)
     with hearing() as said:
@@ -3859,11 +3859,11 @@ def recapture_all_deformations():
     Refused during a capture (static or pin), bake, scene encode, Render Animation, Resolve Intersections run, fetch, or simulation (running or starting).
     Also refused when nothing in an active group needs a capture.
     """
-    from ...ui.dynamics.static_deform_ops import capture_refusal
+    from ...ui.dynamics.static_deform_ops import capture_start_refusal
     from ...ui.solver import SOLVER_OT_RecaptureAllDeformations
 
     # The poll's own first test, so the reply names the job in the way.
-    refusal = capture_refusal("STATIC")
+    refusal = capture_start_refusal("STATIC")
     if refusal:
         raise MCPError(refusal)
     if not SOLVER_OT_RecaptureAllDeformations.poll(bpy.context):

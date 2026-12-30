@@ -40,10 +40,15 @@ class World:
         self.fetched, self.cancelled = 4, 0
         self.refined, self.animated, self.wanted = [], False, [1]
         self.lost = ""
+        self.at_work = set()
         self.shells = {"id-a": SimpleNamespace(name="A")}
         self.com = SimpleNamespace(
             info=SimpleNamespace(status=Status.READY), server_error="",
             is_connected=lambda: True, is_server_running=lambda: True)
+
+    def at(self, task):
+        """Whether the call *task* is at work, not queued or answered."""
+        return task in self.at_work
 
     def post(self, tool, args, local=False):
         self.calls.append((tool, args))
@@ -94,7 +99,8 @@ def played(monkeypatch):
         frame_count=5, convert_fetched_frames_to_list=lambda: list(range(world.fetched)))))
     module(PKG + ".nodes.graph", GraphError=ValueError, shown_node=str)
     module(PKG + ".mcp.task_system", post_mcp_task=world.post, try_get_mcp_result=world.result,
-           cancel_mcp_task=world.cancel, drop_mcp_task=world.cancel)
+           cancel_mcp_task=world.cancel, drop_mcp_task=world.cancel,
+           mcp_task_running=world.at)
     for name in ("guard", "actions", "passes"):
         spec = importlib.util.spec_from_file_location(f"{PKG}.nodes.{name}", NODES / f"{name}.py")
         made = importlib.util.module_from_spec(spec)
@@ -258,7 +264,10 @@ def test_the_passes_keep_the_solver_between_their_steps(played):
     assert step_refusal() == ""
     played.passes.start(played.scene, 2, 3.0)
     assert step_refusal("run_simulation") == "The passes are running"
-    turn(played, lambda now: bool(played.calls) and played.passes.in_step("transfer_data"), count=50)
+    turn(played, lambda now: bool(played.calls) and played.passes._run.task == "transfer_data", count=50)
+    # Still queued, its call lets nothing in.
+    assert step_refusal("transfer_data") == "The passes are running"
+    played.at_work = {"transfer_data"}
     assert step_refusal("transfer_data") == "" and step_refusal("run_simulation") and step_refusal()
     played.passes.abandon()
     assert step_refusal() == ""
@@ -311,14 +320,38 @@ def test_a_graphs_run_keeps_the_solver_between_its_steps(played):
     actions._run = run
     # Between two steps nothing may edit or ask the solver, whatever the tool.
     assert played.passes.step_refusal() == refused and played.passes.step_refusal("transfer_data") == refused
-    # The step's own call goes through the operators its tool is made of.
+    # Its call still queued, or answered and not collected: a click can come.
     run.task = "posted"
+    assert played.passes.step_refusal() == refused
+    # At work, it goes through the operators its tool is made of.
+    played.at_work = {"posted"}
     assert played.passes.step_refusal() == played.passes.step_refusal("transfer_data") == ""
     run.task = None
     # Passes a step started allow their own steps, and nothing else.
     played.passes._run = played.passes.Passes(played.scene, played.passes._steps(2, 2.0), [])
     played.passes._run.task, played.passes._run.tool = "posted", "transfer_data"
+    played.at_work = set()
+    assert played.passes.step_refusal("transfer_data") == "The passes are running"
+    played.at_work = {"posted"}
     assert played.passes.step_refusal("transfer_data") == ""
     assert played.passes.step_refusal("run_simulation") == "The passes are running"
     run.state = played.passes._run.state = "FINISHED"
     assert played.passes.step_refusal() == ""
+
+
+def test_only_a_capture_jobs_own_start_asks_past_the_passes():
+    """A poll or a tool that asks ``capture_refusal`` for a capture would let
+    it start between the steps of the passes or of a graph's run.
+    ``capture_start_refusal`` is what they ask."""
+    past = []
+    for path in sorted(NODES.parent.rglob("*.py")):
+        if "debug" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for call in ast.walk(node):
+                if (isinstance(call, ast.Call) and getattr(call.func, "id", getattr(call.func, "attr", "")) == "capture_refusal"
+                        and call.args and getattr(call.args[0], "value", None) in ("STATIC", "PIN")):
+                    past.append((path.name, node.name))
+    assert sorted(set(past)) == [("pin_capture_ops.py", "_start_job"), ("static_deform_ops.py", "_start_job")]

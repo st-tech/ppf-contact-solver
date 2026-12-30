@@ -140,9 +140,11 @@ def resolve_start_refusal() -> str:
     operators' polls and their MCP tools read this.
     """
     from ..ui.dynamics.static_deform_ops import capture_refusal
+    from ..nodes import passes
     from ..ui.solver import frames_arriving_refusal
 
-    return capture_refusal("OTHER") or frames_arriving_refusal()
+    # Between the steps of the passes or of a graph's run the solver is idle.
+    return passes.step_refusal() or capture_refusal("OTHER") or frames_arriving_refusal()
 
 
 def _no_scene_job() -> bool:

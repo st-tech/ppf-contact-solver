@@ -155,7 +155,7 @@ def stop() -> str:
 
 def in_step(tool: str) -> bool:
     """Whether the step under way of the passes called *tool*."""
-    return running() and _run.task is not None and _run.tool == tool
+    return running() and _run.at_work() and _run.tool == tool
 
 
 def status() -> dict:

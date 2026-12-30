@@ -45,7 +45,7 @@ from ..models.groups import (
     iterate_active_object_groups,
 )
 from . import finished_ops, seam_ops, snap_ops
-from .cleaning_ops import edit_mode_refusal, mesh_edit_refusal, poll_mesh_edit, refresh_pin_vg_hashes
+from .cleaning_ops import edit_mode_refusal, mesh_jobs_refusal, poll_mesh_edit, refresh_pin_vg_hashes
 
 # The most triangles, in times those of the coarse mesh.
 MAX_INCREASE = 3.0
@@ -175,7 +175,7 @@ def refusal(scene) -> str:
     """Why no mesh can be refined or put back now, or ""."""
     from ..ui.solver import solver_cache_delete_refusal
 
-    return linked_scene_reason(scene) or mesh_edit_refusal() or solver_cache_delete_refusal()
+    return linked_scene_reason(scene) or mesh_jobs_refusal() or solver_cache_delete_refusal()
 
 
 def _own_refusal(objects) -> str:
@@ -973,13 +973,7 @@ class OBJECT_OT_RefineShells(SteppedOperator, Operator):
 
     @classmethod
     def poll(cls, context):
-        from ..nodes import passes
-
-        reason = passes.step_refusal("refine_shells")
-        if reason:
-            cls.poll_message_set(reason)
-            return False
-        return poll_mesh_edit(cls) and _poll(cls, context, chosen(context))
+        return poll_mesh_edit(cls, "refine_shells") and _poll(cls, context, chosen(context))
 
     def steps(self, context, job):
         from ..models.console import console
@@ -1020,12 +1014,10 @@ class OBJECT_OT_RestoreOriginalMeshes(Operator):
 
     @classmethod
     def poll(cls, context):
-        from ..nodes import passes
-
-        if not poll_mesh_edit(cls):
+        if not poll_mesh_edit(cls, "restore_original_meshes"):
             return False
         reason = "" if held(context.scene) else iface_("No object here has a refined mesh")
-        reason = passes.step_refusal("restore_original_meshes") or reason or refusal(context.scene)
+        reason = reason or refusal(context.scene)
         if reason:
             cls.poll_message_set(reason)
         return not reason

@@ -212,7 +212,7 @@ def test_the_fetch_watchdog_keys_its_stall_by_fetch():
 
     src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "facade.py").read_text(encoding="utf-8")
     body = src[src.index("def _watchdog_check"):src.index("def _persistent_tick")]
-    assert "key = (s.fetch_id, s.activity, round(s.progress, 3))" in body
+    assert "key = (s.fetch_id, s.activity, round(s.progress, 3), beats)" in body
 
 
 def test_a_manifest_error_on_load_still_reports_the_scenes_that_failed_to_migrate():

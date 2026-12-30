@@ -23,7 +23,7 @@ def recapture_all_now(context) -> tuple[int, int]:
     from . import pin_capture_ops as pc
     from . import static_deform_ops as sd
 
-    refusal = sd.capture_refusal("STATIC")
+    refusal = sd.capture_start_refusal("STATIC")
     if refusal:
         raise ValueError(refusal)
     statics = sd.collect_capturable_static_objects(context, allow_eval=True)

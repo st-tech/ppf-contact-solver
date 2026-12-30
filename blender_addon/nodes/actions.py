@@ -396,6 +396,12 @@ class Steps:
         self.waiting = ""
         self.before: dict = {}
 
+    def at_work(self) -> bool:
+        """Whether the call of a step is at work now."""
+        from ..mcp.task_system import mcp_task_running
+
+        return self.task is not None and mcp_task_running(self.task)
+
     def busy(self) -> str:
         """The work the next step waits for, or ""."""
         return under_way()
@@ -718,17 +724,19 @@ def stop_work(encoding: bool) -> str:
 def step_refusal() -> str:
     """Why a graph's run forbids an edit or a solver request now, or "": it is
     between two steps, or waiting out what one started. A step's own call may
-    go through whatever operators its tool is made of."""
+    go through whatever operators its tool is made of, while it is at work. A
+    call still queued, or answered and not yet collected, is between steps: a
+    button can be clicked then."""
     from ..i18n.text import iface_
 
-    if not running() or _run.task is not None:
+    if not running() or _run.at_work():
         return ""
     return iface_("The actions of a node graph are running")
 
 
 def in_step(tool: str) -> bool:
     """Whether the step under way of a graph's run called *tool*."""
-    return running() and _run.task is not None and _run.tool == tool
+    return running() and _run.at_work() and _run.tool == tool
 
 
 def running_node(tree_name: str) -> str:
