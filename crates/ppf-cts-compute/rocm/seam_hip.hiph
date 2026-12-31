@@ -243,9 +243,9 @@ constexpr unsigned simd_width = SEAM_HIP_WAVEFRONT;
 
 // GENERIC OVER THE SHUFFLED TYPE, because a lane shuffle moves a value between
 // lanes and does not care what the value means. It must stay generic, or a
-// body it already serves stops compiling. `warp_reduce` (primitives/reduce.kernel.cpp) is the caller that
-// needs it: it is a template over the reduced type and shuffles that type
-// itself.
+// body it already serves stops compiling. `block_sum` and `lane_reduce_add`
+// below need it: they are templates over the reduced type and shuffle that
+// type itself.
 //
 // Routing a wider type through an `unsigned` parameter instead would be a
 // silent wrong answer rather than a compile error: a float argument would

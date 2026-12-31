@@ -49,7 +49,7 @@ Purple dashed arrows carry TCP to `ppf-cts-server` through an SSH tunnel.
    It checks the container exists and starts it if
    stopped. See
    {ref}`When Connect is unavailable <connect-unavailable>`.
-8. Click **Start Server on Remote**. The button reads **Server Starting...**.
+8. Click **Start Server**. The button reads **Server Starting...**.
    Within 16 seconds, the status reads
    *Status: Waiting for Data* (for a server with no scene yet).
 
@@ -65,8 +65,8 @@ container.
 - **GPU** dropdown: on **GPU**. Lists the container's `nvidia-smi` devices. Its
   refresh button relists GPUs and builds.
 
-Both lists are read at **Connect**; choices apply at **Start Server on
-Remote**. See {ref}`Choosing the build <choosing-the-build>` and
+Both lists are read at **Connect**; choices apply at **Start Server
+**. See {ref}`Choosing the build <choosing-the-build>` and
 {ref}`Picking a GPU <gpu-picker>`.
 
 ## Setup - Command Mode
@@ -79,7 +79,7 @@ Remote**. See {ref}`Choosing the build <choosing-the-build>` and
 3. Set **Container** and **Container Path**, as in Custom mode. Neither is read
    from the command.
 4. Set **Project Name** and **Docker Port**.
-5. Click **Connect**, then **Start Server on Remote**.
+5. Click **Connect**, then **Start Server**.
 
 Only the host, port, user, key path, and jump hosts come from the command.
 
@@ -127,7 +127,7 @@ uses an SSH tunnel to `localhost:<Docker Port>` on the remote host.
 
 **Port publication check**
 
-Before **Start Server on Remote** the add-on runs this on the remote host:
+Before **Start Server** the add-on runs this on the remote host:
 
 ```sh
 docker port <container> <port>

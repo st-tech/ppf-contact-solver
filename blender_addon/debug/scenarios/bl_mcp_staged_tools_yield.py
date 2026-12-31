@@ -206,7 +206,7 @@ def setup_scene():
         resumed.append(from_frame), True)[-1]
     utils.duplicate_face_steps = slowed("geometry", utils.duplicate_face_steps)
     for name in ("_encode_scene_params", "_encode_group_params",
-                 "_encode_pin_config", "encode_param_anim",
+                 "_encode_pin_config_steps", "encode_param_anim",
                  "_encode_invisible_colliders"):
         setattr(params_mod, name, slowed("params", getattr(params_mod, name)))
 

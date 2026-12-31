@@ -46,7 +46,7 @@ Then, in the Connection box:
 6. Click **Connect**. It starts a stopped container. It fails if the daemon is <!-- [feature] op:ssh.run_command -->
    unreachable, the container is missing, or the port is unpublished. See
    {ref}`When Connect is unavailable <connect-unavailable>`.
-7. Click **Start Server on Remote**. The button reads **Server Starting...**. <!-- [feature] op:ssh.start_server -->
+7. Click **Start Server**. The button reads **Server Starting...**. <!-- [feature] op:ssh.start_server -->
    Within 16 seconds, the status reads
    *Status: Waiting for Data* (for a server with no scene yet).
 
@@ -76,7 +76,7 @@ outline) stays grayed out until the install finishes.
   refresh button relists GPUs and builds.
 
 The README image has a GPU build and a CPU build, so both devices work. Choices
-apply at **Start Server on Remote**. See
+apply at **Start Server**. See
 {ref}`Choosing the build <choosing-the-build>` and
 {ref}`Picking a GPU <gpu-picker>`.
 

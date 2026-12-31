@@ -84,7 +84,10 @@ class StitchLineItem(bpy.types.PropertyGroup):
 def register():
     bpy.utils.register_class(StitchLineItem)
     bpy.types.Object.ppf_stitch_lines = CollectionProperty(type=StitchLineItem)
-    bpy.types.Object.ppf_stitch_lines_index = IntProperty(default=0, options=set())
+    bpy.types.Object.ppf_stitch_lines_index = IntProperty(
+        name="Selected Stitch Line",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=set())
 
 
 def unregister():

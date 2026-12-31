@@ -112,7 +112,7 @@ It holds a warning row, the ops list and the editor for the selected op:
    - The eye (off by default) previews the op: an arrow (**Move By**), circle
      with sweep arc (**Spin**) or per-vertex arrows (**Scale**).
    - **Add Static Op** (plus) offers **Move By**, **Spin** and **Scale**. <!-- [feature] op:object.add_static_op -->
-     **Remove Static Op** (minus) and **Move Static Op** (arrows) edit the list. <!-- [feature] list:OBJECT_UL_StaticOpsList -->
+     **Remove Static Op** (minus) and **Move Static Op** (arrows) edit the list. <!-- [feature] list:OBJECT_UL_StaticOpsList --> <!-- [feature] prop:AssignedObject.static_ops_index -->
      They stay lit but do nothing without a target. <!-- [feature] op:object.remove_static_op --> <!-- [feature] op:object.move_static_op -->
    - [MCP](../../integrations/mcp.md)
      `set_viewport_preview(group_uuid, object_name, static_op_index, show)` sets
@@ -141,8 +141,8 @@ Order and timing:
 - Ops on a keyframed object are kept, with a status bar warning. They apply once
   the keyframes are removed or do not move it.
 
-**Press Transfer after any op change or new capture.** **Update Params on
-Remote** is not enough.
+**Press Transfer after any op change or new capture.** **Update Params
+** is not enough.
 
 ## Armature-Driven Static Objects
 
@@ -476,7 +476,7 @@ UI and MCP frames are Blender frames. Solver seconds are
   is off. It is multiplied by **Time Scale** (see
   [Scene Parameters](../params/scene.md)).
 
-Changing **Time Scale** or FPS needs only **Update Params on Remote**. Changing
+Changing **Time Scale** or FPS needs only **Update Params**. Changing
 any op field, the op list or the **Starting Frame** needs a full **Transfer**.
 
 **Where ops are stored**

@@ -206,6 +206,8 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0, defer=False):
             continue
         from ....core.uuid_registry import resolve_pin
         for pin_ref in group.pin_vertex_groups:
+            if not len(pin_ref.operations):
+                continue
             has_visible = any(
                 op.show_overlay for op in pin_ref.operations
             )

@@ -164,6 +164,11 @@ pub struct AssembleOutput {
     pub sphere_vertices: Vec<SphereVertexEntry>,
     pub n_sphere_total: usize,
     pub first_sphere: Option<(usize, usize)>,
+    /// One vertex of each element of the first reported pair, in the combined
+    /// namespace (dynamic vertices, then static ones). The caller knows which
+    /// object a vertex belongs to and names it in the refusal.
+    pub first_self_pair: Option<(u32, u32)>,
+    pub first_offset_pair: Option<(u32, u32)>,
     pub combined_message: String,
     /// Allow Existing Intersections: the vertex links, flat `[u0, v0, ...]`
     /// with `u < v`, in the COMBINED namespace (the dynamic vertices, then the
@@ -418,7 +423,10 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
     // so an intra-rigid-body self-intersection is tolerated while rigid-vs-
     // anything-else is still reported. An empty `tri_body_id` (no PDRD
     // bodies in the scene) collapses to all-zeros = the old behavior.
-    if n_tris > 0 {
+    // The static triangles count too: a rod can cross a STATIC collider in a
+    // scene that holds no dynamic triangle.
+    // Credit: keqingsdog reported it and found the skipped scan (issue #183).
+    if n_tris > 0 || n_static_verts > 0 {
         let dyn_body_id: Vec<i32> = if input.tri_body_id.is_empty() {
             vec![0; n_tris]
         } else {
@@ -523,6 +531,8 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
                 .as_mut()
                 .is_some_and(|l| l.link_if_covered(&tri_of(ti), &tri_of(tj)));
             if !linked {
+                out.first_self_pair
+                    .get_or_insert((tri_of(ti)[0], tri_of(tj)[0]));
                 pairs.push((ti, tj));
             }
         }
@@ -532,6 +542,7 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
                 .as_mut()
                 .is_some_and(|l| l.link_if_covered(&rod, &tri_of(tj)));
             if !linked {
+                out.first_self_pair.get_or_insert((rod[0], tri_of(tj)[0]));
                 pairs.push((-1, tj));
             }
         }
@@ -634,6 +645,8 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
         if !pairs.is_empty() {
             out.has_contact_offset_violation = true;
             out.n_contact_offset_total = pairs.len();
+            out.first_offset_pair =
+                Some((element_of(pairs[0].0)[0], element_of(pairs[0].1)[0]));
             for &(ei, ej) in pairs.iter().take(100) {
                 let ei_is_tri = (ei as usize) < n_tris;
                 let ej_is_tri = (ej as usize) < n_tris;
@@ -809,15 +822,21 @@ pub fn fixed_scene_assemble(input: AssembleInput<'_>) -> Result<AssembleOutput, 
     if out.has_wall_violation {
         if let Some((vi, wi, signed)) = out.first_wall {
             messages.push(format!(
-                "{} vertices violate wall constraints. First: vertex {}, {:.6} units wrong side of wall {}.",
-                out.n_wall_total, vi, -signed, wi,
+                "{} vertices violate wall constraints. First: vertex {}, {}. Every vertex has to start clear of a wall, on the side its normal points to.",
+                out.n_wall_total,
+                vi,
+                if signed < 0.0 {
+                    format!("{:.6} units wrong side of wall {wi}", -signed)
+                } else {
+                    format!("touching wall {wi}")
+                },
             ));
         }
     }
     if out.has_sphere_violation {
         if let Some((vi, si)) = out.first_sphere {
             messages.push(format!(
-                "{} vertices violate sphere constraints. First: vertex {}, sphere {}.",
+                "{} vertices violate sphere constraints. First: vertex {}, sphere {}. Every vertex has to start clear of a sphere, neither inside nor touching it.",
                 out.n_sphere_total, vi, si,
             ));
         }
@@ -1546,6 +1565,41 @@ mod tests {
             assert!(pair[0] < 3 && (3..6).contains(&pair[1]), "{pair:?}");
         }
         assert_eq!(out.start_links.len(), 2 * 9);
+    }
+
+    // A rod segment piercing the STATIC triangle, in a scene with no dynamic
+    // triangle at all (issue #183).
+    const PIERCING_ROD: [f64; 6] = [1.0, -0.5, 0.5, 1.0, 0.5, 0.5];
+
+    fn rod_through_static<'a>(allow: Option<&'a [bool]>) -> AssembleInput<'a> {
+        AssembleInput {
+            vert_dmap: &[0; 2],
+            vert_local: &PIERCING_ROD,
+            displacement: &[0.0; 3],
+            rod: &[0, 1],
+            rod_is_collider: &[false],
+            static_verts: Some(&CROSSING_T[..9]),
+            static_tris: Some(&[0, 1, 2]),
+            vert_allow_existing: allow,
+            ..empty_input()
+        }
+    }
+
+    #[test]
+    fn a_rod_through_a_static_collider_is_reported_without_dynamic_triangles() {
+        let out = fixed_scene_assemble(rod_through_static(None)).unwrap();
+        assert!(out.has_self_intersection);
+        assert_eq!(out.n_rod_tri, 1);
+        // Static vertex s is combined index 2 + s.
+        assert_eq!(out.first_self_pair, Some((0, 2)));
+    }
+
+    #[test]
+    fn an_opted_in_rod_through_a_static_collider_links_without_dynamic_triangles() {
+        let out = fixed_scene_assemble(rod_through_static(Some(&[true; 2]))).unwrap();
+        assert!(!out.has_self_intersection, "{}", out.combined_message);
+        assert_eq!(out.n_start_link_pairs, 1);
+        assert_eq!(out.start_links.len(), 2 * 6);
     }
 
     // Two parallel triangles 0.01 apart: too close for offsets summing to

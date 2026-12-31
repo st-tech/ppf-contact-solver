@@ -196,15 +196,17 @@ shell_bend_angle(const Vec3f &v0,
     const float z1_norm = z1.norm();
     const Vec3f binormal_cross = z0.cross(z1);
     const float binormal_cross_norm = binormal_cross.norm();
-    if (z0_norm <= 1.0e-9f || z1_norm <= 1.0e-9f ||
-        binormal_cross_norm <= 1.0e-9f * z0_norm * z1_norm) {
+    if (z0_norm <= 1.0e-9f || z1_norm <= 1.0e-9f) {
         return true;
     }
-    const Vec3f binormal =
-        shell_bend_divide_vector(binormal_cross,
-                                     binormal_cross_norm);
+    // THE BINORMAL IS THE EDGE. `z0` and `z1` are both perpendicular to it, so
+    // their cross product lies along it and only its sign is needed. Of a flat
+    // hinge the product is rounding: normalized, it points anywhere, and the
+    // Hessian built on it loses the bending stiffness. Either sign serves
+    // there, since it cancels in every mode.
     const float geometry_sign =
-        binormal.dot(tangent) >= 0.0f ? 1.0f : -1.0f;
+        binormal_cross.dot(tangent) >= 0.0f ? 1.0f : -1.0f;
+    const Vec3f binormal = geometry_sign * tangent;
     const float angle_difference = bend_angle_deviation(angle, rest_angle);
 
     Mat12x12f paper_hessian = Mat12x12f::Zero();
@@ -284,8 +286,12 @@ shell_bend_angle(const Vec3f &v0,
         (fmath::div(z1_norm, z0_norm) - fmath::div(z0_norm, z1_norm)) * cosine;
     const float alpha =
         0.5f * (-beta + fmath::sqrt(beta * beta + 4.0f));
+    // The two modes along the edge fade as the sine of the angle, while the
+    // rounding of `angle / sine` grows as one over it. They cross at the root
+    // of the fp32 epsilon, below which both modes are left out.
     const float inverse_sine_angle =
-        fmath::div(signed_angle_difference, sine);
+        sine > 3.4526698e-4f ? fmath::div(signed_angle_difference, sine)
+                             : 0.0f;
     shell_bend_accumulate_f_mode(
         inverse_sine_angle *
             (fmath::div(cosine, z1_norm * z1_norm) -

@@ -15,6 +15,8 @@ import math
 
 import numpy as np
 
+from .numpy_mesh_utils import edge_vertex_indices
+
 # The INT attribute of the mesh that holds, on each edge, its line id (0: none).
 ATTRIBUTE = "ppf_stitch_line"
 # Point attribute: 1 on a vertex that cutting a line added.
@@ -85,6 +87,8 @@ def parse_runs(value) -> list:
 def across_cuts(mesh, edges) -> np.ndarray:
     """The edges ``(N, 2)`` with each one that a stitch line has cut across
     replaced by its parts. One that is no edge for another reason stays as it is."""
+    if mesh.attributes.get(CUT) is None:
+        return np.array(edges, dtype=np.int64).reshape(-1, 2)
     return np.array([part for path in _parts(mesh, edges) for part in zip(path, path[1:])],
                     dtype=np.int64).reshape(-1, 2)
 
@@ -108,9 +112,7 @@ def _parts(mesh, edges) -> list:
     count = len(mesh.vertices)
     if mark is None or not whole or edges.min() < 0 or edges.max() >= count:
         return whole
-    ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", ends)
-    ends = ends.reshape(-1, 2)
+    ends = edge_vertex_indices(mesh)
     keys = np.sort(ends, axis=1).astype(np.int64) @ (count, 1)
     known = np.isin(np.sort(edges, axis=1) @ (count, 1), keys)
     if known.all():

@@ -77,6 +77,36 @@ pub enum ParamValue {
     String(String),
 }
 
+impl ParamValue {
+    /// What a parameter of this kind takes, as an error names it.
+    fn kind(&self) -> &'static str {
+        match self {
+            ParamValue::Bool(_) => "True or False",
+            ParamValue::Int(_) => "a whole number",
+            ParamValue::Float(_) => "a number",
+            ParamValue::Vec3(_) => "a list of three numbers",
+            ParamValue::String(_) => "a string",
+        }
+    }
+
+    /// This value as one of the same kind as `default`, `None` when it is not
+    /// one. A whole number and a number stand for each other where nothing is
+    /// lost. Accepted as is, a value of the wrong kind reached `param.toml` and
+    /// stopped the solver at its parser, long after the call that set it.
+    fn into_kind_of(self, default: &ParamValue) -> Option<ParamValue> {
+        match (default, self) {
+            (ParamValue::Float(_), ParamValue::Int(i)) => Some(ParamValue::Float(i as f64)),
+            (ParamValue::Int(_), ParamValue::Float(f))
+                if f.fract() == 0.0 && f.abs() < i64::MAX as f64 =>
+            {
+                Some(ParamValue::Int(f as i64))
+            }
+            (d, v) if std::mem::discriminant(d) == std::mem::discriminant(&v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
 impl From<bool> for ParamValue {
     fn from(b: bool) -> Self {
         ParamValue::Bool(b)
@@ -133,6 +163,11 @@ pub struct ParamHolder {
 pub enum ParamError {
     #[error("Parameter '{0}' not found.")]
     NotFound(String),
+    #[error("Parameter '{key}' takes {expected}.")]
+    WrongType {
+        key: String,
+        expected: &'static str,
+    },
     #[error("Unknown object type: {0}")]
     UnknownObjectKind(String),
     #[error("Step size {0} is outside (0, {max}] seconds: the solver takes no step larger than {max} s, because the solve a larger one needs is not known to converge", max = MAX_STEP_SIZE)]
@@ -188,7 +223,12 @@ impl ParamHolder {
         }
         match self.entries.get_mut(key) {
             Some(e) => {
-                e.value = value;
+                e.value = value.into_kind_of(&e.default).ok_or_else(|| {
+                    ParamError::WrongType {
+                        key: key.to_string(),
+                        expected: e.default.kind(),
+                    }
+                })?;
                 Ok(self)
             }
             None => Err(ParamError::NotFound(key.to_string())),
@@ -589,6 +629,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn set_refuses_a_value_of_another_kind() {
+        let mut p = app_param();
+        // A float for an on/off parameter used to reach the solver's parser.
+        assert!(matches!(
+            p.set("inactive-momentum", 0.05),
+            Err(ParamError::WrongType { .. })
+        ));
+        assert!(matches!(p.set("frames", 1.5), Err(ParamError::WrongType { .. })));
+        assert!(matches!(p.set("dt", true), Err(ParamError::WrongType { .. })));
+        p.set("frames", 30.0).unwrap().set("fps", 30i64).unwrap();
+        assert!(matches!(p.get("frames").unwrap(), ParamValue::Int(30)));
+        assert!(matches!(p.get("fps").unwrap(), ParamValue::Float(v) if *v == 30.0));
+    }
 
     #[test]
     fn app_param_holds_known_keys_with_correct_defaults() {

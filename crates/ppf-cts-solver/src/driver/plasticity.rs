@@ -1092,6 +1092,84 @@ mod tests {
         );
     }
 
+    /// Run the creep on a fixture and bring back what it wrote.
+    fn creep_fixture(
+        scene: &mut TestScene,
+        state: &mut SolverState,
+        device: &mut HostDevice,
+        dt: f32,
+    ) {
+        // The creep reads the COMMITTED pose and the staged props, both
+        // device-resident, so they track the scene the fixture just edited.
+        crate::driver::state::reseed_committed(
+            device,
+            state,
+            &scene.data,
+        );
+        crate::driver::state::reseed_props(
+            device,
+            state,
+            &scene.data,
+        );
+        crate::driver::state::reseed_inv_rest(
+            device,
+            state,
+            &scene.data,
+        );
+        // Safety: the scene is live and the state was allocated for it.
+        unsafe { super::creep(device, &scene.data, state, dt) }
+            .expect("the creep runs on the fixture");
+        // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
+        // and `fetch_inv_rest` do in a real run: the creep writes the staged
+        // copies, and the `DataSet` arrays this fixture reads are refreshed
+        // from them.
+        let n = state.prop_vertex.len();
+        if n > 0 {
+            // Safety: the scene carries at least `n` vertex props.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    state.prop_vertex.host().as_ptr(),
+                    scene.data.prop.vertex.data,
+                    n,
+                );
+            }
+        }
+        // THE MIRRORS FIRST. The commit is a kernel now, so the device is
+        // the authority and `host()` refuses a mirror that has not been
+        // downloaded since a dispatch named the buffer. `fetch_inv_rest`
+        // owes the same download for the same reason.
+        state
+            .inv_rest2x2
+            .download(device)
+            .expect("the shell rest matrices read back");
+        state
+            .inv_rest3x3
+            .download(device)
+            .expect("the tet rest matrices read back");
+        let n2 = state.inv_rest2x2.len();
+        if n2 > 0 {
+            // Safety: the scene carries `n2` floats of shell rest matrices.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    state.inv_rest2x2.host().as_ptr(),
+                    scene.data.inv_rest2x2.data as *mut f32,
+                    n2,
+                );
+            }
+        }
+        let n3 = state.inv_rest3x3.len();
+        if n3 > 0 {
+            // Safety: as above, for the tet rest matrices.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    state.inv_rest3x3.host().as_ptr(),
+                    scene.data.inv_rest3x3.data as *mut f32,
+                    n3,
+                );
+            }
+        }
+    }
+
     /// A single shell face on the plane, with an identity rest matrix, so its
     /// deformation gradient is the edge matrix itself.
     struct Face {
@@ -1154,75 +1232,7 @@ mod tests {
         }
 
         fn creep(&mut self, dt: f32) {
-            // The creep reads the COMMITTED pose and the staged props, both
-            // device-resident, so they track the scene the fixture just edited.
-            crate::driver::state::reseed_committed(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_props(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_inv_rest(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
-                .expect("the creep runs on the fixture");
-            // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
-            // and `fetch_inv_rest` do in a real run: the creep writes the staged
-            // copies, and the `DataSet` arrays this fixture reads are refreshed
-            // from them.
-            let n = self.state.prop_vertex.len();
-            if n > 0 {
-                // Safety: the scene carries at least `n` vertex props.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.prop_vertex.host().as_ptr(),
-                        self.scene.data.prop.vertex.data,
-                        n,
-                    );
-                }
-            }
-            // THE MIRRORS FIRST. The commit is a kernel now, so the device is
-            // the authority and `host()` refuses a mirror that has not been
-            // downloaded since a dispatch named the buffer. `fetch_inv_rest`
-            // owes the same download for the same reason.
-            self.state
-                .inv_rest2x2
-                .download(&mut self.device)
-                .expect("the shell rest matrices read back");
-            self.state
-                .inv_rest3x3
-                .download(&mut self.device)
-                .expect("the tet rest matrices read back");
-            let n2 = self.state.inv_rest2x2.len();
-            if n2 > 0 {
-                // Safety: the scene carries `n2` floats of shell rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest2x2.host().as_ptr(),
-                        self.scene.data.inv_rest2x2.data as *mut f32,
-                        n2,
-                    );
-                }
-            }
-            let n3 = self.state.inv_rest3x3.len();
-            if n3 > 0 {
-                // Safety: as above, for the tet rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest3x3.host().as_ptr(),
-                        self.scene.data.inv_rest3x3.data as *mut f32,
-                        n3,
-                    );
-                }
-            }
+            creep_fixture(&mut self.scene, &mut self.state, &mut self.device, dt);
         }
 
         fn rest(&self) -> Mat2x2f {
@@ -1455,75 +1465,7 @@ mod tests {
         }
 
         fn creep(&mut self, dt: f32) {
-            // The creep reads the COMMITTED pose and the staged props, both
-            // device-resident, so they track the scene the fixture just edited.
-            crate::driver::state::reseed_committed(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_props(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_inv_rest(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
-                .expect("the creep runs on the fixture");
-            // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
-            // and `fetch_inv_rest` do in a real run: the creep writes the staged
-            // copies, and the `DataSet` arrays this fixture reads are refreshed
-            // from them.
-            let n = self.state.prop_vertex.len();
-            if n > 0 {
-                // Safety: the scene carries at least `n` vertex props.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.prop_vertex.host().as_ptr(),
-                        self.scene.data.prop.vertex.data,
-                        n,
-                    );
-                }
-            }
-            // THE MIRRORS FIRST. The commit is a kernel now, so the device is
-            // the authority and `host()` refuses a mirror that has not been
-            // downloaded since a dispatch named the buffer. `fetch_inv_rest`
-            // owes the same download for the same reason.
-            self.state
-                .inv_rest2x2
-                .download(&mut self.device)
-                .expect("the shell rest matrices read back");
-            self.state
-                .inv_rest3x3
-                .download(&mut self.device)
-                .expect("the tet rest matrices read back");
-            let n2 = self.state.inv_rest2x2.len();
-            if n2 > 0 {
-                // Safety: the scene carries `n2` floats of shell rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest2x2.host().as_ptr(),
-                        self.scene.data.inv_rest2x2.data as *mut f32,
-                        n2,
-                    );
-                }
-            }
-            let n3 = self.state.inv_rest3x3.len();
-            if n3 > 0 {
-                // Safety: as above, for the tet rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest3x3.host().as_ptr(),
-                        self.scene.data.inv_rest3x3.data as *mut f32,
-                        n3,
-                    );
-                }
-            }
+            creep_fixture(&mut self.scene, &mut self.state, &mut self.device, dt);
         }
 
         fn rest(&self) -> Mat3x3f {
@@ -2180,75 +2122,7 @@ mod tests {
         }
 
         fn creep(&mut self, dt: f32) {
-            // The creep reads the COMMITTED pose and the staged props, both
-            // device-resident, so they track the scene the fixture just edited.
-            crate::driver::state::reseed_committed(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_props(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            crate::driver::state::reseed_inv_rest(
-                &mut self.device,
-                &mut self.state,
-                &self.scene.data,
-            );
-            // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
-                .expect("the creep runs on the fixture");
-            // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
-            // and `fetch_inv_rest` do in a real run: the creep writes the staged
-            // copies, and the `DataSet` arrays this fixture reads are refreshed
-            // from them.
-            let n = self.state.prop_vertex.len();
-            if n > 0 {
-                // Safety: the scene carries at least `n` vertex props.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.prop_vertex.host().as_ptr(),
-                        self.scene.data.prop.vertex.data,
-                        n,
-                    );
-                }
-            }
-            // THE MIRRORS FIRST. The commit is a kernel now, so the device is
-            // the authority and `host()` refuses a mirror that has not been
-            // downloaded since a dispatch named the buffer. `fetch_inv_rest`
-            // owes the same download for the same reason.
-            self.state
-                .inv_rest2x2
-                .download(&mut self.device)
-                .expect("the shell rest matrices read back");
-            self.state
-                .inv_rest3x3
-                .download(&mut self.device)
-                .expect("the tet rest matrices read back");
-            let n2 = self.state.inv_rest2x2.len();
-            if n2 > 0 {
-                // Safety: the scene carries `n2` floats of shell rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest2x2.host().as_ptr(),
-                        self.scene.data.inv_rest2x2.data as *mut f32,
-                        n2,
-                    );
-                }
-            }
-            let n3 = self.state.inv_rest3x3.len();
-            if n3 > 0 {
-                // Safety: as above, for the tet rest matrices.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.state.inv_rest3x3.host().as_ptr(),
-                        self.scene.data.inv_rest3x3.data as *mut f32,
-                        n3,
-                    );
-                }
-            }
+            creep_fixture(&mut self.scene, &mut self.state, &mut self.device, dt);
         }
 
         /// One real step from rest under gravity, and the time it covered.

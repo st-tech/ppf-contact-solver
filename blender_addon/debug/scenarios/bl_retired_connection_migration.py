@@ -10,7 +10,7 @@
 # makes them read the field's DEFAULT, silently. A .blend saved while connected
 # to a solver on this machine therefore opens pointed at a host it was never
 # given, with the directory it was pointed at gone from the file, and nothing
-# reports it. The migration in core.migrate_renames is the only thing standing
+# reports it. The migration in core.compat.scene_renames is the only thing standing
 # between the artist and that, and it reads the RAW stored number rather than
 # the field, which is the one way to see a value whose item no longer exists.
 # A unit test cannot reach that: the raw ID-property only exists on a real
@@ -66,7 +66,7 @@ def record(name, ok, details=None):
 
 
 try:
-    migrate = __import__(pkg + ".core.migrate_renames",
+    migrate = __import__(pkg + ".core.compat.scene_renames",
                          fromlist=["migrate_retired_connection"])
     profile_mod = __import__(pkg + ".core.profile", fromlist=["apply_profile"])
     groups = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])

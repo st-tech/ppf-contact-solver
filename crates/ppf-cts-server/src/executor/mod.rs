@@ -996,6 +996,39 @@ mod tests {
         );
     }
 
+    // A Terminate of the run before is still being carried out (it holds the
+    // project files lock) as the next launch comes to scrub that run's files:
+    // the launch waits, so the request the kill writes again after its signal
+    // is not left beside the new run.
+    #[tokio::test]
+    async fn a_launch_scrubs_after_a_kill_still_being_carried_out() {
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", &dir.path().to_string_lossy(), Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        let out = ppf_cts_formats::files::session_output_dir(dir.path());
+        let request = out.join(ppf_cts_formats::files::TERMINATE_REQUEST);
+        let kill = engine.lock_project_files().await;
+        let start = engine.dispatch(Event::StartRequested);
+        let launch = tokio::spawn({
+            let engine = engine.clone();
+            async move {
+                for fx in start {
+                    DefaultExecutor::new().execute(fx, &engine).await;
+                }
+            }
+        });
+        // Longer than a launch takes to reach its scrub with nothing to wait for.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        super::write_terminate_request(&out, &request).unwrap();
+        drop(kill);
+        launch.await.unwrap();
+
+        assert!(!request.disk_exists(), "the earlier kill's request outlived the next launch's scrub");
+    }
+
     // A Start whose launch fails before anything is spawned ends the run it
     // began. Left Running, the server reports BUSY for a solver that does not
     // exist and refuses every other project; the monitor later reports a

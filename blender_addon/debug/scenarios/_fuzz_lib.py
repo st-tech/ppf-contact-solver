@@ -438,6 +438,9 @@ def _memo_items_off():
     _ITEMS_MEMO.clear()
 
 
+DATA_VERSION_KEY = __import__(pkg + ".core.compat", fromlist=["_"]).VERSION_KEY
+
+
 def snapshot():
     # What earlier calls wrote to the console is still queued: the console's
     # timer flushes it, and the flush creates its text block. That is the
@@ -456,7 +459,9 @@ def snapshot():
         s["scenes"][sc.name] = {"addon": a, "frame": [sc.frame_start, sc.frame_end, sc.frame_current],
                                 "fps": sc.render.fps, "objs": sorted(o.name for o in sc.objects),
                                 "unit": [sc.unit_settings.system, _scalar(sc.unit_settings.scale_length)],
-                                "keys": sorted(sc.keys())}
+                                # The data version is stamped on a scene made this
+                                # session by a timer or by the next load.
+                                "keys": sorted(k for k in sc.keys() if k != DATA_VERSION_KEY)}
     _memo_items_off()
     for o in bpy.data.objects:
         # Two libraries each bring an object of the same name: the library tells them apart.

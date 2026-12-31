@@ -67,9 +67,11 @@ try:
     transform = __import__(pkg + ".core.transform", fromlist=["x"])
     registry = __import__(pkg + ".mcp.decorators", fromlist=["x"]).get_handler_registry()
 
+    run_inline = __import__(pkg + ".mcp.deferred", fromlist=["x"]).run_inline
+
     def call(tool, /, **args):
         func = registry[tool]["func"]
-        return getattr(func, "_original_func", func)(**args)
+        return run_inline(getattr(func, "_original_func", func)(**args))
 
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)

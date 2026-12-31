@@ -199,11 +199,15 @@ def near_duplicate_steps(mesh, threshold: float):
     if n < 2 or threshold <= 0.0:
         return {"count": 0}
 
+    # Read whole: a script may replace the mesh's arrays between two steps.
+    places = np.empty(3 * n, dtype=np.float32)
+    mesh.vertices.foreach_get("co", places)
+    places = places.reshape(-1, 3)
     kd = KDTree(n)
-    for i, v in enumerate(mesh.vertices):
+    for i, co in enumerate(places):
         if not i % _CHUNK:
             yield
-        kd.insert(v.co, i)
+        kd.insert(co, i)
     yield
     kd.balance()
 
@@ -218,10 +222,10 @@ def near_duplicate_steps(mesh, threshold: float):
     preview: list[tuple[int, int]] = []
     involved: set[int] = set()
     min_dist = math.inf
-    for i, v in enumerate(mesh.vertices):
+    for i, co in enumerate(places):
         if not i % _CHUNK:
             yield
-        found = kd.find_range(v.co, threshold)
+        found = kd.find_range(co, threshold)
         # The query vertex itself is in every answer and is not a neighbor.
         met += len(found) - 1
         if met > budget:
@@ -468,27 +472,59 @@ class MemberLookup:
     list, so asking every entry about every scanned object grew with the cube
     of the object count. Entries are still resolved in list order, only as far
     as a question needs, and an entry that cannot be resolved raises every
-    time it is reached. Good for as long as no object is renamed and no
-    membership changes.
+    time it is reached. One walk of the file answers for an entry whose UUID a
+    single object carries under the stored name. Good for as long as no object
+    is renamed and no membership changes.
     """
 
     def __init__(self):
         # group pointer -> [names resolved so far, entries resolved so far]
         self._groups: dict = {}
+        self._entries: dict = {}  # group pointer -> [(uuid, name)]
+        self._names: dict | None = None  # UUID -> name, None where shared
+        self._pins: dict = {}  # group pointer -> {object UUID: [pin index]}
+
+    def pins_of(self, group, obj_uuid: str) -> list:
+        """The pins of *group* on the object *obj_uuid*. One walk of the
+        group's pins answers for every object."""
+        rows = self._pins.get(group.as_pointer())
+        if rows is None:
+            rows = self._pins[group.as_pointer()] = {}
+            for index, pin in enumerate(group.pin_vertex_groups):
+                rows.setdefault(pin.object_uuid, []).append(index)
+        return [group.pin_vertex_groups[index] for index in rows.get(obj_uuid, ())]
+
+    def _name_of(self, group, index: int) -> "str | None":
+        from ..core.uuid_registry import get_object_uuid, resolve_assigned
+
+        if self._names is None:
+            self._names = {}
+            for obj in bpy.data.objects:
+                uid = get_object_uuid(obj)
+                if uid:
+                    self._names[uid] = None if uid in self._names else obj.name
+        # Kept as plain rows: an index into the collection walks it.
+        rows = self._entries.get(group.as_pointer())
+        if rows is None:
+            rows = self._entries[group.as_pointer()] = [
+                (row.uuid, row.name) for row in group.assigned_objects]
+        uid, stored = rows[index]
+        name = self._names.get(uid)
+        if name is not None and name == stored:
+            return name
+        obj = resolve_assigned(group.assigned_objects[index])
+        return obj.name if obj is not None else None
 
     def _walk(self, group, name) -> bool:
-        from ..core.uuid_registry import resolve_assigned
-
         state = self._groups.setdefault(group.as_pointer(), [set(), 0])
         if name is not None and name in state[0]:
             return True
-        members = group.assigned_objects
-        while state[1] < len(members):
-            resolved = resolve_assigned(members[state[1]])
+        while state[1] < len(group.assigned_objects):
+            resolved = self._name_of(group, state[1])
             state[1] += 1
             if resolved is not None:
-                state[0].add(resolved.name)
-                if resolved.name == name:
+                state[0].add(resolved)
+                if resolved == name:
                     return True
         return False
 
@@ -783,12 +819,10 @@ def vertex_count_dependents(obj, members: MemberLookup | None = None) -> list[st
     # pins too, which this edit does not touch.
     from ..core.uuid_registry import get_object_uuid
 
+    members = members or MemberLookup()
     obj_uuid = get_object_uuid(obj)
-    n_pins = 0
-    for group in _active_groups_holding(obj, members):
-        n_pins += sum(
-            1 for pin in group.pin_vertex_groups if pin.object_uuid == obj_uuid
-        )
+    n_pins = sum(len(members.pins_of(group, obj_uuid))
+                 for group in _active_groups_holding(obj, members))
     if n_pins:
         dependents.append(
             iface_("{count} pin group(s): membership may shift").format(
@@ -985,15 +1019,13 @@ class _RepairBase(SteppedOperator, Operator):
     # -- confirmation for count-changing repairs ---------------------------
 
     def _dependents(self, context) -> list[str]:
-        names: list[str] = []
+        names: dict[str, None] = {}
         members = MemberLookup()
         for target in _unique_mesh_targets(selected_meshes(context)):
             for obj in mesh_users(target):
                 for dep in vertex_count_dependents(obj, members):
-                    entry = f"{obj.name}: {dep}"
-                    if entry not in names:
-                        names.append(entry)
-        return names
+                    names[f"{obj.name}: {dep}"] = None
+        return list(names)
 
     def invoke(self, context, event):
         self._from_ui = True
@@ -1030,7 +1062,7 @@ class _RepairBase(SteppedOperator, Operator):
             layout.prop(self, prop)
         if pending:
             layout.prop(self, "clear_stale_caches")
-        layout.prop(self, "acknowledge")
+            layout.prop(self, "acknowledge")
 
     def _dialog_props(self) -> tuple:
         """Extra operator properties to expose in the confirmation dialog."""
@@ -1097,7 +1129,10 @@ class _RepairBase(SteppedOperator, Operator):
             told(self).report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
-        if self.changes_vertex_count and not self.acknowledge:
+        # A dialog that listed nothing to lose asks for no tick: OK answers
+        # it. A call that showed no dialog still has to say it.
+        nothing_listed = bool(self.opened_for) and not self._dependents(context)
+        if self.changes_vertex_count and not self.acknowledge and not nothing_listed:
             # [feature] msg:_RepairBase.this_repair_changes_the_vertex_count
             told(self).report(
                 {"ERROR"},
@@ -1229,12 +1264,13 @@ def refresh_pin_vg_hashes(obj, members: MemberLookup | None = None) -> int:
     # The pin names its object by UUID. The name in its identifier is the one
     # the object had when the pin was made, until a draw or a resolve brings
     # it up, so an object renamed since would be skipped by a name match.
+    members = members or MemberLookup()
     obj_uuid = get_object_uuid(obj)
     n = 0
     for group in _active_groups_holding(obj, members):
-        for pin_item in group.pin_vertex_groups:
+        for pin_item in members.pins_of(group, obj_uuid):
             vg_name = decode_vertex_group_identifier(pin_item.name)[1]
-            if pin_item.object_uuid != obj_uuid or not vg_name:
+            if not vg_name:
                 continue
             fresh = str(compute_vg_hash(obj, vg_name))
             if pin_item.vg_hash != fresh:
@@ -1626,6 +1662,7 @@ class MESH_OT_PPFRecalcNormals(_RepairBase):
                 if not i % _CHUNK:
                     yield
                 before.append(tuple(v.index for v in f.verts))
+            yield
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
             yield
             # The faces turned over, not the edge disagreements resolved: a
@@ -1675,24 +1712,21 @@ def _fix_button(box, operator, text, icon, report, *, pass_threshold=False):
 
 
 def _draw_near_duplicates(box, defect, report):
-    box.label(
-        text=iface_("{count} near-coincident vertex pair(s)").format(
+    from ..ui.dynamics.force_field_status import draw_wrapped
+    draw_wrapped(
+        box, bpy.context, iface_("{count} near-coincident vertex pair(s)").format(
             count=defect["count"]
-        ),
-        icon="ERROR",
-    )
+        ), icon="ERROR", depth=2)
     sub = box.column(align=True)
-    sub.label(
-        text=iface_("smallest gap {local} local, {world} world").format(
+    draw_wrapped(
+        sub, bpy.context, iface_("smallest gap {local} local, {world} world").format(
             local=_fmt_distance(defect["min_dist"]),
             world=_fmt_distance(defect.get("min_dist_world", defect["min_dist"])),
-        )
-    )
-    sub.label(
-        text=iface_("scanned at merge distance {value}").format(
+        ), depth=2)
+    draw_wrapped(
+        sub, bpy.context, iface_("scanned at merge distance {value}").format(
             value=f"{report['merge_threshold']:.6g}"
-        )
-    )
+        ), depth=2)
     _fix_button(
         box,
         "object.merge_by_distance",
@@ -1705,13 +1739,12 @@ def _draw_near_duplicates(box, defect, report):
 
 def _draw_surface(box, defect, report):
     """Surface integrity: three sub-counts, only winding is repairable."""
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
     if defect["bad_winding"]:
-        box.label(
-            text=iface_("{count} inconsistently wound edge(s)").format(
+        draw_wrapped(
+            box, bpy.context, iface_("{count} inconsistently wound edge(s)").format(
                 count=defect["bad_winding"]
-            ),
-            icon="ERROR",
-        )
+            ), icon="ERROR", depth=2)
         box.operator(
             "object.recalc_normals_outside",
             text="Recalculate Outside",
@@ -1720,41 +1753,38 @@ def _draw_surface(box, defect, report):
     if defect["boundary"] or defect["non_manifold"]:
         sub = box.column(align=True)
         if defect["boundary"]:
-            sub.label(
-                text=iface_("{count} boundary edge(s), surface is open").format(
+            draw_wrapped(
+                sub, bpy.context, iface_("{count} boundary edge(s), surface is open").format(
                     count=defect["boundary"]
-                ),
-                icon="INFO",
-            )
+                ), icon="INFO", depth=2)
         if defect["non_manifold"]:
-            sub.label(
-                text=iface_("{count} non-manifold edge(s)").format(
+            draw_wrapped(
+                sub, bpy.context, iface_("{count} non-manifold edge(s)").format(
                     count=defect["non_manifold"]
-                ),
-                icon="INFO",
-            )
+                ), icon="INFO", depth=2)
         # [feature] hint:_draw_surface.fine_for_a_shell_solid_and
-        sub.label(text="Fine for a SHELL; SOLID and PDRD need a closed surface.")
+        draw_hint(
+            sub, bpy.context, iface_("Fine for a SHELL; SOLID and PDRD need a closed surface."), depth=2)
         # [feature] hint:_draw_surface.not_repaired_automatically_closing_a_boundary
-        sub.label(text="Not repaired automatically: closing a boundary is modeling.")
+        draw_hint(
+            sub, bpy.context, iface_("Not repaired automatically: closing a boundary is modeling."), depth=2)
 
 
 def _draw_resplittable(box, defect, report):
-    box.label(
-        text=iface_("{count} face(s) with more than 3 corners").format(
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
+    draw_wrapped(
+        box, bpy.context, iface_("{count} face(s) with more than 3 corners").format(
             count=defect["count"]
-        ),
-        icon="INFO",
-    )
+        ), icon="INFO", depth=2)
     sub = box.column(align=True)
-    sub.label(
-        text=iface_("largest fold {angle} deg, {count} past the flip boundary").format(
+    draw_wrapped(
+        sub, bpy.context, iface_("largest fold {angle} deg, {count} past the flip boundary").format(
             angle=f"{defect.get('max_fold_deg', 0.0):.1f}",
             count=defect.get("past_flip", 0),
-        )
-    )
+        ), depth=2)
     # [feature] hint:_draw_resplittable.blender_may_split_these_differently_than
-    sub.label(text="Blender may split these differently than the simulation.")
+    draw_hint(
+        sub, bpy.context, iface_("Blender may split these differently than the simulation."), depth=2)
     box.operator(
         "object.triangulate_for_solver",
         text="Triangulate",
@@ -1763,25 +1793,26 @@ def _draw_resplittable(box, defect, report):
 
 
 def _draw_linked_duplicate(box, defect, report):
-    box.label(
-        text=iface_("Linked Duplicate of {name}").format(
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
+    draw_wrapped(
+        box, bpy.context, iface_("Linked Duplicate of {name}").format(
             name=defect["siblings"][0]
-        ),
-        icon="ERROR",
-    )
+        ), icon="ERROR", depth=2)
     sub = box.column(align=True)
     # [feature] hint:_draw_linked_duplicate.transfer_refuses_a_shared_mesh_datablock
-    sub.label(text="Transfer refuses a shared mesh datablock.")
-    sub.label(text="Use Object > Relations > Make Single User > Object & Data.")
+    draw_hint(
+        sub, bpy.context, iface_("Transfer refuses a shared mesh datablock."), depth=2)
+    draw_hint(
+        sub, bpy.context, iface_("Use Object > Relations > Make Single User > Object & Data."), depth=2)
 
 
 def _simple_row(label_key, icon, operator, op_text, op_icon, *, pass_threshold=False):
     """Build a renderer for a defect that is one count plus one fix button."""
 
     def _draw(box, defect, report):
-        box.label(
-            text=iface_(label_key).format(count=defect["count"]), icon=icon
-        )
+        from ..ui.dynamics.force_field_status import draw_wrapped
+        draw_wrapped(
+            box, bpy.context, iface_(label_key).format(count=defect["count"]), icon=icon, depth=2)
         if operator is not None:
             _fix_button(
                 box, operator, op_text, op_icon, report,
@@ -1848,6 +1879,7 @@ _DEFECT_ROWS = (
 
 
 def _draw_object_report(layout, obj, report):
+    from ..ui.dynamics.force_field_status import draw_hint
     obj_box = layout.box()
     obj_box.label(text=obj.name, icon="MESH_DATA")
 
@@ -1874,17 +1906,17 @@ def _draw_object_report(layout, obj, report):
         warn = obj_box.box()
         warn.alert = bool(dependents)
         if dependents:
-            warn.label(text="Changing the vertex count invalidates:", icon="ERROR")
+            draw_hint(
+                warn, bpy.context, iface_("Changing the vertex count invalidates:"), icon="ERROR", depth=3)
             for entry in dependents:
                 warn.label(text=entry, icon="DOT")
             # [feature] hint:_draw_object_report.each_fix_asks_for_confirmation_first
-            warn.label(text="Each fix asks for confirmation first.")
+            draw_hint(
+                warn, bpy.context, iface_("Each fix asks for confirmation first."), depth=3)
         else:
             # [feature] hint:_draw_object_report.no_cache_or_pin_depends_on
-            warn.label(
-                text="No cache or pin depends on this vertex count.",
-                icon="INFO",
-            )
+            draw_hint(
+                warn, bpy.context, iface_("No cache or pin depends on this vertex count."), icon="INFO", depth=3)
 
 
 def draw_mesh_cleaning(layout, context):
@@ -1894,10 +1926,11 @@ def draw_mesh_cleaning(layout, context):
     precondition fails, with a status label explaining why, so the feature
     stays discoverable rather than vanishing from the panel.
     """
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
     box = layout.box()
     box.label(text="Mesh Cleaning")
     # [feature] hint:draw_mesh_cleaning.find_geometry_the_solver_rejects_or
-    box.label(text="Find geometry the solver rejects or chokes on.")
+    draw_hint(box, bpy.context, iface_("Find geometry the solver rejects or chokes on."))
 
     objects = selected_meshes(context)
     col = box.column()
@@ -1913,29 +1946,25 @@ def draw_mesh_cleaning(layout, context):
         return
     if not objects:
         # [feature] hint:draw_mesh_cleaning.select_one_or_more_mesh_objects
-        box.label(text="Select one or more mesh objects", icon="INFO")
+        draw_hint(box, bpy.context, iface_("Select one or more mesh objects"), icon="INFO")
         return
 
-    box.label(
-        text=iface_("{count} mesh object(s) selected").format(count=len(objects)),
-        icon="CHECKMARK",
-    )
+    draw_wrapped(
+        box, bpy.context, iface_("{count} mesh object(s) selected").format(count=len(objects)), icon="CHECKMARK")
 
     unscanned = 0
     for obj in objects:
-        report = get_scan_report(obj.name)
+        report = get_scan_report(obj.name, obj)
         if report is None:
             unscanned += 1
             continue
         _draw_object_report(box, obj, report)
 
     if unscanned:
-        box.label(
-            text=iface_("{count} object(s) not scanned yet").format(
+        draw_wrapped(
+            box, bpy.context, iface_("{count} object(s) not scanned yet").format(
                 count=unscanned
-            ),
-            icon="INFO",
-        )
+            ), icon="INFO")
 
 
 classes = (

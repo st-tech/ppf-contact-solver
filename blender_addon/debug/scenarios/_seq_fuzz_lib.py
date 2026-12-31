@@ -64,7 +64,7 @@
 
 SEQ_LIB = r'''
 
-import random, re, itertools, threading, socket, copy
+import importlib, random, re, itertools, threading, socket, copy
 
 SEQ = {}
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -956,6 +956,10 @@ def run_tool_step(s, run):
     ro = ro_tool(tool)
     undo_probe = (s.get("undo") and not ro and bpy.context.mode == "OBJECT" and not job_running()
                   and all(o.mode == "OBJECT" for o in bpy.data.objects))
+    if undo_probe or run["cur"] is None:
+        # A pin's content hash follows an edit of its mesh a moment later, from
+        # the settle timer or the next call that acts: the edit's, not this step's.
+        importlib.import_module(pkg + ".core.uuid_registry").settle_shared_uuids()
     if undo_probe:
         snapshot()
         # The evaluation that gives a new object its identifier (and tells a
@@ -2558,7 +2562,7 @@ def settle_scene():
     # An object of a scene nobody shows has no evaluated matrix after a load:
     # each scene is shown once.
     cleanup = __import__(pkg + ".ui.dynamics.group_ops", fromlist=["x"])._apply_cleanup
-    migrate = __import__(pkg + ".core.migrate_dyn_params", fromlist=["x"]).convert_legacy_dyn_params
+    migrate = __import__(pkg + ".core.compat.scene_dyn_params", fromlist=["x"]).convert_legacy_dyn_params
     for sc in list(bpy.data.scenes):
         win.scene = sc
         # What an open or an enable does once: the old scene-parameter list
@@ -2592,16 +2596,20 @@ def _blank_names_settled(a, b):
             _blank_names_settled(x, y)
 
 
-def read_compare(first, second, addon_cycle=False):
+def read_compare(first, second, addon_cycle=False, jobs=()):
     """What differs between two read_everything() results, by tool. The
     console's own text block is not a datablock of the artist's: it is made
-    when the first message is flushed, which a save or a load can bring."""
+    when the first message is flushed, which a save or a load can bring.
+    *jobs* ran at the first read and were ended before the second: a tool that
+    said then that one is in progress has another answer now."""
     console_name = __import__(pkg + ".models.console", fromlist=["console"]).console.console_name
     lost = []
     for name in first:
         if name in READ_VOLATILE:
             continue
         a, b = first[name], second.get(name)
+        if jobs and "in progress" in json.dumps(a) and "in progress" not in json.dumps(b):
+            continue
         if name == "get_scene_info":
             # The file's own path is what a save as changes.
             a, b = [json.loads(json.dumps(x)) for x in (a, b)]
@@ -2627,6 +2635,21 @@ def read_compare(first, second, addon_cycle=False):
         if json.dumps(a, sort_keys=True) != json.dumps(b, sort_keys=True):
             lost.append(name + ": " + "; ".join(diff(a, b, lim=4))[:300])
     return lost
+
+
+def read_again(first, label, frame, jobs, addon_cycle=False):
+    """read_all_checked() after a reload, and what it lost of *first*, read on *frame*. A
+    capture or a bake of *jobs* had moved the scene to that frame and its end puts back the
+    artist's, so the two are compared on the same one."""
+    sc = bpy.context.scene
+    now = sc.frame_current
+    if not jobs or now == frame:
+        second = read_all_checked(label)
+        return second, read_compare(first, second, addon_cycle=addon_cycle, jobs=jobs)
+    sc.frame_set(frame)
+    lost = read_compare(first, read_all_checked(label), addon_cycle=addon_cycle, jobs=jobs)
+    sc.frame_set(now)
+    return read_all_checked(label), lost
 
 
 def leave_edit_modes():
@@ -2697,7 +2720,7 @@ def do_reload(run, modes=()):
     snapshot()  # drains the console queue, which makes its text block
     settle_scene()
     ctx_note("reload-before-read")
-    first = read_all_checked("before reload")
+    first, frame = read_all_checked("before reload"), bpy.context.scene.frame_current
     jobs_before = list(job_state().get("running_jobs") or [])
     shown_name = bpy.context.window_manager.windows[0].scene.name
     path = os.path.join(FUZZDIR, "seq.blend")
@@ -2732,9 +2755,8 @@ def do_reload(run, modes=()):
         SEQSTAT["job_reloads"] = SEQSTAT.get("job_reloads", 0) + 1
     settle_scene()
     ctx_note("reload-after-read")
-    second = read_all_checked("after reload")
+    second, lost = read_again(first, "after reload", frame, jobs_before)
     SEQSTAT["reload_checks"] += 1
-    lost = read_compare(first, second)
     if lost:
         raise Violation("RELOAD_CHANGED_READS", lost[:3])
     run["saved"] = {"path": path, "reads": second, "scene": shown_name}
@@ -2745,7 +2767,7 @@ def do_addon_cycle(run, modes=()):
     import importlib
     snapshot()
     settle_scene()
-    first = read_all_checked("before add-on cycle")
+    first, frame = read_all_checked("before add-on cycle"), bpy.context.scene.frame_current
     _mm = __import__(pkg + ".mcp.mcp_server", fromlist=["is_mcp_running"])
     was_on = _mm.is_mcp_running()
     port = _mm.get_mcp_server().port if was_on else None
@@ -2797,8 +2819,7 @@ def do_addon_cycle(run, modes=()):
         yield
         time.sleep(0.1)
     settle_scene()
-    second = read_all_checked("after add-on cycle")
-    lost = read_compare(first, second, addon_cycle=True)
+    _second, lost = read_again(first, "after add-on cycle", frame, jobs_before, addon_cycle=True)
     if lost:
         raise Violation("RELOAD_CHANGED_READS", lost[:3])
     run["cur"] = None

@@ -30,7 +30,7 @@ use crate::data::{
     TorqueVertex,
 };
 
-use ppf_cts_compute::{AllocLabel, Buffer, Device, ReadbackBuffer, StagedBuffer};
+use ppf_cts_compute::{AllocLabel, Buffer, Device, Pod, ReadbackBuffer, StagedBuffer};
 use super::scene::{Fatal, FatalResult};
 
 /// The scene's fixed sizes, read once at `initialize()`.
@@ -656,6 +656,34 @@ pub(crate) fn reseed_positions(
         .eval_x
         .seed(device, pose)
         .expect("the fixture re-seeds the iterate");
+}
+
+/// Stage a host array into `buffer`, sized to it, and upload it.
+pub(super) fn stage<T: Pod + Default>(
+    device: &mut impl Device,
+    buffer: &mut StagedBuffer<T>,
+    host: &[T],
+    label: &'static str,
+) -> FatalResult<()> {
+    buffer.size(device, host.len(), AllocLabel(label))?;
+    buffer.at()[..host.len()].copy_from_slice(host);
+    buffer.upload(device)?;
+    Ok(())
+}
+
+/// [`stage`] with one element at least, so an empty array still names a real
+/// allocation: a generated entry resolves every buffer before its body runs,
+/// and an absent one takes a real handle rather than `Handle::NONE`.
+pub(super) fn stage_nonempty<T: Pod + Default>(
+    device: &mut impl Device,
+    buffer: &mut StagedBuffer<T>,
+    host: &[T],
+    label: &'static str,
+) -> FatalResult<()> {
+    buffer.size(device, host.len().max(1), AllocLabel(label))?;
+    buffer.at()[..host.len()].copy_from_slice(host);
+    buffer.upload(device)?;
+    Ok(())
 }
 
 /// A device allocation holding a host slice of position components, for tests.

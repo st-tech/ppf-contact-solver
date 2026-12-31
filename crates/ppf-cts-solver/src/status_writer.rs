@@ -372,9 +372,14 @@ pub fn stamp_fatal() {
 /// exactly that: the solver knows more here than the server can (the server
 /// would only see a process that exited), and an honest unknown outranks
 /// attributing the failure to the one path that does set a code.
-pub fn terminal_init_failure() {
+pub fn terminal_init_failure(first_pair: Option<&str>) {
     let code = unsafe { fatal_code() };
-    let (kind, detail) = init_failure_outcome(code, fatal_detail_string());
+    let (kind, mut detail) = init_failure_outcome(code, fatal_detail_string());
+    // The pair by name, so that the refusal itself says which objects to move,
+    // not only the log quoted below it.
+    if let Some(pair) = first_pair {
+        detail = format!("First pair {pair}. {detail}");
+    }
     terminal_crash(kind, detail);
 }
 

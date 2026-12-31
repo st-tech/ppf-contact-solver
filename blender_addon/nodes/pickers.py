@@ -5,7 +5,9 @@
 #
 # The inputs that name something of the file. A node holds the datablock itself,
 # so a rename follows, and beside it the name, which is what the graph and its
-# JSON hold.
+# JSON hold. What is not a datablock is held by what the add-on knows it by: a
+# group or a fluid simulator by its UUID, a pin by its object and the vertex
+# group, told from the others when it is renamed.
 #
 # Blender counts a node's pointer as a user of the object, so an object deleted
 # from the scene would stay in the file and keep its name from a new one.
@@ -14,10 +16,13 @@
 
 from __future__ import annotations
 
+import json
+
 import bpy  # pyright: ignore
 from bpy.app.handlers import persistent  # pyright: ignore
 from bpy.props import PointerProperty, StringProperty  # pyright: ignore
 
+from ..core.compat.nodes import names_stored_as_text
 from .graph import GraphError, join_names, split_names
 from .world import GROUPABLE, is_field
 
@@ -28,7 +33,10 @@ LIST_NODES = ("collection_objects", "find_objects", "filter_objects", "combine_o
 SCRIPT = "SCRIPT"
 
 _TYPES = {"object": bpy.types.Object, "field": bpy.types.Object, "collection": bpy.types.Collection,
-          "image": bpy.types.Image, "text": bpy.types.Text}
+          "image": bpy.types.Image, "text": bpy.types.Text, "material": bpy.types.Material}
+
+# The kinds held by an identity of the add-on's own, not by a pointer.
+_REFERRED = ("group", "groups", "sim", "pin")
 
 
 def pointer(kind: str) -> str:
@@ -87,6 +95,17 @@ class ObjectRow(bpy.types.PropertyGroup):
         return bool(self.stored)
 
 
+def rows_missing(rows) -> list:
+    """:meth:`ObjectRow.missing` of each of *rows*. For many of them the scene
+    is walked once, since a lookup by name walks its objects."""
+    if len(rows) <= 8:
+        return [row.missing() for row in rows]
+    by_name: dict = {}
+    for obj in bpy.context.scene.objects:
+        by_name.setdefault(obj.name, obj)
+    return [bool(row.stored) if row.object is None else by_name.get(row.object.name) != row.object for row in rows]
+
+
 def _picker(kind):
     def picked(self, context):
         from . import tree
@@ -114,15 +133,21 @@ def socket_fields() -> dict:
 # ---------------------------------------------------------------------------
 
 
-def names_of(node) -> list:
-    if len(node.object_rows):
-        return [row.shown for row in node.object_rows if row.shown]
-    # A graph saved with the names as one text holds them on the socket.
-    socket = node.inputs.get("names")
-    try:
-        return split_names(socket.value) if socket is not None else []
-    except ValueError:
-        return [socket.value]
+def _text_socket(holder):
+    """The socket whose text holds the names of *holder*, an Objects node or an
+    input that lists objects."""
+    return holder if isinstance(holder, bpy.types.NodeSocket) else holder.inputs.get("names")
+
+
+def holder_of(node, socket: str = ""):
+    """What holds the rows: *node*, or its input *socket*."""
+    return next(s for s in node.inputs if s.identifier == socket) if socket else node
+
+
+def names_of(holder) -> list:
+    if len(holder.object_rows):
+        return [row.shown for row in holder.object_rows if row.shown]
+    return names_stored_as_text(_text_socket(holder), split_names)
 
 
 def set_names(node, names: list) -> None:
@@ -137,7 +162,8 @@ def set_names(node, names: list) -> None:
 
 
 def add_objects(node, objects) -> int:
-    """Add a row for each of *objects* the node does not name. Returns how many."""
+    """Add a row for each of *objects* the node, or the input, does not name.
+    Returns how many."""
     from . import tree
 
     have = set(names_of(node))
@@ -152,15 +178,16 @@ def add_objects(node, objects) -> int:
 
 def adopt(node) -> None:
     """Turn a node's text of names into rows. Call inside tree.writing()."""
-    socket = node.inputs.get("names")
+    socket = _text_socket(node)
     if socket is None or not socket.value or len(node.object_rows):
         return
     try:
         names = split_names(socket.value)
     except ValueError:
         return  # Check says what is wrong with it.
-    set_names(node, names)
-    socket.value = ""
+    if names:  # "[]" stays: it says none, where blank says nothing.
+        set_names(node, names)
+        socket.value = ""
 
 
 def typed(socket, spec) -> None:
@@ -168,32 +195,196 @@ def typed(socket, spec) -> None:
     Call inside tree.writing()."""
     if spec is None:
         return
-    if spec.names and socket.node.type_id == "objects":
+    holder = _holder(socket, spec)
+    if holder is not None:
+        if not socket.value:
+            return
         try:
             names = split_names(socket.value)
         except ValueError:
-            node = socket.node
-            node.object_rows.clear()  # The text stays, and Check refuses it.
+            holder.object_rows.clear()  # The text stays, and Check refuses it.
             return
-        set_names(socket.node, names)
-        socket.value = ""
+        set_names(holder, names)
+        if names:
+            socket.value = ""
+    elif spec.picks in _REFERRED:
+        bind(socket, spec.picks)
     elif spec.picks:
         setattr(socket, pointer(spec.picks), lookup(spec.picks, socket.value))
 
 
 def set_value(socket, spec, value) -> None:
     """Write *value*, as the graph holds it, to a socket that names something."""
-    if spec.names and socket.node.type_id == "objects":
+    holder = _holder(socket, spec)
+    if holder is not None:
         names = split_names(value) if isinstance(value, str) else list(value)
-        if names != names_of(socket.node):
-            set_names(socket.node, names)
-            socket.value = ""
+        if names != names_of(holder) or not names:
+            set_names(holder, names)
+            socket.value = "" if names or spec.default is not None else "[]"
         return
     if not isinstance(value, str):
         # An empty list a blank field would not give back (tree.socket_value).
         value = "[]" if spec.names and spec.default is None and not value else join_names(list(value))
     socket.value = value
     typed(socket, spec)
+
+
+def clear(socket, spec) -> None:
+    """Leave an input that names something, or a text one, with nothing given.
+    Call inside tree.writing()."""
+    holder = _holder(socket, spec)
+    if holder is not None:
+        holder.object_rows.clear()
+    if socket.value:
+        socket.value = ""
+    if spec.picks:
+        typed(socket, spec)
+
+
+def _holder(socket, spec):
+    """What holds the object rows of a socket, or None for one without."""
+    if spec.picks == "objects":
+        return socket
+    return socket.node if spec.names and socket.node.type_id == "objects" else None
+
+
+# ---------------------------------------------------------------------------
+# What is held by an identity of the add-on's own
+# ---------------------------------------------------------------------------
+
+
+def _identity(socket) -> dict:
+    return json.loads(socket.ref) if socket.ref else {}
+
+
+def _group_named(name):
+    from ..models.groups import get_active_group_by_uuid, iterate_active_object_groups
+
+    scene = bpy.context.scene
+    if get_active_group_by_uuid(scene, name) is not None:
+        return ""  # A UUID follows a rename as it is.
+    found = [g.uuid for g in iterate_active_object_groups(scene) if g.name == name]
+    return found[0] if len(found) == 1 else ""
+
+
+def _group_name(uid, otherwise):
+    """What names the group *uid* and no other: its name, or the UUID itself
+    while it has none or shares it."""
+    from ..models.groups import get_active_group_by_uuid, iterate_active_object_groups
+
+    scene = bpy.context.scene
+    group = get_active_group_by_uuid(scene, uid) if uid else None
+    if group is None:
+        return otherwise
+    name = group.name
+    if not name or sum(g.name == name for g in iterate_active_object_groups(scene)) > 1:
+        return uid
+    return name
+
+
+def _sim_uuid(name):
+    from ..models.fluid_sims import sim_by_name
+    from ..models.groups import get_addon_data
+
+    sim = sim_by_name(get_addon_data(bpy.context.scene).state, name)
+    return sim.uuid if sim is not None else ""
+
+
+def _sim_name(uid, otherwise):
+    from ..models.fluid_sims import sim_by_uuid
+    from ..models.groups import get_addon_data
+
+    sim = sim_by_uuid(get_addon_data(bpy.context.scene).state, uid)
+    return sim.name if sim is not None else otherwise
+
+
+def _pin_parts(text):
+    from ..models.groups import _split_pin_identifier
+
+    return _split_pin_identifier(text)
+
+
+def _renamed_group(obj, held: dict) -> str:
+    """The present name of the vertex group *held* names: itself while the
+    object has it, or the one new name where exactly it is gone."""
+    now = vertex_group_names(obj)
+    if held["vg"] in now:
+        return held["vg"]
+    new = [n for n in now if n not in held["names"]]
+    return new[0] if len(new) == 1 and len(now) == len(held["names"]) else held["vg"]
+
+
+def present_names(socket, picks, names: list) -> list:
+    """*names* of a list input, each held group by the name it has now."""
+    if picks != "groups":
+        return names
+    held = _identity(socket)
+    return [_group_name(held.get(n), n) for n in names]
+
+
+def current(socket, picks) -> str:
+    """The text of a referred input by the present names."""
+    from ..models.groups import encode_vertex_group_identifier
+
+    if picks == "group":
+        return _group_name(socket.ref, socket.value)
+    if picks == "sim":
+        return _sim_name(socket.ref, socket.value)
+    held, obj = _identity(socket), socket.p_object
+    if not held or obj is None or not _in_scene(obj):
+        return socket.value
+    vg = _renamed_group(obj, held)
+    if socket.value.startswith("["):
+        return encode_vertex_group_identifier(obj.name, vg)
+    return f"{obj.name}::{vg}"
+
+
+def bind(socket, picks) -> None:
+    """Hold what the text of a referred input names now. Call inside tree.writing()."""
+    text, ref = socket.value, ""
+    if picks == "group":
+        ref = _group_named(text) if text else ""
+    elif picks == "sim":
+        ref = _sim_uuid(text) if text else ""
+    elif picks == "groups":
+        from .tree import socket_value
+
+        names = socket_value(socket)  # A text that is no list names none.
+        found = {n: _group_named(n) for n in names} if isinstance(names, list) else {}
+        found = {n: uid for n, uid in found.items() if uid}
+        ref = json.dumps(found) if found else ""
+    else:
+        parts = _pin_parts(text)
+        obj = lookup("object", parts[0]) if parts else None
+        socket.p_object = obj
+        if obj is not None and parts[1] in (names := vertex_group_names(obj)):
+            ref = json.dumps({"vg": parts[1], "names": names})
+    if socket.ref != ref:
+        socket.ref = ref
+
+
+def _follow_ref(socket, picks) -> bool:
+    """Bring a referred input's text up to the present names. Returns whether it changed."""
+    obj = socket.p_object if picks == "pin" else None
+    if obj is not None and obj.name not in bpy.context.scene.objects:
+        socket.p_object = None  # Deleted: let go of it.
+        if obj.users == 0 and obj.library is None:
+            bpy.data.objects.remove(obj)
+        return True
+    if picks == "groups":
+        renamed = any(_group_name(uid, n) != n for n, uid in _identity(socket).items())
+        if renamed:
+            from .tree import socket_value
+
+            socket.value = join_names(socket_value(socket))
+        bind(socket, picks)
+        return renamed
+    text = current(socket, picks)
+    changed = text != socket.value
+    if changed:
+        socket.value = text
+    bind(socket, picks)
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -216,15 +407,37 @@ def _bindings():
             for socket in getattr(node, "inputs", ()):
                 if getattr(socket, "kind", "") != "STRING":
                     continue
+                for row in socket.object_rows:
+                    yield held, row, "object", "stored", "object"
                 set_kinds = [k for k in _TYPES if getattr(socket, pointer(k)) is not None]
                 if not (set_kinds or socket.value):
                     continue
+                # Asked last: it reads the catalog, and this runs on every
+                # update of the scene.
                 kind = socket.picks
+                if kind in _REFERRED:
+                    continue  # _referred follows these.
                 for other in set_kinds:
                     if other != kind:
                         setattr(socket, pointer(other), None)  # It no longer names one.
-                if kind:
+                if kind in _TYPES:
                     yield held, socket, pointer(kind), "value", kind
+
+
+def _referred():
+    """``(tree, socket, kind)`` of each input a local graph holds by identity."""
+    from . import tree
+
+    for held in tree.trees():
+        if held.library is not None:
+            continue
+        for node in held.nodes:
+            for socket in getattr(node, "inputs", ()):
+                # One with no text, identity or object holds nothing to follow.
+                if (getattr(socket, "kind", "") == "STRING"
+                        and (socket.value or socket.ref or socket.p_object is not None)
+                        and (kind := socket.picks) in _REFERRED):
+                    yield held, socket, kind
 
 
 # The names that held a datablock at the last follow.
@@ -245,7 +458,10 @@ def follow(_scene=None, _depsgraph=None):
     with tree.writing():
         tree.bind_subgraphs()
         rows = list(_bindings())
-        if not rows:
+        for held, socket, kind in _referred():
+            if _follow_ref(socket, kind):
+                stale.add(held)
+        if not rows and not stale:
             return
         present = {o.as_pointer() for s in bpy.data.scenes for o in s.objects}
         for held, holder, ptr, attr, kind in rows:
@@ -292,7 +508,9 @@ def load(_scene=None, _depsgraph=None):
                     adopt(node)
                 for socket in getattr(node, "inputs", ()):
                     spec = tree.declared(socket)
-                    if spec is not None and spec.picks and socket.value:
+                    # What is already held by identity stays: its text may
+                    # be a name the file was saved with before a follow.
+                    if spec is not None and spec.picks and socket.value and not socket.ref:
                         typed(socket, spec)
 
 
@@ -388,14 +606,36 @@ def _groups():
     return [g.name for g in iterate_active_object_groups(bpy.context.scene) if g.name]
 
 
-def suggestions(node, name: str):
+def _pins():
+    return sorted(f"{o.name}::{g}" for o in bpy.context.scene.objects
+                  if o.type in GROUPABLE for g in vertex_group_names(o))
+
+
+def _sims():
+    from ..models.groups import get_addon_data
+
+    return [s.name for s in get_addon_data(bpy.context.scene).state.fluid_sims]
+
+
+def _of_every_object(collection):
+    return sorted({row.name for o in bpy.context.scene.objects for row in getattr(o, collection, ())})
+
+
+# The names an object holds in a list of the add-on's own.
+_LISTED = {"line": "ppf_stitch_lines", "stitch_line": "ppf_stitch_lines", "map_name": "ppf_angle_maps"}
+
+
+def suggestions(node, name: str, picks: str = ""):
     """What a text input offers, or None for one with no list of its own."""
     kind = getattr(node, "type_id", "")
+    offered = {"group": _groups, "groups": _groups, "sim": _sims, "pin": _pins}.get(picks)
+    if offered is not None:
+        return offered()
+    if name in _LISTED:
+        return _of_every_object(_LISTED[name])
     rows = _OF_OBJECTS.get((kind, name))
     if rows is not None:
         return sorted({n for o in objects_reaching(node) for n in rows(o)})
     if (kind, name) == ("material_preset", "preset"):
         return _presets()
-    if kind == "action" and name == "group_uuid":
-        return _groups()
     return None

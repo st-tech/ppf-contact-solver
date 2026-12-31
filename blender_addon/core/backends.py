@@ -44,6 +44,7 @@ from .connection import DEVICE_GPU
 from .protocol import PROTOCOL_VERSION
 from .gpu_devices import AUTOMATIC
 from . import remote_shell
+from ..i18n.text import iface_
 from .child_process import NO_WINDOW
 from .server_kill import CONSOLE_CODEC, KillReport, kill_local_server
 from .status import BytesPerSecondCalculator
@@ -880,6 +881,78 @@ def _remote_other_build(self, response: dict) -> str:
     )
 
 
+def _remote_lacks_selected_build(self) -> bool:
+    """Whether the solver host was listed and holds no build of the connection's
+    selection under its path, so no server there can be held to one."""
+    from . import remote_builds
+    from .connection import remote_server_binary
+
+    return remote_builds.has_probed() and remote_server_binary(
+        remote_builds.normalize_root(self._directory),
+        remote_builds.cached_builds(), self._device, self._gpu_backend) is None
+
+
+def _remote_foreign_tree_warning(self, response: dict) -> str:
+    """The warning for a server taken although it runs from outside the
+    connection's path, or "".
+
+    With no build of the selection under the path (a mistyped path, a tree not
+    built), :func:`_remote_other_build` has nothing to compare and accepts a
+    server some other tree left on the port. It reads as ready to run, so the
+    user is told whose build the runs take. Not a refusal.
+    """
+    from . import remote_builds
+
+    if str(response.get("protocol_version")) != PROTOCOL_VERSION:
+        return ""
+    found = str(response.get("solver_target_dir") or "")
+    if not found or not self.lacks_selected_build():
+        return ""
+    root = remote_builds.normalize_root(self._directory)
+    where = _where_is_remote_build(self, root, found)
+    if where == "missing":
+        return iface_(
+            "The solver path {path} does not exist on the solver host. The "
+            "server running on port {port} takes its runs from {found}."
+        ).format(path=root, port=self._port, found=found)
+    if where == "outside":
+        return iface_(
+            "The solver path {path} holds no {device} build. The server "
+            "running on port {port} takes its runs from {found}, outside "
+            "that path."
+        ).format(path=root, device=self._device, port=self._port, found=found)
+    return ""
+
+
+def _where_is_remote_build(self, root: str, found: str) -> str:
+    """"missing" for a *root* the solver host does not have, else whether
+    *found* is "inside" or "outside" it; "" when the host could not be asked."""
+    cache = self.__dict__.setdefault("_build_places", {})
+    if (root, found) not in cache:
+        there = remote_shell.path_word(found)
+        # A relative path is relative to the login's home, as every command of
+        # an SSH connection takes it. The path itself may not exist, so the
+        # command is not run from it.
+        home = self.backend_type == "ssh" and not self.container
+        result = self.exec_command(
+            f"if [ ! -d {remote_shell.path_word(root)} ]; then echo missing; "
+            f"else r=$(cd {remote_shell.path_word(root)} && pwd -P); "
+            f"f=$(cd {there} 2>/dev/null && pwd -P) || f={there}; "
+            'case "$f/" in "${r%/}"/*) echo inside;; *) echo outside;; esac; fi',
+            shell=True,
+            cwd="~" if home else "/",
+        )
+        answer = [line.strip() for line in result.get("stdout", [])]
+        said = [word for word in ("missing", "inside", "outside") if word in answer]
+        if not said:
+            return ""
+        # A path that does not exist may be made while connected.
+        if said[0] == "missing":
+            return "missing"
+        cache[(root, found)] = said[0]
+    return cache[(root, found)]
+
+
 def _same_remote_directory(self, left: str, right: str) -> bool:
     """Whether two paths name one directory on the solver host, which only the
     host can say: the root may be spelled with ``~`` or through a link."""
@@ -940,6 +1013,8 @@ class SSHBackend:
         self._gpu_backend = gpu_backend
 
     other_build_refusal = _remote_other_build
+    lacks_selected_build = _remote_lacks_selected_build
+    foreign_tree_warning = _remote_foreign_tree_warning
 
     @property
     def backend_type(self) -> str:
@@ -1087,6 +1162,8 @@ class DockerBackend:
         self._gpu_backend = gpu_backend
 
     other_build_refusal = _remote_other_build
+    lacks_selected_build = _remote_lacks_selected_build
+    foreign_tree_warning = _remote_foreign_tree_warning
 
     @property
     def backend_type(self) -> str:

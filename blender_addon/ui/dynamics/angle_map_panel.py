@@ -14,6 +14,7 @@ from ...core.utils import get_category_name
 from ...i18n.text import iface_
 from ...mesh_ops import angle_map_ops, stitch_line_ops
 from . import status_notes
+from .force_field_status import draw_wrapped
 
 
 # [feature] list:OBJECT_UL_RestAngleMaps
@@ -31,7 +32,7 @@ def _draw_map(layout, obj, item, k):
     box = layout.box()
     if obj.mode == "EDIT":
         # Undo in Edit Mode would not take a change of these back.
-        box.label(text=iface_("Leave Edit Mode to change these."), icon="INFO")
+        draw_wrapped(box, bpy.context, iface_("Leave Edit Mode to change these."), icon="INFO")
         box = box.column()
         box.enabled = False
     column = box.column()
@@ -59,7 +60,8 @@ def _draw_map(layout, obj, item, k):
     timed.prop(item, "strength", slider=True)
     if not angle_map_ops.has_keys(obj, k):
         timed.operator("object.angle_map_ease_in", icon="IPO_EASE_IN").index = k
-        timed.label(text=iface_("Eased in, the cloth does not swing at the start."))
+        draw_wrapped(
+            timed, bpy.context, iface_("Eased in, the cloth does not swing at the start."))
 
 
 # [feature] panel:SSH_PT_RestAngleMaps
@@ -77,7 +79,8 @@ class VIEW3D_PT_RestAngleMaps(Panel):
         layout = self.layout
         obj = stitch_line_ops.piece(context)
         if obj is None:
-            layout.label(text=iface_("Select the cloth to wrinkle"), icon="INFO")
+            draw_wrapped(
+                layout, bpy.context, iface_("Select the cloth to wrinkle"), icon="INFO")
             return
         layout.label(text=obj.name, icon="MESH_DATA")
         note = status_notes.angle_map_note(context.scene, obj)
@@ -91,8 +94,10 @@ class VIEW3D_PT_RestAngleMaps(Panel):
                         icon="GROUP_VERTEX").source_type = "VERTEX_GROUP"
         if not obj.ppf_angle_maps:
             hint = layout.column(align=True)
-            hint.label(text=iface_("A map lets the cloth rest wrinkled, not flat."))
-            hint.label(text=iface_("Several maps add up. Key Strength to animate."))
+            draw_wrapped(
+                hint, bpy.context, iface_("A map lets the cloth rest wrinkled, not flat."))
+            draw_wrapped(
+                hint, bpy.context, iface_("Several maps add up. Key Strength to animate."))
             return
         row = layout.row()
         row.template_list("OBJECT_UL_RestAngleMaps", "", obj, "ppf_angle_maps",

@@ -49,6 +49,7 @@ from ._session_inspect_ import (
     display_log,
 )
 from ._session_param_ import ParamManager
+from ._session_values_ import refuse_bad_session_values
 from ._utils_ import Utils, get_export_base_path
 
 
@@ -1193,6 +1194,26 @@ class FixedSession:
         if self.is_running() or Utils.busy():
             if force:
                 self._end_own_run()
+            elif (
+                blocking
+                if blocking is not None
+                else not Utils.in_jupyter_notebook()
+            ):
+                # A blocking start that returns means the run is over, so
+                # one that did not happen has to raise.
+                others = self.other_solvers()
+                if others:
+                    pids = ", ".join(str(p) for p in others)
+                    raise RuntimeError(
+                        f"Another solver is running on this host (pid {pids}) "
+                        "and is not this session's, so this session was not "
+                        "started. Stop it with "
+                        "session.terminate_other_solvers(), then start again."
+                    )
+                raise RuntimeError(
+                    "Solver is already running, so it was not started again. "
+                    "Terminate it first, or pass force=True."
+                )
             else:
                 if self._report_other_solvers():
                     return self
@@ -2440,6 +2461,7 @@ class Session:
         if self._fixed_scene is not None:
             # Before anything is written: a gap the step cannot solve is a
             # refusal of the session, not a session to be found broken later.
+            refuse_bad_session_values(self._param)
             refuse_unsolvable_scene(self._fixed_scene, self._param)
             # The same for a preconditioner the scene cannot be solved with,
             # or one that is not a preconditioner at all.

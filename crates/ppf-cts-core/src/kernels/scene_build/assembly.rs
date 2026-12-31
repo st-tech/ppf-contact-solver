@@ -66,8 +66,8 @@ pub enum SceneAssemblyError {
 // Rod / tri contact-offset proximity check.
 
 /// Rod-tri proximity loop. Walks every rod whose `rod_offset > 0`.
-/// Returns `Err(RodTriOffsetViolation::EdgeShorterThanOffset { offset,
-/// edge_len })` for the first rod whose edge is no longer than its
+/// Returns `Err(RodTriOffsetViolation::EdgeShorterThanOffset { rod_idx,
+/// offset, edge_len })` for the first rod whose edge is no longer than its
 /// offset, or `Err(RodTriOffsetViolation::VertexInsideOffset { rod_idx,
 /// tri_idx, dist, required })` for the first rod endpoint lying within
 /// `rod_offset + tri_offset` of a triangle.
@@ -87,7 +87,11 @@ pub enum RodTriOffsetViolation {
         "Contact offset ({offset:.4}) exceeds rod edge length ({edge_len:.4}). \
          Reduce the offset or increase mesh resolution."
     )]
-    EdgeShorterThanOffset { offset: f64, edge_len: f64 },
+    EdgeShorterThanOffset {
+        rod_idx: usize,
+        offset: f64,
+        edge_len: f64,
+    },
     #[error(
         "Rod vertex within contact offset of triangle (rod {rod_idx}, tri {tri_idx}, \
          dist={dist:.4} < offset={required:.4}). Reduce contact-offset or move the curve away."
@@ -136,6 +140,7 @@ pub fn rod_tri_contact_offset_check(
         let edge_len = (edge[0] * edge[0] + edge[1] * edge[1] + edge[2] * edge[2]).sqrt();
         if edge_len <= offset {
             return Err(RodTriOffsetViolation::EdgeShorterThanOffset {
+                rod_idx: ri,
                 offset,
                 edge_len,
             });

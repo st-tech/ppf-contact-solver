@@ -42,11 +42,16 @@ def beside(chain, loop_points, following, face, count):
     here, there = chain[:-1], chain[1:]
     low, high = np.minimum(here, there), np.maximum(here, there)
     wanted = low * count + high
-    keys = np.minimum(loop_points, following) * count + np.maximum(loop_points, following)
-    corners = np.flatnonzero(np.isin(keys, wanted))
+    # The corners whose side runs between two vertices of the run: few of a mesh.
+    near = np.zeros(count, dtype=bool)
+    near[chain] = True
+    corners = np.flatnonzero(near[loop_points] & near[following])
+    a, b = loop_points[corners], following[corners]
+    keys = np.minimum(a, b) * count + np.maximum(a, b)
+    ours = np.isin(keys, wanted)
     found: dict = {}
-    for corner in corners.tolist():
-        found.setdefault(int(keys[corner]), []).append(corner)
+    for corner, key in zip(corners[ours].tolist(), keys[ours].tolist()):
+        found.setdefault(key, []).append(corner)
     faces = np.full(len(wanted), -1, dtype=np.int64)
     ways = np.zeros(len(wanted), dtype=np.int64)
     for k, key in enumerate(wanted.tolist()):

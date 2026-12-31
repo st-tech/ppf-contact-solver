@@ -31,17 +31,18 @@ def _group_from_slot(context, slot: int):
 def _holds_only_hair(group) -> bool:
     """True when `group` holds objects and every one is a Hair Curves object."""
     from ...core.hair_curves import is_hair_curves
-    from ...core.uuid_registry import get_object_by_uuid
+    from ...core.uuid_registry import get_object_by_uuid, object_index
 
-    objects = [
-        get_object_by_uuid(assigned.uuid)
-        for assigned in group.assigned_objects
-        if assigned.uuid
-    ]
+    with object_index():
+        objects = [
+            get_object_by_uuid(assigned.uuid)
+            for assigned in group.assigned_objects
+            if assigned.uuid
+        ]
     return bool(objects) and all(is_hair_curves(obj) for obj in objects)
 
 
-# [node] material, vertex_attribute
+# [node] material, vertex_attribute, weight_map
 # [feature] op:object.ppf_add_material_map
 class OBJECT_OT_AddMaterialMap(Operator):
     """Add a spatial material map to this group"""
@@ -116,7 +117,7 @@ def _selected_map(context, slot: int):
     return group.material_maps[i]
 
 
-# [node] material.map_samples
+# [node] material.map_samples, weight_map.samples
 # [feature] op:object.ppf_add_material_map_sample
 @refuse_when_unavailable
 class OBJECT_OT_AddMaterialMapSample(Operator):

@@ -29,11 +29,40 @@ def chains_from_edges(edges):
     edges ends the run it is on, so a fork gives several runs. Order of runs:
     by smallest vertex index; direction of a run: from its smaller end.
     """
+    edges = np.array(edges, dtype=np.int64).reshape(-1, 2)
+    edges = edges[edges[:, 0] != edges[:, 1]]
+    if not len(edges):
+        return []
+    points, at, degree = np.unique(edges, return_inverse=True, return_counts=True)
+    forks = degree != 2                             # and the loose ends: where a run ends
+    # An edge between two of them is a run of its own. With all of a mesh selected
+    # nearly every edge is, and only the others take a walk.
+    alone = forks[at.reshape(-1, 2)].all(axis=1)
+    # The short ones in order, as one number each: the smaller vertex, then the other.
+    size = int(points[-1]) + 1
+    short = np.unique(edges[alone].min(axis=1) * size + edges[alone].max(axis=1))
+    runs = [(pair, False) for pair in np.column_stack([short // size, short % size]).tolist()]
+    if alone.all():
+        return runs
+    # The others go between them by their smallest vertex too. One that starts there
+    # shares it with short runs, and is among them by the vertex it goes to.
+    walked = [((min(run), run[1] if run[0] == min(run) else 0), run, closed)
+              for run, closed in _walked(edges[~alone].tolist(), set(points[forks].tolist()))]
+    walked.sort(key=lambda r: r[0])
+    before = np.searchsorted(short, [low * size + to for (low, to), _, _ in walked]).tolist()
+    out, done = [], 0
+    for at, (_, run, closed) in zip(before, walked):
+        out += runs[done:at]
+        out.append((run, closed))
+        done = at
+    return out + runs[done:]
+
+
+def _walked(edges, forks) -> list:
+    """``(vertices, closed)`` of the runs of *edges*, which end at the vertices
+    *forks*, then of the loops without one."""
     adjacent: dict[int, list[int]] = {}
     for a, b in edges:
-        a, b = int(a), int(b)
-        if a == b:
-            continue
         adjacent.setdefault(a, []).append(b)
         adjacent.setdefault(b, []).append(a)
     used: set[tuple[int, int]] = set()
@@ -44,21 +73,20 @@ def chains_from_edges(edges):
     def walk(start, nxt):
         run = [start]
         used.add(key(start, nxt))
-        prev, cur = start, nxt
+        cur = nxt
         while True:
             run.append(cur)
-            if len(adjacent[cur]) != 2 or cur == start:
+            if cur in forks or cur == start:
                 break
             follow = [n for n in adjacent[cur] if key(cur, n) not in used]
             if not follow:
                 break
             used.add(key(cur, follow[0]))
-            prev, cur = cur, follow[0]
+            cur = follow[0]
         return run
 
     runs = []
-    ends = sorted(v for v, n in adjacent.items() if len(n) != 2)
-    for v in ends:
+    for v in sorted(forks & adjacent.keys()):
         for n in sorted(adjacent[v]):
             if key(v, n) not in used:
                 runs.append((walk(v, n), False))
@@ -67,10 +95,7 @@ def chains_from_edges(edges):
             if key(v, n) not in used:
                 run = walk(v, n)
                 closed = run[-1] == run[0]
-                if closed:
-                    run = run[:-1]
-                runs.append((run, closed))
-    runs.sort(key=lambda r: min(r[0]))
+                runs.append((run[:-1] if closed else run, closed))
     return runs
 
 

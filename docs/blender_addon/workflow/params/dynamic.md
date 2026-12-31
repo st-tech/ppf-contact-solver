@@ -1,6 +1,6 @@
 # ⏱️ Dynamic Parameters
 
-<!-- [feature] list:SCENE_UL_DynParamsList --> <!-- [feature] list:SCENE_UL_DynParamKeyframesList -->
+<!-- [feature] list:SCENE_UL_DynParamsList --> <!-- [feature] list:SCENE_UL_DynParamKeyframesList --> <!-- [feature] prop:DynParamItem.keyframes_index -->
 **Dynamic parameters** are settings that change mid-simulation. Keyframe their sliders in **Scene Configuration**.
 
 ## UI Walkthrough

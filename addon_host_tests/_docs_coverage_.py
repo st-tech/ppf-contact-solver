@@ -36,6 +36,8 @@ GENERATED = {"mcp_reference.rst", "python_api_reference.rst"}
 UNDOCUMENTED_OPERATORS: dict[str, str] = {
     "ppf.report_refusal": "internal: shows another operator's refusal",
     "ppf.frame_pump": "internal: drives timers, has no button",
+    "object.stitch_line_cut": "internal: the end of Draw Stitch Line, which presses it",
+    "ppf.tool_steps": "internal: runs a tool's work in slices, has no button",
     "scene.select_statistics_object": "internal: the row click of a list",
 }
 # Property UI names no page needs to use, each with why.

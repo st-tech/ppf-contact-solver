@@ -53,6 +53,10 @@
 #      ``SOLVER_OT_UpdateParams`` and ``DEBUG_OT_Build``. All three
 #      complete on the same predicate, so all three have to read the
 #      outcome before reporting it.
+#   I. ``run_is_not_offered``: nothing was built, so Run is greyed out
+#      instead of starting and being refused by the server.
+#   J. ``status_says_build_failed``: the connection panel's status line reads
+#      "Build Failed", not "Simulation Failed": no simulation ran.
 
 from __future__ import annotations
 
@@ -142,12 +146,13 @@ try:
     data_bytes, param_bytes = dh.encode_payload()
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
                      project_name=root.state.project_name)
-    dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
+    dh.com.build_pipeline(
         data=data_bytes, param=param_bytes,
         data_hash=encoder_mesh.compute_data_hash(bpy.context),
         param_hash=encoder_params.compute_param_hash(bpy.context),
         message="solid_zero_volume_reject:build",
-    ))
+        on_landed=dh.record_transfer(),
+    )
     deadline = time.time() + 60.0
     while time.time() < deadline:
         dh.facade.engine.dispatch(dh.events.PollTick())
@@ -317,6 +322,40 @@ try:
             "reports": op_reports,
             "remote_status": dh.com.info.status.value,
         },
+    )
+
+    # ----- I: Run is not offered over a refused build ---------------
+    offered = bpy.ops.solver.run.poll()
+    dh.record(
+        "I_run_is_not_offered",
+        not offered,
+        {"poll": offered, "remote_status": dh.com.info.status.value},
+    )
+
+    # ----- J: the status line names the build -------------------------
+    main_panel = __import__(pkg + ".ui.main_panel",
+                            fromlist=["MAIN_PT_RemotePanel"])
+    labels = []
+
+    class _AnyLayout:
+        # Every UILayout call returns the same stand-in; label() records.
+        def label(self, text="", **_):
+            labels.append(text)
+            return self
+
+        def __getattr__(self, name):
+            return lambda *a, **k: self
+
+        def __setattr__(self, name, value):
+            pass
+
+    panel = type("_PanelSelf", (), {"layout": _AnyLayout()})()
+    main_panel.MAIN_PT_RemotePanel.draw(panel, bpy.context)
+    status_lines = [t for t in labels if "Failed" in t and "Status" in t]
+    dh.record(
+        "J_status_says_build_failed",
+        status_lines == ["Status: Build Failed"],
+        {"status_lines": status_lines},
     )
 
 except Exception as exc:

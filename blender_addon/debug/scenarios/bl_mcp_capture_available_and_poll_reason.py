@@ -163,9 +163,9 @@ try:
     )
 
     # ----- C --------------------------------------------------------
-    # The first paragraph of an operator's docstring, whole: Transfer's reads
-    # "... overwriting data.pickle and param.pickle without touching ..." and
-    # the listing stopped at "overwriting data.pickle and".
+    # The first paragraph of an operator's docstring, whole: Transfer's runs
+    # past its first line, and a listing that stopped there cut it
+    # mid-sentence.
     def paragraph(doc):
         return " ".join((doc or "").strip().split("\n\n", 1)[0].split())
 
@@ -176,7 +176,7 @@ try:
     mcp_check(
         result, "C_an_operator_description_is_its_whole_first_paragraph",
         wrapped and transfer and transfer[0]["description"] == expected
-        and "param.pickle" in expected,
+        and "Delete Remote Data" in expected,
         {"wrapped": wrapped, "expected": expected,
          "transfer": transfer and transfer[0]["description"]},
     )

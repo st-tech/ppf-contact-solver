@@ -45,7 +45,11 @@ def _values(owner, keys) -> dict:
 def _emitter_row(sim, emitter) -> dict:
     obj = model.emitter_object(emitter)
     # What the panel warns of under a nozzle's speed.
-    across = None if obj is None or emitter.aim != "OBJECT" else nozzle.cells_across(sim, obj)
+    from ...ui.dynamics.fluid_grid_preview import surface_cell
+
+    across = None
+    if obj is not None and emitter.aim == "OBJECT":
+        across = nozzle.cells_across(sim, obj, surface_cell(bpy.context, sim))
     return {"object": model.emitter_name(emitter), **_values(emitter, model.EMITTER_SETTINGS),
             "cells_across": across,
             "problem": model.emitter_problem(bpy.context.scene, emitter),
@@ -86,7 +90,7 @@ def list_fluid_sims():
 
     Each has its settings, the ``groups`` that picked it, and its ``emitters``, the mesh objects that blow air.
     An emitter's ``idle`` is true while it moves no air. That is when it has no velocity (no speed, with aim OBJECT) and nothing moves its object.
-    With aim OBJECT, ``cells_across`` is how many cells the opening is wide, null where the triangles set the cell size. Under 8, the jet may come out in stripes.
+    With aim OBJECT, ``cells_across`` is how many cells the opening is wide, null where the triangles set the cell size. They are the cells the solver would use, coarser than cell_size where max_cells does not hold it. Under 8, the jet may come out in stripes, and under 1 it may blow no air.
     An emitter's ``problem`` says why Transfer would refuse it, and is empty for one that can be sent. Transfer also refuses a mesh that is not closed or changes its shape during the simulation.
     ``groups_without_sim`` names the groups that Transfer refuses for the simulator they picked, and why.
     """
@@ -319,7 +323,7 @@ def set_fluid_emitter(
     return {"message": f"'{object_name}' blows air into '{sim.name}'", **_emitter_row(sim, there)}
 
 
-# [node] fluid_emitter
+# [node] fluid_emitter, action.add_air_nozzle
 # [feature] tool:add_air_nozzle
 @mcp_handler
 def add_air_nozzle(
@@ -386,7 +390,7 @@ def _nozzle(fluid_sim: str, object_name: str):
     return obj
 
 
-# [node] fluid_emitter
+# [node] fluid_emitter, action.aim_air_nozzle
 # [feature] tool:aim_air_nozzle
 @mcp_handler
 def aim_air_nozzle(fluid_sim: str, object_name: str, point: list[float]):
@@ -407,7 +411,7 @@ def aim_air_nozzle(fluid_sim: str, object_name: str, point: list[float]):
     return {"message": f"'{object_name}' aims at {point}"}
 
 
-# [node] fluid_emitter
+# [node] fluid_emitter, action.resize_air_nozzle
 # [feature] tool:resize_air_nozzle
 @mcp_handler
 def resize_air_nozzle(fluid_sim: str, object_name: str, radius: float, axis: str = "X"):

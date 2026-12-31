@@ -180,7 +180,7 @@ def _triangles(obj, depsgraph) -> np.ndarray:
     vert, face = _mesh(obj, depsgraph)
     matrix = _matrix(obj, depsgraph)
     placed = vert.astype(np.float64) @ matrix[:, :3].T + matrix[:, 3]
-    return placed.astype(np.float32)[face]
+    return np.take(placed.astype(np.float32), face, axis=0)
 
 
 def surface_objects(context, sim, groups):
@@ -219,12 +219,25 @@ def surfaces(context, sim, groups):
     starting frame on, and of the influenced static objects at rest, where they
     are now. A static object that something may move counts as influenced: the
     solver takes it as one that moves."""
-    parts = surface_objects(context, sim, groups)
+    return triangles_of(context, surface_objects(context, sim, groups), {})
+
+
+def triangles_of(context, parts, read: dict):
+    """The triangles of the objects of each of *parts*, one array a part. *read*
+    holds those of objects read before by ``session_uid``, which are not read
+    again, and is given every one of *parts*, as a piece of the arrays returned."""
     depsgraph = context.evaluated_depsgraph_get()
-    return tuple(
-        np.concatenate([np.zeros((0, 3, 3), dtype=np.float32)]
-                       + [_triangles(obj, depsgraph) for obj in part])
-        for part in parts)
+    out = []
+    for part in parts:
+        each = [read[obj.session_uid] if obj.session_uid in read else _triangles(obj, depsgraph)
+                for obj in part]
+        whole = np.concatenate([np.zeros((0, 3, 3), dtype=np.float32)] + each)
+        first = 0
+        for obj, triangles in zip(part, each):
+            read[obj.session_uid] = whole[first:first + len(triangles)]
+            first += len(triangles)
+        out.append(whole)
+    return tuple(out)
 
 
 def cell_choice(sim, influenced, emitters, walls):
@@ -313,11 +326,12 @@ def encode_steps(context, groups, state, start_frame: int, frame_count: int, fps
     scene = context.scene
     depsgraph = context.evaluated_depsgraph_get()
     emitters: dict = {}
+    facts = model.SceneFacts(scene)
     # While the scene is on the starting frame.
     cell_size = {sim.uuid: _cell_size(context, sim, groups) for sim in state.fluid_sims}
     for sim in state.fluid_sims:
         for row in sim.emitters:
-            why = model.emitter_problem(scene, row)
+            why = model.emitter_problem(scene, row, facts)
             if why:
                 raise ValueError(iface_("Fluid simulator '{sim}', emitter '{name}': {why}").format(
                     sim=sim.name, name=model.emitter_name(row), why=why))

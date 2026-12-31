@@ -25,7 +25,7 @@ One simulator that influences the group **Cloth**, with a cone as its emitter.
    [Emitters](#emitters).
 4. **Transfer** and run.
 
-The list holds the simulators of the scene. <!-- [feature] list:SCENE_UL_FluidSims -->
+The list holds the simulators of the scene. <!-- [feature] list:SCENE_UL_FluidSims --> <!-- [feature] prop:State.fluid_sims_index -->
 
 - **Rename:** double-click a row to change its **Name**. Two simulators cannot share
   a name, so a second one gets a number. <!-- [feature] prop:FluidSimItem.name --> The
@@ -253,7 +253,7 @@ behind it.
 Select one or more meshes and click **+** (**Add Selected as Emitters**).
 <!-- [feature] op:scene.fluid_emitter_add --> The list shows the emitters of the
 selected simulator. A warning triangle marks one that cannot be sent, with the
-reason below. <!-- [feature] list:SCENE_UL_FluidEmitters --> **−** (**Remove
+reason below. <!-- [feature] list:SCENE_UL_FluidEmitters --> <!-- [feature] prop:FluidSimItem.emitters_index --> **−** (**Remove
 Emitter**) takes an object off the list and leaves it in the scene.
 <!-- [feature] op:scene.fluid_emitter_remove -->
 
@@ -278,7 +278,7 @@ constraint. Nothing collides with it.
 - it is in a dynamics group, not in the scene, or disabled in the viewport.
 
 **Transfer** reads the motion at every frame of the simulation. After you move an
-emitter or change a setting, transfer again or click **Update Params on Remote**.
+emitter or change a setting, transfer again or click **Update Params**.
 
 ## From Python, MCP and Nodes
 

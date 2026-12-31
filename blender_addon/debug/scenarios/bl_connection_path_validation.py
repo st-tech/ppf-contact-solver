@@ -108,6 +108,9 @@ class _FakeLayout:
     def __init__(self):
         self.labels = []
 
+    def column(self, **kw):
+        return self
+
     def label(self, text="", icon="", **kw):
         self.labels.append((text, icon))
 
@@ -336,8 +339,10 @@ try:
         long_ret = main_panel._draw_long_path_warning(fl_long, long_root, "violet")
         record(
             "longpath_warning_drawn_when_disabled",
-            long_ret is True and len(fl_long.labels) == 2
-            and fl_long.labels[0][1] == "ERROR",
+            long_ret is True and len(fl_long.labels) == 3
+            and fl_long.labels[0][1] == "ERROR"
+            and " ".join(text for text, _ in fl_long.labels[1:])
+            == "Use a shorter solver path, or enable Windows long paths",
             {"ret": long_ret, "labels": fl_long.labels},
         )
         fl_short = _FakeLayout()

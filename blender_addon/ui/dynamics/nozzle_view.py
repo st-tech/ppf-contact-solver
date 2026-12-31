@@ -21,6 +21,7 @@ from mathutils.geometry import intersect_line_line  # pyright: ignore
 from ...core.availability import refuse_when_unavailable
 from ...core.selection import active_object
 from ...core.utils import redraw_all_areas
+from ...core.uuid_registry import object_index
 from ...i18n.text import iface_
 from ...models import fluid_sims as model
 from ...models import nozzle
@@ -111,9 +112,9 @@ class SCENE_OT_FluidNozzleDrag(Operator):
         _, emitter, obj = nozzle.active_nozzle(context)
         if self.what == "SPEED":
             emitter.speed = self.value
-            from ...nodes import nozzle as nozzle_nodes
-
-            nozzle_nodes.follow_speed(obj.name, _active_sim(context).name, emitter.speed)
+            note = self._tell_nodes(context, obj, f"{self.value:.2f} m/s")[1]
+            if note:
+                self.report({"WARNING"}, note)
         else:
             if self.value <= 0.0 or nozzle.half_width(obj, self.axis) <= 0.0:
                 # [feature] msg:SCENE_OT_FluidNozzleDrag.the_sizes_of_a_nozzle_must
@@ -122,6 +123,20 @@ class SCENE_OT_FluidNozzleDrag(Operator):
             nozzle.resize(context, obj, self.axis, self.value)
         redraw_all_areas(context)
         return {"FINISHED"}
+
+    def _tell_nodes(self, context, obj, speed: str) -> tuple:
+        """Write the speed to the nodes. Returns ``(before, note)``, where
+        *note* says what Apply would do otherwise than the handle did."""
+        from ...nodes import nozzle as nozzle_nodes
+
+        before, holding, unread = nozzle_nodes.follow_speed(obj.name, _active_sim(context).name, self.value)
+        if unread:
+            return before, iface_("{speed}; the node graph '{graph}' was not updated: {why}").format(
+                speed=speed, graph=unread[0], why=unread[1])
+        if holding:
+            return before, iface_("{speed}; the node '{node}' sets the speed again on Apply").format(
+                speed=speed, node=holding)
+        return before, ""
 
     def _along(self, context, event):
         """How far along the handle's axis the mouse points."""
@@ -178,21 +193,18 @@ class SCENE_OT_FluidNozzleDrag(Operator):
                     value = max(0.0, self.speed + moved / ARROW)
                     self.value = round(value * 2.0) / 2.0 if event.ctrl else value
                     text = f"{self.value:.2f} m/s"
-                    from ...nodes import nozzle as nozzle_nodes
-
-                    before, holding = nozzle_nodes.follow_speed(
-                        obj.name, _active_sim(context).name, self.value)
+                    emitter.speed = self.value
+                    before, note = self._tell_nodes(context, obj, text)
                     self.node_speeds = {**before, **self.node_speeds}
-                    if holding:
-                        text = iface_("{speed}; the node '{node}' sets the speed again on Apply").format(
-                            speed=text, node=holding)
+                    text = note or text
                 else:
                     value = max(0.05 * self.radius, self.radius + moved)
                     if event.ctrl:
                         value = max(0.005, round(value / 0.005) * 0.005)
                     self.value = value
                     text = f"{value * 1000.0:.1f} mm"
-                self.execute(context)
+                    nozzle.resize(context, obj, self.axis, self.value)
+                redraw_all_areas(context)
                 context.area.header_text_set(text)
         return {"RUNNING_MODAL"}
 
@@ -372,7 +384,9 @@ def _draw():
     space = context.space_data
     if space is None or not space.overlay.show_overlays:
         return
-    for color, lines in _jet_lines(context.scene):
+    with object_index():
+        jets = list(_jet_lines(context.scene))
+    for color, lines in jets:
         shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
         batch = batch_for_shader(shader, "LINES", {"pos": [tuple(p) for p in lines]})
         gpu.state.blend_set("ALPHA")

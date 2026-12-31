@@ -15,6 +15,7 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from ..core import pc2, wear
+from ..core.numpy_mesh_utils import unique_pairs
 from ..i18n.text import iface_
 from . import finished_ops, seam_ops
 
@@ -81,7 +82,7 @@ def _joined_cloth(pieces, flats, seam, inward):
         triangles.append(three.reshape(-1, 3)[:, ::-1 if k in inward else 1] + start[k])
     edges, lengths = np.sort(one[np.concatenate(edges)], axis=1), np.concatenate(lengths)
     apart = edges[:, 0] != edges[:, 1]
-    edges, first = np.unique(edges[apart], axis=0, return_index=True)
+    edges, first = unique_pairs(edges[apart], return_index=True)
     parts = np.zeros(one.max() + 1, dtype=int)
     parts[one] = np.repeat(np.arange(len(flats)), np.diff(start))
     return wear.Cloth(edges, lengths[apart][first], one[np.concatenate(triangles)], parts), one

@@ -54,6 +54,8 @@ STAGED_CALLEES = {
 # (module, function) -> why the file written is the add-on's own, not one
 # the user named.
 ADD_ON_OWNED = {
+    ("core/pc2.py", "steps"):
+        "a capture staged beside its cache file, which commit() then replaces",
     ("ui/dynamics/flow_picture.py", "_write_png"):
         "a picture in the operator's own temporary folder",
     ("ui/dynamics/flow_picture.py", "_write_output"):

@@ -98,11 +98,10 @@ build.bat /nopause
 ```
 
 This performs:
-1. Downloads Eigen 3.4.0 (if not present)
-2. Sets up MSVC environment (from portable installation)
-3. Builds each GPU backend's library: `libsimbackend_cuda.dll` with
+1. Sets up MSVC environment (from portable installation)
+2. Builds each GPU backend's library: `libsimbackend_cuda.dll` with
    nvcc, `libppfbe_rocm.dll` with hipcc
-4. Builds the Rust workspace once for each backend in
+3. Builds the Rust workspace once for each backend in
    `PPF_WIN_BACKENDS`, via `cargo build --release --features <backend>`
    into `target\<backend>`, producing
    `ppf-cts-server.exe` (the Rust solver host the addon spawns and

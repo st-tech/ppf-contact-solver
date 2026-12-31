@@ -16,6 +16,7 @@ from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator, Panel  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore
 
+from ...core.fluid_frame import solver_to_blender_axes
 from ...core.encoder import resolve_start_frame
 from ...core.replace_file import replacing
 from ...core.statistics_cache import (
@@ -32,6 +33,7 @@ from ...core.utils import get_category_name
 from ...models.enum_props import EnumProperty, dynamic_enum_items
 from ...models.groups import get_addon_data, has_addon_data, iterate_active_object_groups
 from ...core.uuid_registry import get_object_by_uuid, object_index, with_object_index
+from .force_field_status import draw_wrapped
 
 
 @persistent
@@ -39,6 +41,16 @@ def statistics_frame_change_handler(_scene, _depsgraph=None):
     from ...core.utils import redraw_all_windows
 
     redraw_all_windows("VIEW_3D")
+
+
+def _assigned_uuids(scene) -> list:
+    """The UUIDs of :func:`_assigned_objects`, without looking the objects up."""
+    return [
+        uuid
+        for group in iterate_active_object_groups(scene)
+        for assigned in group.assigned_objects
+        if assigned.included and (uuid := assigned.uuid)
+    ]
 
 
 def _assigned_objects(scene) -> list:
@@ -134,11 +146,32 @@ _EXPORT_CHANNELS = {
 
 
 def _format_vector(record, channels):
+    """A vector as the panel shows it, in Blender's axes (Z up). The records,
+    the CSV export and the MCP tools stay in the solver's (Y up)."""
     values = [scalar_value(record, channel) for channel in channels]
     if any(value is None for value in values):
         return iface_("N/A")
+    # Adding zero turns the -0.0 a negation makes into 0.
+    values = [float(value) + 0.0 for value in solver_to_blender_axes(values)]
     formatted = ", ".join(f"{float(value):.3g}" for value in values)
     return f"[{formatted}]"
+
+
+# Characters a name and its value can share one row at the default sidebar
+# width. Each gets half of it, and Blender cuts what does not fit.
+_ROW_PART_CHARS = 16
+
+
+def _draw_value(col, name, value):
+    """One statistic. A name or value too long for half the row gets the two
+    on lines of their own, so that no part of a vector is cut off."""
+    if len(name) <= _ROW_PART_CHARS and len(value) <= _ROW_PART_CHARS:
+        row = col.row(align=True)
+        row.label(text=name, translate=False)
+        row.label(text=value, translate=False)
+        return
+    col.label(text=name, translate=False)
+    col.label(text=value, translate=False, icon="BLANK1")
 
 
 def _format_measure(record, channel_id):
@@ -382,23 +415,15 @@ class STATISTICS_PT_Statistics(Panel):
             layout.label(text=str(exc), icon="ERROR")
             return
 
-        objects = _assigned_objects(context.scene)
-        if not objects:
+        uuids = _assigned_uuids(context.scene)
+        if not uuids:
             layout.label(text=iface_("No dynamics objects"), icon="INFO")
             return
 
         object_uuid = state.statistics_object_uuid
-        object_uuids = {assigned.uuid for _group, assigned, _obj in objects}
-        if object_uuid not in object_uuids:
-            object_uuid = objects[0][1].uuid
-        selected_obj = next(
-            (
-                obj
-                for _group, assigned, obj in objects
-                if assigned.uuid == object_uuid
-            ),
-            None,
-        )
+        if object_uuid not in uuids:
+            object_uuid = uuids[0]
+        selected_obj = get_object_by_uuid(object_uuid)
         object_name = selected_obj.name if selected_obj is not None else object_uuid
         row = layout.row()
         row.label(text=iface_("Object"))
@@ -411,8 +436,9 @@ class STATISTICS_PT_Statistics(Panel):
 
         selected_manifest = manifest_object(object_uuid, manifest)
         if selected_manifest is None:
-            layout.label(
-                text=iface_("Statistics unavailable; rerun the simulation"),
+            draw_wrapped(
+                layout, bpy.context,
+                iface_("Statistics unavailable; rerun the simulation"),
                 icon="INFO",
             )
             return
@@ -427,17 +453,12 @@ class STATISTICS_PT_Statistics(Panel):
         details = layout.box()
         supported = selected_manifest["supported_channels"]
         col = details.column(align=True)
-        row = col.row(align=True)
-        row.label(text=iface_("Frame"))
-        row.label(text=str(context.scene.frame_current))
-        row = col.row(align=True)
-        row.label(text=iface_("Time (s)"))
-        row.label(
-            text=(
-                f"{float(record['time_seconds']):.3g}"
-                if record is not None
-                else iface_("N/A")
-            )
+        _draw_value(col, iface_("Frame"), str(context.scene.frame_current))
+        _draw_value(
+            col, iface_("Time (s)"),
+            f"{float(record['time_seconds']):.3g}"
+            if record is not None
+            else iface_("N/A"),
         )
         for label, channels in _VECTOR_ROWS:
             if not any(
@@ -445,11 +466,9 @@ class STATISTICS_PT_Statistics(Panel):
                 for channel in channels
             ):
                 continue
-            row = col.row(align=True)
-            row.label(
-                text=_label_with_unit(label, CHANNEL_BY_ID[channels[0]][2])
-            )
-            row.label(text=_format_vector(record, channels))
+            _draw_value(
+                col, _label_with_unit(label, CHANNEL_BY_ID[channels[0]][2]),
+                _format_vector(record, channels))
         for channel_id, label, _unit, bit in CHANNELS:
             if (
                 channel_id in _VECTOR_CHANNELS
@@ -457,21 +476,13 @@ class STATISTICS_PT_Statistics(Panel):
                 or supported & (1 << bit) == 0
             ):
                 continue
-            row = col.row(align=True)
-            row.label(text=_label_with_unit(label, _unit))
-            row.label(
-                text=(
-                    _format_measure(record, channel_id)
-                    if channel_id in _MEASURE_STRETCH
-                    else _format_value(
-                        scalar_value(record, channel_id), channel_id
-                    )
-                )
-            )
+            _draw_value(
+                col, _label_with_unit(label, _unit),
+                _format_measure(record, channel_id)
+                if channel_id in _MEASURE_STRETCH
+                else _format_value(scalar_value(record, channel_id), channel_id))
         if supported & (1 << CHANNEL_BY_ID["CONTACT_COUNT"][3]) == 0:
-            row = col.row(align=True)
-            row.label(text=iface_("Contact Count"))
-            row.label(text=iface_("N/A"))
+            _draw_value(col, iface_("Contact Count"), iface_("N/A"))
 
         export_row = layout.row()
         export_row.enabled = record is not None

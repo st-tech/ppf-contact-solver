@@ -136,6 +136,10 @@ class AppState:
     # when nothing names a run (a server that predates the field, a record
     # saved before runs were named): then no change of run can be seen.
     known_run_id: str = ""
+    # The parameter hash that run was made with, or "" when nothing named it.
+    # Update Params keeps the run's frames on the server, so this is what tells
+    # a finished run from parameters nothing has run with yet.
+    run_param_hash: str = ""
     # A Run or Resume this add-on made was accepted, and no answer has named a
     # run other than ``known_run_id`` since. The server keeps naming the run
     # before it until it has read the new run's first record, so the first
@@ -177,11 +181,16 @@ class AppState:
     # is no client-side cache. ``UpdateParams`` is always clickable
     # (subject to base connection / state guards) and just does the
     # right thing if the scene happens to be in sync; ``Run``
-    # refuses with a "Click Update Params on Remote" message when params drift,
+    # refuses with a "Click Update Params" message when params drift,
     # and a "Click Transfer" message when geometry drifts.
     server_data_hash: str = ""
     server_param_hash: str = ""
     error: str = ""
+    # ``error`` when it came of polling the server (a failed background poll,
+    # another protocol version, a scene description the server cannot read),
+    # else "". The next good answer clears only this: the failure of something
+    # the artist or a tool asked for stays until the next request.
+    poll_error: str = ""
     server_error: str = ""
     # Stable snake_case name of the crash cause behind ``server_error`` (the
     # server's ``crash_kind`` field), or "" when the error is not a solver

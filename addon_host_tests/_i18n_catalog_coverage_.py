@@ -24,9 +24,16 @@
 #     or a comprehension that passes one through unchanged;
 #   * ``bl_label`` / ``bl_description`` and, for a registered operator with
 #     no ``bl_description``, its docstring, which Blender uses as the
-#     tooltip.
+#     tooltip;
+#   * ``title=`` / ``confirm_text=`` of a dialog and ``placeholder=`` of a
+#     field;
+#   * what the node editor builds from its catalog of node types, which no
+#     literal above reaches: titles, menu categories, inputs, choices and
+#     recipes. The catalog is loaded without Blender for these. An Action
+#     node's inputs and the material and connection settings come from the
+#     running add-on, and the rig scenario ``bl_nodes_i18n`` reads those.
 #
-# Only literal strings are read. A string built at run time cannot be a
+# Otherwise only literal strings are read. A string built at run time cannot be a
 # catalog key anyway, and the call that shows it is where it gets wrapped.
 #
 # An empty locale value is allowed and means "not translated yet" (see
@@ -36,8 +43,12 @@
 from __future__ import annotations
 
 import ast
+import importlib
+import itertools
 import json
 import re
+import sys
+import types
 from pathlib import Path
 
 
@@ -224,6 +235,9 @@ def _shown_strings():
                 name = _call_name(node)
                 if name in _TRANSLATE_CALLS and node.args:
                     add(_literal(node.args[0]), path, node)
+                for kw in node.keywords:
+                    if kw.arg in ("title", "confirm_text", "placeholder"):
+                        add(_literal(kw.value), path, node)
                 if name in _LAYOUT_CALLS:
                     for kw in node.keywords:
                         if kw.arg == "text":
@@ -260,6 +274,86 @@ def _shown_strings():
     return found
 
 
+class _NoFacts:
+    """What the node catalog asks of the running add-on, answering nothing."""
+
+    def tool(self, name):
+        return {"inputSchema": {"properties": {}}}
+
+    def material(self, object_type):
+        return {}
+
+    def connection(self):
+        return {}
+
+    def scene_animatable(self):
+        return frozenset()
+
+    def scene_defaults(self):
+        return {}
+
+    def subgraph(self, name):
+        return {"inputs": [], "outputs": []}
+
+
+def _definitions(path, *names):
+    """The module-level *names* of *path*, run alone: the module needs Blender."""
+    held = {}
+    body = [stmt for stmt in _tree(path).body
+            if (isinstance(stmt, ast.FunctionDef) and stmt.name in names)
+            or (isinstance(stmt, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id in names for t in stmt.targets))]
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), held)
+    return held
+
+
+def _node_words():
+    """{string: where} of what the node editor builds from its catalog."""
+    package = types.ModuleType("_ppf_nodes_words")
+    package.__path__ = [str(ADDON_ROOT / "nodes")]
+    sys.modules[package.__name__] = package
+    catalog_mod = importlib.import_module(package.__name__ + ".catalog")
+    recipes = importlib.import_module(package.__name__ + ".recipes")
+    tree = _definitions(ADDON_ROOT / "nodes" / "tree.py", "_WORDS", "_choice_label", "_prop_label")
+    editor = _definitions(ADDON_ROOT / "nodes" / "editor.py", "_CATEGORY_ORDER", "_REASONS")
+    found = {}
+
+    def add(text, where):
+        if text and any(c.isalpha() for c in text):
+            found.setdefault(text, where)
+
+    for text in (*editor["_CATEGORY_ORDER"], *editor["_REASONS"].values()):
+        add(text, "nodes/editor.py")
+    for category, tools in catalog_mod.ACTION_MENU:
+        add(category, "ACTION_MENU")
+        for tool in tools:
+            add(tool.replace("_", " ").title(), "ACTION_MENU " + tool)
+    for recipe in recipes.ALL_RECIPES:
+        add(recipe.label, "recipe " + recipe.id)
+        add(recipe.description, "recipe " + recipe.id)
+    catalog = catalog_mod.build(_NoFacts())
+    for type_id, node_type in catalog.types.items():
+        for text in (node_type.label, node_type.category, node_type.description):
+            add(text, "node " + type_id)
+        for prop in node_type.props:
+            add(tree["_prop_label"](prop.name), "node " + type_id)
+            add(prop.description, "node " + type_id)
+            for choice in prop.choices:
+                add(tree["_prop_label"](choice), "node " + type_id)
+        keys = [p.name for p in node_type.props if p.choices]
+        for values in itertools.product(*(p.choices for p in node_type.props if p.choices)):
+            props = dict(zip(keys, values))
+            for side in (catalog.inputs, catalog.outputs):
+                for spec in side(type_id, props).values():
+                    where = f"node {type_id}.{spec.name}"
+                    for text in (spec.title, spec.section, spec.description, *spec.labels):
+                        add(text, where)
+                    named = dict(spec.choice_names)
+                    for choice in spec.choices:
+                        add(named.get(choice) or tree["_choice_label"](choice), where)
+    return found
+
+
 def _messages(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     return {k: v for k, v in data.items() if k != "_meta" and isinstance(v, str)}
@@ -275,6 +369,31 @@ def test_every_shown_string_is_a_catalog_key():
         + "\n".join(f"  {where}: {s!r}" for s, where in sorted(
             missing.items(), key=lambda kv: kv[1]))
     )
+
+
+def test_every_word_the_node_editor_builds_is_a_catalog_key():
+    master = _messages(I18N_DIR / "en.json")
+    words = _node_words()
+    assert len(words) > 300, f"only {len(words)} words were read from the node catalog"
+    missing = {s: where for s, where in words.items() if s not in master}
+    assert not missing, (
+        f"{len(missing)} string(s) the node editor shows are not keys of "
+        "i18n/en.json. Add each to en.json and translate it in every locale "
+        "catalog:\n" + "\n".join(f"  {where}: {s!r}" for s, where in sorted(
+            missing.items(), key=lambda kv: kv[1])[:80]))
+
+
+def test_every_word_the_node_editor_builds_is_translated():
+    """A locale may leave a bare word to Blender, but not one of the node
+    editor's: Blender has no translation for most of them."""
+    same = {"A", "B", "U", "V", "X", "Y", "Z", "UV", "3D", "2D", "PC1", "PC2", "PC3"}
+    words = set(_node_words()) - same
+    for path in sorted(I18N_DIR.glob("*.json")):
+        if path.name == "en.json":
+            continue
+        messages = _messages(path)
+        left = sorted(s for s in words if not messages.get(s))
+        assert not left, f"{path.name} leaves {len(left)} word(s) of the node editor in English: {left[:20]!r}"
 
 
 def test_every_locale_carries_every_key():

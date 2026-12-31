@@ -285,18 +285,37 @@ pub(super) fn scene_fixed_scene_assemble<'py>(
         })
     });
 
+    // A rod refusal carries `(message, rod index, triangle index or None)`,
+    // so that the caller can name the objects and draw the pair.
     let out = match result {
         Ok(o) => o,
         Err(fsa::AssembleError::RodTriOffset(v)) => {
             use ppf_cts_core::kernels::scene_build::RodTriOffsetViolation as V;
             return Err(match v {
-                V::EdgeShorterThanOffset { offset, edge_len } => PyValueError::new_err(format!(
-                    "Contact offset ({offset:.4}) exceeds rod edge length ({edge_len:.4}). \
-                     Reduce the offset or increase mesh resolution."
+                V::EdgeShorterThanOffset {
+                    rod_idx,
+                    offset,
+                    edge_len,
+                } => PyValueError::new_err((
+                    format!(
+                        "Contact offset ({offset:.4}) exceeds rod edge length ({edge_len:.4}). \
+                         Reduce the offset or increase mesh resolution."
+                    ),
+                    rod_idx,
+                    None::<usize>,
                 )),
-                V::VertexInsideOffset { dist, required, .. } => PyValueError::new_err(format!(
-                    "Rod vertex within contact offset of triangle (dist={dist:.4} < \
-                     offset={required:.4}). Reduce contact-offset or move the curve away."
+                V::VertexInsideOffset {
+                    rod_idx,
+                    tri_idx,
+                    dist,
+                    required,
+                } => PyValueError::new_err((
+                    format!(
+                        "Rod vertex within contact offset of triangle (dist={dist:.4} < \
+                         offset={required:.4}). Reduce contact-offset or move the curve away."
+                    ),
+                    rod_idx,
+                    Some(tri_idx),
                 )),
             });
         }
@@ -384,6 +403,10 @@ pub(super) fn scene_fixed_scene_assemble<'py>(
     }
 
     let result_dict = PyDict::new(py);
+    result_dict.set_item("first_self_pair", out.first_self_pair)?;
+    result_dict.set_item("first_offset_pair", out.first_offset_pair)?;
+    result_dict.set_item("first_wall_vertex", out.first_wall.map(|w| w.0))?;
+    result_dict.set_item("first_sphere_vertex", out.first_sphere.map(|s| s.0))?;
     result_dict.set_item("has_self_intersection", out.has_self_intersection)?;
     result_dict.set_item(
         "has_contact_offset_violation",

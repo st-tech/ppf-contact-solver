@@ -1,21 +1,17 @@
-# File: core/migrate.py
+# File: core/compat/scene_identifiers.py
 # License: GPL-3.0-or-later
 #
 # UUID migration for old .blend files.
 # Assigns UUIDs to all name-based references so the UUID system works.
 # Triggered manually via the "Run UUID Migration" button in Debug Options.
-#
-# TODO(removal): delete this module after one minor release ships
-# with the Rust cutover and users have had a window to re-save .blend
-# files. Tracked target: 2026-08-01.
 
 import json
 
 import bpy  # pyright: ignore
 
-from . import stitch_cache
-from .uuid_registry import compute_vg_hash, get_or_create_object_uuid
-from ..i18n.text import iface_
+from .. import stitch_cache
+from ..uuid_registry import compute_vg_hash, get_or_create_object_uuid
+from ...i18n.text import iface_
 
 
 def _unreadable_stitch(pair, cause) -> str:
@@ -34,7 +30,7 @@ def needs_migration(scene=None) -> str:
     scene = scene or bpy.context.scene
     if not scene:
         return ""
-    from ..models.groups import (
+    from ...models.groups import (
         iterate_active_object_groups,
         get_addon_data,
     )
@@ -108,7 +104,7 @@ def migrate_scene_identifiers(scene=None) -> str:
     scene = scene or bpy.context.scene
     if not scene:
         return ""
-    from ..models.groups import (
+    from ...models.groups import (
         iterate_active_object_groups,
         get_addon_data,
         decode_vertex_group_identifier,
@@ -236,3 +232,8 @@ def migrate_scene_identifiers(scene=None) -> str:
     return iface_("No migration needed — all items already have UUIDs.")
 
 
+
+
+def migrate_scene_identifiers_if_needed(scene) -> str:
+    """The load step: nothing when every record already has its UUID."""
+    return migrate_scene_identifiers(scene) if needs_migration(scene) else ""

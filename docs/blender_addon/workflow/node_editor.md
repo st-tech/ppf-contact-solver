@@ -33,6 +33,7 @@ To start from what a scene already holds, click **Graph from Scene**. <!-- [feat
 
 - Anything it cannot describe is listed after *Not in the graph:*. <!-- [feature] msg:NODES_OT_FromScene.not_in_the_graph -->
 - Some things the scene holds are used by nothing, such as a pin of a `STATIC` group or a weight map that is off. They get no node, are listed, and stay in the scene.
+- A pin's vertex keyframes and a captured deformation get no node either and are listed. **Clear All** deletes them, so record them again after it.
 - An animated setting becomes a **Keyframes** node. Straight lines join its keys, so a curve becomes many keys. Applying an edit of the node replaces the curve.
 - The graph is named after the scene. Each node is headed with what it holds, and alike materials share one node.
 - A scene has one managing graph. Pressing the button again hands the scene to the new one and says so. <!-- [feature] msg:NODES_OT_FromScene.now_manages_this_scene_instead_of -->
@@ -173,9 +174,10 @@ These settings take a map:
 | Setting | Shell | Solid | Rod |
 | --- | --- | --- | --- |
 | Young's modulus, friction, deformation damping | yes | yes | yes |
-| Bend stiffness, bending damping, bend plasticity, strain limit | yes | | yes |
+| Bend stiffness, bending damping, bend plasticity, bend recovery, strain limit | yes | | yes |
 | Plasticity | yes | yes | |
-| Bend warp and weft | yes | | |
+| Bend warp and weft, stretch scale warp and weft | yes | | |
+| Shear ratio, shear limit, bend friction, fold share | yes | | |
 
 ### Using Maps
 
@@ -260,6 +262,9 @@ example, *3 changes to apply*. <!-- [feature] msg:NODES_OT_Check.changes_to_appl
 - A graph needs exactly one **Solver Output**.
 - One graph sets a scene. Applying another asks first, because it replaces that setup.
 - A panel edit of a setting the graph gives is put back by the next Apply.
+- A velocity keyframe, static operation, pin operation or collision window added
+  by hand stays, and Apply says so. A pin whose node is deleted stays while it
+  holds an operation added by hand.
 - A group made by hand is left alone. A graph that names one of its objects is refused.
 
 ### Auto Apply
@@ -270,6 +275,14 @@ example, *3 changes to apply*. <!-- [feature] msg:NODES_OT_Check.changes_to_appl
 - It also waits when one would change where the solver runs.
 - While a read object moves over time, it applies once you go to the starting frame.
 - Undo and redo apply nothing. The next edit applies.
+
+### Scene Settings Left Out
+
+A scene setting an Apply wrote goes back to what it held before once the graph leaves it out. This covers an unset input, a removed or muted **Scene Settings** node and a removed **Dynamic Parameter**, so a wind stops with its node. **Check** lists it first as *restore scene settings*.
+
+- A setting the graph never wrote keeps its value.
+- A setting you changed since keeps your value, and **Apply** says so.
+- A file saved by an earlier version holds no record of what was replaced, so nothing is restored there.
 
 ### Undo
 
@@ -284,11 +297,13 @@ example, *3 changes to apply*. <!-- [feature] msg:NODES_OT_Check.changes_to_appl
 | Value node | passes on a linked input of its output's kind. With none, the setting keeps its own value |
 | Padlock node | passes its material on |
 | Material node | passes its **Base** on |
+| **Solver Output** | the graph is not applied or run, and **Check** says so |
 
 ### Renaming and Deleting
 
 - Renaming a group node, or making it anew over the same objects, keeps the scene's group.
 - Renaming an object keeps what Apply wrote for it. Pickers follow the rename.
+- Removing a pin or map node removes, on the next Apply, the vertex group or weights Apply made for it. A vertex group you painted since stays.
 - A deleted object that only nodes name leaves the file, so a new object can take its name.
 - **Subgraph** nodes follow a graph renamed in the header or the Outliner.
 - Deleting an object a graph names marks the graph as edited. **Check** names what is missing.
@@ -371,6 +386,8 @@ UUID. **Check** refuses a value its tool would not take.
 **Add > All Actions** offers every one-off operation of the add-on by name, grouped
 by kind, from mesh cleaning to tailoring and export. Inputs a tool requires are on
 the node; **Add Setting** adds the others.
+An input that picks an object takes one that exists when the run starts, so a
+step cannot name the object an earlier step makes.
 Its **Transfer, Run, Fetch** (**Add Action Chain**) adds that chain, wired into **Solver Output**. <!-- [feature] op:ppf_nodes.add_actions --> <!-- [feature] prop:NODES_OT_AddActions.recipe --> <!-- [feature] recipe:transfer_run_fetch -->
 
 ```{figure} ../images/workflow/node_actions.png
@@ -387,6 +404,7 @@ Transfer, run, then fetch.
 - A step that edits the scene waits while you are dragging or drawing.
 - Unapplied changes are applied before a step that transfers, updates, connects or starts the server.
 - A failed step stops the rest, and so does deleting the graph.
+- **Connect** while connected, and **Start Server** while the server runs, are already done. So a chain that starts with them runs again.
 
 ### What It Asks First
 
@@ -450,13 +468,13 @@ with an `id`, `type`, `props` and `values`, and `links` such as
 
 `run_node_actions` asks nothing. It refuses before the first step where the dialog would clear or delete:
 
-- With a fetched animation, add a `clear_local_animation` action before `run_simulation`.
+- With a fetched animation, add a `clear_local_animation` action before `run_simulation`. With none, the step is done already, so the same chain runs the first time and again.
 - Where applying deletes something, apply the graph and allow that first.
 
-To drive a setting by a map takes one edit:
+To drive a setting by a map takes one edit. Here `Fabric` is a **Material** node:
 
 ```json
-{"op": "recipe", "recipe": "hem", "to": "Cloth.bend", "low": 1.0, "high": 200.0}
+{"op": "recipe", "recipe": "hem", "to": "Fabric.bend", "low": 1.0, "high": 200.0}
 ```
 
 `get_node_type` marks an input that takes a map with `per_vertex`.
@@ -465,6 +483,7 @@ It marks one you must give with `required`. Its `inputs` argument reads only som
 `edit_node_graph` replies with the nodes it `added`.
 It also names what a change of `props` `dropped`.
 Its `arrange` edit lays every node out again.
+Its `place` edit does what a collider's **Cursor** and **Object** buttons do.
 `set_node_graph` leaves a node without a `location` where it stands.
 
 `get_node_maps` gives a map's values in pages, by `offset` and `limit`.

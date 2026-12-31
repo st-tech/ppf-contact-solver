@@ -50,7 +50,6 @@ def test_a_schedule_of_small_values_keeps_its_bends_and_changes(monkeypatch, pea
     keys = [1, 30, 50, 192]
     monkeypatch.setattr(S, "key_frames", lambda scene, kind: keys)
     monkeypatch.setattr(S, "values_at", lambda scene, state, kind, f: {"value": curve[f - 1]})
-    monkeypatch.setattr(S, "constant_from", lambda scene, kind, f: False)
     rows = S.profile_entry(None, None, "VERTEX_AIR_DAMP", 1)["keyframes"]
     assert [r["frame"] for r in rows] == keys
     assert [r.get("use_hold") for r in rows] == [None, True, False, True]
@@ -111,7 +110,6 @@ def test_a_long_schedule_keeps_its_shape(monkeypatch):
     curve = _curves(3000)["shallow"].tolist()
     monkeypatch.setattr(S, "key_frames", lambda scene, kind: [1, 3000])
     monkeypatch.setattr(S, "values_at", lambda scene, state, kind, f: {"value": curve[f - 1]})
-    monkeypatch.setattr(S, "constant_from", lambda scene, kind, f: False)
     rows = S.profile_entry(None, None, "AIR_DENSITY", 1)["keyframes"]
     keep = [r["frame"] - 1 for r in rows]
     assert _past_the_bound(list(range(3000)), {"v": curve}, keep) <= 1.001

@@ -141,8 +141,8 @@ def test_wall_at_boundary():
 
     vertices = np.array(
         [
-            [0.0, 0.0, 0.0],   # Exactly on plane (OK, signed_dist = 0)
-            [1.0, 0.0, 0.0],   # Exactly on plane (OK)
+            [0.0, 0.0, 0.0],   # Exactly on plane (violates, signed_dist = 0)
+            [1.0, 0.001, 0.0],  # Just above (OK)
             [-1.0, -0.001, 0.5],  # Just below (violates)
         ],
         dtype=np.float64,
@@ -150,8 +150,8 @@ def test_wall_at_boundary():
     wall = MockWall([0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
 
     violations = check_wall_violations(vertices, [wall])
-    assert len(violations) == 1, f"Expected 1 violation, got {len(violations)}"
-    assert violations[0][0] == 2, "Expected vertex 2 to violate"
+    assert len(violations) == 2, f"Expected 2 violations, got {len(violations)}"
+    assert {v[0] for v in violations} == {0, 2}, "Expected vertices 0 and 2"
     print("    Vertices at wall boundary: PASS")
 
 
@@ -263,11 +263,11 @@ def test_sphere_at_boundary():
     """Test vertices exactly on sphere surface (dist = radius)."""
     print("  Testing sphere - at boundary...")
 
-    # Vertex at exactly radius (OK, dist = radius)
+    # A vertex touching the surface (dist = radius) has no room for contact.
     vertices = np.array(
         [
-            [1.0, 0.0, 0.0],   # At radius = 1.0 (OK)
-            [0.0, 1.0, 0.0],   # At radius = 1.0 (OK)
+            [1.0, 0.0, 0.0],   # At radius = 1.0 (violates)
+            [0.0, 1.001, 0.0],  # Just outside (OK)
             [0.99, 0.0, 0.0],  # Just inside (violates)
         ],
         dtype=np.float64,
@@ -275,8 +275,8 @@ def test_sphere_at_boundary():
     sphere = MockSphere([0.0, 0.0, 0.0], 1.0)
 
     violations = check_sphere_violations(vertices, [sphere])
-    assert len(violations) == 1, f"Expected 1 violation, got {len(violations)}"
-    assert violations[0][0] == 2, "Expected vertex 2 to violate"
+    assert len(violations) == 2, f"Expected 2 violations, got {len(violations)}"
+    assert {v[0] for v in violations} == {0, 2}, "Expected vertices 0 and 2"
     print("    Vertices at sphere boundary: PASS")
 
 
@@ -295,7 +295,7 @@ def test_inverted_sphere_no_violations():
             [0.5, 0.0, 0.0],   # Inside (OK)
             [0.0, 0.3, 0.4],   # Inside (OK)
             [0.0, 0.0, 0.8],   # Inside (OK)
-            [1.0, 0.0, 0.0],   # At boundary (OK, dist = radius)
+            [0.999, 0.0, 0.0],  # Just inside the boundary (OK)
         ],
         dtype=np.float64,
     )

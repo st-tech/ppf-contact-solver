@@ -38,6 +38,7 @@ import threading
 import numpy as np
 
 from . import start_gap, start_marks, stepped
+from .numpy_mesh_utils import unique_pairs
 from .transform import _to_blender
 from .weld_rule import shortest_edge, stitches_apart
 from ..i18n.text import iface_
@@ -89,12 +90,39 @@ def _strips(low, high):
         width *= 2.0
 
 
+#: Candidates per box above which another pair of axes is tried.
+_CROWDED = 64
+#: What a pair found counts for in a chunk, against a candidate.
+_PAIR_WEIGHT = 8
+
+
+def _swept(low, high, axis, other):
+    """A sweep along *axis* within strips across *other*: ``(row, first, rank,
+    strip, count)``, the box at each place of the sweep, its first strip, one
+    entry per box and strip, and how many entries after it each entry meets."""
+    n = len(low)
+    row = np.argsort(low[:, axis], kind="stable")
+    lo, hi = low[row], high[row]
+    end = np.searchsorted(lo[:, axis], hi[:, axis], side="right")
+    first, many = _strips(lo[:, other], hi[:, other])
+    rank = np.repeat(np.arange(n), many)
+    strip = first[rank] + np.arange(len(rank)) - np.repeat(np.cumsum(many) - many, many)
+    # Sorted by strip and then by sweep rank.
+    key = strip * n + rank
+    by_key = np.argsort(key, kind="stable")
+    key, rank, strip = key[by_key], rank[by_key], strip[by_key]
+    reach = np.searchsorted(key, strip * n + end[rank], side="left")
+    return row, first, rank, strip, np.maximum(reach - np.arange(len(key)) - 1, 0)
+
+
 def candidate_pairs(low, high, stopped=None):
     """Index pairs ``(i, j)``, ``i < j``, whose boxes ``low``/``high``
     overlap, in chunks. They come in the order of a sweep along the longest
-    axis, which the reported triangles and the marks follow. The sweep runs
-    within strips across the second axis, so that a box meets only those near
-    it on both. *stopped* (an Event) ends it early."""
+    axis, which the reported triangles and the marks follow. They are found by
+    a sweep within strips across a second axis, so that a box meets only those
+    near it on both. A flat sheet far above a floor is all at one place on the
+    longest axis, so where that sweep is crowded the least crowded pair of axes
+    finds them. *stopped* (an Event) ends it early."""
     n = len(low)
     if n < 2:
         return
@@ -102,17 +130,19 @@ def candidate_pairs(low, high, stopped=None):
     axis = int(np.argmax(span))
     other = int(np.argmax(np.where(np.arange(len(span)) == axis, -np.inf, span)))
     order = np.argsort(low[:, axis], kind="stable")
-    lo, hi = low[order], high[order]
-    end = np.searchsorted(lo[:, axis], hi[:, axis], side="right")
-    # One entry per box and strip, sorted by strip and then by sweep rank.
-    first, many = _strips(lo[:, other], hi[:, other])
-    rank = np.repeat(np.arange(n), many)
-    strip = first[rank] + np.arange(len(rank)) - np.repeat(np.cumsum(many) - many, many)
-    key = strip * n + rank
-    by_key = np.argsort(key, kind="stable")
-    key, rank, strip = key[by_key], rank[by_key], strip[by_key]
-    reach = np.searchsorted(key, strip * n + end[rank], side="left")
-    count = np.maximum(reach - np.arange(len(key)) - 1, 0)
+    place = np.empty(n, dtype=np.int64)
+    place[order] = np.arange(n)
+    end = np.searchsorted(low[order, axis], high[order, axis], side="right")
+    found = _swept(low, high, axis, other)
+    crowded = found[4].sum() > _CROWDED * n
+    if crowded:
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            if {a, b} != {axis, other}:
+                tried = _swept(low, high, a, b)
+                if tried[4].sum() < found[4].sum():
+                    found = tried
+    row, first, rank, strip, count = found
+    lo, hi = low[row], high[row]
     kept = [np.empty(0, dtype=np.int64)]
     for start, stop in _rows_per_chunk(count):
         if stopped is not None and stopped.is_set():
@@ -126,11 +156,15 @@ def candidate_pairs(low, high, stopped=None):
             keep = strip[i] == np.maximum(first[a], first[b])
             a, b = a[keep], b[keep]
             keep = np.all((lo[a] <= hi[b]) & (lo[b] <= hi[a]), axis=1)
-            kept.append(a[keep] * n + b[keep])
+            a, b = place[row[a[keep]]], place[row[b[keep]]]
+            kept.append(np.minimum(a, b) * n + np.maximum(a, b))
     keys = np.concatenate(kept)
     keys.sort()
-    # Chunk by the sweep's rows, as many candidates each.
-    for start, stop in _rows_per_chunk(np.maximum(end - np.arange(n) - 1, 0)):
+    # Chunk by the sweep's rows, as many candidates each. Where it is crowded
+    # nearly all of those are no pairs, and the pairs themselves are counted.
+    share = (_PAIR_WEIGHT * np.bincount(keys // n, minlength=n) if crowded
+             else np.maximum(end - np.arange(n) - 1, 0))
+    for start, stop in _rows_per_chunk(share):
         if stopped is not None and stopped.is_set():
             return
         left, right = np.searchsorted(keys, (start * n, stop * n))
@@ -396,15 +430,28 @@ def _pieces(context, state, not_checked):
 
 
 def _piece_steps(context, state, not_checked, signatures=None):
-    """The pieces to check, a step each. *signatures*, when given, receives
+    """The pieces to check, in slices. *signatures*, when given, receives
     each object's, as it is read."""
+    from .utils import HeldReads
+
+    # Open for each slice and not for each object, whose pins are then found
+    # without a walk of every pin of the scene. Shut between the slices, where
+    # others read, and what it holds of an object goes with its piece.
+    held = HeldReads()
+    return (yield from stepped.sliced(
+        _each_piece(context, state, not_checked, signatures, held), lambda: held))
+
+
+def _each_piece(context, state, not_checked, signatures, reads):
+    """:func:`_piece_steps`, a step for each object and for each part of a large
+    mesh whose pins are read, inside *reads*."""
     from ..mesh_ops import trim_ops
     from ..models.groups import decode_vertex_group_identifier, iterate_active_object_groups
     from .encoder.mesh import _group_pinned_vertex_indices, _shipped_local_verts
     from .encoder.params import object_contact_lengths
     from .numpy_mesh_utils import loop_triangle_indices, mesh_vertex_positions
     from .transform import world_matrix
-    from .utils import get_vertices_in_group, group_pins, vertex_group_reads
+    from .utils import get_vertices_in_group, group_pins, pin_group_reads_steps
     from .uuid_registry import resolve_assigned
 
     out = []
@@ -441,35 +488,36 @@ def _piece_steps(context, state, not_checked, signatures=None):
             if group.object_type not in ("SHELL", "SOLID", "STATIC", "PDRD") or obj.type != "MESH":
                 not_checked.append((obj.name, f"{group.object_type} {obj.type.lower()}"))
                 continue
-            # Not held across a yield: others read between the slices.
-            with vertex_group_reads():
-                local = _shipped_local_verts(obj, context, state, group, mesh_vertex_positions(obj.data))
-                matrix = np.array(world_matrix(obj), dtype=np.float64)
-                points = np.asarray(local, dtype=np.float64) @ matrix[:3, :3].T + matrix[:3, 3]
-                tri = loop_triangle_indices(obj.data).astype(np.int64)
-                piece = _Piece(obj, group, assigned, points, tri, object_contact_lengths(group, assigned)[1])
-                if group.object_type != "STATIC":
-                    held = [i for i in _group_pinned_vertex_indices(group, obj) if i < len(points)]
-                    piece.pinned[held] = True
-                    pins = group_pins(group).get(assigned.uuid, ())
-                    piece.static = bool(piece.pinned.all()) and assigned.uuid not in stitched and not any(
-                        item.operations or item.use_pull or item.use_pin_duration for item in pins)
-                    from .encoder.pin import _config_indices
+            reads.vertex_groups.clear()
+            if group.object_type != "STATIC":
+                yield from pin_group_reads_steps(obj)
+            local = _shipped_local_verts(obj, context, state, group, mesh_vertex_positions(obj.data))
+            matrix = np.array(world_matrix(obj), dtype=np.float64)
+            points = np.asarray(local, dtype=np.float64) @ matrix[:3, :3].T + matrix[:3, 3]
+            tri = loop_triangle_indices(obj.data).astype(np.int64)
+            piece = _Piece(obj, group, assigned, points, tri, object_contact_lengths(group, assigned)[1])
+            if group.object_type != "STATIC":
+                held = [i for i in _group_pinned_vertex_indices(group, obj) if i < len(points)]
+                piece.pinned[held] = True
+                pins = group_pins(group).get(assigned.uuid, ())
+                piece.static = bool(piece.pinned.all()) and assigned.uuid not in stitched and not any(
+                    item.operations or item.use_pull or item.use_pin_duration for item in pins)
+                from .encoder.pin import _config_indices
 
-                    for item in pins:
-                        _, name = decode_vertex_group_identifier(item.name)
-                        if name and not (item.operations or item.use_pull or item.use_pin_duration):
-                            found = [i for i in _config_indices(obj, name) if i < len(points)]
-                            piece.still[found] = True
-                        if not getattr(item, "allow_intersection", False):
-                            continue
-                        _, name = decode_vertex_group_identifier(item.name)
-                        vg = obj.vertex_groups.get(name) if name else None
-                        if vg is not None:
-                            piece.pin_allows[list(get_vertices_in_group(obj, vg))] = True
-                else:
-                    piece.static = assigned.uuid not in moving
-                    piece.still[:] = piece.static
+                for item in pins:
+                    _, name = decode_vertex_group_identifier(item.name)
+                    if name and not (item.operations or item.use_pull or item.use_pin_duration):
+                        found = [i for i in _config_indices(obj, name) if i < len(points)]
+                        piece.still[found] = True
+                    if not getattr(item, "allow_intersection", False):
+                        continue
+                    _, name = decode_vertex_group_identifier(item.name)
+                    vg = obj.vertex_groups.get(name) if name else None
+                    if vg is not None:
+                        piece.pin_allows[list(get_vertices_in_group(obj, vg))] = True
+            else:
+                piece.static = assigned.uuid not in moving
+                piece.still[:] = piece.static
             if group.object_type == "SOLID":
                 why = _solid_unproven(piece)
                 if why:
@@ -497,7 +545,7 @@ def _solid_unproven(piece) -> str:
     if getattr(piece.assigned, "tet_backend", "FTETWILD") != "TETGEN":
         return _REMESHED
     edges = np.sort(piece.tri[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
-    _, count = np.unique(edges, axis=0, return_counts=True)
+    _, count = unique_pairs(edges, return_counts=True)
     if (count != 2).any() or len(np.unique(piece.tri)) != len(piece.points):
         return "its mesh is not closed, and a Solid needs a closed one"
     if piece.pinned.any():
@@ -583,15 +631,16 @@ def _short_segments(pieces, faulty) -> list:
 def _weld_sets(context, state, pieces, base):
     """``(source piece, target piece, source vertices, target vertices)`` of
     each welded seam, the vertices numbered over all the pieces."""
-    from ..mesh_ops.merge_ops import pair_welds
+    from ..mesh_ops.merge_ops import _member_types, pair_welds
 
+    member_types = _member_types(context.scene)
     at = {p.uuid: k for k, p in enumerate(pieces)}
     for pair in state.merge_pairs:
         if not pair.cross_stitch_json:
             continue
         data = json.loads(pair.cross_stitch_json)
         # The whole pair, or the rows of its welded seams.
-        rows = range(len(data["ind"])) if pair_welds(context.scene, pair) else data.get("welded_rows", ())
+        rows = range(len(data["ind"])) if pair_welds(context.scene, pair, member_types) else data.get("welded_rows", ())
         source, target = at.get(data.get("source_uuid")), at.get(data.get("target_uuid"))
         if source is None or target is None:
             continue
@@ -616,8 +665,12 @@ def _weld_sets(context, state, pieces, base):
 
 def _welds(context, state, pieces, base):
     """The vertex each global vertex is solved as: welded ones are one."""
-    edges = [np.stack([source, target], axis=1)
-             for _a, _b, source, target in _weld_sets(context, state, pieces, base)]
+    return _solved_as(_weld_sets(context, state, pieces, base), base)
+
+
+def _solved_as(sets, base):
+    """:func:`_welds` of the seams ``_weld_sets`` gave."""
+    edges = [np.stack([source, target], axis=1) for _a, _b, source, target in sets]
     # Every vertex takes the lowest index among those welded to it, over as
     # many rounds as the longest chain of welds needs.
     label = np.arange(base[-1])
@@ -641,7 +694,10 @@ def _allowances(pieces):
     )
 
     specs = (SELF_ALLOWANCE, INTER_OBJECT_ALLOWANCE, INTER_GROUP_ALLOWANCE, EXISTING_ALLOWANCE)
-    return np.array([[p.uuid in allowed_object_uuids(p.group, s) for s in specs] for p in pieces])
+    # Once per group: each answer walks all of its members.
+    groups = {p.group.as_pointer(): p.group for p in pieces}
+    reached = {at: [allowed_object_uuids(group, s) for s in specs] for at, group in groups.items()}
+    return np.array([[p.uuid in uuids for uuids in reached[p.group.as_pointer()]] for p in pieces])
 
 
 def _strain(pieces, context, state, not_checked, faulty):
@@ -737,15 +793,13 @@ def _strain(pieces, context, state, not_checked, faulty):
     return off, over
 
 
-def _contacts(context, state, pieces, faulty):
+def _contacts(pieces, base, welded, faulty):
     """``(crossing, too_close)``: per pair of objects, the element pairs.
     *faulty* receives, per kind, the corners of the triangles to mark. The
     scene is read here; the element pairs are judged on a worker thread."""
     if not pieces:
         return [], []
-    base = np.concatenate([[0], np.cumsum([len(p.points) for p in pieces])])
     points = np.concatenate([p.points for p in pieces])
-    welded = _welds(context, state, pieces, base)
     if (welded != np.arange(len(points))).any():
         # A welded vertex is in one place.
         total = np.zeros_like(points)
@@ -974,13 +1028,11 @@ def _squeeze(pieces, not_checked, faulty):
     return [row for row, _ in found], [patch for _, patch in found]
 
 
-def _refused(context, state, pieces) -> list:
+def _refused(pieces, base, label) -> list:
     """The pieces the build would refuse for a welded seam under a moving rest
     shape, as ``{"object", "why"}``."""
     from .encoder.mesh import rest_shape_configured
 
-    base = np.concatenate([[0], np.cumsum([len(p.points) for p in pieces])])
-    label = _welds(context, state, pieces, base)
     moved = np.flatnonzero(label != np.arange(base[-1]))
     welded = {int(k) for k in np.searchsorted(base, np.concatenate([moved, label[moved]]), side="right") - 1}
     return [{"object": piece.obj.name,
@@ -991,11 +1043,9 @@ def _refused(context, state, pieces) -> list:
             and rest_shape_configured(piece.group, piece.assigned)]
 
 
-def _unweldable(context, state, pieces) -> list:
+def _unweldable(pieces, base, sets) -> list:
     """The welded seams whose stitches do not start together, by the rule the
     build refuses them by, as ``(report row, picks)``."""
-    base = np.concatenate([[0], np.cumsum([len(p.points) for p in pieces])])
-    sets = list(_weld_sets(context, state, pieces, base))
     if not sets:
         return []
     points = np.concatenate([p.points for p in pieces])
@@ -1049,7 +1099,7 @@ def _loose(context, state, pieces) -> list:
             and detect_stitch_edges(p.obj.data) is None]
 
 
-def _blocked(context, state, pieces, faulty):
+def _blocked(context, state, pieces, welded, faulty):
     """The stitches a layer lies across the way of, per pair of stitched pieces
     and piece in the way: ``(cannot close, can close)``. A stitch cannot close
     past one of its own two pieces, which it drags along with its end, nor past
@@ -1061,7 +1111,8 @@ def _blocked(context, state, pieces, faulty):
         return [], []
     base = np.concatenate([[0], np.cumsum([len(p.points) for p in shells])])
     points = np.concatenate([p.points for p in shells])
-    label = _welds(context, state, shells, base)
+    # *welded* counts the rods too.
+    label = welded if len(shells) == len(pieces) else _welds(context, state, shells, base)
     total = np.zeros_like(points)
     np.add.at(total, label, points)
     points = total[label] / np.bincount(label, minlength=len(points))[label, None]
@@ -1074,7 +1125,8 @@ def _blocked(context, state, pieces, faulty):
     try:
         stitch, barring = yield from stepped.in_thread(
             lambda: start_blocked.blocked(points, tri, owner, offset, vertex, weight, label, stopped),
-            stepped.INLINE_SIZE if len(vertex) > 100 else 0)
+            # The way along the mesh is measured for each stitch.
+            len(vertex) * len(points) // 10)
     finally:
         stopped.set()
     piece_of = np.searchsorted(base, vertex[:, [0, 3]], side="right") - 1
@@ -1130,6 +1182,7 @@ def check_start_pose_steps(context, job=None):
     from ..models.groups import get_addon_data
     from .encoder import resolve_start_frame
     from .utils import has_animated_mesh_data
+    from .uuid_registry import object_index
 
     scene = context.scene
     state = get_addon_data(scene).state
@@ -1149,16 +1202,26 @@ def check_start_pose_steps(context, job=None):
     off, over = yield from _strain(pieces, context, state, not_checked, faulty)
     squeezed, patches = yield from _squeeze(pieces, not_checked, faulty)
     base = np.concatenate([[0], np.cumsum([len(p.points) for p in pieces])])
-    refused = (_refused(context, state, pieces) + _unweldable(context, state, pieces)
-               + start_gap.unsolvable(context, state, pieces, start, faulty, not_checked)
-               + start_gap.short_edges(state, pieces, _welds(context, state, pieces, base), base, faulty))
+    # Read once: every reader below parses the stored stitch of each seam.
+    sets = list(_weld_sets(context, state, pieces, base))
+    yield
+    welded = _solved_as(sets, base)
+    refused = _refused(pieces, base, welded) + _unweldable(pieces, base, sets)
+    yield
+    # The lengths find each object by its UUID, from one walk of the file a slice.
+    refused += yield from stepped.sliced(
+        start_gap.unsolvable(context, state, pieces, start, faulty, not_checked), object_index)
+    yield
+    refused += yield from start_gap.short_edges(state, pieces, welded, base, faulty)
+    yield
     loose = _loose(context, state, pieces)
-    blocked, in_the_way = yield from _blocked(context, state, pieces, faulty)
+    yield
+    blocked, in_the_way = yield from _blocked(context, state, pieces, welded, faulty)
     short = _short_segments(pieces, faulty)
     if job is not None:
         job.progress = 0.4
     yield
-    crossing, close = yield from _contacts(context, state, pieces, faulty)
+    crossing, close = yield from _contacts(pieces, base, welded, faulty)
     close = short + close
     counts = {"crossing": sum(r["count"] for r in crossing),
               "too_close": sum(r["count"] for r in close),

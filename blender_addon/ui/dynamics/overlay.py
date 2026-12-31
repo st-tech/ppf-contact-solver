@@ -15,7 +15,7 @@ from ..state import iterate_active_object_groups
 from ...core import stitch_cache
 from ...core.client import forget_report_scene, reports_describe
 from ...core import edit_sync
-from ...core.uuid_registry import object_index
+from ...core.uuid_registry import get_object_uuid, object_index
 from ...models.groups import get_addon_data
 
 from .overlay_geometry import (
@@ -38,6 +38,7 @@ from .overlay_geometry.pins import (
     forget_memberships,
     members_epoch,
     note_geometry_update,
+    note_object_update,
     stop_members_read,
 )
 from ...core import edit_record, start_marks
@@ -136,7 +137,7 @@ _VIOLATION_POINT_SIZE = 16.0
 _direction_manager = DirectionPreviewManager()
 
 
-def _rebuild_cached(name, key, build, *, force=False, on_fail=None):
+def _rebuild_cached(name, key, build, *, on_fail=None):
     """Run one scene-topology overlay builder at most once per *key*.
 
     Returns True when *build* ran and succeeded on this call.
@@ -168,7 +169,7 @@ def _rebuild_cached(name, key, build, *, force=False, on_fail=None):
     edited, until the scene state changes.
     """
     key_name = name + "_key"
-    if not force and _overlay_cache[key_name] == key:
+    if _overlay_cache[key_name] == key:
         return False
     try:
         build()
@@ -378,12 +379,13 @@ def draw_overlay_callback():
     frame = scene.frame_current
     view_distance = region.view_distance
     cached_view_distance = _overlay_cache["view_distance"]
-    # An object in Edit Mode owns its vertex positions via BMesh; the
-    # object-mode mesh data and the overlay_version are not updated
-    # for live vertex drags. Force a per-redraw rebuild while any
-    # pinned mesh is being edited so the pin overlay tracks the drag
-    # in real time. Cost is bounded by ``_build_pin_data`` over the
-    # active groups, which is the same cost as a normal frame change.
+    # An object in Edit Mode owns its vertex positions via BMesh, and the
+    # builders read them there. Blender reports every step of a vertex drag
+    # and every edit of the mesh as an update of the object, which
+    # ``_object_update_epoch`` counts, so the dots follow the drag; a redraw
+    # with no edit behind it (the mouse over a button) builds nothing. Which
+    # pinned meshes are edited is part of the key, as the source of their
+    # positions changes with it.
     # Iterate the objects actually in Edit Mode (``objects_in_mode`` is
     # usually empty, occasionally one, never the whole scene) and test
     # membership against the assigned set, rather than walking every
@@ -391,30 +393,27 @@ def draw_overlay_callback():
     # large scene then pays O(objects-in-edit) instead of O(assigned),
     # which is the difference between a free check and ~46ms on a
     # 1.6k-object net.
-    any_pin_obj_in_edit = False
-    try:
-        edited = [
-            ob for ob in getattr(context, "objects_in_mode", ())
-            if ob.type == "MESH" and ob.mode == "EDIT"
-        ]
-        if edited:
-            from ...core.uuid_registry import get_object_uuid
-            pinned_uuids = {
-                obj_ref.uuid
-                for grp in iterate_active_object_groups(scene)
-                if grp.object_type != "STATIC"
-                for obj_ref in grp.assigned_objects
-                if obj_ref.included and obj_ref.uuid
-            }
-            any_pin_obj_in_edit = any(
-                get_object_uuid(ob) in pinned_uuids for ob in edited
-            )
-    except Exception:
-        any_pin_obj_in_edit = False
+    edited_pinned: tuple = ()
+    edited = [
+        ob for ob in getattr(context, "objects_in_mode", ())
+        if ob.type == "MESH" and ob.mode == "EDIT"
+    ]
+    if edited:
+        pinned_uuids = {
+            obj_ref.uuid
+            for grp in iterate_active_object_groups(scene)
+            if grp.object_type != "STATIC"
+            for obj_ref in grp.assigned_objects
+            if obj_ref.included and obj_ref.uuid
+        }
+        edited_pinned = tuple(sorted(
+            ob.session_uid for ob in edited
+            if get_object_uuid(ob) in pinned_uuids
+        ))
     # One key shared by the three scene-topology builders, compared per
     # builder so a failure in one does not drag the others into a per-redraw
     # rebuild (see ``_rebuild_cached``).
-    scene_key = (version, frame)
+    scene_key = (version, frame, edited_pinned)
     # The pin dots and the pin operations also change when a sliced read of
     # vertex group members has finished.
     read_epoch = members_epoch()
@@ -422,8 +421,7 @@ def draw_overlay_callback():
     members_changed = _overlay_cache["members_epoch"] != read_epoch
     begin_members_draw(reread=not members_changed)
     rod_needs_rebuild = (
-        any_pin_obj_in_edit
-        or _overlay_cache["rod_key"] != scene_key
+        _overlay_cache["rod_key"] != scene_key
         or _overlay_cache["pin_key"] != pin_key
         or _overlay_cache["snap_key"] != scene_key
     )
@@ -465,8 +463,7 @@ def draw_overlay_callback():
             ) = _build_snap_batches(scene, depsgraph)
 
         # Each builder promotes its own key, so a failure in one does not force
-        # the other two to rebuild on every redraw. An edit-mode drag forces
-        # all three, since BMesh positions do not bump overlay_version.
+        # the other two to rebuild on every redraw.
         def _no_rod():
             _overlay_cache["rod_batches"] = []
 
@@ -478,12 +475,9 @@ def draw_overlay_callback():
             _overlay_cache["snap_batches"] = []
             _overlay_cache["snap_points"] = []
 
-        _rebuild_cached("rod", scene_key, _rebuild_rod,
-                        force=any_pin_obj_in_edit, on_fail=_no_rod)
-        _rebuild_cached("pin", pin_key, _rebuild_pin,
-                        force=any_pin_obj_in_edit, on_fail=_no_pin)
-        _rebuild_cached("snap", scene_key, _rebuild_snap,
-                        force=any_pin_obj_in_edit, on_fail=_no_snap)
+        _rebuild_cached("rod", scene_key, _rebuild_rod, on_fail=_no_rod)
+        _rebuild_cached("pin", pin_key, _rebuild_pin, on_fail=_no_pin)
+        _rebuild_cached("snap", scene_key, _rebuild_snap, on_fail=_no_snap)
 
         # Kept in step for any reader that inspects the legacy shared key.
         _overlay_cache["version"] = version
@@ -996,6 +990,7 @@ def apply_object_overlays():
     # Build UUID -> target_color from active groups. An object that
     # appears in multiple groups gets the last group's color (matches
     # the prior unconditional-overwrite ordering).
+    white = (1.0, 1.0, 1.0, 1.0)
     target_color: dict[str, tuple[float, float, float, float]] = {}
     for group in iterate_active_object_groups(scene):
         if (not hide_overlay_colors) and group.show_overlay_color:
@@ -1006,34 +1001,30 @@ def apply_object_overlays():
                 float(group.color[3]),
             )
         else:
-            tint = (1.0, 1.0, 1.0, 1.0)
+            tint = white
         for obj_ref in group.assigned_objects:
             uid = obj_ref.uuid
             if not uid:
                 continue
-            if not obj_ref.included:
-                # included=False means the object isn't participating
-                # in the sim; clear any addon-applied tint on it.
-                target_color[uid] = (1.0, 1.0, 1.0, 1.0)
-            else:
-                target_color[uid] = tint
+            # included=False means the object isn't participating
+            # in the sim; clear any addon-applied tint on it.
+            target_color[uid] = tint if tint is white or obj_ref.included else white
 
     # Walk meshes and curves once and write only when the object's
     # UUID is in the target map. Objects the user hasn't added to any
     # group (no UUID, or a UUID not in any active group) are not
-    # touched.
-    for obj in bpy.data.objects:
-        if obj.type not in ("MESH", "CURVE", "CURVES"):
-            continue
-        uid = get_object_uuid(obj)
-        if not uid:
-            continue
-        new = target_color.get(uid)
-        if new is None:
-            continue
-        cur = obj.color
-        if (cur[0], cur[1], cur[2], cur[3]) != new:
-            obj.color = new
+    # touched. The colors are read in one go: every group, pin and merge
+    # pair edit and every undo comes here.
+    if target_color:
+        objects = bpy.data.objects.values()
+        held = np.empty(4 * len(objects), dtype=np.float32)
+        bpy.data.objects.foreach_get("color", held)
+        for obj, cur in zip(objects, held.reshape(-1, 4).tolist()):
+            uid = get_object_uuid(obj)
+            new = target_color.get(uid) if uid else None
+            if (new is not None and tuple(cur) != new
+                    and obj.type in ("MESH", "CURVE", "CURVES")):
+                obj.color = new
 
     # The viewport shading mode is owned by the user. ``obj.color`` is
     # written above for any object in a group with overlay enabled, but
@@ -1057,6 +1048,7 @@ def _on_undo_redo(scene):
     edit_sync.note_edit()
     forget_memberships()
     edit_record.forget()
+    start_marks.compare_all()
     apply_object_overlays()
 
 
@@ -1091,6 +1083,8 @@ def _on_object_update(scene, depsgraph):
     moved = False
     for update in depsgraph.updates:
         is_object = isinstance(update.id, bpy.types.Object)
+        if isinstance(update.id, bpy.types.Mesh):
+            edit_sync.note_touch()
         if update.is_updated_geometry and (
             is_object or isinstance(update.id, bpy.types.Mesh)
         ):
@@ -1098,6 +1092,7 @@ def _on_object_update(scene, depsgraph):
         if is_object and (
             update.is_updated_transform or update.is_updated_geometry
         ):
+            note_object_update(update.id.original)
             moved = True
     # The update of a draw's own sync changes nothing that was drawn.
     if moved and not edit_sync.own_update():
@@ -1106,13 +1101,20 @@ def _on_object_update(scene, depsgraph):
 
 
 # A frame change evaluates a pending edit without a depsgraph update handler
-# call, and reports it here. Meshes only: an animated or cache-driven object is
-# reported on every frame, its mesh only when its own data changed.
+# call, and reports it here. An edit of the geometry is one of a mesh only: an
+# animated or cache-driven object is reported on every frame, its mesh only
+# when its own data changed.
 @bpy.app.handlers.persistent
 def _on_frame_geometry(scene, depsgraph):
     for update in depsgraph.updates:
-        if update.is_updated_geometry and isinstance(update.id, bpy.types.Mesh):
-            note_geometry_update(update.id.original)
+        if isinstance(update.id, bpy.types.Mesh):
+            edit_sync.note_touch()
+            if update.is_updated_geometry:
+                note_geometry_update(update.id.original)
+        elif isinstance(update.id, bpy.types.Object) and (
+            update.is_updated_transform or update.is_updated_geometry
+        ):
+            note_object_update(update.id.original)
 
 
 def register():

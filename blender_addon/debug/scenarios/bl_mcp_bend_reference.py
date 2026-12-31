@@ -54,10 +54,10 @@
 #      from C is untouched.
 #   G. ``empty_name_clears`` -- an empty reference name clears the UUID and
 #      the label, which get_group_objects reports as a null object name.
-#   H. ``retired_enable_argument_refused`` -- the per-object enable bit is
+#   H. ``retired_enable_argument_left_out`` -- the per-object enable bit is
 #      gone (every object of a From Reference Geometry group reads its
-#      reference), so an `enable` argument is refused by name and nothing is
-#      stored.
+#      reference); a client that still sends `enable` gets its reference
+#      assigned and the argument is left out.
 #   I. ``retired_group_flag_refused`` -- the old bend_rest_from_reference
 #      material property is refused by name, and the reference is then set
 #      again for the checks that follow.
@@ -484,23 +484,20 @@ try:
     )
 
     # ----- H. the retired enable argument --------------------------
-    refuse_h, raw_h = refuse(
+    # A client that has the argument written down still gets its reference
+    # assigned; the argument itself is left out.
+    set_h, _ = call(
         16,
         "set_bend_reference",
         bend_args(shell_uuid, SHEET, REFERENCE, enable=True),
     )
-    message_h = refuse_h.get("message") or ""
     stored_h = rna_reference(shell_uuid, SHEET)
     mcp_check(
-        result, "H_retired_enable_argument_refused",
-        refuse_h.get("status") == "error"
-        and raw_h.get("isError") is True
-        and "enable" in message_h
-        and stored_h == EMPTY_REFERENCE,
+        result, "H_retired_enable_argument_left_out",
+        set_h.get("status") == "success" and stored_h == expected_stored_c,
         {
-            "status": refuse_h.get("status"),
-            "is_error": raw_h.get("isError"),
-            "message": message_h,
+            "status": set_h.get("status"),
+            "message": set_h.get("message"),
             "stored": stored_h,
         },
     )

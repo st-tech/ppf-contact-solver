@@ -16,7 +16,8 @@ the addon and bypasses the manifest's wheels list). Production users
 get cbor2 via ``blender_manifest.toml``; the rig prepares it through
 ``debug/orchestrator.py``'s ``warmup_addon_install``.
 
-cbor2 writes the structure of a payload. The numpy arrays in it (vertex,
+cbor2 writes the structure of a payload, a bounded part of it per step
+(``_layout_steps``). The numpy arrays in it (vertex,
 face, edge, UV and transform buffers, which are almost all of it) are
 written here, as the bytes cbor2 writes for their ``tolist()``, without
 making a Python object per element: for half a million vertices that is
@@ -24,6 +25,8 @@ tens of milliseconds instead of a second.
 """
 
 from __future__ import annotations
+
+import io
 
 import numpy as np
 
@@ -39,9 +42,23 @@ DIGEST_BYTES_PER_STEP = 1 << 23
 # A row of more elements than this is written as an array of its own.
 _ROW_ELEMENTS = 64
 
-# A map of more entries than this (a pin's configuration per vertex) is written
-# this many entries per step.
-_MAP_ENTRIES_PER_STEP = 1000
+# Arrays of at most this many elements are written many at a time.
+_SMALL_ELEMENTS = 1024
+
+# The weight of a payload's part is about the items cbor2 writes for it, an
+# array counting one more per this many elements (its bytes are only copied).
+_ELEMENTS_PER_WEIGHT = 128
+
+# The weight laid out per step of ``dumps_envelope_steps`` (a few ms). Anything
+# heavier is laid out in parts: a pin's configuration per vertex, the entry of
+# a group of a thousand objects.
+_WEIGHT_PER_STEP = 1 << 13
+
+# A part lighter than this counts as this much, so its weight is not kept.
+_LEAST_WEIGHT = 32
+
+# Items looked at per step while the payload is weighed.
+_ITEMS_PER_STEP = 1 << 14
 
 
 def _head(major: int, value: int) -> bytes:
@@ -117,13 +134,13 @@ def _element_heads(values: np.ndarray):
     return first, argument, width
 
 
-def _encode_rows(rows: np.ndarray, before: "list[bytes]", after: bytes) -> bytes:
-    """The bytes of *rows* (one row per first index), laid out as
-    ``_row_layout`` says."""
+def _encode_rows(rows: np.ndarray, before: "list[bytes]", after: bytes):
+    """``(data, ends)``: the bytes of *rows* (one row per first index), laid
+    out as ``_row_layout`` says, and where each row ends in them."""
     count = len(rows)
     per_row = len(before)
     if not count or not per_row:
-        return after * count
+        return after * count, np.arange(1, count + 1) * len(after)
     first, argument, width = _element_heads(rows.reshape(-1))
     lead = np.tile(
         np.array([len(b) for b in before], dtype=np.int64), count)
@@ -145,18 +162,23 @@ def _encode_rows(rows: np.ndarray, before: "list[bytes]", after: bytes) -> bytes
             at = start[column::per_row] - len(head)
             for offset, byte in enumerate(head):
                 out[at + offset] = byte
-    if after:
-        at = start[per_row - 1::per_row] + 1 + width[per_row - 1::per_row]
-        for offset, byte in enumerate(after):
-            out[at + offset] = byte
-    return out.tobytes()
+    at = start[per_row - 1::per_row] + 1 + width[per_row - 1::per_row]
+    for offset, byte in enumerate(after):
+        out[at + offset] = byte
+    return out.tobytes(), at + len(after)
+
+
+def _same_shape_bytes(arrays) -> "list[bytes]":
+    """The bytes of each of *arrays*, all of one shape and number type."""
+    before, after = _row_layout(arrays[0].shape)
+    data, ends = _encode_rows(np.stack(arrays), before, after)
+    ends = ends.tolist()
+    return [data[a:b] for a, b in zip([0] + ends[:-1], ends)]
 
 
 def _array_chunks(array: np.ndarray):
     """Yield the bytes of *array*, which are cbor2's for ``array.tolist()``."""
     if array.dtype.kind not in "fiub" or not array.ndim:
-        import io
-
         from ..module import get_cbor2
 
         buffer = io.BytesIO()
@@ -172,7 +194,7 @@ def _array_chunks(array: np.ndarray):
     before, after = _row_layout(shape)
     step = max(1, ELEMENTS_PER_STEP // max(1, len(before)))
     for i in range(0, len(array), step):
-        yield _encode_rows(array[i:i + step], before, after)
+        yield _encode_rows(array[i:i + step], before, after)[0]
 
 
 def array_bytes(array: np.ndarray) -> bytes:
@@ -203,79 +225,172 @@ def _numpy_default(encoder, value):
     )
 
 
-def _arrays_in(value):
-    """Every numpy array inside the dicts, lists and tuples of *value*."""
-    if isinstance(value, np.ndarray):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _arrays_in(item)
-    elif isinstance(value, (list, tuple)):
-        # A list of plain numbers (pin indices) holds no array.
-        if value and not isinstance(value[0], (int, float, str)):
-            for item in value:
-                yield from _arrays_in(item)
+def _weigh_steps(payload, arrays: list, weights: dict):
+    """Append every numpy array inside the dicts, lists and tuples of *payload*
+    to *arrays*, and keep in *weights*, by ``id``, the weight of each part
+    above ``_LEAST_WEIGHT``.
 
-
-def _holds_large_map(value, depth: int = 4) -> bool:
-    """Whether *value* is a map of many entries, or holds one in its maps."""
-    if not isinstance(value, dict):
-        return False
-    if len(value) > _MAP_ENTRIES_PER_STEP:
-        return True
-    return depth > 0 and any(_holds_large_map(item, depth - 1) for item in value.values())
-
-
-def _map_steps(value: dict, dumps, out: list):
-    """Append to *out* the bytes of ``dumps(value)``, a map's entries a part
-    per step: a map is its head and then each key and value."""
-    out.append(_head(5, len(value)))
-    for i, (key, item) in enumerate(value.items()):
-        out.append(dumps(key))
-        if _holds_large_map(item):
-            yield from _map_steps(item, dumps, out)
+    An item met again right after itself (the one configuration every vertex of
+    a pin shares) is looked into once.
+    """
+    looked = 0
+    # [part, its items to come, its weight so far, the last item, its weight]
+    open_parts: list = [[None, iter((payload,)), 0, None, 0]]
+    while open_parts:
+        part = open_parts[-1]
+        for item in part[1]:
+            looked += 1
+            if item is part[3]:
+                part[2] += part[4]
+            else:
+                part[3], part[4] = item, 1
+                if isinstance(item, np.ndarray):
+                    arrays.append(item)
+                    part[4] += item.size // _ELEMENTS_PER_WEIGHT
+                elif isinstance(item, dict):
+                    open_parts.append([item, iter(item.values()), 1, None, 0])
+                    break
+                elif isinstance(item, (list, tuple)) and item:
+                    # A list of plain numbers (pin indices) holds no array.
+                    if not isinstance(item[0], (int, float, str)):
+                        open_parts.append([item, iter(item), 1, None, 0])
+                        break
+                    part[4] += len(item)
+                part[2] += part[4]
+                if part[4] > _LEAST_WEIGHT:
+                    weights[id(item)] = part[4]
+            if looked >= _ITEMS_PER_STEP:
+                looked = 0
+                yield
         else:
-            out.append(dumps(item))
-        if i % _MAP_ENTRIES_PER_STEP == _MAP_ENTRIES_PER_STEP - 1:
+            open_parts.pop()
+            if open_parts:
+                outer = open_parts[-1]
+                outer[2] += part[2]
+                outer[4] = part[2]
+                if part[2] > _LEAST_WEIGHT:
+                    weights[id(part[0])] = part[2]
+
+
+def _written_steps(arrays):
+    """``{id: bytes}`` of each of *arrays*, a list of its parts for one that
+    was written in several."""
+    written: dict = {}
+    small: dict = {}
+    pending = 0
+
+    def write_small():
+        for alike in small.values():
+            for array, data in zip(alike, _same_shape_bytes(alike)):
+                written[id(array)] = data
+        small.clear()
+
+    for array in arrays:
+        if id(array) in written:
+            continue
+        if array.ndim and array.size <= _SMALL_ELEMENTS and array.dtype.kind in "fiub":
+            written[id(array)] = b""  # its place, so that it is taken up once
+            small.setdefault((array.dtype.str, array.shape), []).append(array)
+            # An array of its own costs about this many elements.
+            pending += array.size + 16
+        else:
+            chunks = written[id(array)] = []
+            for chunk in _array_chunks(array):
+                chunks.append(chunk)
+                pending += len(chunk) // 8
+                if pending >= ELEMENTS_PER_STEP:
+                    write_small()
+                    pending = 0
+                    yield
+        if pending >= ELEMENTS_PER_STEP:
+            write_small()
+            pending = 0
             yield
+    write_small()
+    return written
+
+
+def _layout_steps(value, weights: dict, written: dict, dumps, out):
+    """Write ``dumps(value)`` to the stream *out*, about ``_WEIGHT_PER_STEP``
+    of it per step: a map is its head and then each key and value, a list its
+    head and then each item."""
+    if weights.get(id(value), 0) <= _WEIGHT_PER_STEP:
+        out.write(dumps(value))
+        return
+    if isinstance(value, np.ndarray):
+        size = 0
+        for chunk in written[id(value)]:  # heavy, so in parts
+            out.write(chunk)
+            size += len(chunk)
+            if size >= DIGEST_BYTES_PER_STEP:
+                size = 0
+                yield
+        yield
+        return
+    keyed = isinstance(value, dict)
+    major = 5 if keyed else 4
+    out.write(_head(major, len(value)))
+    light = {} if keyed else []
+    weight = 0
+
+    def write_light():
+        # A map or a list of its own, without its head.
+        if light:
+            out.write(memoryview(dumps(light))[len(_head(major, len(light))):])
+            light.clear()
+
+    for entry in (value.items() if keyed else value):
+        item = entry[1] if keyed else entry
+        heavy = weights.get(id(item), _LEAST_WEIGHT)
+        if heavy > _WEIGHT_PER_STEP:
+            write_light()
+            if keyed:
+                out.write(dumps(entry[0]))
+            yield from _layout_steps(item, weights, written, dumps, out)
+            continue
+        if keyed:
+            light[entry[0]] = item
+        else:
+            light.append(item)
+        weight += heavy
+        if weight >= _WEIGHT_PER_STEP:
+            weight = 0
+            write_light()
+            yield
+    write_light()
 
 
 def dumps_envelope_steps(kind: str, payload):
-    """:func:`dumps_envelope` in steps (``steps.drain``): the arrays are
-    written a part per step, then cbor2 lays the structure around them."""
+    """:func:`dumps_envelope` in steps (``steps.drain``): the payload is
+    weighed, its arrays are written, and cbor2 lays the structure around them,
+    a part of each per step."""
     from ..module import get_cbor2
 
     cbor2 = get_cbor2()
-    written: dict[int, bytes] = {}
-    pending = 0
-    for array in _arrays_in(payload):
-        if id(array) in written:
-            continue
-        chunks = []
-        for chunk in _array_chunks(array):
-            chunks.append(chunk)
-            pending += len(chunk)
-            if pending >= ELEMENTS_PER_STEP * 4:
-                pending = 0
-                yield
-        written[id(array)] = b"".join(chunks)
+    envelope = {"version": SCHEMA_VERSION, "kind": kind, "payload": payload}
+    arrays: list = []
+    weights: dict[int, int] = {}
+    yield from _weigh_steps(envelope, arrays, weights)
+    written = yield from _written_steps(arrays)
 
     def default(encoder, value):
         data = written.get(id(value))
         if data is None:
             _numpy_default(encoder, value)
-        else:
+        elif isinstance(data, bytes):
             encoder.write(data)
+        else:
+            for chunk in data:
+                encoder.write(chunk)
 
-    envelope = {"version": SCHEMA_VERSION, "kind": kind, "payload": payload}
-    out: list[bytes] = []
-    if _holds_large_map(envelope):
-        yield from _map_steps(envelope, lambda item: cbor2.dumps(item, default=default), out)
-        encoded = b"".join(out)
-    else:
-        encoded = cbor2.dumps(envelope, default=default)
+    # The stream hands its buffer over: the parts are copied once, a step at a
+    # time, where a join copied all of them in one.
+    out = io.BytesIO()
+    yield from _layout_steps(
+        envelope, weights, written,
+        lambda item: cbor2.dumps(item, default=default), out)
     yield
-    return encoded
+    return out.getvalue()
 
 
 def dumps_envelope(kind: str, payload) -> bytes:

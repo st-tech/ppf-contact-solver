@@ -297,6 +297,9 @@ class World:
         tree.balance()
         return np.array([tree.find(p)[2] for p in points.tolist()])
 
+    def is_curve(self, name) -> bool:
+        return self._object(name).type == "CURVE"
+
     def has_vertex_group(self, name, group) -> bool:
         obj = self._object(name)
         if obj.type == "MESH":

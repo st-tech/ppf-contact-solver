@@ -27,8 +27,9 @@
 //! handle when absent, never `Handle::NONE`, which a generated entry asserts
 //! against.
 
-use ppf_cts_compute::{AllocLabel, Buffer, Device, Handle, Pod, StagedBuffer};
+use ppf_cts_compute::{AllocLabel, Buffer, Device, Handle, StagedBuffer};
 
+use super::state::stage;
 use super::scene::{Fatal, FatalResult};
 use crate::force_field::{
     FieldType, Fluid, ForceFieldData, FIELD_HEADER_WORDS, FIELD_TIMING_FLOATS, FLUID_BRICK_FLOATS,
@@ -170,18 +171,6 @@ pub struct ForceField {
     acceleration: Buffer<f32>,
     /// `3 * vertices` floats when a Wind field exists, else empty.
     air_velocity: Buffer<f32>,
-}
-
-fn stage<T: Pod + Default>(
-    device: &mut impl Device,
-    buffer: &mut StagedBuffer<T>,
-    host: &[T],
-    label: &'static str,
-) -> FatalResult<()> {
-    buffer.size(device, host.len(), AllocLabel(label))?;
-    buffer.at()[..host.len()].copy_from_slice(host);
-    buffer.upload(device)?;
-    Ok(())
 }
 
 impl ForceField {
@@ -737,6 +726,7 @@ impl ForceField {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ppf_cts_compute::Pod;
     use crate::data::VertexProp;
     use crate::driver::launch::host_device;
     use crate::force_field::test_session::{

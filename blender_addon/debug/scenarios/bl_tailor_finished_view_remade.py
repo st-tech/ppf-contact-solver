@@ -28,20 +28,20 @@ try:
     finished = mod("core.finished")
     fold_lines = mod("core.fold_lines")
     measured, built = [0], []
-    real_lines, real_check = finished._to_lines, ops._refuse_other_points
+    real_lines, real_check = finished._to_lines, ops._has_other_points
 
     def counted(*args, **kwargs):
         measured[0] += 1
         return real_lines(*args, **kwargs)
 
-    def watched(pieces):
-        real_check(pieces)
+    def watched(piece):
         view = ops.finished_view(scene)
         if view is not None:
             got = view.evaluated_get(bpy.context.evaluated_depsgraph_get())
             built.append(len(got.data.vertices) != len(view.data.vertices))
+        return real_check(piece)
 
-    finished._to_lines, ops._refuse_other_points = counted, watched
+    finished._to_lines, ops._has_other_points = counted, watched
 
     def press():
         measured[0] = 0
@@ -68,10 +68,14 @@ try:
     before = shown()
 
     # ----- A --------------------------------------------------------
+    # Only a piece with a modifier that could add points is looked at.
+    maybe = a.modifiers.new("Own Weld", "WELD")
+    maybe.merge_threshold = 1e-7
     built.clear()
     again_calls, again = press()
     in_use = list(built)
     after = shown()
+    a.modifiers.remove(maybe)
     more = b.modifiers.new("Own Array", "ARRAY")
     said = refuses(lambda: ops.add_finished_view(scene))
     refused = shown()

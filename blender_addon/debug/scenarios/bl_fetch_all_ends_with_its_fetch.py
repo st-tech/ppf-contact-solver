@@ -4,24 +4,21 @@
 # License: GPL-3.0-or-later
 #
 # A Fetch All that has ended queues nothing more, and the first fetch of
-# another project sets the timeline's end.
+# another project leaves the timeline's end alone.
 #
 # Background: the fetch watchdog ends a Fetch All whose progress has stalled
 # (an apply that raises ends it the same way). That clears the queued
 # animation and raises no interrupt, so the worker's frame loop went on
 # downloading and queued every remaining frame for the frame pump, which
 # applied and recorded them with the add-on idle and showing the failure,
-# and after a Transfer accepted meanwhile. Separately, the first frames
-# applied in a run set the timeline's end outright (later ones only extend
-# it); "first" was read from the scene's raw record of fetched frames, which
-# still held another project's frames after a change of project, so the
-# timeline kept that project's end.
+# and after a Transfer accepted meanwhile.
 #
 #   A. watchdog_ends_frame_loop: the watchdog fires while the loop is in a
 #      frame's download. Nothing is queued for the pump afterwards.
-#   B. first_fetch_of_project_sets_end: the scene's record holds frames of
+#   B. first_fetch_of_project_keeps_end: the scene's record holds frames of
 #      project a, the connection names project b, and b's first frame is
-#      applied. The timeline ends at that frame.
+#      applied over a timeline that ends at 300. The record holds b's frame
+#      alone and the timeline still ends at 300.
 #
 # No server, no solver: the real reducer, facade, runner, I/O worker and
 # frame apply, with a stub backend.
@@ -172,12 +169,11 @@ try:
         client.apply_animation()
         from_record = scene_state.convert_fetched_frames_to_list()
         end = scene.frame_end
-        expected = scene.frame_start + 1
-        result["checks"]["B_first_fetch_of_project_sets_end"] = {
-            "ok": bool(other_reads_empty and from_record == [1] and end == expected),
+        result["checks"]["B_first_fetch_of_project_keeps_end"] = {
+            "ok": bool(other_reads_empty and from_record == [1] and end == 300),
             "details": {"other_reads_empty": other_reads_empty,
                         "record_after": from_record, "frame_end": end,
-                        "expected_end": expected},
+                        "expected_end": 300},
         }
     finally:
         time.sleep(0.1)

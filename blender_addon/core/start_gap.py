@@ -12,6 +12,7 @@ import numpy as np
 
 from .contact_gap import GapParticipant, _smallest_pair, refuse_unsolvable_gaps
 from .contact_gap_limit import resolve_gap_limit
+from .numpy_mesh_utils import unique_pairs
 
 # Triangles of an edge finding that a click selects and the viewport marks.
 _MARKED = 100
@@ -40,7 +41,8 @@ def _longest_step(state) -> float:
 
 
 def _gaps(context, state, pieces, start, not_checked):
-    """``{object uuid: smallest authored gap over the run}``, in solver units."""
+    """``{object uuid: smallest authored gap over the run}``, in solver units.
+    Yields after each piece."""
     from .encoder import resolve_solver_fps, resolve_world_scaling
     from .encoder.param_anim import encode_param_anim
     from .encoder.params import contact_lengths_follow_object_size, object_contact_lengths
@@ -69,31 +71,46 @@ def _gaps(context, state, pieces, start, not_checked):
                 if target < _longest_step(state) / 4096.0 <= gap:
                     not_checked.append((piece.obj.name, "its Contact Gap map, whose Target is too small to solve"))
         out[piece.uuid] = gap
+        yield
     return out
 
 
-def unsolvable(context, state, pieces, start, faulty, not_checked) -> list:
-    """The build's smallest-solvable-gap rule, as ``refused`` rows."""
+def _allows(spec):
+    """``allows(piece)`` for one allowance. Each group is asked once: its answer
+    walks all of its members."""
+    from ..models.intersection_allowances import allowance_applies_to_all, allowance_enabled, allowed_object_uuids
+
+    reached: dict = {}
+
+    def allows(piece):
+        group, at = piece.group, piece.group.as_pointer()
+        if at not in reached:
+            reached[at] = (allowance_enabled(group, spec) and allowance_applies_to_all(group, spec),
+                           allowed_object_uuids(group, spec))
+        every, uuids = reached[at]
+        return every or piece.uuid in uuids
+    return allows
+
+
+def unsolvable(context, state, pieces, start, faulty, not_checked):
+    """The build's smallest-solvable-gap rule, as ``refused`` rows. Yields after
+    each piece."""
     from ..models.groups import contact_gap_limit_fraction
-    from ..models.intersection_allowances import (
-        INTER_GROUP_ALLOWANCE, INTER_OBJECT_ALLOWANCE, SELF_ALLOWANCE, allowance_applies_to_all,
-        allowance_enabled, allowed_object_uuids)
+    from ..models.intersection_allowances import INTER_GROUP_ALLOWANCE, INTER_OBJECT_ALLOWANCE, SELF_ALLOWANCE
     from .encoder import resolve_world_scaling
 
     if state.disable_contact:
         return []
     scale = resolve_world_scaling(state)
-    gaps = _gaps(context, state, pieces, start, not_checked)
+    gaps = yield from _gaps(context, state, pieces, start, not_checked)
 
-    def allows(piece, spec):
-        return allowance_enabled(piece.group, spec) and (
-            allowance_applies_to_all(piece.group, spec) or piece.uuid in allowed_object_uuids(piece.group, spec))
-
+    within, other_objects, other_groups = map(
+        _allows, (SELF_ALLOWANCE, INTER_OBJECT_ALLOWANCE, INTER_GROUP_ALLOWANCE))
     participants, spots = [], {}
     for piece in pieces:
         collider = piece.group.object_type == "STATIC" and piece.static
         rigid = piece.group.object_type == "PDRD"
-        self_allowed = allows(piece, SELF_ALLOWANCE)
+        self_allowed = within(piece)
         gap, limit = gaps[piece.uuid], ""
         fraction = contact_gap_limit_fraction(piece.group)
         elements = piece.tri if piece.rod is None else piece.rod
@@ -107,8 +124,9 @@ def unsolvable(context, state, pieces, start, faulty, not_checked) -> list:
             label=piece.obj.name, gap=gap,
             role="collider" if collider else "rigid" if rigid else "solved",
             own_pairs=not (collider or rigid or self_allowed),
-            cross_pairs=not (allows(piece, INTER_OBJECT_ALLOWANCE) or allows(piece, INTER_GROUP_ALLOWANCE)),
+            cross_pairs=not (other_objects(piece) or other_groups(piece)),
             limit=limit))
+        yield
     try:
         refuse_unsolvable_gaps(participants, _longest_step(state))
     except ValueError as exc:
@@ -126,24 +144,23 @@ def unsolvable(context, state, pieces, start, faulty, not_checked) -> list:
     return []
 
 
-def short_edges(state, pieces, label, base, faulty) -> list:
+def short_edges(state, pieces, label, base, faulty):
     """Edges shorter than the contact offsets of their two ends, which are in
-    contact with each other like any two vertices: ``refused`` rows."""
-    from ..models.intersection_allowances import (
-        SELF_ALLOWANCE, allowance_applies_to_all, allowance_enabled, allowed_object_uuids)
+    contact with each other like any two vertices: ``refused`` rows. Yields
+    before each piece it measures."""
+    from ..models.intersection_allowances import SELF_ALLOWANCE
 
     if state.disable_contact:
         return []
-    rows = []
+    rows, within = [], _allows(SELF_ALLOWANCE)
     for k, piece in enumerate(pieces):
         group = piece.group
         if piece.rod is not None or piece.offset <= 0.0 or group.object_type in ("STATIC", "PDRD"):
             continue
-        if allowance_enabled(group, SELF_ALLOWANCE) and (
-                allowance_applies_to_all(group, SELF_ALLOWANCE)
-                or piece.uuid in allowed_object_uuids(group, SELF_ALLOWANCE)):
+        if within(piece):
             continue
-        edges = np.unique(np.sort(piece.tri[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1), axis=0)
+        yield
+        edges = unique_pairs(np.sort(piece.tri[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1))
         ends = piece.points[edges]
         length = np.linalg.norm(ends[:, 1] - ends[:, 0], axis=1)
         welded = label[edges + base[k]]

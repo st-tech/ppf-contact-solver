@@ -20,6 +20,7 @@ import struct
 import bpy  # pyright: ignore
 import numpy
 
+from ..i18n.text import iface_
 from ..models.console import console
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from . import cache_files, finished_hold, start_marks, stitch_cache
@@ -176,12 +177,15 @@ def _group_type_of(obj, types=None):
 def _stitches_to_close(context, world_by_uuid):
     """``(sewn, stitch)`` of every merge pair of the scene whose two objects
     are in *world_by_uuid* and whose stitch is not solved as a weld."""
-    from ..mesh_ops.merge_ops import pair_is_sewn, pair_welds
+    from ..mesh_ops.merge_ops import _member_types, pair_is_sewn, pair_welds
     found = []
-    for pair in get_addon_data(context.scene).state.merge_pairs:
+    pairs = get_addon_data(context.scene).state.merge_pairs
+    # Read once a frame: it walks every object of every group.
+    member_types = _member_types(context.scene) if len(pairs) else {}
+    for pair in pairs:
         text = pair.cross_stitch_json
         # A welded seam arrives closed: both sides are the same solved vertex.
-        if not text or pair_welds(context.scene, pair):
+        if not text or pair_welds(context.scene, pair, member_types):
             continue
         stitch = stitch_cache.stitch_of(
             stitch_cache.slot_of(context.scene, pair), text,
@@ -540,10 +544,18 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
     :func:`_leading_gap_rows` gave for them, when the caller read it earlier.
     """
     if rows is None:
-        rows = _leading_gap_rows(
-            frame_idx, n_verts, obj, start_frame, carry=carry)
+        with _with_grouped_evaluated():
+            rows = _leading_gap_rows(
+                frame_idx, n_verts, obj, start_frame, carry=carry)
     for row in rows:
         append_pc2_frame(pc2_path, row, n_verts)
+
+
+def _with_grouped_evaluated():
+    """Matrices are read with every grouped object evaluated: a hidden one's
+    stays at the frame it was last seen (see ``_evaluated_objects``)."""
+    from .encoder.mesh import _evaluated_objects
+    return _evaluated_objects(bpy.context)
 
 
 def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None,
@@ -1037,9 +1049,10 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
         obj = rec["obj"]
         n_verts = _simulated_point_count(obj)
         if _starts_a_cache(obj, n_verts):
-            rec["gap_rows"] = _leading_gap_rows(
-                frame_idx, n_verts, obj, start_frame, carry=rec["carry"],
-                group_types=group_types)
+            with _with_grouped_evaluated():
+                rec["gap_rows"] = _leading_gap_rows(
+                    frame_idx, n_verts, obj, start_frame, carry=rec["carry"],
+                    group_types=group_types)
             yield
 
     # Everything read from Blender is in hand; the caller may stop here.
@@ -1065,8 +1078,10 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
             cache_list = rec["cache_list"]
             all_cvs = []
             vi_offset = 0
+            # Counted once: Blender counts the splines by walking them.
+            n_splines = len(obj.data.splines)
             for si, spline_meta in enumerate(params_data["splines"]):
-                if si >= len(obj.data.splines):
+                if si >= n_splines:
                     continue
                 n_sp_verts = len(spline_meta["params"])
                 sp_sim = sim_pos[vi_offset : vi_offset + n_sp_verts]
@@ -1449,12 +1464,20 @@ def apply_animation(budget_s=None):
     if steps is None:
         _frame_in_hand = None
         steps = _apply_animation_steps()
-    deadline = None if budget_s is None else time.perf_counter() + budget_s
+    start = time.perf_counter()
+    deadline = None if budget_s is None else start + budget_s
     try:
         for step in steps:
             if step is _WAITING:
                 if deadline is None:
                     cache_files.wait_read()
+                    continue
+                # A few small files are read in a millisecond: left for the
+                # next tick, every frame of a Fetch All took two. Only within
+                # the first half of the budget, since the scene is moved to
+                # the frame next.
+                if cache_files.wait_read(
+                        max(0.0, start + budget_s / 2 - time.perf_counter())):
                     continue
                 _suspended = (steps, epoch)
                 return
@@ -1548,6 +1571,66 @@ def _refuse_apply(refusal: str) -> None:
             _live_refusal = refusal
 
 
+def holds_foreign_upload(state) -> bool:
+    """Whether the server holds a build or results that this file has no record
+    of sending: a new file, or another scene, connected under the same project
+    name. A file saved before its Transfer and reopened reads the same, so this
+    alone refuses nothing that could bring its frames back. The server's upload
+    is known by the data hash it reports, which Run's own drift check reads."""
+    return (state.mesh_hash_json in ("", "{}")
+            and bool(engine.state.server_data_hash)
+            and communicator.info.status in (
+                RemoteStatus.READY,
+                RemoteStatus.RESUMABLE,
+                RemoteStatus.SIMULATION_FAILED,
+            ))
+
+
+def upload_mismatch(state) -> bool:
+    """Whether the server holds, under the connected project's name, another
+    upload than the one *state*'s file recorded: a copy of the file sent its
+    own since, or this file was not saved after its latest Transfer. The two
+    read alike here, so what acts on the server's frames asks the scene's own
+    encoding before it takes this for another file's (``ui.solver``).
+
+    False for a file with no record (saved by an earlier release, or never
+    transferred): :func:`holds_foreign_upload` judges that one."""
+    record = state.sent_upload()
+    if not record or record.get("project") != communicator.project_name:
+        return False
+    server_data = engine.state.server_data_hash
+    server_param = engine.state.server_param_hash
+    return (bool(server_data) and record.get("data") != server_data) or (
+        bool(server_param) and record.get("param") != server_param)
+
+
+def foreign_upload_and_no_objects(scene) -> bool:
+    """:func:`holds_foreign_upload`, in a scene with no object in any group:
+    nothing of what the server holds can be this scene's."""
+    return (holds_foreign_upload(get_addon_data(scene).state)
+            and no_object_in_a_group(scene))
+
+
+def no_object_in_a_group(scene) -> bool:
+    """Whether no group of *scene* holds an object, so no fetched frame has
+    anywhere to go."""
+    return not any(len(group.assigned_objects)
+                   for group in iterate_active_object_groups(scene))
+
+
+def _any_frame_target(scene, map_by_uuid) -> bool:
+    """Whether any object of *scene*'s groups is one the frames are for."""
+    from .uuid_registry import get_object_by_uuid, object_index
+
+    with object_index():
+        return any(
+            assigned.uuid in map_by_uuid
+            and get_object_by_uuid(assigned.uuid) is not None
+            for group in iterate_active_object_groups(scene)
+            for assigned in group.assigned_objects
+        )
+
+
 def _apply_animation_steps():
     """Drain queued animation frames, writing vertex/CV data to PC2.
 
@@ -1608,16 +1691,6 @@ def _apply_animation_steps():
         max_blender_frame = None
         last_applied = 0
         last_total = 0
-        # Snapshot before we start filling the set: if it was empty,
-        # this is the first apply call in the current run and we should
-        # OVERWRITE scene.frame_end (which still carries Blender's 250
-        # default). On subsequent calls we clamp non-decreasing so an
-        # out-of-order chunk (lower max_blender_frame than a previous
-        # call) cannot make the timeline go backward, which surfaced as
-        # ``advanced_first10: [3, 2, 4, ...]`` on macOS CI. A record of
-        # another project's frames reads as empty: the first fetch after a
-        # change of project is the first apply of that project's run.
-        first_apply_in_run = not state.convert_fetched_frames_to_list()
         applied_this_tick = 0
         any_per_frame = False
 
@@ -1636,6 +1709,25 @@ def _apply_animation_steps():
                 # Fetch All or a running solve brought it.
                 refusal = lead_in_keys_refusal(
                     context.scene, start_frame, uuids=map_by_uuid)
+                # A running solve's frames; a Fetch All asked before it was
+                # taken up. Run and Resume record the upload they start, so a
+                # live run of another one is another file's.
+                if (not refusal and not total and upload_mismatch(
+                        get_addon_data(context.scene).state)):
+                    refusal = iface_(
+                        "The server is running another upload of this "
+                        "project than this file sent, so its frames were not "
+                        "applied."
+                    )
+                if (not refusal and map_by_uuid
+                        and not _any_frame_target(context.scene, map_by_uuid)):
+                    # A file or scene other than the one that was uploaded:
+                    # applied, it wrote nothing, cut the timeline to the
+                    # frames it did not show, and reported success.
+                    refusal = iface_(
+                        "This scene has none of the simulated objects, so no "
+                        "frame was applied. Click \"Transfer\" to simulate it."
+                    )
                 if refusal:
                     _refuse_apply(refusal)
                     return
@@ -1731,19 +1823,13 @@ def _apply_animation_steps():
                                 obj.type in ("MESH", "CURVES")
                                 and _needs_per_frame_matrix(obj)
                             )
-                            constant_inv = (
-                                None if needs_per_frame
-                                else numpy.array(
-                                    inv_world_matrix(obj), dtype=numpy.float64,
-                                )
-                            )
                             target_objects.append(_ApplyTarget(
                                 uuid=assigned.uuid,
                                 obj=obj,
                                 map=map_by_uuid[assigned.uuid],
                                 object_type=group.object_type,
                                 needs_per_frame=needs_per_frame,
-                                constant_inv=constant_inv,
+                                constant_inv=None,  # read below
                                 carry=None,
                             ))
                 any_per_frame = any(t.needs_per_frame for t in target_objects)
@@ -1752,12 +1838,18 @@ def _apply_animation_steps():
                 # varies by frame needs the scene moved there; the per-frame
                 # read below moves it on to frame N before anything is written.
                 sent = state.get_transfer_world()
-                if sent:
-                    if any(t.needs_per_frame and t.uuid in sent
-                           for t in target_objects):
+                with _with_grouped_evaluated():
+                    if sent and any(t.needs_per_frame and t.uuid in sent
+                                    for t in target_objects):
                         context.scene.frame_set(start_frame)
                     target_objects = [
-                        t._replace(carry=_transfer_carry(t.obj, sent.get(t.uuid)))
+                        t._replace(
+                            constant_inv=None if t.needs_per_frame
+                            else numpy.array(inv_world_matrix(t.obj),
+                                             dtype=numpy.float64),
+                            carry=_transfer_carry(t.obj, sent.get(t.uuid))
+                            if sent else None,
+                        )
                         for t in target_objects
                     ]
 
@@ -1769,12 +1861,13 @@ def _apply_animation_steps():
             # fcurves/parents/constraints without drift.
             world_inv_by_uuid = {}
             if any_per_frame:
-                context.scene.frame_set(n + start_frame)
-                for t in target_objects:
-                    if t.needs_per_frame:
-                        world_inv_by_uuid[t.uuid] = numpy.array(
-                            inv_world_matrix(t.obj), dtype=numpy.float64,
-                        )
+                with _with_grouped_evaluated():
+                    context.scene.frame_set(n + start_frame)
+                    for t in target_objects:
+                        if t.needs_per_frame:
+                            world_inv_by_uuid[t.uuid] = numpy.array(
+                                inv_world_matrix(t.obj), dtype=numpy.float64,
+                            )
 
             bf = yield from _apply_single_frame_steps(
                 context, n, vert, map_by_uuid, surface_map_by_uuid,
@@ -1805,17 +1898,11 @@ def _apply_animation_steps():
             cache_files.read_ahead()
             while cache_files.reading():
                 yield _WAITING
-            context.scene.frame_start = start_frame
-            # Track the latest fetched frame; first apply in a run
-            # overwrites Blender's 250 default, later calls clamp
-            # non-decreasing so async out-of-order chunks can't
-            # walk the timeline backward.
-            if first_apply_in_run:
-                context.scene.frame_end = max_blender_frame
-            else:
-                context.scene.frame_end = max(
-                    context.scene.frame_end, max_blender_frame
-                )
+            # Start and End are the user's. Start is not written, and End is
+            # only raised to hold the fetched frames.
+            context.scene.frame_end = max(
+                context.scene.frame_end, max_blender_frame
+            )
             if last_total > 0 and last_applied >= last_total:
                 finished_hold.release()      # to show this last frame
             context.scene.frame_set(max_blender_frame)

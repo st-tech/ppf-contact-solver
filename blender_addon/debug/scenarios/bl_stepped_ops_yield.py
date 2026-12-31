@@ -19,13 +19,15 @@
 #   C. the_result_is_the_scripted_one: meshes, reports, assignments, merge
 #      pairs and keys equal what EXEC leaves on the same input.
 #   D. esc_cancels_and_leaves_nothing_half_done: Esc before the last stage
-#      leaves a scan unreported, a snap unmoved and a keying run unkeyed, and a
-#      repair of two objects with each mesh repaired or untouched.
+#      leaves a scan unreported, a snap unmoved, a keying run unkeyed and a
+#      conversion to particles unmade, and a repair of two objects with each
+#      mesh repaired or untouched.
 #   E. a_failure_ends_the_run: a stage that raises ends the run with the same
 #      cleanup, and the next run starts.
 #   F. nothing_else_starts_beside_a_run: a second stepped operator, a mesh edit
 #      and an MCP edit are refused while one runs.
-#   G. an_undo_ends_the_run: an undo under a run cancels it.
+#   G. an_undo_ends_the_run: an undo under a scan, or under a restore that has
+#      copied the meshes to put back, cancels it.
 #   H. a_file_load_ends_the_run: opening a file under a run ends it, and the
 #      next run starts.
 #   I. the_stitch_overlay_is_built_at_once: drawing a snapped pair's stitches
@@ -53,8 +55,11 @@ BACKENDS = ("real",)
 
 _DRIVER_BODY = r"""
 import json
+import os
 import time
 import traceback
+
+import numpy
 
 result.setdefault("phases", [])
 result.setdefault("errors", [])
@@ -75,9 +80,14 @@ utils = mod("core.utils")
 enc = mod("core.encoder.mesh")
 pins = mod("ui.dynamics.pin_ops")
 stepped = mod("core.stepped")
+stepped_op = mod("core.stepped_op")
 groups = mod("models.groups")
 registry = mod("core.uuid_registry")
 undo_steps = mod("mcp.undo_steps")
+pc2 = mod("core.pc2")
+refine = mod("mesh_ops.refine_ops")
+refined_mesh = refine.refined_mesh
+sand = mod("ui.dynamics.sand_ops")
 
 beats = [0]
 
@@ -213,7 +223,8 @@ def inject():
                       "_stitch_json_steps"):
         patch(so, attribute, generator=True)
     patch(mod("core.stitch_cache"), "facts_steps", generator=True)
-    for attribute in ("_prepare", "_pair_contacts", "_least_motion"):
+    patch(icorr, "_prepare_steps", generator=True)
+    for attribute in ("_pair_contacts", "_least_motion"):
         patch(icorr, attribute)
     patch(pins, "_linear_fcurve_steps", generator=True)
     patch(pins, "_remove_pin_vertex_co_fcurve_steps", generator=True)
@@ -228,6 +239,16 @@ def inject():
     patched.append((ci, "_edit_bmesh", real_edit))
     patched.append((ci, "bmesh", ci.bmesh))
     ci.bmesh = BMeshModule(ci.bmesh)
+    util = mod("mesh_ops.utility_ops")
+    patched.append((util, "bmesh", util.bmesh))
+    util.bmesh = BMeshModule(util.bmesh)
+    patch(mod("core.animation"), "cleanup_mesh_cache")
+    patch(refine, "invalidate_overlays")
+    patch(sand, "seed_steps", generator=True)
+    patch(sand._Neighbors, "build_steps", generator=True)
+    patch(sand, "_build_sand_material")
+    patch(mod("core.flatten"), "flatten_steps", generator=True)
+    patch(mod("mesh_ops.flatten_ops"), "loop_vertex_indices", "write_map")
 
 
 def restore():
@@ -375,6 +396,24 @@ def confirmed_classes():
         rig_classes.append(cls)
 
 
+def particle_class():
+    # Its button opens a dialog as well.
+    model = sand.OBJECT_OT_ConvertToParticleMesh
+
+    def invoke(self, context, event):
+        self._from_ui = True
+        return self.execute(context)
+
+    cls = sand.refuse_when_unavailable(type(
+        "OBJECT_OT_rig_particle_mesh", (stepped_op.SteppedOperator, bpy.types.Operator), {
+            "bl_idname": "object.rig_particle_mesh", "bl_label": model.bl_label,
+            "bl_options": {"REGISTER", "UNDO"}, "invoke": invoke,
+            "poll": classmethod(model.poll.__func__),
+            "steps": model.steps, "__annotations__": dict(model.__annotations__)}))
+    bpy.utils.register_class(cls)
+    rig_classes.append(cls)
+
+
 class Repair:
     def __init__(self, name):
         self.name = name
@@ -461,6 +500,12 @@ class Assign:
 
     def state(self):
         return [a.name for a in group(self.index).assigned_objects]
+
+
+class Poke(Repair):
+    # Beside the repairs, with their all-or-nothing per mesh.
+    def __init__(self):
+        super().__init__("symmetric_triangulate")
 
 
 class Snap:
@@ -574,9 +619,89 @@ class Unkey(Keyframe):
         return bpy.ops.object.delete_pin_keyframes(how, group_index=self.index)
 
 
+class Flatten:
+    # The maths runs on a worker thread, its start the first stage and the
+    # write the next. bl_tailor_flatten_yields holds up what is within it.
+    name = "tailor_flatten"
+
+    def build(self):
+        clear()
+        self.objects = [sheet("A", 16)]
+        select(self.objects)
+
+    def call(self, how):
+        return bpy.ops.object.tailor_flatten(how, uv_map="Flat")
+
+    def state(self):
+        return [[round(c, 6) for corner in layer.uv for c in corner.vector]
+                for layer in self.objects[0].data.uv_layers]
+
+
+def give_cache(obj, frames=3):
+    rest = numpy.array([v.co for v in obj.data.vertices], dtype=numpy.float32)
+    path = pc2.get_pc2_path(pc2.object_pc2_key(obj))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pc2.write_pc2(path, [rest + numpy.float32(0.1 * f) for f in range(frames)])
+    pc2.setup_mesh_cache_modifier(obj, path, frame_start=1)
+
+
+class Restore:
+    # Two objects refined, the mesh from before shared with a third, so that
+    # it is copied. The meshes change in the last step or not at all.
+    name = "restore_original_meshes"
+
+    def build(self):
+        clear()
+        for mesh in list(bpy.data.meshes):
+            bpy.data.meshes.remove(mesh)
+        self.objects = [sheet("A", 6), sheet("B", 6)]
+        other = sheet("C", 4)
+        make_group("SHELL", self.objects)
+        for obj in self.objects:
+            obj.data[refined_mesh.SHAPE] = refine.shape_of(obj.data)
+            obj.ppf_refined.coarse = other.data
+            give_cache(obj)
+        bpy.context.view_layer.update()
+
+    def call(self, how):
+        return bpy.ops.object.restore_original_meshes(how)
+
+    def state(self):
+        return [[mesh_state(o), o.ppf_refined.coarse is not None] for o in self.objects] + [
+            len(bpy.data.meshes)]
+
+
+class Particle:
+    name = "convert_to_particle_mesh"
+
+    def build(self):
+        import bmesh as _bmesh
+        clear()
+        for group_ in list(bpy.data.node_groups):
+            bpy.data.node_groups.remove(group_)
+        obj = add_object("A", [(0, 0, 0)], [])
+        bm = _bmesh.new()
+        _bmesh.ops.create_cube(bm, size=1.0)
+        bm.to_mesh(obj.data)
+        bm.free()
+        self.objects = [obj]
+        select([obj])
+
+    def call(self, how):
+        if how == "EXEC_DEFAULT":
+            return bpy.ops.ppf.convert_to_particle_mesh(how, grain_radius=0.06)
+        return bpy.ops.object.rig_particle_mesh(how, grain_radius=0.06)
+
+    def state(self):
+        obj = self.objects[0]
+        return [mesh_state(obj), [m.name for m in obj.modifiers],
+                obj.get("particle_mesh"), obj.get("seed_count"), len(bpy.data.node_groups)]
+
+
 CASES = ([Scan(), Assign(), Snap(), Resnap(), Keyframe(), Unkey()]
          + [Repair(name) for name in REPAIRS] + [Resolve()]
-         + [Isolated(), Degenerate()])
+         + [Isolated(), Degenerate()] + [Poke(), Flatten()]
+         + [Restore(), Particle()])
 # This scenario's share of the operators: every <<SHARD_N>>-th one from
 # <<SHARD_I>> (subtests A to E run per operator).
 CASES = [case for j, case in enumerate(CASES) if j % <<SHARD_N>> == <<SHARD_I>>]
@@ -661,6 +786,8 @@ def script():
             elif name in ("add_objects_to_group", "make_pin_keyframe",
                           "delete_pin_keyframes", *GEOMETRY):
                 at = 2
+            elif name == "tailor_flatten":
+                at = 1
             inject()
             failing[0] = at if kind == "fail" else 0
             returned = yield from start(case)
@@ -677,7 +804,7 @@ def script():
             yield 0.02
             after = case.state()
             released = not stepped.running_label() and not running()
-            if name in REPAIRS or name in GEOMETRY:
+            if isinstance(case, (Repair, Geometry)):
                 # Object by object: repaired as the script repairs it, or as it was.
                 good = all(a in (u, s) for a, u, s in
                            zip(after, untouched, scripted[name]))
@@ -687,7 +814,7 @@ def script():
             else:
                 good = after == untouched
             outcome[name] = bool(released and good)
-            if name in REPAIRS or name in GEOMETRY:
+            if isinstance(case, (Repair, Geometry)):
                 # A repair that changes nothing would prove nothing above.
                 outcome[name] = outcome[name] and untouched != scripted[name]
     dh.record("D_esc_cancels_and_leaves_nothing_half_done",
@@ -737,6 +864,27 @@ def script():
     undone["released"] = not stepped.running_label()
     undone["unreported"] = all(
         ci.get_scan_report(o.name) is None for o in bpy.data.objects)
+
+    # The coarse meshes a restore copied belong to the file before the undo.
+    case = Restore()
+    case.build()
+    held = case.state()
+    with override():
+        bpy.ops.ed.undo_push(message="rig: before")
+    inject()
+    yield from start(case)
+    undone["restore_running"] = running()
+    yield 0.01
+    with override():
+        bpy.ops.ed.undo_push(message="rig: during")
+        bpy.ops.ed.undo()
+    yield from until_done(30.0)
+    restore()
+    case.objects = [bpy.data.objects[n] for n in "AB"]
+    undone["restore_released"] = not stepped.running_label()
+    now = case.state()
+    undone["restore_kept_the_meshes"] = now[:2] == held[:2]
+    undone["detail"] = str([(len(a[0][0]), a[1]) for a in (*now[:2], *held[:2])] + [now[2], held[2]])
     dh.record("G_an_undo_ends_the_run", all(undone.values()), undone)
 
     case = Snap()
@@ -812,7 +960,7 @@ def script():
     # Last: it replaces the file.
     loaded = {}
     for case in (Snap(), Keyframe(), Assign(), Repair("triangulate_for_solver"),
-                 Scan()):
+                 Restore(), Particle(), Scan()):
         name = case.name
         case.build()
         del seen[:]
@@ -843,6 +991,7 @@ bpy.app.timers.register(beat, persistent=True)
 bpy.utils.register_class(OBJECT_OT_rig_click)
 rig_classes.append(OBJECT_OT_rig_click)
 confirmed_classes()
+particle_class()
 steps = script()
 
 

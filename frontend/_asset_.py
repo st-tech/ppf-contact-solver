@@ -6,6 +6,7 @@
 import numpy as np
 
 from . import _rust  # type: ignore[attr-defined]
+from ._compat_ import checkable_indices
 
 
 # [feature] frontend:AssetManager
@@ -196,7 +197,7 @@ class AssetUploader:
                 F = np.array([[0, 1, 2]], dtype=np.uint32)
                 app.asset.add.check_bounds(V, F)
         """
-        _rust.check_bounds(E, V.shape[0])
+        _rust.check_bounds(checkable_indices(E), V.shape[0])
 
     # [feature] frontend:AssetUploader.tri
     def tri(self, name: str, V: np.ndarray, F: np.ndarray):

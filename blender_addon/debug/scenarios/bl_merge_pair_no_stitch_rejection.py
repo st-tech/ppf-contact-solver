@@ -229,7 +229,7 @@ try:
     set_json(pair, valid_payload(len(mesh_a.data.vertices)))
 
     # ----- L: an unreadable stored stitch is an error, not zero rows --
-    migrate_mod = __import__(pkg + ".core.migrate", fromlist=["needs_migration"])
+    migrate_mod = __import__(pkg + ".core.compat.scene_identifiers", fromlist=["needs_migration"])
     pair.cross_stitch_json = "{not json"
     errors = {}
     for name, call in (
@@ -385,8 +385,8 @@ try:
             assigned.included = False
     excluded_problem = problem_of(ex_pair) or ""
     err_k = solver_mod._check_merge_pairs_stitch(bpy.context)
-    shipped_uuids = params_mod._encode_group_params(
-        bpy.context, [ex_pg], state, 24.0, 1)[0][2]
+    shipped_uuids = params_mod.drain(params_mod._encode_group_params(
+        bpy.context, [ex_pg], state, 24.0, 1))[0][2]
     dh.record(
         "K_excluded_endpoint_rejected",
         included_before is None

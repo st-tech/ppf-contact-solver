@@ -322,19 +322,20 @@ class _InvisibleWallBuilder:
 
     def _add_keyframe(self, use_hold=False, position=None):
         require_editable_scene()
-        validate_no_duplicate_frame(self._item.keyframes, self._frame)
-        previous, _radius = _resolved_before(self._item, self._frame)
+        item = self._item  # found by a walk of the colliders
+        validate_no_duplicate_frame(item.keyframes, self._frame)
+        previous, _radius = _resolved_before(item, self._frame)
         # Every value is read before the keyframe exists, so one that cannot
         # be stored leaves the collider as it was.
         placed = None
         if not use_hold:
             placed = _vec3("position", previous if position is None else position)
-        kf = self._item.keyframes.add()
+        kf = item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold:
             kf.position = placed
-        sort_keyframes_by_frame(self._item.keyframes)
+        sort_keyframes_by_frame(item.keyframes)
 
 # [feature] api:_InvisibleSphereBuilder
 @blender_api
@@ -541,10 +542,9 @@ class _InvisibleSphereBuilder:
 
     def _add_keyframe(self, use_hold=False, position=None, radius=None):
         require_editable_scene()
-        validate_no_duplicate_frame(self._item.keyframes, self._frame)
-        previous_position, previous_radius = _resolved_before(
-            self._item, self._frame
-        )
+        item = self._item  # found by a walk of the colliders
+        validate_no_duplicate_frame(item.keyframes, self._frame)
+        previous_position, previous_radius = _resolved_before(item, self._frame)
         placed = sized = None
         if not use_hold:
             placed = _vec3(
@@ -554,10 +554,10 @@ class _InvisibleSphereBuilder:
 
             sized = api_number(
                 "radius", previous_radius if radius is None else radius)
-        kf = self._item.keyframes.add()
+        kf = item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold:
             kf.position = placed
             kf.radius = sized
-        sort_keyframes_by_frame(self._item.keyframes)
+        sort_keyframes_by_frame(item.keyframes)

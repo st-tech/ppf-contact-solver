@@ -12,7 +12,7 @@ from bpy.props import (  # pyright: ignore
     IntProperty,
     StringProperty,
 )
-from bpy.types import PropertyGroup  # pyright: ignore
+from bpy.types import PropertyGroup, WindowManager  # pyright: ignore
 
 # Every Blender frame a key, a window or a checkpoint sits on stops at the
 # last frame a timeline holds: no solve reaches a later one, and the panel's
@@ -469,8 +469,13 @@ class DynParamItem(PropertyGroup):
     # [node] keyframes
     # [feature] prop:DynParamItem.keyframes
     keyframes: CollectionProperty(type=DynParamKeyframe)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:DynParamItem.keyframes_index
-    keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    keyframes_index: IntProperty(
+        name="Selected Keyframe",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
 
 class InvisibleColliderKeyframe(PropertyGroup):
@@ -630,7 +635,7 @@ class InvisibleColliderItem(PropertyGroup):
     # [node] sphere.thickness, wall.thickness
     # [feature] prop:InvisibleColliderItem.thickness
     thickness: FloatProperty(
-        name="Thickness",
+        name="Max Penetration Depth",
         default=1.0,
         min=1e-5,
         precision=4,
@@ -675,11 +680,19 @@ class InvisibleColliderItem(PropertyGroup):
     # [node] keyframes
     # [feature] prop:InvisibleColliderItem.keyframes
     keyframes: CollectionProperty(type=InvisibleColliderKeyframe)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:InvisibleColliderItem.keyframes_index
-    keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    keyframes_index: IntProperty(
+        name="Selected Keyframe",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
 
 class VelocityKeyframe(PropertyGroup):
+    # [node] none: Apply's own mark on what it wrote, not a setting
+    # [feature] prop:VelocityKeyframe.from_graph
+    from_graph: BoolProperty(options={"HIDDEN"})  # pyright: ignore
     # [node] velocity.frame
     # [feature] prop:VelocityKeyframe.frame
     frame: IntProperty(
@@ -782,6 +795,9 @@ class VelocityKeyframe(PropertyGroup):
 
 
 class CollisionWindowEntry(PropertyGroup):
+    # [node] none: Apply's own mark on what it wrote, not a setting
+    # [feature] prop:CollisionWindowEntry.from_graph
+    from_graph: BoolProperty(options={"HIDDEN"})  # pyright: ignore
     # [node] collision_window.frame_start
     # [feature] prop:CollisionWindowEntry.frame_start
     frame_start: IntProperty(
@@ -810,6 +826,9 @@ class StaticOpItem(PropertyGroup):
         from ..models.groups import invalidate_overlays
         invalidate_overlays()
 
+    # [node] none: Apply's own mark on what it wrote, not a setting
+    # [feature] prop:StaticOpItem.from_graph
+    from_graph: BoolProperty(options={"HIDDEN"})  # pyright: ignore
     # [node] action.set_viewport_preview
     # [feature] prop:StaticOpItem.show_overlay
     show_overlay: BoolProperty(
@@ -950,8 +969,13 @@ class ForceFieldTarget(PropertyGroup):
     # [node] force_field_target.groups
     # [feature] prop:ForceFieldTarget.groups
     groups: CollectionProperty(type=ForceFieldGroupRef, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ForceFieldTarget.groups_index
-    groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    groups_index: IntProperty(
+        name="Selected Group",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
 
 def _sim_name(self):
@@ -1326,8 +1350,13 @@ class FluidSimItem(PropertyGroup):
     )  # pyright: ignore
     # [feature] prop:FluidSimItem.emitters
     emitters: CollectionProperty(type=FluidEmitterItem, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:FluidSimItem.emitters_index
-    emitters_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    emitters_index: IntProperty(
+        name="Selected Emitter",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
 
 class AssignedObject(PropertyGroup):
@@ -1364,13 +1393,23 @@ class AssignedObject(PropertyGroup):
     # [node] velocity
     # [feature] prop:AssignedObject.velocity_keyframes
     velocity_keyframes: CollectionProperty(type=VelocityKeyframe)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:AssignedObject.velocity_keyframes_index
-    velocity_keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    velocity_keyframes_index: IntProperty(
+        name="Selected Velocity Keyframe",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [node] collision_window
     # [feature] prop:AssignedObject.collision_windows
     collision_windows: CollectionProperty(type=CollisionWindowEntry)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:AssignedObject.collision_windows_index
-    collision_windows_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    collision_windows_index: IntProperty(
+        name="Selected Collision Window",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # PDRD hinge joint (per object): pin the body and lock its rotation to a
     # single principal (PCA) axis. Per-object because one PDRD group can hold
     # several bodies (e.g. a gear train), each on its own axle.
@@ -1692,8 +1731,13 @@ class AssignedObject(PropertyGroup):
     # [node] static_operation
     # [feature] prop:AssignedObject.static_ops
     static_ops: CollectionProperty(type=StaticOpItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:AssignedObject.static_ops_index
-    static_ops_index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
+    static_ops_index: IntProperty(
+        name="Selected Move",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options={"HIDDEN"},
+    )  # pyright: ignore
 
     # Per-object tetrahedralizer config (SOLID only; ignored otherwise).
     # The backend picker and its knobs live on the object, not the group,
@@ -1841,9 +1885,15 @@ class AssignedObject(PropertyGroup):
 class PinOperation(PropertyGroup):
 
     def _on_overlay_changed(self, context):
+        # One on the clipboard is drawn nowhere.
+        if isinstance(self.id_data, WindowManager):
+            return
         from ..models.groups import invalidate_overlays
         invalidate_overlays()
 
+    # [node] none: Apply's own mark on what it wrote, not a setting
+    # [feature] prop:PinOperation.from_graph
+    from_graph: BoolProperty(options={"HIDDEN"})  # pyright: ignore
     # [node] action.set_viewport_preview
     # [feature] prop:PinOperation.show_overlay
     show_overlay: BoolProperty(
@@ -2052,7 +2102,7 @@ class MaterialMapSample(PropertyGroup):
     hold is two samples naming one source.
     """
 
-    # [node] material.map_samples
+    # [node] material.map_samples, weight_map.samples
     # [feature] prop:MaterialMapSample.frame
     frame: IntProperty(
         name="Frame",
@@ -2062,7 +2112,7 @@ class MaterialMapSample(PropertyGroup):
         description="Frame at which the weights are exactly this source",
         options=set(),
     )  # pyright: ignore
-    # [node] vertex_attribute
+    # [node] vertex_attribute, weight_map.samples
     # [feature] prop:MaterialMapSample.source_type
     source_type: EnumProperty(
         name="Source",
@@ -2073,7 +2123,7 @@ class MaterialMapSample(PropertyGroup):
     )  # pyright: ignore
     # Empty until a source is named; a source the panel could not show is
     # refused, as the MCP tools refuse it.
-    # [node] vertex_attribute.name
+    # [node] vertex_attribute.name, weight_map.samples
     # [feature] prop:MaterialMapSample.source_name
     source_name: display_name_property(  # pyright: ignore
         "The source name", allow_empty=True, key="source_name",
@@ -2101,7 +2151,7 @@ class MaterialMapItem(PropertyGroup):
     # this PropertyGroup is SAVED, and Blender stores an enum's number rather
     # than its identifier, so an implicit ordering would repoint every saved map
     # the moment an entry is inserted.
-    # [node] material
+    # [node] material, weight_map.parameter
     # [feature] prop:MaterialMapItem.parameter
     parameter: EnumProperty(
         name="Parameter",
@@ -2109,7 +2159,7 @@ class MaterialMapItem(PropertyGroup):
         description="Material parameter this map varies across the surface",
         options=set(),
     )  # pyright: ignore
-    # [node] vertex_attribute
+    # [node] vertex_attribute, weight_map.source_type
     # [feature] prop:MaterialMapItem.source_type
     source_type: EnumProperty(
         name="Source",
@@ -2125,7 +2175,7 @@ class MaterialMapItem(PropertyGroup):
     )  # pyright: ignore
     # Empty until a source is named; a source the panel could not show is
     # refused, as the MCP tools refuse it.
-    # [node] vertex_attribute.name
+    # [node] vertex_attribute.name, weight_map.source_name
     # [feature] prop:MaterialMapItem.source_name
     source_name: display_name_property(  # pyright: ignore
         "The source name", allow_empty=True, key="source_name",
@@ -2133,7 +2183,7 @@ class MaterialMapItem(PropertyGroup):
         description="Vertex group or attribute holding the weights",
         options=set(),
     )
-    # [node] map_range.to_max
+    # [node] map_range.to_max, weight_map.target_value
     # [feature] prop:MaterialMapItem.target_value
     target_value: FloatProperty(
         name="Target",
@@ -2153,14 +2203,19 @@ class MaterialMapItem(PropertyGroup):
         description="Include this map in the simulation",
         options=set(),
     )  # pyright: ignore
-    # [node] material.map_samples
+    # [node] material.map_samples, weight_map.samples
     # [feature] prop:MaterialMapItem.samples
     samples: CollectionProperty(
         type=MaterialMapSample,
         options=set(),
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:MaterialMapItem.samples_index
-    samples_index: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
+    samples_index: IntProperty(
+        name="Selected Sample",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options={"HIDDEN"},
+    )  # pyright: ignore
 
 
 def _followed_surface(self):
@@ -2293,8 +2348,13 @@ class PinVertexGroupItem(PropertyGroup):
     # [node] pin.operations
     # [feature] prop:PinVertexGroupItem.operations
     operations: CollectionProperty(type=PinOperation)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:PinVertexGroupItem.operations_index
-    operations_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    operations_index: IntProperty(
+        name="Selected Operation",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # True after Capture Deformation has written a ``_pindeform.pc2``
     # cache for this pin. Source of truth for the UIList label
     # ("(Captured)" suffix), the Capture/Clear button enabled state,

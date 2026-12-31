@@ -972,7 +972,7 @@ fn slow_jets(kind: u32, fast: f32, wind: f32, steps: usize) -> (f64, f32) {
         let i = c.at.map(|v| (v / cell).floor() as i32 + 32);
         let line = if kind == 3 { (i[1] / 8 * 64 + i[2] / 8) as usize } else { (i[1] * 64 + i[2]) as usize };
         let wave = |k: usize| {
-            random[6 * line + k] * (0.3927 * i[0] as f32 + 3.1416 * random[6 * line + k + 3]).sin()
+            random[6 * line + k] * (std::f32::consts::FRAC_PI_8 * i[0] as f32 + std::f32::consts::PI * random[6 * line + k + 3]).sin()
         };
         let sign = if i[1] & 1 == 0 { 1.0 } else { -1.0 };
         let v = match kind {

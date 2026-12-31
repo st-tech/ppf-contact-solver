@@ -147,7 +147,8 @@ try:
     state.use_scene_frame_start = False
     state.frame_start = START_FRAME
     scene = bpy.context.scene
-    scene.frame_start = START_FRAME
+    # The user's Start, before the Starting Frame: a run and a fetch keep it.
+    scene.frame_start = 1
     scene.frame_end = START_FRAME + FRAME_COUNT - 1
 
     enc = __import__(pkg + ".core.encoder", fromlist=["resolve_start_frame"])
@@ -241,7 +242,7 @@ try:
     place_ok = (
         mod is not None
         and abs(float(mod.frame_start) - START_FRAME) < 1e-6
-        and int(scene.frame_start) == START_FRAME
+        and int(scene.frame_start) == 1
         and int(scene.frame_end) == START_FRAME + samples - 1
         and row0_free_z is not None
         and abs(z_at_start - row0_free_z) < 1e-3

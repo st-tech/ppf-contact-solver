@@ -106,7 +106,7 @@ def held_on_main(path: str):
     statistics file being written was measured at 24 ms to open again for
     reading, per object, per frame.
     """
-    if threading.current_thread() is not threading.main_thread():
+    if not _open or threading.current_thread() is not threading.main_thread():
         return None
     file = _open.get(_key(path))
     if file is None or file.closed:
@@ -147,11 +147,12 @@ def reading() -> bool:
     return bool(_reading)
 
 
-def wait_read() -> None:
-    """Return once every read started by :func:`read_ahead` is over."""
+def wait_read(timeout: "float | None" = None) -> bool:
+    """Return once every read started by :func:`read_ahead` is over, or
+    *timeout* seconds have gone; True when they are over."""
     if _reading:
-        wait(_reading)
-        _reading.clear()
+        wait(_reading, timeout)
+    return not reading()
 
 
 def release(path: str) -> None:
@@ -160,6 +161,10 @@ def release(path: str) -> None:
     # A worker reading the file would hold it open as well.
     wait_read()
     _unread.discard(path)
+    # Resolving a name asks the system about each folder on the way, which was
+    # a fifth of clearing the caches of 2000 objects, none of them held.
+    if not _open:
+        return
     spelled = _spelling(path)
     keys = {_key(path)}
     keys.update(k for k, name in _names.items() if name == spelled)

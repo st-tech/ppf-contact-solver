@@ -30,9 +30,10 @@ def test_a_refused_delete_ends_its_modal_and_reports_the_refusal():
 
 
 def test_fetch_all_keys_the_shapes_only_after_the_fetch_is_taken_up():
-    body = _body("SOLVER_OT_FetchData")
-    ex = body[body.index("def execute"):body.index("def is_complete")]
+    ex = SRC[SRC.index("def _request_fetch("):SRC.index("class SOLVER_OT_FetchData(")]
     # A mesh's shape is not copied for a Fetch All (a curve's is restored in
     # place), so the one call that keys stands after the request is taken up.
-    assert ex.index("com.fetch(") < ex.index("not_taken_up(self)") < ex.index("prepare_animation_targets(")
-    assert "apply_animation_targets(" not in ex
+    assert ex.index("com.fetch(") < ex.index("return False") < ex.index("prepare_animation_targets(")
+    body = _body("SOLVER_OT_FetchData")
+    assert "com.fetch(" not in body and "prepare_animation_targets(" not in body
+    assert "apply_animation_targets(" not in ex + body

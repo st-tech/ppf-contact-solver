@@ -24,7 +24,7 @@
 #   B. ``project_name_warning_is_reported`` -- a project name with a space is
 #      a warning of get_connection_settings and of the set_scene_parameters
 #      reply that wrote it, and a valid one is neither.
-#   C. ``transfer_without_dynamics_says_so`` -- transfer_data on a scene with
+#   C. ``transfer_without_dynamics_says_so`` (and update_params) on a scene with
 #      no dynamics refuses with the panel's line.
 #   D. ``debug_panel_properties_are_in_the_debug_category`` -- the Debug panel's
 #      reload port and migration result are reported under "debug", as its
@@ -101,6 +101,12 @@ try:
     refused = tool("transfer_data")
     dh.record(
         "C_transfer_without_dynamics_says_so",
+        refused.get("status") != "success"
+        and "No dynamics to simulate" in str(refused),
+        {"refused": refused})
+    refused = tool("update_params")
+    dh.record(
+        "C_update_params_without_dynamics_says_so",
         refused.get("status") != "success"
         and "No dynamics to simulate" in str(refused),
         {"refused": refused})

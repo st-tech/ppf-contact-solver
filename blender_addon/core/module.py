@@ -135,6 +135,24 @@ def _run_python(args: list) -> subprocess.CompletedProcess:
     )
 
 
+def _failure_detail(stderr: str) -> str:
+    """What a failed pip run says went wrong, short enough to report.
+
+    stderr opens with a warning per retry, each naming a Python object by its
+    address, and the panel and the report cut the middle out of a long line,
+    which left only that. pip's own ``ERROR:`` lines carry the reason, and a
+    retry warning is what says the package index could not be reached. The
+    whole text goes to the console.
+    """
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    errors = [line[len("ERROR:"):].strip() for line in lines if line.startswith("ERROR:")]
+    detail = " ".join(errors) if errors else (lines[-1] if lines else "")
+    if any("NewConnectionError" in line or "ConnectTimeoutError" in line for line in lines):
+        detail = iface_("The package index could not be reached; check the network. {detail}").format(
+            detail=detail)
+    return detail
+
+
 _INSTALL_KEY = "_ppf_install"
 
 
@@ -209,7 +227,7 @@ def install_module(packages):
             if process.returncode != 0:
                 error_msg = (
                     iface_("Failed to install {packages}: {detail}").format(
-                        packages=", ".join(packages), detail=stderr.strip())
+                        packages=", ".join(packages), detail=_failure_detail(stderr))
                     if stderr else
                     iface_("Failed to install {packages}").format(packages=", ".join(packages)))
                 console.write(error_msg, timestamp=True)

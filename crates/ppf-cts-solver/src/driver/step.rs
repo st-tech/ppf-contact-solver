@@ -2337,7 +2337,7 @@ pub unsafe fn advance<D: Device>(
         // new one. The solve has failed when going on wins none of the motion
         // back. A solve with frames, rigid bodies, locks or ties does not go on:
         // each keeps part of its iterate outside `dx`.
-        let goes_on = tie_view.is_none()
+        let carries_on = tie_view.is_none()
             && state.cosserat.slots == 0
             && pdrd_bodies == 0
             && locked_groups == 0;
@@ -2376,7 +2376,7 @@ pub unsafe fn advance<D: Device>(
                 };
                 lost = found;
                 let Some(now) = lost else { break };
-                if !goes_on || !won || report.iterations >= prm.cg_max_iter {
+                if !carries_on || !won || report.iterations >= prm.cg_max_iter {
                     break;
                 }
                 ::log::info!(
@@ -2821,6 +2821,9 @@ pub unsafe fn advance<D: Device>(
                 // log, but it belongs after the two lines that explain the
                 // failure and not before them.
                 log::mark("advance", "line_search", _line_search.elapsed());
+                if let Some(prop) = state.prop_vertex.host().get(bad as usize) {
+                    super::pinch::record_through_analytic(prop);
+                }
                 result.pin_feasible = false;
                 return Ok(result);
             }
@@ -3252,6 +3255,9 @@ pub unsafe fn advance<D: Device>(
                         "### infeasible pin: prescribed vertex {bad} is driven through an \
                          analytic collider during the rigidify commit"
                     );
+                    if let Some(prop) = state.prop_vertex.host().get(bad as usize) {
+                        super::pinch::record_through_analytic(prop);
+                    }
                     result.pin_feasible = false;
                     return Ok(result);
                 }

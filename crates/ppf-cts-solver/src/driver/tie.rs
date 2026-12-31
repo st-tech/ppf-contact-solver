@@ -35,6 +35,7 @@ use super::kernels::{
     TiePrecondRowArgs, TieZeroRowArgs,
 };
 use super::scene::{Fatal, FatalResult};
+use super::state::stage_nonempty;
 use crate::data::{DataSet, VertexProp};
 
 /// Controller slots per tie, the kernel's `tie_slots()`.
@@ -258,19 +259,6 @@ pub struct View {
     pub unfolded: Handle,
 }
 
-unsafe fn stage<D: Device, T: ppf_cts_compute::Pod + Default>(
-    device: &mut D,
-    buffer: &mut StagedBuffer<T>,
-    source: &[T],
-    label: &'static str,
-) -> FatalResult<()> {
-    // ONE ELEMENT AT LEAST, so an empty array still names a real allocation.
-    buffer.size(device, source.len().max(1), AllocLabel(label))?;
-    buffer.at()[..source.len()].copy_from_slice(source);
-    buffer.upload(device)?;
-    Ok(())
-}
-
 impl State {
     /// Validate the scene's ties, stage their topology and size the scratch.
     /// `augmented` is the Cosserat solve's vector length, zero without one.
@@ -295,15 +283,15 @@ impl State {
         let props: &[VertexProp] = super::scene::slice(&data.prop.vertex);
         let topology = build_topology(vertex, ctrl, weight, &props[..vertices.min(props.len())])
             .map_err(|why| Fatal::invariant(format!("solver driver: {why}")))?;
-        stage(device, &mut self.tie_of, &topology.tie_of, "tie.tie_of")?;
-        stage(device, &mut self.tie_vertex, vertex, "tie.vertex")?;
-        stage(device, &mut self.ctrl, ctrl, "tie.ctrl")?;
-        stage(device, &mut self.weight, weight, "tie.weight")?;
-        stage(device, &mut self.ctrl_offset, &topology.ctrl_offset, "tie.ctrl_offset")?;
-        stage(device, &mut self.ctrl_entry, &topology.ctrl_entry, "tie.ctrl_entry")?;
-        stage(device, &mut self.empty_offset, &vec![0u32; vertices + 1], "tie.empty_offset")?;
-        stage(device, &mut self.empty_index, &[0u32], "tie.empty_index")?;
-        stage(device, &mut self.empty_value, &[0.0f32; 9], "tie.empty_value")?;
+        stage_nonempty(device, &mut self.tie_of, &topology.tie_of, "tie.tie_of")?;
+        stage_nonempty(device, &mut self.tie_vertex, vertex, "tie.vertex")?;
+        stage_nonempty(device, &mut self.ctrl, ctrl, "tie.ctrl")?;
+        stage_nonempty(device, &mut self.weight, weight, "tie.weight")?;
+        stage_nonempty(device, &mut self.ctrl_offset, &topology.ctrl_offset, "tie.ctrl_offset")?;
+        stage_nonempty(device, &mut self.ctrl_entry, &topology.ctrl_entry, "tie.ctrl_entry")?;
+        stage_nonempty(device, &mut self.empty_offset, &vec![0u32; vertices + 1], "tie.empty_offset")?;
+        stage_nonempty(device, &mut self.empty_index, &[0u32], "tie.empty_index")?;
+        stage_nonempty(device, &mut self.empty_value, &[0.0f32; 9], "tie.empty_value")?;
         self.expanded.size(device, 3 * vertices, AllocLabel("tie.expanded"))?;
         self.unreduced.size(device, 9 * vertices, AllocLabel("tie.unreduced"))?;
         self.slots = data.cosserat_edge.size as usize;
@@ -654,14 +642,12 @@ mod tests {
         p[4].fix_index = 1;
         let top = build_topology(&vertex, &ctrl, &weight, &p).unwrap();
         let mut state = State { ties: 2, rows: n, ..State::default() };
-        unsafe {
-            stage(device, &mut state.tie_of, &top.tie_of, "t.tie_of").unwrap();
-            stage(device, &mut state.tie_vertex, &vertex, "t.vertex").unwrap();
-            stage(device, &mut state.ctrl, &ctrl, "t.ctrl").unwrap();
-            stage(device, &mut state.weight, &weight, "t.weight").unwrap();
-            stage(device, &mut state.ctrl_offset, &top.ctrl_offset, "t.offset").unwrap();
-            stage(device, &mut state.ctrl_entry, &top.ctrl_entry, "t.entry").unwrap();
-        }
+        stage_nonempty(device, &mut state.tie_of, &top.tie_of, "t.tie_of").unwrap();
+        stage_nonempty(device, &mut state.tie_vertex, &vertex, "t.vertex").unwrap();
+        stage_nonempty(device, &mut state.ctrl, &ctrl, "t.ctrl").unwrap();
+        stage_nonempty(device, &mut state.weight, &weight, "t.weight").unwrap();
+        stage_nonempty(device, &mut state.ctrl_offset, &top.ctrl_offset, "t.offset").unwrap();
+        stage_nonempty(device, &mut state.ctrl_entry, &top.ctrl_entry, "t.entry").unwrap();
         state.expanded.size(device, 3 * n, AllocLabel("t.expanded")).unwrap();
         state.unfolded.size(device, 3 * n, AllocLabel("t.unfolded")).unwrap();
         let mut mask: Buffer<u32> = Buffer::default();
@@ -861,11 +847,9 @@ mod tests {
             tie: None,
         };
         // Allocate the empty contact matrix the precond pass reads.
-        unsafe {
-            stage(&mut device, &mut state.empty_offset, &vec![0u32; n + 1], "t.eo").unwrap();
-            stage(&mut device, &mut state.empty_index, &[0u32], "t.ei").unwrap();
-            stage(&mut device, &mut state.empty_value, &[0.0f32; 9], "t.ev").unwrap();
-        }
+        stage_nonempty(&mut device, &mut state.empty_offset, &vec![0u32; n + 1], "t.eo").unwrap();
+        stage_nonempty(&mut device, &mut state.empty_index, &[0u32], "t.ei").unwrap();
+        stage_nonempty(&mut device, &mut state.empty_value, &[0.0f32; 9], "t.ev").unwrap();
         let view = state.view(mask.handle()).unwrap();
         let mut diag: Buffer<f32> = Buffer::default();
         diag.size(&mut device, 9 * n, AllocLabel("t.diag")).unwrap();

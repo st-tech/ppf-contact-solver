@@ -16,6 +16,9 @@
 #   D. unsent_start_keeps_the_record: a Run that opened no connection.
 #   E. error_only_answer_settles_the_build: a Build answered by an error
 #      alone is no longer waited for, and the error shows.
+#   F. lost_server_drops_its_run: a server that dies mid-run leaves no answer
+#      naming a run, so nothing goes on showing it or refusing the local
+#      animation's buttons for it.
 #
 # No server, no solver: the real reducer, facade, runner and timer with a stub
 # backend.
@@ -72,6 +75,11 @@ try:
 
         def query(self, request, project, chunk):
             queries.append(dict(request))
+            if self.mode == "running":
+                return (answer(protocol.STATUS_BUSY), True)
+            if self.mode == "gone":
+                backends._last_query_unreachable = True
+                return ({}, False)
             if self.mode == "unreadable_all" or (
                     request.get("request") == "start" and self.mode == "unreadable"):
                 return (answer("", "The session cannot be examined."), True)
@@ -158,6 +166,27 @@ try:
               and "cannot be examined" in (s.error or ""),
               {"asked": asked, "solver": s.solver.name, "activity": s.activity.name,
                "error": s.error, "queries": queries[before:]})
+
+        derived = imp(".core.derived")
+        solver_ui = imp(".ui.solver")
+        stage(server=stm.Server.RUNNING, solver=stm.Solver.NO_BUILD,
+              remote_root="/tmp/_rig_unheard")
+        stub.mode = "running"
+        com.query()
+        settle()
+        ran = (derived.is_sim_running_from_response(com.info.response)
+               and bool(solver_ui.solver_writes_refusal()))
+        stub.mode = "gone"
+        com.query()
+        settle()
+        response = com.info.response
+        refusal = solver_ui.solver_writes_refusal()
+        check("F_lost_server_drops_its_run",
+              ran and engine.state.server == stm.Server.UNKNOWN
+              and not derived.is_server_busy_from_response(response)
+              and refusal == "",
+              {"ran": ran, "server": engine.state.server.name,
+               "status": response.get("status"), "refusal": refusal})
     finally:
         time.sleep(0.1)
         engine.reset()

@@ -129,3 +129,40 @@ def test_what_touches_agrees_with_spots_laid_on_it():
     laid = (np.abs(np.einsum("kj,njd->nkd", share, uv) - middle) <= half).all(axis=2).any(axis=1)
     told = P.touches(uv, middle, half)
     assert not (laid & ~told).any() and (told & ~laid).sum() <= 4 and 50 < told.sum() < 350
+
+
+def test_the_triangles_a_rectangle_touches_are_those_no_line_keeps_apart():
+    rng = np.random.default_rng(5)
+    for k in range(40):
+        uv = rng.random((60, 1, 2)) + rng.normal(size=(60, 3, 2)) * (0.02 if k % 2 else 0.4)
+        middle, half = rng.random(2), rng.random(2) * (0.05 if k % 3 else 0.5)
+        box = middle + half * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+        want = []
+        for corners in uv:
+            sides = np.roll(corners, -1, axis=0) - corners
+            apart = False
+            for way in [(1.0, 0.0), (0.0, 1.0), *np.stack([-sides[:, 1], sides[:, 0]], axis=1)]:
+                a, b = corners @ way, box @ way
+                apart |= a.max() < b.min() or b.max() < a.min()
+            want.append(not apart)
+        assert P.touches(uv, middle, half).tolist() == want
+    assert P.touches(np.zeros((0, 3, 2)), middle, half).tolist() == []
+
+
+def test_only_the_triangles_whose_box_is_met_are_looked_at_closely(monkeypatch):
+    looked = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def einsum(self, how, *arrays):
+            looked.append(len(arrays[0]))
+            return np.einsum(how, *arrays)
+
+    monkeypatch.setattr(P, "np", Counting())
+    x, y = np.meshgrid(np.arange(50) / 50, np.arange(50) / 50)
+    at = np.stack([x.ravel(), y.ravel()], axis=1)[:, None]
+    uv = at + np.array([[0.0, 0.0], [0.02, 0.0], [0.0, 0.02]])
+    assert P.touches(uv, np.array([0.5, 0.5]), np.array([0.03, 0.03])).sum() > 4
+    assert max(looked) < len(uv) / 50

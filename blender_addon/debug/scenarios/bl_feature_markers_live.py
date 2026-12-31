@@ -85,7 +85,7 @@ try:
     record("B_operators_match", operators == marked("op") - exempt,
            diff(operators, marked("op") - exempt, op_class))
     tool_ops = {k[len(prefix):] for k in op_class
-                if k.startswith(prefix) and k not in marked("op")}
+                if k.startswith(prefix) and k not in marked("op") and k not in exempt}
     record("E_tool_operators_match_tools", tool_ops == marked("tool"),
            diff(tool_ops, marked("tool")))
 
@@ -101,6 +101,9 @@ try:
                                  and getattr(cls, "bl_idname", "") not in marked("op")):
                 continue  # the generated tool operators take their tool's arguments
             if issubclass(cls, bpy.types.Operator):
+                idname = cls.__dict__.get("bl_idname", "")
+                if idname.startswith("object.ppf_") and idname in exempt:
+                    continue  # an older name takes the arguments of the current one
                 if "bl_idname" not in vars(cls):
                     continue  # an abstract base: its subclasses register what it declares
                 module, _, name = cls.bl_idname.partition(".")

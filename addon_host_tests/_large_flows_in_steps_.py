@@ -40,8 +40,11 @@ def _sweep(low, high):
     return out
 
 
+@pytest.mark.parametrize("crowded", [0, 10**9])
 @pytest.mark.parametrize("seed", range(8))
-def test_pairs_are_those_of_the_sweep_in_its_order(start_check, seed, monkeypatch):
+def test_pairs_are_those_of_the_sweep_in_its_order(start_check, seed, crowded, monkeypatch):
+    # From the least crowded axes, and from the longest.
+    monkeypatch.setattr(start_check, "_CROWDED", crowded)
     rng = np.random.default_rng(seed)
     monkeypatch.setattr(start_check, "_CHUNK", 50)
     n = int(rng.integers(2, 400))
@@ -72,6 +75,30 @@ def test_a_flat_sheet_meets_only_its_neighbors(start_check, monkeypatch):
         pass
     # One sweep along x alone examines about side * side**2 candidates.
     assert examined[0] < 20 * len(low)
+
+
+def test_flat_sheets_far_apart_meet_only_their_neighbors(start_check, monkeypatch):
+    """A sheet high above a floor: on the longest axis each is at one place, and
+    a sweep along it pairs every box of a strip with all the others."""
+    real = start_check._rows_per_chunk
+    examined = []
+
+    def counted(count):
+        examined.append(int(count.sum()))
+        return real(count)
+
+    monkeypatch.setattr(start_check, "_rows_per_chunk", counted)
+    side = 60
+    grid = np.stack(np.meshgrid(np.arange(side), np.arange(side)), axis=-1).reshape(-1, 2)
+    low = np.concatenate([np.column_stack([grid, np.full(len(grid), z)])
+                          for z in (0.0, 1000.0)]).astype(float)
+    monkeypatch.setattr(start_check, "_CHUNK", 5000)
+    chunks = [len(i) for i, _ in start_check.candidate_pairs(low, low + (1.0, 1.0, 0.0))]
+    # Each meets its eight neighbors, and the chunks are filled with pairs: by
+    # candidates of the longest axis there was one per box.
+    assert sum(chunks) == 2 * 2 * (side - 1) * (2 * side - 1)
+    assert max(examined) < 100 * len(low)
+    assert len(chunks) < 100
 
 
 def test_a_large_map_is_written_in_steps_to_the_same_bytes():

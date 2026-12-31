@@ -53,7 +53,7 @@ SAFE = {
         "Convert to Particle Mesh, whose operator and tool push a step",
     ("ui/dynamics/sand_ops.py", "_build_particle_mesh_node_group"):
         "Convert to Particle Mesh, whose operator and tool push a step",
-    ("ui/dynamics/sand_ops.py", "build_and_commit_particle_mesh"):
+    ("ui/dynamics/sand_ops.py", "particle_mesh_steps"):
         "Convert to Particle Mesh, whose operator and tool push a step",
     ("mcp/blender_handlers.py", "set_curve_material"):
         "a material for the pending curve only, which an undo drops with it",
@@ -71,8 +71,11 @@ SAFE = {
         "Populate, whose operator and tool push a step",
     ("mesh_ops/finished_ops.py", "_Nodes.__init__"):
         "Finished View, whose operator and tool push a step",
-    ("mesh_ops/finished_ops.py", "_make"):
+    ("mesh_ops/finished_ops.py", "_view_steps"):
         "Finished View, whose operator and tool push a step",
+    ("mesh_ops/finished_ops.py", "_Groups.give"):
+        "Finished View, whose operator and tool push a step; a group of the view "
+        "before is taken over only when it is still as it was built",
     ("mesh_ops/stitch_ops.py", "_mesh"):
         "Topstitch, Bar Tack and Buttonhole, whose operator and tool push a step",
     ("mesh_ops/stitch_ops.py", "_fastened"):

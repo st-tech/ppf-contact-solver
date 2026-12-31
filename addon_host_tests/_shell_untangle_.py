@@ -1026,3 +1026,33 @@ def test_an_island_that_cannot_be_embedded_does_not_hold_back_the_others(su, mon
     assert float(np.abs(out[0] - scene[0].vert).max()) > 0.0
     assert _embedded_against_everything(su, scene[:2], out[:2])
     assert all(np.array_equal(o, s.vert) for o, s in zip(out[2:], scene[2:], strict=True))
+
+
+def test_a_pass_reduces_no_axis_of_three(su, monkeypatch):
+    """numpy takes an axis of three numbers a row at a time, which was half of a
+    solve: the columns are taken instead, for the very same numbers."""
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=(400, 17, 3)) * 10.0 ** rng.integers(-6, 6, size=(400, 17, 1))
+    for one in (x, x[:, 0], x[::2, 3:5]):
+        assert np.array_equal(su._least(one), one.min(axis=-1))
+        assert np.array_equal(su._most(one), one.max(axis=-1))
+        assert np.allclose(su._length(one), np.linalg.norm(one, axis=-1), rtol=1e-15, atol=0.0)
+    assert np.array_equal(su._least(x[:, :3], 1), x[:, :3].min(axis=1))
+    assert np.array_equal(su._every(x[:, 0] > 0.0), (x[:, 0] > 0.0).all(axis=1))
+
+    a, b = rng.normal(size=(50, 3, 3)), rng.normal(size=(50, 3, 3))
+    reduced = []
+
+    def seen(_frame, event, what):
+        if event == "c_call" and getattr(what, "__name__", "") == "reduce":
+            reduced.append(what)
+
+    for screen in (su._screen, su._screen_edges, lambda *p: su._sat(*p, np.zeros(50), True)):
+        reduced.clear()
+        sys.setprofile(seen)
+        try:
+            screen(a, b)
+        finally:
+            sys.setprofile(None)
+        # The least of all axes of a pair, which are nine or seventeen.
+        assert len(reduced) <= 1

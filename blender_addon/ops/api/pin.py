@@ -83,7 +83,8 @@ class _Pin:
 
     def _find_pin_item(self):
         """Look up the PinVertexGroupItem for this pin via UUID."""
-        from ...models.groups import get_group_by_uuid
+        from ...core.uuid_registry import get_object_by_uuid
+        from ...models.groups import get_group_by_uuid, pin_index_of
         group = get_group_by_uuid(
             bpy.context.scene,
             object.__getattribute__(self, "_group_uuid"),
@@ -92,13 +93,9 @@ class _Pin:
             return None, None
         obj_uuid = object.__getattribute__(self, "_object_uuid")
         vg_name = object.__getattribute__(self, "_vertex_group_name")
-        for pin_item in group.pin_vertex_groups:
-            if pin_item.object_uuid == obj_uuid:
-                from ...models.groups import decode_vertex_group_identifier
-                _, item_vg = decode_vertex_group_identifier(pin_item.name)
-                if item_vg == vg_name:
-                    return group, pin_item
-        return group, None
+        obj = get_object_by_uuid(obj_uuid) if obj_uuid else None
+        index = pin_index_of(group, obj, obj_uuid, vg_name)
+        return group, group.pin_vertex_groups[index] if index >= 0 else None
 
     def _require_pin_item(self):
         """The group and pin item this proxy names, or raise saying which is gone.

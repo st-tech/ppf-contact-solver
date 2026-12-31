@@ -44,7 +44,7 @@ The **Solver** panel buttons, grouped by what they act on.
 | Button | What it does | Enabled when |
 | ------ | ------------ | ------------ |
 | **Transfer** | Uploads geometry and parameters and builds the remote project, ending at *Ready to Run*. It removes simulated frames and saved states from the solver host, so **Resume** has nothing to offer. Still-valid cached results (such as tetrahedralization) are kept; **Delete Remote Data** removes them. | The server is running, nothing else is in progress, and an active dynamic group holds an object. |
-| **Update Params on Remote** | Uploads only the parameters, then rebuilds. Simulated frames and saved states are kept. | After a **Transfer**, while no solve is running. |
+| **Update Params** | Uploads only the parameters, then rebuilds. Simulated frames and saved states are kept. | After a **Transfer**, while no solve is running. |
 | **Run** | Checks the scene against the last upload, refuses if geometry or parameters differ, then starts the solve. | Status is *Ready to Run*, *Resumable* or *Simulation Failed*, no solve or bake runs, and the scene holds no fetched animation (else **Clear Local Animation**). |
 | **Resume** | Opens a picker of saved states and continues from the chosen one, without upload or rebuild. See [Resuming a Run](#resuming-a-run). | Status is *Resumable* or *Simulation Failed*, a saved state exists, and no fetched frames are still being applied. |
 | **Fetch All Animation** | Downloads missing frames and applies them to the simulated objects. See [How Animation Plays Back](#how-animation-plays-back). | The solver host has simulated frames, and no solve or bake is running. |
@@ -67,7 +67,7 @@ The **Solver** panel buttons, grouped by what they act on.
 | **Export USD**, **Export Alembic (ABC)** | Write fetched animation to a point cache. See [Exporting USD and Alembic Caches](exporting.md). | A simulated mesh is in the view layer, and no solve, bake or capture is running. |
 
 A capture, **Render Animation** or **Resolve Intersections** also grays **Update
-Params on Remote**, **Run**, **Resume**, **Fetch All Animation** and the bake
+Params**, **Run**, **Resume**, **Fetch All Animation** and the bake
 buttons.
 
 ### Buttons on Backend Communicator
@@ -81,10 +81,10 @@ These act on transfers, fetches and solves.
 | **Save and Quit** | Makes the running solve write a state and stop. Status becomes *Resumable*, and **Resume** lists the state. | A solve is running. |
 | **Abort** | Interrupts the current transfer or fetch, not a running solve. | Data is being sent, received or fetched, under the progress bar. |
 | **Cancel** | Interrupts the current transfer, like **Abort**. | Data is being sent or the scene is building, under the status line. |
-| **Cancel** | Stops scene preparation at its next slice; nothing is sent. | The add-on is preparing the scene for **Transfer**, **Update Params on Remote**, **Run** or **Resume**, under that progress bar. |
+| **Cancel** | Stops scene preparation at its next slice; nothing is sent. | The add-on is preparing the scene for **Transfer**, **Update Params**, **Run** or **Resume**, under that progress bar. |
 
 **Terminate** and **Save and Quit** neither disconnect nor stop the server. **Stop
-Server on Remote** stops the server.
+Server** stops the server.
 
 ```{figure} ../../images/simulating/solver_state_machine.svg
 :alt: State diagram of the Solver panel showing which buttons are enabled in each state from Waiting for Data to fetched animation
@@ -119,7 +119,7 @@ state alone.
 While these apply, other text replaces the state name:
 
 - A working button's text: *Uploading scene...* (**Transfer**), *Updating
-  parameters...* (**Update Params on Remote**), *Deleting Remote Data...*
+  parameters...* (**Update Params**), *Deleting Remote Data...*
   (**Delete Remote Data**). **Data Send** and **Data Receive** under **Debug
   Options** show *Uploading Test Data...* and *Downloading Test Data...*.
 - During a build, the solver host's progress text, also on the progress bar.
@@ -137,9 +137,9 @@ Otherwise, the line reads one of these states:
 | ----- | ------------- | ---------- |
 | *Disconnected* | No connection is open. | Press **Connect**. |
 | *Connecting...* | **Connect** is opening the connection. | Wait, or press **Cancel**. |
-| *Waiting for Server Start...* | Connected, but the server is not running. | Press **Start Server on Remote**. |
+| *Waiting for Server Start...* | Connected, but the server is not running. | Press **Start Server**. |
 | *Server Launching...* | Waiting up to 16 seconds for the server to answer. | Wait, or press **Cancel**. |
-| *Stopping Server...* | **Stop Server on Remote** or **Force Terminate Process** is ending the server. | Wait. |
+| *Stopping Server...* | **Stop Server** or **Force Terminate Process** is ending the server. | Wait. |
 | *Protocol Version Mismatch* | Add-on and server speak different protocol versions. | See [Troubleshooting](../../troubleshooting.md#status-protocol-version-mismatch). |
 
 #### Upload and Build
@@ -281,7 +281,7 @@ A progress bar on **Backend Communicator** shows these stages:
 5. *Ready to Run*.
 
 ```{figure} ../../images/simulating/solver_ready.png
-:alt: Solver panel after a successful Transfer, with Transfer, Update Params on Remote, Check Start Pose, Run and Delete Remote Data enabled
+:alt: Solver panel after a successful Transfer, with Transfer, Update Params, Check Start Pose, Run and Delete Remote Data enabled
 :width: 500px
 
 After **Transfer**: *Ready to Run*.
@@ -305,9 +305,9 @@ example when two objects overlap in the first frame. Then:
   solver host has the server's side.
 
 **Update Stat** or reconnecting can then show *Waiting for Build*. Fix the scene
-and **Transfer** again, or use **Update Params on Remote** after parameter edits.
+and **Transfer** again, or use **Update Params** after parameter edits.
 
-**Transfer**, **Update Params on Remote** and **Build** report in the status bar:
+**Transfer**, **Update Params** and **Build** report in the status bar:
 
 - *Build completed successfully.* when the scene is ready. <!-- [feature] msg:report_build_outcome.build_completed_successfully -->
 - *Build failed: ...* as above.
@@ -345,11 +345,23 @@ Start Pose**. **JupyterLab** and **MCP Server** stay available.
    *Fetching Animation...* with the rate (such as `12.30 MB/s`). Frames already
    in the scene are skipped.
 2. It then reads *Applying Downloaded Animation...* while meshes update.
-3. It returns to *Ready to Run* (or *Resumable*), sets the frame range to the
-   fetched range, and starts playback.
+3. It returns to *Ready to Run* (or *Resumable*), goes to the scene's
+   **Start**, and starts playback.
+
+A run's live frames and **Fetch All Animation** never change the scene's
+**Start**, and only raise its **End**, to the last fetched frame. The frames
+stay where the **Starting Frame** puts them:
+
+- A **Start** before the **Starting Frame** plays the starting pose until the
+  simulation begins.
+- A later **Start** skips the first frames of the simulation.
+- Past the last frame the animation holds its final pose.
+
+While a run is live, the playhead follows the newest frame, also one outside
+your **Start** to **End**.
 
 ```{figure} ../../images/simulating/solver_fetched.png
-:alt: Solver panel after a fetch, with Transfer, Update Params on Remote, Check Start Pose, Fetch All Animation, Delete Remote Data, the bake buttons and Clear Local Animation enabled, Run grayed out, and the notice Clear local animation before running
+:alt: Solver panel after a fetch, with Transfer, Update Params, Check Start Pose, Fetch All Animation, Delete Remote Data, the bake buttons and Clear Local Animation enabled, Run grayed out, and the notice Clear local animation before running
 :width: 500px
 
 After the fetch, **Run** waits for **Clear Local Animation**, and **Resume** for
@@ -423,21 +435,21 @@ Send what changed (see [The Buttons](#the-buttons) for what each removes):
 
 | Edit | What to press |
 | ---- | ------------- |
-| Edit an existing pin's operations (Move By / Spin / Scale / Torque), **Duration** or **Pull** | **Update Params on Remote** |
-| Change material parameters (density, stiffness, friction, ...) | **Update Params on Remote** |
-| Change scene parameters (gravity, wind, air, step size, ...) | **Update Params on Remote** |
-| Edit dynamic-parameter keyframes | **Update Params on Remote** |
-| Add, remove or keyframe an invisible collider | **Update Params on Remote** |
-| Add, remove or edit a merge pair (a snap also moves an object, which needs **Transfer**) | **Update Params on Remote** |
-| Load a scene profile or material profile | **Update Params on Remote** |
+| Edit an existing pin's operations (Move By / Spin / Scale / Torque), **Duration** or **Pull** | **Update Params** |
+| Change material parameters (density, stiffness, friction, ...) | **Update Params** |
+| Change scene parameters (gravity, wind, air, step size, ...) | **Update Params** |
+| Edit dynamic-parameter keyframes | **Update Params** |
+| Add, remove or keyframe an invisible collider | **Update Params** |
+| Add, remove or edit a merge pair (a snap also moves an object, which needs **Transfer**) | **Update Params** |
+| Load a scene profile or material profile | **Update Params** |
 | Toggle an overlay (a pin's eye, preview arrows) | Nothing; viewport only |
 
-With frames or checkpoints saved, **Update Params on Remote** refuses an edit
+With frames or checkpoints saved, **Update Params** refuses an edit
 that changes which objects are solved. The first operation on a fully pinned
 object is one. Press **Transfer** instead.
 
 If you press the wrong one, **Run** and **Resume** refuse and name the right one.
-*Update Params* in their messages means **Update Params on Remote**.
+*Update Params* in their messages means **Update Params**.
 
 If `pcg-iter` is high, try another **Preconditioner**: **Schwarz** or
 **Multigrid**, instead of the default **Block Jacobi**. See
@@ -467,14 +479,18 @@ Press **Transfer** before running or fetching.
 | Change | **Run** says | **Resume** says |
 | ------ | ------------ | --------------- |
 | Geometry | *Geometry has changed since the last transfer. Click "Transfer" to re-upload before running.* | *Geometry has changed; resume is not possible. Click "Transfer" and "Run" for a fresh simulation.* |
-| Parameters | *Parameters have changed since the last transfer. Click "Update Params on Remote" before running.* | *Parameters have changed since the last transfer. Click "Update Params on Remote" before resuming.* |
+| Parameters | *Parameters have changed since the last transfer. Click "Update Params" before running.* | *Parameters have changed since the last transfer. Click "Update Params" before resuming.* |
+
+A file saved before its **Transfer** and reopened has no record of it. If its
+geometry differs from the server's, **Run** says *This file has not transferred
+what the server holds. Click "Transfer" before running.*
 
 **Run** shows a warning sign once an object was edited, moved, added or taken out
 since the last **Transfer**. Its tooltip names the object. <!-- [feature] prop:State.transfer_edits_json --> <!-- [feature] prop:State.pending_transfer_edits_json -->
 An edit of a modifier, a keyframe or a material gives no sign; **Run** finds it when pressed.
 
 A material edit triggers no topology warning, but still stops **Run** until
-**Update Params on Remote**.
+**Update Params**.
 
 ## How Animation Plays Back
 
@@ -513,6 +529,12 @@ playhead frame.
 
 **Object Statistics** at the last fetched frame.
 ```
+
+The panel shows vectors in Blender's axes, which are Z up. An object at
+`(0, 0, 1)` reads `[0, 0, 1]`. **Export CSV**, the MCP tools and Jupyter give
+the solver's axes instead, which are Y up. There `X` is Blender's X, `Y` is
+Blender's Z (height) and `Z` is minus Blender's Y. The same object reads
+`[0, 1, 0]`.
 
 Rows start with **Frame** and **Time (s)** (solver time):
 
@@ -619,7 +641,7 @@ project with your scene.
    and refuses a changed one
    ([messages](#mesh-topology-changed-warning)):
    - Changed **geometry**: **Transfer**, then **Run**.
-   - Changed **parameters** only: **Update Params on Remote** keeps saved
+   - Changed **parameters** only: **Update Params** keeps saved
      states, then **Resume**.
    - A [Lock Translation](../params/material.md#lock-translation-and-lock-rotation)
      added or changed since the states were saved is refused.
@@ -627,7 +649,9 @@ project with your scene.
    frames, as in **Last Saved**), latest preselected. With none, it reads *No
    saved checkpoints available.* Confirming without a selection reports *Select a
    checkpoint frame to resume from.* <!-- [feature] hint:SOLVER_OT_ResumeFrom.no_saved_checkpoints_available -->
-4. Confirm. Earlier frames are kept; later frames are overwritten.
+4. Confirm. Earlier frames are kept; later frames are overwritten. The chosen
+   state may be the last frame. A warning then says no frame is left. Raise
+   **Frame Count** and press **Update Params** to go further.
 
 ## Recovery Scenarios
 
@@ -636,7 +660,7 @@ project with your scene.
 | Blender closed or network lost mid-run; the solve continued. | Everything simulated so far. | Reopen the `.blend` and **Connect**. Wait for *Ready to Run* or *Resumable*, then **Fetch All Animation**. |
 | You pressed **Terminate**. | Simulated frames and any saved states. | **Resume** from a saved state, or **Clear Local Animation** (if enabled) and **Run** to start over. |
 | The run failed (non-converging frame or solver error). | Frames up to the failure, and any saved states. | **Resume** from an earlier state to get past the trouble spot, or fix the scene and **Run**. See [Status: "Simulation Failed"](../../troubleshooting.md#status-simulation-failed) for the crash report, **Show Console** and **Open Session Folder**. |
-| The solver crashed (segfault, out of memory) or the host rebooted. | Saved states (if **Auto Save** was on) and written frames. | Reconnect, and **Start Server on Remote** if asked. **Resume** from a saved state, else **Run** again. |
+| The solver crashed (segfault, out of memory) or the host rebooted. | Saved states (if **Auto Save** was on) and written frames. | Reconnect, and **Start Server** if asked. **Resume** from a saved state, else **Run** again. |
 
 ## MCP Tools
 
@@ -647,7 +671,7 @@ return once started; see
 | In the sidebar | MCP tool | Then |
 | -------------- | -------- | ---- |
 | **Transfer** | `transfer_data` | Poll `get_remote_status` until the build has ended. |
-| **Update Params on Remote** | `update_params` | Poll `get_remote_status`. |
+| **Update Params** | `update_params` | Poll `get_remote_status`. |
 | **Run** | `run_simulation` | Poll `get_remote_status`. |
 | **Resume** | `resume_simulation` (the latest saved state), or `resume_simulation_from(frame)` with a frame from `list_checkpoint_frames` | Poll `get_remote_status`. | <!-- [feature] tool:list_checkpoint_frames -->
 | **Fetch All Animation** | `fetch_animation` | `get_fetch_status` lists the frames that arrived and how the fetch ended. |
@@ -729,7 +753,7 @@ solver.delete_remote_data()
 | Transfer | `solver.transfer` |
 | Run | `solver.run` |
 | Resume | `solver.resume_from` |
-| Update Params on Remote | `solver.update_params` |
+| Update Params | `solver.update_params` |
 | Fetch All Animation | `solver.fetch_remote_data` |
 | Clear Local Animation | `solver.clear_animation` |
 | Delete Remote Data | `solver.delete_remote_data` |

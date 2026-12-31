@@ -142,5 +142,5 @@ The build refuses, naming the objects, a seam:
 To go back to a soft stitch, turn **Weld** off, move one object slightly away and
 click **Re-snap**. The two sides may not start on each other without a weld.
 
-**Weld** needs **Transfer** and a run from the start. After **Update Params on
-Remote**, a run saved with the other setting cannot be resumed.
+**Weld** needs **Transfer** and a run from the start. After **Update Params
+**, a run saved with the other setting cannot be resumed.

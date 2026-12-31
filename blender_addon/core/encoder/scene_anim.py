@@ -179,6 +179,41 @@ class ConstantCurve:
         return self.value
 
 
+# A wind direction component past this is far from the length wind_refusal
+# takes for zero, whatever the others are.
+_AWAY = 1e-3
+
+
+def _keeps_a_direction(by_prop, state) -> bool:
+    """Whether some component of the wind direction is away from zero at every
+    frame, told from its keys alone: all of one sign, joined by straight or
+    held segments and flat outside them. Every edit of a wind schedule asks
+    this, so reading each frame of the solve made long schedules slow."""
+    import bpy  # pyright: ignore
+    import numpy as np
+
+    modes = bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items
+    plain = [modes[name].value for name in ("CONSTANT", "LINEAR")]
+    for index in range(3):
+        fc = by_prop.get(("wind_direction", index))
+        if fc is None:
+            values = np.array([state.wind_direction[index]])
+        elif isinstance(fc, ConstantCurve):
+            values = np.array([fc.value])
+        else:
+            points = fc.keyframe_points
+            kinds = np.empty(len(points), dtype=np.int32)
+            points.foreach_get("interpolation", kinds)
+            if fc.extrapolation != "CONSTANT" or fc.modifiers or not np.isin(kinds, plain).all():
+                continue
+            values = np.empty(2 * len(points), dtype=np.float32)
+            points.foreach_get("co", values)
+            values = values[1::2]
+        if (values > _AWAY).all() or (values < -_AWAY).all():
+            return True
+    return False
+
+
 def wind_sample_refusal(scene, state, curves=None, extra_frames=()) -> str | None:
     """Why the scene's wind, as Transfer reads it, is refused, or None.
 
@@ -216,7 +251,7 @@ def wind_sample_refusal(scene, state, curves=None, extra_frames=()) -> str | Non
         _sample(by_prop, state, "wind_direction", current, 3),
         _sample(by_prop, state, "wind_strength", current, 0),
     )
-    if refusal or not by_prop:
+    if refusal or not by_prop or _keeps_a_direction(by_prop, state):
         return refusal
     start = resolve_start_frame(state)
     end = start + max(1, int(state.frame_count)) - 1
@@ -237,6 +272,8 @@ def wind_sample_refusal(scene, state, curves=None, extra_frames=()) -> str | Non
         frames.update(float(kp.co[0]) for kp in fc.keyframe_points)
     for frame in sorted(frames):
         direction = _sample(by_prop, state, "wind_direction", frame, 3)
+        if max(map(abs, direction)) > _AWAY:
+            continue
         strength = _sample(by_prop, state, "wind_strength", frame, 0)
         refusal = wind_refusal(
             iface_("The keyframed wind at frame {frame:g}").format(frame=frame), direction, strength)

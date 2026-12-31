@@ -55,7 +55,7 @@ from ..core.intersection_correction import Body, resolve_steps
 from ..core.stepped import drain
 from ..core.stepped_op import SteppedOperator
 from ..core.utils import _may_move
-from ..core.uuid_registry import index_memo, resolve_assigned, resolve_pin
+from ..core.uuid_registry import index_memo, object_index, resolve_assigned, resolve_pin
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .cleaning_ops import find_surface_defects
 from ..core.availability import refuse_when_unavailable
@@ -227,16 +227,22 @@ def volumetric_count(scene) -> int:
     )
 
 
-def _is_pinned(group, obj) -> bool:
-    for pin_item in group.pin_vertex_groups:
-        # A malformed pin (an empty object reference) raises in resolve_pin.
-        # It holds nothing, and the pin encoder is where it gets reported.
-        try:
-            if resolve_pin(pin_item) == obj:
-                return True
-        except ValueError:
+def _pinned_objects(scene) -> dict:
+    """The objects the pins of each volumetric group hold, by group pointer."""
+    found: dict = {}
+    for group in iterate_active_object_groups(scene):
+        if group.object_type not in VOLUMETRIC_TYPES:
             continue
-    return False
+        held = found[group.as_pointer()] = set()
+        for pin_item in group.pin_vertex_groups:
+            # A malformed pin (an empty object reference) raises in
+            # resolve_pin. It holds nothing, and the pin encoder is where it
+            # gets reported.
+            try:
+                held.add(resolve_pin(pin_item))
+            except ValueError:
+                continue
+    return found
 
 
 def _parent_depth(obj) -> int:
@@ -247,9 +253,10 @@ def _parent_depth(obj) -> int:
     return depth
 
 
-def held_reason(group, obj, selected_only: bool):
-    """Why *obj* is held in place, or None when it is free to move."""
-    if _is_pinned(group, obj):
+def held_reason(pinned, obj, selected_only: bool):
+    """Why *obj* is held in place, or None when it is free to move. *pinned*
+    holds the objects its group pins."""
+    if obj in pinned:
         return HELD_PINNED
     if _may_move(obj):
         return HELD_DRIVEN
@@ -283,7 +290,13 @@ def collect_bodies_steps(context, *, selected_only: bool, clearance: float):
     state = get_addon_data(scene).state
     bodies, objects, held, skipped = [], {}, {}, []
     with evaluate_at_start_frame(context, state):
-        for group, assigned, obj in volumetric_entries(scene):
+        # Both read once: a lookup walks the object list, and asking the pins
+        # about each object grew with objects times pins.
+        with object_index():
+            pinned_by = _pinned_objects(scene)
+            entries = [(group, assigned, obj, pinned_by[group.as_pointer()])
+                       for group, assigned, obj in volumetric_entries(scene)]
+        for group, assigned, obj, pinned in entries:
             yield
             defects = find_surface_defects(obj.data)
             if defects["count"]:
@@ -306,7 +319,7 @@ def collect_bodies_steps(context, *, selected_only: bool, clearance: float):
                 continue
             tri = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
             mesh.loop_triangles.foreach_get("vertices", tri)
-            reason = held_reason(group, obj, selected_only)
+            reason = held_reason(pinned, obj, selected_only)
             if reason is not None:
                 held[obj.name] = reason
             # The object's contact gap, which is the distance its barrier
@@ -576,12 +589,13 @@ def draw_intersection_correction(layout, context):
     fails, with a status label saying why. Nothing here reads geometry: the
     count is of group entries, and the outcome shown is the last run's.
     """
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
     scene = context.scene
     state = get_addon_data(scene).state
     box = layout.box()
     box.label(text="Intersection Correction")
     # [feature] hint:draw_intersection_correction.push_apart_solid_and_pdrd_objects
-    box.label(text="Push apart SOLID and PDRD objects that overlap.")
+    draw_hint(box, bpy.context, iface_("Push apart SOLID and PDRD objects that overlap."))
 
     col = box.column(align=True)
     col.prop(state, "intersection_fix_iterations")
@@ -603,7 +617,8 @@ def draw_intersection_correction(layout, context):
 
     if _busy is not None:
         # [feature] hint:draw_intersection_correction.resolve_all_intersections_is_running
-        box.label(text="Resolve All Intersections is running", icon="TIME")
+        draw_hint(
+            box, bpy.context, iface_("Resolve All Intersections is running"), icon="TIME")
         row = box.row()
         row.enabled = not _busy["canceling"]
         row.operator("object.resolve_all_intersections_abort", text="Abort", icon="CANCEL")
@@ -611,14 +626,11 @@ def draw_intersection_correction(layout, context):
         box.label(text="Switch to Object Mode", icon="INFO")
     elif count < 2:
         # [feature] hint:draw_intersection_correction.needs_two_or_more_objects_in
-        box.label(
-            text="Needs two or more objects in SOLID or PDRD groups", icon="INFO"
-        )
+        draw_hint(
+            box, bpy.context, iface_("Needs two or more objects in SOLID or PDRD groups"), icon="INFO")
     else:
-        box.label(
-            text=iface_("{count} SOLID or PDRD object(s)").format(count=count),
-            icon="CHECKMARK",
-        )
+        draw_wrapped(
+            box, bpy.context, iface_("{count} SOLID or PDRD object(s)").format(count=count), icon="CHECKMARK")
 
     report = get_last_report()
     if report is None:
@@ -626,49 +638,43 @@ def draw_intersection_correction(layout, context):
     result = box.box()
     if not report["initial_pairs"]:
         # [feature] hint:draw_intersection_correction.last_run_no_overlapping_objects_found
-        result.label(text="Last run: no overlapping objects found", icon="CHECKMARK")
+        draw_hint(
+            result, bpy.context, iface_("Last run: no overlapping objects found"), icon="CHECKMARK", depth=2)
     elif report["remaining_pairs"]:
-        result.label(
-            text=iface_("Last run: {left} of {total} pair(s) still overlap").format(
+        draw_wrapped(
+            result, bpy.context, iface_("Last run: {left} of {total} pair(s) still overlap").format(
                 left=len(report["remaining_pairs"]),
                 total=len(report["initial_pairs"]),
-            ),
-            icon="ERROR",
-        )
+            ), icon="ERROR", depth=2)
     else:
-        result.label(
-            text=iface_(
+        draw_wrapped(
+            result, bpy.context, iface_(
                 "Last run: {total} overlapping pair(s) opened in {passes} pass(es)"
             ).format(
                 total=len(report["initial_pairs"]), passes=report["iterations"]
-            ),
-            icon="CHECKMARK",
-        )
+            ), icon="CHECKMARK", depth=2)
     note = clearance_note(report)
     if note:
-        result.label(text=note, icon="INFO")
+        draw_wrapped(result, bpy.context, note, icon="INFO", depth=2)
     if report["moved"]:
-        result.label(
-            text=iface_("{count} object(s) moved, by at most {distance}").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} object(s) moved, by at most {distance}").format(
                 count=len(report["moved"]),
                 distance=f"{max(report['moved'].values()):.4g}",
-            )
-        )
+            ), depth=2)
     if report["held"]:
-        result.label(
-            text=iface_("{count} object(s) held in place").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} object(s) held in place").format(
                 count=len(report["held"])
-            )
-        )
+            ), depth=2)
     if report["skipped"]:
-        result.label(
-            text=iface_("{count} object(s) left out: surface not closed").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} object(s) left out: surface not closed").format(
                 count=len(report["skipped"])
-            ),
-            icon="INFO",
-        )
+            ), icon="INFO", depth=2)
         # [feature] hint:draw_intersection_correction.scan_them_with_mesh_cleaning_above
-        result.label(text="Scan them with Mesh Cleaning above.")
+        draw_hint(
+            result, bpy.context, iface_("Scan them with Mesh Cleaning above."), depth=2)
 
 
 classes = (OBJECT_OT_ResolveIntersections,)

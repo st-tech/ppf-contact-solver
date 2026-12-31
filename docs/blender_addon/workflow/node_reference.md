@@ -51,6 +51,19 @@ Each row of an **Objects** node holds one object. To edit the rows:
   It can read *None of them is in the view layer* <!-- [feature] msg:NODES_OT_SelectObjects.none_of_them_is_in_the -->
   or *Leave the current mode first*. <!-- [feature] msg:NODES_OT_SelectObjects.leave_the_current_mode_first -->
 
+Some inputs of an **Action** node list objects: *Object Names*, *Objects*,
+*Collider*, *Layers* and *Firm*. They have the same rows. They also take a wire
+from an object list. An input that names one group, fluid simulator, pin, object or
+material follows a rename too. A pin is typed as `object::vertex_group`, and the
+field suggests them.
+
+Lists of numbers are typed as `20, 21`.
+
+A number, checkbox or vector the add-on has no starting value for shows **Set**
+(**Set Value**) instead of a field. <!-- [feature] op:ppf_nodes.set_value -->
+Until you press it, the input gives nothing: an optional one leaves the setting
+as it is, and a required one is reported by **Check**.
+
 What the rows keep:
 
 - A red row names an object the scene does not have. The row keeps the name.
@@ -82,6 +95,7 @@ If a list cannot be read, **Select** reads *The list cannot be read. Press Check
 | --- | --- | --- |
 | **Material** | material and contact settings of one group type | **Base**, a material to set values on, and the type's parameters, as in [Material Parameters](params/material.md). **Map Samples** (16) is the number of maps written over time when a value varies by vertex and frame | <!-- [feature] node:material -->
 | **Material Preset** | a bundled preset | **Preset**, its name | <!-- [feature] node:material_preset -->
+| **Weight Map** | a material map of weights the meshes already hold, with later samples over time, as the panel's Material Maps make one. From Scene reads a map that changes with time back as this node | **Material**, **Parameter** (the solver key), **Source**, **Name**, **Target**, **Samples**: rows of frame, name and an optional source type, such as `[[24, "Wet"]]` | <!-- [feature] node:weight_map -->
 | **Lock Material Values** | padlocks parameters, so presets and paste leave them alone | **Material**, **Parameters**, a list or text separated by commas. One the type lacks is warned about | <!-- [feature] node:lock_material -->
 
 A material for one group type is refused on a group of another.
@@ -147,10 +161,10 @@ An **Object Locks** or **Tetrahedralizer** node with nothing set leaves the defa
 | Node | Does | Inputs |
 | --- | --- | --- |
 | **Rest Shape** | where the rest shape comes from | **Source**: `INITIAL`, `SHAPE_KEY_MIX` or `UV_PATTERN`. **UV Map** (empty for the active one) and **Pattern Scale** are for the pattern | <!-- [feature] node:rest_shape -->
-| **Rest Angle Map** | lets a **Shell** piece [rest wrinkled](constraints/rest_angle_maps.md); several nodes add up | **Source Type**, **Name**, **Height**, **Size**, **Seed**, **Elongation**, **Direction**, **Mask**, **Keep Fold Lines**, **Enabled**, and **Strength**, which may change with time | <!-- [feature] node:rest_angle_map -->
+| **Rest Angle Map** | lets a **Shell** piece [rest wrinkled](constraints/rest_angle_maps.md); several nodes add up | **Source Type**, **Name**, **Height**, **Size**, **Seed**, **Elongation**, **Direction**, **Mask**, **Keep Fold Lines**, **Enabled**, **Name of Source**, and **Strength**, which may change with time | <!-- [feature] node:rest_angle_map -->
 | **Bend Reference** | rest angles from another object, a shape key or the shape-key mix. The material's **Rest Angle** must be **From Reference Geometry** | **Name**, except for the mix | <!-- [feature] node:bend_reference -->
 | **Grainline** | which way the warp threads run on the UV map | **Angle**: degrees counterclockwise from U; `90` is along V, `45` a bias cut | <!-- [feature] node:grainline -->
-| **Tetrahedralizer** | how a Solid object is filled with tetrahedra | **Tet Backend** and its fTetWild or TetGen options | <!-- [feature] node:tetrahedralizer -->
+| **Tetrahedralizer** | how a Solid object is filled with tetrahedra | **Tetrahedralizer**, the backend, and its fTetWild or TetGen options | <!-- [feature] node:tetrahedralizer -->
 | **Refine in Passes** | gives the cloth more triangles between the passes of a run, or keeps its mesh | **Refine in Passes** | <!-- [feature] node:refine_in_passes -->
 
 ## Scene
@@ -167,9 +181,9 @@ Wire these into the **Scene** input of **Solver Output**.
 | Node | Does | Inputs |
 | --- | --- | --- |
 | **Scene Settings** | solver settings of the scene | the [scene parameters](params/scene.md) | <!-- [feature] node:scene_settings -->
-| **Dynamic Parameter** | gravity, wind, air drag, air friction, vertex air damping or step size over time | the value, which must change with time | <!-- [feature] node:dynamic_parameter -->
-| **Invisible Wall** | an infinite plane; **Position** may vary by frame | **Position**, **Normal** (not zero), **Contact Gap**, **Friction**, **Thickness**, active duration | <!-- [feature] node:wall -->
-| **Invisible Sphere** | a sphere; **Position** and **Radius** may vary by frame | **Position**, **Radius**, **Contact Gap**, **Friction**, **Thickness**, **Invert**, **Hemisphere**, active duration | <!-- [feature] node:sphere -->
+| **Dynamic Parameter** | gravity, wind, air drag, air friction, vertex air damping or step size over time | the value, which must change with time. Of the wind, either **Wind Direction** or **Wind Strength** alone is enough: the other is the scene's | <!-- [feature] node:dynamic_parameter -->
+| **Invisible Wall** | an infinite plane; **Position** may vary by frame | **Name**, **Position**, **Normal** (not zero), **Contact Gap**, **Friction**, **Max Penetration Depth**, active duration | <!-- [feature] node:wall -->
+| **Invisible Sphere** | a sphere; **Position** and **Radius** may vary by frame | **Name**, **Position**, **Radius**, **Contact Gap**, **Friction**, **Max Penetration Depth**, **Invert**, **Hemisphere**, active duration | <!-- [feature] node:sphere -->
 | **Save Checkpoints** | frames at which a resumable state is saved | **Frames**, such as `30, 60-120:10`. Each must be after the starting frame | <!-- [feature] node:checkpoints -->
 
 ### Sewing and Fastening
@@ -178,7 +192,7 @@ Wire these into the **Scene** input of **Solver Output**.
 | --- | --- | --- |
 | **Merge Objects** | stitches each object of **A** to each object of **B**. Each object must be in a group | **A**, **B**, **Snap** (on: move A to B and build the stitch), **Stitch Stiffness**, **Show Stitch**, **Weld** (the seam bends like the cloth) | <!-- [feature] node:merge -->
 | **Sew Seam** | sews a run of edges of **A** to a run of edges of **B**, both shells | **A**, **B**, **Vertices A**, **Vertices B** (numbers in order, such as `0-5`), **Name**, **Reverse**, **Notches** (`0:0, 5:6`), **Auto Notches**, **Stride**, **Ease** (`uniform`, `middle`, `start` or `end`), **Ease Power**, **Pleated**, **Allowance**, **Allowance Width**, **Allowance On** (see [Tailor Mode](tailor.md)), **Welded** (joins the edges vertex to vertex), **Weld When Closed** (joins them once sewn shut), **Fold Angle** and **Fold Side** (with **Welded**, **Weld When Closed** or the pair's **Weld**) | <!-- [feature] node:seam -->
-| **Tack** | holds **A** and **B** together at one spot, as a button does. Both are shells that already meet there | **A**, **B**, **At A** (or **Vertex A**), **At B** (empty: straight under the first), **Radius**, **Distance**, **Strength**, **Name** | <!-- [feature] node:tack -->
+| **Tack** | holds **A** and **B** together at one spot, as a button does. Both are shells that already meet there | **A**, **B**, **At A** (or **Vertex A**), **At B** (or **Vertex B**; with neither, straight under the first), **Radius**, **Distance**, **Strength**, **Name** | <!-- [feature] node:tack -->
 | **Sewn Trimming** | sews the simulated trimming **A** to the shell **B** at the points it was sewn at. A graph made from a scene holds one for each | **A**, **B**, **Points**, **Also**, **Stiffness**, **Gap**, **Thread**, **Grams**, **Material**, **Fastened** | <!-- [feature] node:trim -->
 | **Fasten Trimming** | fastens the trimming **A**, such as a button, to the cloth **B**, or with **Simulate** sews it on as a rigid body | **A**, **B**, **Vertex** or **At**, **Lift**, **Turn**, **Inside**, **Bend**, **Simulate** and its weight and stitch settings | <!-- [feature] node:fasten -->
 | **Hold Edge** | holds an edge of a shell on a body, as a waistband. Vertices a pin already holds stay with it | **Objects**, **Vertices** (such as `0-5`), **Body Name** (left out, the nearest) | <!-- [feature] node:hold_edge -->
@@ -187,9 +201,9 @@ Wire these into the **Scene** input of **Solver Output**.
 
 | Node | Does | Inputs |
 | --- | --- | --- |
-| **Topstitch** | a row of stitches drawn on one piece; never simulated. Removing the node removes the row | **Objects**, one of **Seam**, **Runs**, **Path**, **Stitch Line**; **Offset**, **Length**, **Gap**, **Thread**, **Name**, **Material**, **Inside**, **Lift**, **Remove** (takes the **Stitch Line**'s threads off) | <!-- [feature] node:topstitch -->
-| **Bar Tack** | a short dense zigzag on one piece | **Objects**, **A**, **B** (points `[u, v]` of the flat pattern), **Width**, **Thread**, **Name**, **Material**, **Inside**, **Lift** | <!-- [feature] node:bar_tack -->
-| **Buttonhole** | a worked buttonhole on one piece | **Objects**, **A** (where the button sits), **B**, **Eye**, **Width**, **Thread**, **Name**, **Material**, **Inside**, **Lift** | <!-- [feature] node:buttonhole -->
+| **Topstitch** | a row of stitches drawn on one piece; never simulated. Removing the node removes the row | **Objects**, one of **Seam**, **Runs**, **Path**, **Stitch Line**; **Offset**, **Length**, **Gap**, **Thread**, **Name**, **Material**, **Inside**, **Lift** | <!-- [feature] node:topstitch -->
+| **Bar Tack** | a short dense zigzag on one piece | **Objects**, **A**, **B** (points `[u, v]` of the flat pattern) or **Vertices** (two of them, in place of **A** and **B**), **Width**, **Thread**, **Name**, **Material**, **Inside**, **Lift** | <!-- [feature] node:bar_tack -->
+| **Buttonhole** | a worked buttonhole on one piece | **Objects**, **A** (where the button sits) and **B**, or **Vertices**; **Eye**, **Width**, **Thread**, **Name**, **Material**, **Inside**, **Lift** | <!-- [feature] node:buttonhole -->
 | **Finished View** | shows the sewn pieces as one finished garment. Removing the node removes the view | **Objects** (empty: every sewn piece), **Smoothness**, **Thickness**, **Firm**, **Seam Lines**, **Lining**, **Facing**, **Edge**, **Plies**, **Handmade**, **Stitch Dents**, **Wear**, **Fuzz**, **View Name** | <!-- [feature] node:finished_view -->
 
 **Pick from Selected**, beside a vertex input, fills it from what is selected in Edit Mode. <!-- [feature] op:ppf_nodes.pick_from_selection -->
@@ -210,6 +224,9 @@ Wire these into the **Scene** input of **Solver Output**.
 | **Air Emitter** | closed meshes that blow air into a **Fluid Simulator** | **Objects**, and by **Add Setting** **Blow Along**, **Speed**, **Velocity**, **Limit to Frames**, **Start Frame**, **End Frame** | <!-- [feature] node:fluid_emitter -->
 | **Force Fields** | which force fields and script act on the solve | **Collection**, **Script Text**, **Script Source**, **Visualize**, **Preview Resolution** | <!-- [feature] node:force_field -->
 | **Force Field Target** | limits one force field, or the script, to some groups | **Source** (a force field object; empty means `SCRIPT`), **Groups** | <!-- [feature] node:force_field_target -->
+
+**Air Emitter** also has two buttons, **Add Air Nozzle** and **Select Nozzle**.
+They are described with the [fluid simulator](params/fluid_simulator.md).
 
 ### Display and Connection
 

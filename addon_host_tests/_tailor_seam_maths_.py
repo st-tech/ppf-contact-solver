@@ -44,6 +44,52 @@ def test_two_separate_runs_are_ordered_by_smallest_vertex():
     assert [v for v, _ in runs] == [[0, 1, 2], [10, 11]]
 
 
+def _runs_by_a_walk_of_all(edges):
+    beside = {}
+    for a, b in edges:
+        if a != b:
+            beside.setdefault(a, []).append(b)
+            beside.setdefault(b, []).append(a)
+    used, runs = set(), []
+    starts = [(v, True) for v in sorted(beside) if len(beside[v]) != 2] + [(v, False) for v in sorted(beside)]
+    for v, ends in starts:
+        for n in sorted(beside[v]):
+            if frozenset((v, n)) in used:
+                continue
+            run = [v, n]
+            used.add(frozenset((v, n)))
+            while len(beside[run[-1]]) == 2 and run[-1] != v:
+                on = [m for m in beside[run[-1]] if frozenset((run[-1], m)) not in used]
+                if not on:
+                    break
+                used.add(frozenset((run[-1], on[0])))
+                run.append(on[0])
+            closed = not ends and run[-1] == v
+            runs.append((run[:-1] if closed else run, closed))
+    return sorted(runs, key=lambda r: min(r[0]))
+
+
+def test_the_runs_are_those_of_a_walk_over_every_edge():
+    rng = np.random.default_rng(4)
+    for k in range(400):
+        edges = [tuple(e) for e in rng.integers(0, int(rng.integers(2, 14)), (int(rng.integers(0, 18)), 2)).tolist()]
+        if k % 3 == 0:                  # long runs and a loop, joined or not
+            at = rng.permutation(30).tolist()
+            edges = list(zip(at[:9], at[1:9])) + list(zip(at[10:16], at[11:16] + [at[10]]))
+            edges += [(at[3], at[12])] if k % 2 else []
+        assert S.chains_from_edges(edges) == _runs_by_a_walk_of_all(edges), edges
+
+
+def test_with_all_of_a_mesh_selected_almost_no_edge_is_walked(monkeypatch):
+    walked, walk = [], S._walked
+    monkeypatch.setattr(S, "_walked", lambda edges, forks: walked.append(len(edges)) or walk(edges, forks))
+    at = np.arange(900).reshape(30, 30)
+    edges = np.concatenate([np.stack([at[1:].ravel(), at[:-1].ravel()], axis=1),
+                            np.stack([at[:, 1:].ravel(), at[:, :-1].ravel()], axis=1)])
+    assert len(S.chains_from_edges(edges)) == len(edges) - 4
+    assert walked == [8]                # the two at each corner
+
+
 def test_self_edges_and_empty_input_are_ignored():
     assert S.chains_from_edges([]) == []
     assert S.chains_from_edges([(4, 4)]) == []

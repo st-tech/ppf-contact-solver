@@ -489,3 +489,37 @@ def test_the_sizes_the_rig_builds_are_sizes_the_examples_take():
             if refusal:
                 refused.append(f"{scenario}: {key}: {refusal}")
     assert not refused, "\n".join(refused)
+
+
+def test_an_unchanged_script_is_parsed_once_and_an_edited_one_again(tmp_path, monkeypatch):
+    # list_examples and populate_example read the catalog on every call, on
+    # Blender's main thread, and parsing the shipped scripts takes most of a
+    # second.
+    script = tmp_path / "one.py"
+    script.write_bytes(b"def build(a: int = 1):\n    pass\n")
+    parsed = []
+    real = ast.parse
+
+    def counting(source, *args, **kwargs):
+        parsed.append(kwargs.get("filename"))
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(catalog.ast, "parse", counting)
+
+    def defaults():
+        return [p.default for e in catalog.read_catalog(str(tmp_path)) for p in e.params]
+
+    assert defaults() == [1] and defaults() == [1]
+    assert parsed.count(str(script)) == 1
+
+    # Same size and time: the bytes decide, not the file's stamp.
+    stamp = os.stat(script)
+    script.write_bytes(b"def build(a: int = 2):\n    pass\n")
+    os.utime(script, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert defaults() == [2]
+    assert parsed.count(str(script)) == 2
+
+    script.write_bytes(b"def build(:\n")
+    assert catalog.read_catalog(str(tmp_path))[0].error.startswith("SyntaxError")
+    script.unlink()
+    assert catalog.read_catalog(str(tmp_path)) == []

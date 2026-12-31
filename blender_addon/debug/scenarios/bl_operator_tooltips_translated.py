@@ -35,8 +35,8 @@ import bpy, traceback
 result.setdefault("errors", [])
 result.setdefault("checks", {})
 
-# The frame pump is a modal helper with no button, so it shows no tooltip.
-NEVER_SHOWN = {"ppf.frame_pump"}
+# These are modal helpers with no button, so they show no tooltip.
+NEVER_SHOWN = {"object.stitch_line_cut", "ppf.frame_pump", "ppf.tool_steps"}
 # The scripting API's operators are generated from the MCP tool schemas and
 # carry their English documentation, which goes to a client program, as the
 # catalog coverage test also treats the MCP server's strings.

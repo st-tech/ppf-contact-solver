@@ -403,6 +403,8 @@ The ease is graded, and a heavy or mismatched seam is reported as a warning:
 - Seams cannot be changed during a capture, bake, Render Animation, Transfer
   encode, Resolve Intersections run or pending Run, or on a linked scene.
 - A run may go round corners: pass its vertices as one list.
+- List every vertex of a run in order. Each step must follow an edge, so
+  `[0, 2, 4]` across a mesh is refused. A seam saved that way before keeps working.
 
 ## Bring Pieces Together
 

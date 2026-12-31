@@ -61,9 +61,22 @@ def inside(points, tri, slack=1e-4) -> np.ndarray:
     area = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
     keep = np.abs(area) > 1e-20
     a, e1, e2, area = a[keep], e1[keep], e2[keep], area[keep]
-    for start in range(0, len(points), 256):
-        off = points[start:start + 256, None, :] - a[None]
-        u = (off[..., 0] * e2[:, 1] - off[..., 1] * e2[:, 0]) / area
-        v = (e1[:, 0] * off[..., 1] - e1[:, 1] * off[..., 0]) / area
-        found[start:start + 256] = ((u >= -slack) & (v >= -slack) & (u + v <= 1.0 + slack)).any(axis=1)
+    # Points near each other go together, and are asked only of the triangles
+    # that reach their box: *slack* lets a triangle reach past its own box by
+    # that part of its size.
+    corners = np.stack([a, a + e1, a + e2], axis=1)
+    reach = 4.0 * slack * np.ptp(corners, axis=1)
+    least, most = corners.min(axis=1) - reach, corners.max(axis=1) + reach
+    across = math.ceil(math.sqrt(len(points) / 32))
+    cells = (np.floor((points - low) / (high - low) * across) @ np.array([1.0, across])).astype(np.int64)
+    order = np.argsort(cells, kind="stable")
+    ends = np.flatnonzero(np.diff(cells[order])) + 1
+    for near in np.split(order, ends):
+        spots = points[near]
+        k = np.flatnonzero(np.all((most >= spots.min(axis=0)) & (least <= spots.max(axis=0)), axis=1))
+        for start in range(0, len(near), 256):
+            off = spots[start:start + 256, None, :] - a[k][None]
+            u = (off[..., 0] * e2[k, 1] - off[..., 1] * e2[k, 0]) / area[k]
+            v = (e1[k, 0] * off[..., 1] - e1[k, 1] * off[..., 0]) / area[k]
+            found[near[start:start + 256]] = ((u >= -slack) & (v >= -slack) & (u + v <= 1.0 + slack)).any(axis=1)
     return found

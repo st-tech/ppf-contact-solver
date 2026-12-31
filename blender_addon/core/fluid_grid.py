@@ -36,6 +36,10 @@ _WALL_SHARE = 0.125
 _WALL_EDGE = 64.0
 # Candidates tested at once, which bounds the memory a huge mesh takes.
 _CHUNK = 1 << 18
+# Triangles that look for blocks before the others, and the largest box, in
+# blocks, that is held against what they found.
+_SEEN_FIRST = 4096
+_BOX = 64
 
 
 @dataclass
@@ -72,6 +76,13 @@ class Grid:
         return self.origin + self.blocks[:, :3] * self.block_size()[:, None]
 
 
+def box_of(triangles):
+    """The lower and upper corner of ``(n, 3, 3)`` triangles."""
+    # One axis at a time: reducing two axes at once takes ten times as long.
+    points = np.ascontiguousarray(triangles.reshape(-1, 3).T)
+    return points.min(axis=1), points.max(axis=1)
+
+
 def domain(lower, upper, cell: float, walls=()):
     """``(origin, top)`` of the cube the grid fills: sixteen times the scene a
     side, or what holds the *walls*, as far as the blocks' numbers reach."""
@@ -99,13 +110,67 @@ def _unpack(key: np.ndarray) -> np.ndarray:
 def _asked(corners: np.ndarray, side: int, block: float, margin: float) -> np.ndarray:
     """The blocks near triangles: *corners* ``(n, 3, 3)`` float32 in finest cells
     from the domain's corner, *side* blocks of *block* cells across it."""
-    a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
-    low = np.floor((np.minimum(np.minimum(a, b), c) - margin) / block)
-    high = np.floor((np.maximum(np.maximum(a, b), c) + margin) / block)
-    inside = np.all((high >= 0) & (low < side), axis=1)
-    corners, low, high = corners[inside], low[inside], high[inside]
-    low = np.maximum(low, 0).astype(np.int64)
-    span = np.minimum(high, side - 1).astype(np.int64) - low + 1
+    low, span = (np.empty((len(corners), 3), dtype=np.int64) for _ in range(2))
+    inside = np.ones(len(corners), dtype=bool)
+    # One axis at a time, which halves the time a large mesh takes.
+    for axis in range(3):
+        a, b, c = corners[:, 0, axis], corners[:, 1, axis], corners[:, 2, axis]
+        first = np.floor((np.minimum(np.minimum(a, b), c) - margin) / block)
+        last = np.floor((np.maximum(np.maximum(a, b), c) + margin) / block)
+        inside &= (last >= 0) & (first < side)
+        low[:, axis] = np.maximum(first, 0)
+        span[:, axis] = np.minimum(last, side - 1)
+    span += 1 - low
+    if not inside.all():
+        corners, low, span = corners[inside], low[inside], span[inside]
+    if len(corners) <= 2 * _SEEN_FIRST:
+        return _near(corners, low, span, block, margin)
+    # Triangles far smaller than a block find the same few blocks over and over:
+    # some of them go first, and of the others only those are looked at whose box
+    # still holds a block that is not found.
+    found = _near(*(v[::len(corners) // _SEEN_FIRST] for v in (corners, low, span)), block, margin)
+    left = ~_all_found(found, low, span)
+    return np.union1d(found, _near(corners[left], low[left], span[left], block, margin))
+
+
+def _all_found(found, low, span) -> np.ndarray:
+    """Whether every block of each box is one of *found*, sorted."""
+    # Boxes by their two corners, 20 bits a number. Neighbors in a mesh mostly
+    # share one, so of each run of equal boxes only the first is sorted.
+    ends = _pack(low), _pack(low + span)
+    starts = _differs(*ends)
+    at_start = np.flatnonzero(starts)
+    order = at_start[np.lexsort((ends[1][at_start], ends[0][at_start]))]
+    new = _differs(ends[0][order], ends[1][order])
+    first = order[new]
+    small = span[first].prod(axis=1) <= _BOX
+    full = np.zeros(len(first), dtype=bool)
+    owner, at = _boxes(low[first[small]], span[first[small]])
+    held = np.ones(int(small.sum()), dtype=bool)
+    held[owner[~np.isin(_pack(at), found)]] = False
+    full[small] = held
+    out = np.empty(len(low), dtype=bool)
+    out[order] = full[np.cumsum(new) - 1]
+    return out[at_start][np.cumsum(starts) - 1]
+
+
+def _differs(a, b) -> np.ndarray:
+    """Where the pair (*a*, *b*) is another one than just before."""
+    return np.r_[True, (a[1:] != a[:-1]) | (b[1:] != b[:-1])]
+
+
+def _boxes(low, span):
+    """``(owner, at)`` of every block of the boxes at *low* of *span* blocks."""
+    n = span.prod(axis=1)
+    owner = np.repeat(np.arange(len(n)), n)
+    step = np.arange(len(owner)) - np.repeat(np.cumsum(n) - n, n)
+    s = span[owner]
+    return owner, low[owner] + np.stack(
+        [step % s[:, 0], step // s[:, 0] % s[:, 1], step // (s[:, 0] * s[:, 1])], axis=1)
+
+
+def _near(corners, low, span, block, margin) -> np.ndarray:
+    """The blocks of each triangle's box that are near its plane, once each."""
     count = span.prod(axis=1)
     found = [np.zeros(0, dtype=np.int64)]
     ends = np.cumsum(count)
@@ -117,13 +182,8 @@ def _asked(corners: np.ndarray, side: int, block: float, margin: float) -> np.nd
             found.append(_asked_by_one(corners[first], low[first], span[first], block, margin))
             last = first + 1
         else:
-            n = count[first:last]
-            owner = np.repeat(np.arange(first, last), n)
-            step = np.arange(len(owner)) - np.repeat(np.cumsum(n) - n, n)
-            s = span[owner]
-            at = low[owner] + np.stack(
-                [step % s[:, 0], step // s[:, 0] % s[:, 1], step // (s[:, 0] * s[:, 1])], axis=1)
-            near = _meets(corners[first:last], owner - first, at, block, margin, n)
+            owner, at = _boxes(low[first:last], span[first:last])
+            near = _meets(corners[first:last], owner, at, block, margin)
             found.append(np.unique(_pack(at[near])))
         first = last
     return np.unique(np.concatenate(found))
@@ -135,12 +195,12 @@ def _asked_by_one(corners, low, span, block, margin) -> np.ndarray:
     y, x = np.meshgrid(np.arange(span[1]), np.arange(span[0]), indexing="ij")
     for z in range(span[2]):
         at = low + np.stack([x.ravel(), y.ravel(), np.full(x.size, z)], axis=1)
-        near = _meets(corners[None], np.zeros(len(at), dtype=np.int64), at, block, margin, None)
+        near = _meets(corners[None], np.zeros(len(at), dtype=np.int64), at, block, margin)
         found.append(_pack(at[near]))
     return np.concatenate(found)
 
 
-def _meets(corners, owner, at, block, margin, counts) -> np.ndarray:
+def _meets(corners, owner, at, block, margin) -> np.ndarray:
     """Whether the block *at* is near its triangle's plane. Leaves out most of a
     large slanted triangle's box."""
     a = corners[:, 0]
@@ -251,7 +311,7 @@ def build(surfaces, cell: float, max_cells: int, surface_cells: int = 4,
         within = surfaces if len(surfaces) else walls
         if not len(within):
             return None
-        bounds = within.min(axis=(0, 1)), within.max(axis=(0, 1))
+        bounds = box_of(within)
     origin, top = domain(*bounds, cell, walls)
     corners = (surfaces - origin) / np.float32(cell)
     limit = max(int(max_cells) // CELLS, 1)
@@ -339,13 +399,13 @@ def choose_cell(influenced, emitters, cells_per_edge: float, smallest_cell: floa
         return None
     everything = np.concatenate([np.asarray(influenced, dtype=np.float32).reshape(-1, 3, 3),
                                  np.asarray(emitters, dtype=np.float32).reshape(-1, 3, 3)])
-    extent = float(np.ptp(everything.reshape(-1, 3), axis=0).max())
+    bounds = box_of(everything)
+    extent = float((bounds[1] - bounds[0]).max())
     cell, rule = size / cells_per_edge, "TRIANGLE"
     if cell < smallest_cell:
         cell, rule = smallest_cell, "SMALLEST_CELL"
     cell = _round_up(cell)
     limit = object_share * max_cells
-    bounds = everything.min(axis=(0, 1)), everything.max(axis=(0, 1))
     # Where the triangles are far smaller than a block, some of them find nearly
     # all the blocks, so the search is done on those and ended on all.
     sparse = everything[::len(everything) // _SEARCHED + 1]

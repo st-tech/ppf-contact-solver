@@ -12,6 +12,7 @@ from ...models.groups import decode_vertex_group_identifier, pin_is_plain
 from ...models.material_maps import pin_tracks_rest_shape
 from ..stepped import drain
 from ..frame_mark import frame_mark, restore_mark
+from ..numpy_mesh_utils import mesh_vertex_positions, points_through
 from ..pin_follow import follows, track_key, track_steps
 from ..pin_keys import renumbered_keys_refusal
 from ..utils import (
@@ -80,6 +81,17 @@ def _get_point_cos(obj, indices) -> list:
     if len(indices):
         raise IndexError(indices[0])
     return []
+
+
+def _points_through(obj, indices, matrix):
+    """``matrix @ co`` of each control point of *indices*, in their order, as
+    rows of doubles. A mesh is read in bulk: an object made of each vertex of
+    a large pin took a tenth of a second per question."""
+    if obj.type != "MESH" or not len(indices):
+        return np.array([list(matrix @ co) for co in _get_point_cos(obj, indices)])
+    at = np.asarray(indices, dtype=np.int64)
+    axes = points_through(mesh_vertex_positions(obj.data)[at], matrix)
+    return np.array(axes.T, dtype=np.float64, order="C")
 
 
 def _get_point_co(obj, idx):
@@ -239,15 +251,15 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
             bpy.context.scene.frame_set(frame)
         # Select vertices in Blender world space (direction is Blender space)
         blender_mat = obj.matrix_world
-        positions = np.array([list(blender_mat @ co) for co in _get_point_cos(obj, pin_indices)])
+        positions = _points_through(obj, pin_indices, blender_mat)
         projections = positions @ d
         max_val = projections.max()
         mask = projections > max_val - eps
-        selected_indices = [pin_indices[i] for i in range(len(pin_indices)) if mask[i]]
+        selected_indices = [pin_indices[i] for i in np.flatnonzero(mask)]
         # Compute centroid in solver space without translation (solver adds
         # displacement separately, so positions must be in untranslated space).
         solver_mat = _solver_rot_matrix(obj)
-        solver_positions = np.array([list(solver_mat @ co) for co in _get_point_cos(obj, selected_indices)])
+        solver_positions = _points_through(obj, selected_indices, solver_mat)
         centroid = solver_positions.mean(axis=0)
     finally:
         # A raise between the two frame sets left the timeline on the op's frame.
@@ -259,6 +271,8 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
 _PIN_VERTEX_CO_RGX = None  # lazy-initialized in the collector below
 # F-curves the collector reads between two yields.
 _COLLECT_LOOK = 2000
+# Pinned vertices whose configuration is laid out between two yields.
+_CONFIG_LOOK = 1 << 14
 
 
 def _collect_pin_vertex_fcurve_frames(obj, vg_name):
@@ -326,7 +340,30 @@ def _collect_pin_vertex_fcurve_frames_steps(obj, vg_name):
 
 def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                        follow_tracks=None):
-    """Encode pin vertex group config and animation.
+    """:func:`_encode_pin_config_steps` run to its end."""
+    return drain(_encode_pin_config_steps(
+        context, groups, state, fps, start_frame, follow_tracks))
+
+
+def _track_times(times) -> np.ndarray:
+    """The sample *times* every vertex of a track shares, which the payload
+    writes as the list of numbers they are. An array and not a list: a dict
+    holding only numbers and arrays is none of the garbage collector's
+    business, and three dicts for each of 120,000 tracked vertices made it
+    stop the interface for a tenth of a second."""
+    return np.array(times, dtype=np.float64)
+
+
+def _parts(items, size: int):
+    """The list *items*, *size* at a time."""
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+def _encode_pin_config_steps(context, groups, state, fps=None, start_frame=None,
+                             follow_tracks=None):
+    """Encode pin vertex group config and animation, in steps
+    (``steps.drain``).
 
     ``follow_tracks`` is what ``pin_follow.track_steps`` gives for the pins
     that follow a surface; a caller that omits it gets it worked out here.
@@ -346,9 +383,8 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
         follow_tracks = {}
     if follow_tracks is None:
         from .mesh import evaluate_at_start_frame
-        from .steps import drain
         with evaluate_at_start_frame(context, state):
-            follow_tracks = drain(track_steps(context, groups, state, start_frame))
+            follow_tracks = yield from track_steps(context, groups, state, start_frame)
     # Collect per-object pin config (duration, pull, operations) keyed by vertex index
     # Structure: {obj_name: {vertex_index: {"unpin_time": ..., "pull_strength": ..., "operations": [...]}}}
     pin_config = {}
@@ -358,6 +394,7 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
         # The objects the data encoder transfers, whose pins it reads.
         shipped = {a.uuid for a in group.assigned_objects if a.included}
         for pin_item in group.pin_vertex_groups:
+            yield
             has_operations = len(pin_item.operations) > 0
             # EMBEDDED_MOVE (the fcurve-keyframed-pin sentinel) lives
             # in ``operations``, so ``has_operations`` already covers
@@ -389,8 +426,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                 obj_uuid = get_or_create_object_uuid(obj)
                 earlier = pin_config.get(obj_uuid)
                 if earlier:
-                    for vi in _config_indices(obj, vg_name):
-                        earlier.pop(vi, None)
+                    for part in _parts(_config_indices(obj, vg_name), _CONFIG_LOOK):
+                        for vi in part:
+                            earlier.pop(vi, None)
+                        yield
                     if not earlier:
                         del pin_config[obj_uuid]
                 continue
@@ -477,13 +516,12 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                 pin_indices = _get_pin_indices(obj, vg_name)
                 if pin_indices:
                     mat = _solver_rot_matrix(obj)
-                    positions = [mat @ co for co in _get_point_cos(obj, pin_indices)]
-                    n = len(positions)
+                    positions = _points_through(obj, pin_indices, mat)
                     centroid_blender = [
-                        sum(p[0] for p in positions) / n,
-                        sum(p[1] for p in positions) / n,
-                        sum(p[2] for p in positions) / n,
+                        sum(positions[:, axis].tolist()) / len(positions)
+                        for axis in range(3)
                     ]
+                    yield
                 # Validate: torque cannot be mixed with kinematic ops
                 op_types = {o.op_type for o in pin_item.operations}
                 has_torque = "TORQUE" in op_types
@@ -639,10 +677,8 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                                 )
                             )
                         mat_hint = world_matrix(obj)
-                        pos_hint = np.array([
-                            list(mat_hint @ co)
-                            for co in _get_point_cos(obj, pin_indices_hint)
-                        ])
+                        pos_hint = _points_through(
+                            obj, pin_indices_hint, mat_hint)
                         centroid_hint = pos_hint.mean(axis=0)
                         centered_hint = pos_hint - centroid_hint
                         cov_hint = np.cov(centered_hint, rowvar=False)
@@ -661,11 +697,16 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                                     object=obj_name,
                                 )
                             )
-                        # Store Blender vertex index for axis orientation hint
-                        if op.torque_flip:
-                            op_dict["hint_vertex"] = int(pin_indices_hint[np.argmin(projections)])
-                        else:
-                            op_dict["hint_vertex"] = int(pin_indices_hint[np.argmax(projections)])
+                        # The vertex that gives the principal axis its sign.
+                        # The solver reads it in the numbering the config is
+                        # keyed by, which on a CURVE is the sampled rod's and
+                        # not the control points'.
+                        extreme = (np.argmin if op.torque_flip else np.argmax)(projections)
+                        hint = int(pin_indices_hint[extreme])
+                        if obj.type == "CURVE":
+                            from ..curve_rod import map_cp_pins_to_sampled
+                            (hint,) = map_cp_pins_to_sampled(obj, [hint])
+                        op_dict["hint_vertex"] = hint
                     # check_frame_window above holds the window at or after
                     # the starting frame and ending after it starts, so both
                     # times are at or after zero and t_end > t_start.
@@ -677,6 +718,7 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                     )
                     op_dict["transition"] = op.transition.lower()
                     ops_list.append(op_dict)
+                    yield
                 if ops_list:
                     cfg["operations"] = ops_list
             # Key by UUID for rename resilience.
@@ -773,15 +815,16 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                 # simulated time zero, so row k is simply k / fps.
                 # ``_effective_frame_range`` (static_deform_ops) anchors the
                 # capture at the same resolved starting frame.
-                cache_times = [k / fps for k in range(n_frames_cache)]
+                cache_times = _track_times([k / fps for k in range(n_frames_cache)])
                 # Cache stores positions in world solver space
                 # (zup_to_yup @ matrix_world @ co_local), the space the
                 # decoder holds the shipped mesh in. Most decoder paths use
                 # only consecutive deltas, but a partial SOLID pin's rigid fit
                 # pairs the track with the shipped rest pose, so the space is
                 # not free.
-                pin_idx_array = np.asarray(live_pin_indices, dtype=np.int64)
-                for j, vi in enumerate(pin_idx_array):
+                for j, vi in enumerate(live_pin_indices):
+                    if j % _CONFIG_LOOK == _CONFIG_LOOK - 1:
+                        yield
                     vert_tracks[int(vi)] = {
                         "time": cache_times,
                         "position": np.ascontiguousarray(
@@ -850,9 +893,9 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                 rest_co = np.empty(n_verts_total * 3, dtype=np.float32)
                 obj.data.vertices.foreach_get("co", rest_co)
                 rest_pose = rest_co.reshape(n_verts_total, 3)
-                times = [
+                times = _track_times([
                     frame_to_time(f, fps, start_frame) for f in sample_frames
-                ]
+                ])
                 # Only the pin's own vertices are sampled and carried to solver
                 # space: a stack over the whole mesh held every frame of every
                 # vertex (hundreds of MB on a garment), and only these rows are
@@ -887,8 +930,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
             followed = follow_tracks.get(track_key(group, pin_item))
             if followed is not None:
                 indices, positions = followed
-                frame_times = [k / fps for k in range(len(positions))]
+                frame_times = _track_times([k / fps for k in range(len(positions))])
                 for j, vi in enumerate(indices):
+                    if j % _CONFIG_LOOK == _CONFIG_LOOK - 1:
+                        yield
                     vert_tracks[int(vi)] = {
                         "time": frame_times,
                         "position": np.ascontiguousarray(positions[:, j, :]),
@@ -918,14 +963,16 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None,
                     point_weights = dict(
                         zip(config_indices, weights.tolist(), strict=True)
                     )
-            for vi in config_indices:
-                # Shared group fields, then what is this vertex's own: its
-                # track and its weight.
-                entry = cfg
-                if vi in vert_tracks:
-                    entry = {**entry, "pin_anim": {vi: vert_tracks[vi]}}
-                if point_weights is not None:
-                    entry = {**entry, "pull_weight": point_weights[vi]}
-                pin_config[obj_uuid][vi] = entry
+            for part in _parts(config_indices, _CONFIG_LOOK):
+                yield
+                for vi in part:
+                    # Shared group fields, then what is this vertex's own: its
+                    # track and its weight.
+                    entry = cfg
+                    if vi in vert_tracks:
+                        entry = {**entry, "pin_anim": {vi: vert_tracks[vi]}}
+                    if point_weights is not None:
+                        entry = {**entry, "pull_weight": point_weights[vi]}
+                    pin_config[obj_uuid][vi] = entry
 
     return pin_config

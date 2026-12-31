@@ -23,7 +23,7 @@ Pick the connection **Type** that matches where the solver runs.
 <!-- [feature] op:solver.fetch_remote_data -->
 <!-- [feature] op:solver.transfer --> <!-- [feature] op:solver.run -->
 Every type uses the same panel flow: **Connect** ->
-**Start Server on Remote** -> **Transfer** -> **Run** ->
+**Start Server** -> **Transfer** -> **Run** ->
 **Fetch All Animation**.
 
 See also [choosing the build](#choosing-the-build-compute-device-and-gpu-backend),
@@ -66,11 +66,11 @@ meanwhile.
      shows but the connection stays open. The fields from **Type** through the
      path are grayed out while connected. Press **Disconnect**, correct the path, and
      **Connect** again. The **Compute Device** build is checked at
-     **Start Server on Remote**.
+     **Start Server**.
    - If the host, container, or Docker daemon is unreachable, **Connect** fails
      and shows why. See [Troubleshooting](../troubleshooting.md).
    - While disconnected, changing **Type** clears the failed connection's error.
-2. **Start Server on Remote** starts `ppf-cts-server` and waits up to
+2. **Start Server** starts `ppf-cts-server` and waits up to
    **16 seconds** for it to be ready.
    - A server error shows at once.
    - On timeout, remote types show the last 20 lines of `server.log`. Native
@@ -128,7 +128,7 @@ With a saved `.blend` and an empty or `unnamed` **Project Name**, a copy icon
 
 ### Canceling
 
-During **Connect** or **Start Server on Remote**, the button reads
+During **Connect** or **Start Server**, the button reads
 **Connecting...** or **Server Starting...** and a **Cancel** button appears.
 
 - **Cancel** during **Connecting...** returns to disconnected. Use it for a
@@ -136,14 +136,14 @@ During **Connect** or **Start Server on Remote**, the button reads
 - An uncanceled connect is abandoned after **60 seconds** with *Connection
   timed out*. You can **Connect** again.
 - **Cancel** during **Server Starting...** stops the launch and the server,
-  like **Stop Server on Remote**. You stay connected. <!-- [feature] op:ssh.stop_server -->
+  like **Stop Server**. You stay connected. <!-- [feature] op:ssh.stop_server -->
 
 ### Disconnecting and Stopping the Server
 
 <!-- [feature] op:object.resolve_all_intersections_abort --> <!-- [feature] op:ssh.abort --> <!-- [feature] op:solver.bake_abort --> <!-- [feature] op:solver.pin_capture_abort --> <!-- [feature] op:solver.capture_abort --> <!-- [feature] op:solver.terminate -->
 - **Disconnect** closes the connection and leaves the server running, on every
   type. The next **Connect** reaches it again, unless it has since idle-stopped.
-- **Stop Server on Remote** ends the server. An unused server also stops itself
+- **Stop Server** ends the server. An unused server also stops itself
   (see [Idle Server Stop](#idle-server-stop)).
 - On Linux or macOS hosts, stopping the server does not end a running
   simulation. Press **Terminate** first. If the server is gone, start it again
@@ -167,21 +167,21 @@ every field. The profile row is disabled while connected. See
 <!-- [feature] prop:SSHState.server_idle_timeout -->
 A server is idle when no Blender is connected and no simulation or build is
 running. After **Stop Idle Server After (s)** idle seconds, it stops. Press
-**Start Server on Remote** to use the host again.
+**Start Server** to use the host again.
 
 <!-- [feature] prop:State.show_connection_advanced -->
 Both settings are in the Connection box's collapsed **Advanced** box:
 
 | Setting | Default | What it does |
 | ------- | ------- | ------------ |
-| **Stop Idle Server After (s)** | `60` | Idle seconds before the server stops itself. `0` keeps it until **Stop Server on Remote**. Applied at server start, so set it first. |
+| **Stop Idle Server After (s)** | `60` | Idle seconds before the server stops itself. `0` keeps it until **Stop Server**. Applied at server start, so set it first. |
 | **Ping Interval (s)** | `10` | Seconds between Blender's pings, which keep the server alive. Range 1 to 3600. Takes effect at once. | <!-- [feature] prop:SSHState.ping_interval -->
 
 **Ping Interval** must be shorter than **Stop Idle Server After (s)**, unless
 that is `0`. Otherwise:
 
 - The box shows *Ping Interval must be shorter than the idle time*. <!-- [feature] hint:_draw_connection_advanced.ping_interval_must_be_shorter_than -->
-- **Start Server on Remote** refuses with *Ping Interval (N s) must be shorter
+- **Start Server** refuses with *Ping Interval (N s) must be shorter
   than Stop Idle Server After (M s), or the server stops while connected*. <!-- [feature] msg:REMOTE_OT_StartServer.ping_interval_s_must_be_shorter -->
 
 (connections-from-mcp)=
@@ -200,8 +200,8 @@ is refused wherever the panel refuses the button.
 | Any field without connecting, the **Advanced** settings, and **SSH Command** | `set_connection_settings` (read with `get_connection_settings`, which also returns warning lines), then `connect` | <!-- [feature] tool:get_connection_settings --> <!-- [feature] tool:set_connection_settings -->
 | **Project Name** | `set_scene_parameters(project_name=...)` | <!-- [feature] tool:set_scene_parameters -->
 | **Disconnect**, and **Cancel** while connecting | `disconnect` | <!-- [feature] tool:disconnect -->
-| **Start Server on Remote** | `start_remote_server` |
-| **Stop Server on Remote**, and **Cancel** while the server starts | `stop_remote_server` |
+| **Start Server** | `start_remote_server` |
+| **Stop Server**, and **Cancel** while the server starts | `stop_remote_server` |
 | **Force Terminate Process** | `force_terminate_server` |
 | **Cancel** and **Abort** of a transfer | `abort_operation` | <!-- [feature] tool:abort_operation -->
 | **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds. A CUDA or ROCm `gpu_backend` is refused while the device is CPU. | <!-- [feature] tool:list_solver_builds -->
@@ -253,13 +253,13 @@ The add-on checks only that the container port is published:
 
 - Not published: it refuses, as below.
 - Published under another host number (`-p 9190:9090`): the check passes.
-  **Start Server on Remote** then fails with *Server reached SERVER_READY but
+  **Start Server** then fails with *Server reached SERVER_READY but
   the client cannot reach it*.
 
 | Type | When it checks | Message | <!-- [feature] prop:SOLVER_OT_DegenerateTessellationDialog.message -->
 | ---- | -------------- | ------- |
 | **Docker** | At **Connect** | *Container 'NAME' does not publish port N to this machine, so the add-on cannot reach the solver inside it. Recreate it with '-p N:N'.* |
-| **Docker over SSH**, **Docker over SSH Command** | At **Start Server on Remote** | *Docker port N is not exposed on container 'NAME'. Please expose the port with '-p N:N' when starting the container.* |
+| **Docker over SSH**, **Docker over SSH Command** | At **Start Server** | *Docker port N is not exposed on container 'NAME'. Please expose the port with '-p N:N' when starting the container.* |
 
 - The add-on cannot publish a port on an existing container. Recreate it with
   `docker run -p N:N`, or add the mapping to your compose file.
@@ -379,10 +379,10 @@ MCP, use `set_connection_settings`. `connect_linux_native` and
 | Drawn | Before Connect: **Compute Device** beside **Solver Path**; **GPU Backend** where there is a choice | Only **while connected** |
 | Based on | This machine's folders, as you edit **Solver Path** | One listing of the host or container, taken at **Connect** |
 | Editable | Before **Connect** | While connected, until a server is running or starting |
-| To change it | **Disconnect**, pick, **Connect** | **Stop Server on Remote**, pick, **Start Server on Remote** |
+| To change it | **Disconnect**, pick, **Connect** | **Stop Server**, pick, **Start Server** |
 
 - Native types: **Connect** refuses a selection the folder cannot serve.
-- Remote types: the choice is read at **Start Server on Remote**. Use the
+- Remote types: the choice is read at **Start Server**. Use the
   [refresh button](#refresh-gpu-list) to list builds again.
 
 On a native type, **Compute Device** is drawn unless **Solver Path** has a
@@ -424,12 +424,12 @@ Remote types:
 
 - Messages name the solver host and say **Remote Path** (Docker types call that
   field **Container Path**).
-- They appear at **Start Server on Remote**. The no-solver one appears after
+- They appear at **Start Server**. The no-solver one appears after
   **Connect**.
 - The last row does not apply. **Automatic** takes CUDA, then ROCm, and device
   problems surface from the solver.
 
-On native types, the last row appears at **Start Server on Remote**.
+On native types, the last row appears at **Start Server**.
 
 (attach-mismatch)=
 
@@ -451,7 +451,7 @@ the same device.
 
 Remote types refuse it too: *A solver server is already running on port N of the
 solver host, and its runs use ...*. Press **Force Terminate Process**, then
-**Start Server on Remote**.
+**Start Server**.
 
 (gpu-picker)=
 
@@ -471,12 +471,12 @@ The list comes from `nvidia-smi` on the solver host (this machine, the
 container, or the remote host).
 
 ROCm, Metal, and CPU solvers ignore the picker. Without an NVIDIA driver, it
-holds only **Automatic** and a message. That does not block **Start Server on
-Remote** (see [Hosts with one GPU, or none](#hosts-with-one-gpu-or-none)).
+holds only **Automatic** and a message. That does not block **Start Server
+** (see [Hosts with one GPU, or none](#hosts-with-one-gpu-or-none)).
 
 The dropdown and refresh button gray out **while the server is running or
-starting**. To switch GPUs, **Stop Server on Remote**, pick, then **Start
-Server on Remote**.
+starting**. To switch GPUs, **Stop Server**, pick, then **Start
+Server**.
 
 ### What the entries mean
 
@@ -490,7 +490,7 @@ A pick saves the index (shown in the panel) and the UUID (used at launch). The
 UUID identifies the same GPU even if CUDA orders devices differently. A
 [connection profile](profiles.md) stores both.
 
-**Start Server on Remote refuses a device the host does not have:**
+**Start Server refuses a device the host does not have:**
 
 > GPU 3 is not present on the solver host. Detected: 0 (NVIDIA RTX 6000
 > Ada Generation), 1 (NVIDIA RTX 6000 Ada Generation).
@@ -498,7 +498,7 @@ UUID identifies the same GPU even if CUDA orders devices differently. A
 A saved UUID follows the index in parentheses. Without a device list, nothing
 is refused.
 
-If **Start Server on Remote** attached to a running server, your selection had
+If **Start Server** attached to a running server, your selection had
 no effect. Lines under the picker report mismatches:
 
 | Line | When it appears |
@@ -560,7 +560,7 @@ If `nvidia-smi` reports no device, cannot run, or gives unreadable output, only
 - Hosts without an NVIDIA driver, normal for ROCm, Metal, or CPU, still run.
 - The last message means an unreachable host or command error. The probe is
   given five seconds.
-- None of these blocks **Start Server on Remote**. A missing GPU surfaces from
+- None of these blocks **Start Server**. A missing GPU surfaces from
   the solver.
 - A CUDA server that resolves no device shows a red line under the picker.
 

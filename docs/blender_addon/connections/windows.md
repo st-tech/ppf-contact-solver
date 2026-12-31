@@ -41,7 +41,7 @@ the folder to remove it.
 5. Click **Connect**. It refuses a folder without `ppf-cts-server.exe` or the
    chosen build. It does not start the server.
 6. With several NVIDIA cards, pick one in the **GPU** dropdown.
-7. Click **Start Server on Remote**. It waits up to 16 seconds for the server.
+7. Click **Start Server**. It waits up to 16 seconds for the server.
    A `ppf-cts-server` already on the port is attached instead, and keeps its
    GPU.
 
@@ -72,14 +72,14 @@ because it separates `PATH` entries. See
 | **Solver Path** | Folder holding `ppf-cts-server.exe` under `target\release\`, `target\cuda\release\`, `target\rocm\release\`, or `target\cpu\release\` (`bin\`, `bin-cpu\` also accepted). Starting also needs `python\` (distribution) or `build-win-native\python\` (developer build). A subfolder such as `bin` resolves upward. |
 | **GPU** / **CPU** toggle | **Compute Device** in tooltips and below. **GPU** (default): CUDA or ROCm. **CPU**: portable, no GPU, substantially slower. Drawn unless **Solver Path** has a forbidden character. Disabled while connecting or connected, or when the sole build is already selected. |
 | **GPU Backend** | **Automatic**, **CUDA**, or **ROCm**. On **GPU**, when the folder holds several GPU builds or lacks the saved one. **Automatic** takes the only build, or the first with a usable device, CUDA first. |
-| **GPU** dropdown | On **GPU**, after **Connect**. Lists `nvidia-smi` devices; applied at **Start Server on Remote**. See {ref}`Picking a GPU <gpu-picker>`. |
+| **GPU** dropdown | On **GPU**, after **Connect**. Lists `nvidia-smi` devices; applied at **Start Server**. See {ref}`Picking a GPU <gpu-picker>`. |
 
 **Connect** refuses a missing build rather than running another (see
 {ref}`Choosing the build <choosing-the-build>`).
 
 ## Troubleshooting
 
-**Start Server on Remote** errors begin with **Failed to start server:**.
+**Start Server** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 
 ### Folder and install errors
@@ -101,8 +101,8 @@ Build errors are also refused at **Connect**, without that prefix.
   ARM, click **CPU**, since the toggle starts on **GPU**.
 - **`<root> holds these GPU builds: cuda, and no rocm build`**: set **GPU
   Backend** to a listed build or **Automatic**.
-- **`No GPU build in this folder has a usable device`**: at **Start Server on
-  Remote** with **Automatic** and both GPU builds. Check the driver, or click
+- **`No GPU build in this folder has a usable device`**: at **Start Server
+  ** with **Automatic** and both GPU builds. Check the driver, or click
   **CPU**. The message quotes each backend. There is no automatic CPU
   fallback.
 
@@ -134,6 +134,7 @@ One warning, not an error, can show under the toggle:
 - Move the solver to a shorter folder, such as `C:\ppf`, shorten the project
   name, or enable Windows long paths. The add-on reads that setting once, so
   restart Blender after changing it. <!-- [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or -->
+  <!-- [feature] hint:_draw_long_path_warning.enable_windows_long_paths -->
 
 **`CPU build not found. To add one:`** under the toggle (source builds only).
 The command shown is for a POSIX shell. On Windows, run
@@ -211,8 +212,8 @@ from the solver root, with no console window. Output is appended to `server.log`
 
 **Attach to an already-running server**
 
-**Connect** and **Start Server on Remote** probe the port with TCMD. A JSON
-reply with `protocol_version` is reused. **Start Server on Remote** rejects
+**Connect** and **Start Server** probe the port with TCMD. A JSON
+reply with `protocol_version` is reused. **Start Server** rejects
 other listeners. A server running a different build from the toggle is refused.
 
 **Stop and disconnect**
@@ -220,7 +221,7 @@ other listeners. A server running a different build from the toggle is refused.
 **Disconnect** leaves the server running. This is deliberate: its solver
 subprocess inherits the listening socket and could keep the port held.
 
-**Stop Server on Remote** ends the process listening on the port and its child
+**Stop Server** ends the process listening on the port and its child
 processes, whether launched or attached.
 Other ports are left alone. Use **Force Terminate Process** for non-solver
 listeners.

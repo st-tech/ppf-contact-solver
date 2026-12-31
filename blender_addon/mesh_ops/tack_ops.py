@@ -48,12 +48,11 @@ class _Piece:
 
     def __init__(self, scene, obj):
         self.obj = obj
-        self.uv, _world, _name = fasten_ops._triangles(scene, obj)
-        mesh = obj.data
-        vertex = np.empty(3 * len(mesh.loop_triangles), dtype=np.int32)
-        mesh.loop_triangles.foreach_get("vertices", vertex)
-        self.tri = vertex.reshape(-1, 3)
-        self.co = seam_ops._world_array(scene, obj)[self.tri]
+        with fasten_ops.reads_once():
+            self.uv, _name = fasten_ops._laid_triangles(scene, obj)
+            self.tri = fasten_ops._triangle_corners(obj)[1]
+            self.world = fasten_ops.read_once(obj, "posed", lambda: seam_ops._world_array(scene, obj))
+        self.co = self.world[self.tri]
         self.settings = seam_ops.pattern_settings(scene, obj)
         self.edges = (self.uv[:, 1:] - self.uv[:, :1]).astype(np.float64)
         self.area = self.edges[:, 0, 0] * self.edges[:, 1, 1] - self.edges[:, 0, 1] * self.edges[:, 1, 0]
@@ -67,7 +66,9 @@ class _Piece:
         against all of them."""
         spots = np.asarray(spots, dtype=np.float64)
         if self._box is None:
-            low, high = self.uv.min(axis=1), self.uv.max(axis=1)
+            # A corner each too: ``min`` over an axis of three takes ten times as long.
+            a, b, c = (self.uv[:, k] for k in range(3))
+            low, high = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
             # Out here a triangle's smallest weight is below -_AROUND.
             pad = 3.0 * _AROUND * (high - low).max(axis=1, keepdims=True)
             # A column each: numpy compares those several times faster.
@@ -197,8 +198,7 @@ def straight_under(scene, obj_a, spot, obj_b, read=None) -> tuple:
     from mathutils.bvhtree import BVHTree
 
     a, b = piece_of(scene, obj_a, read), piece_of(scene, obj_b, read)
-    corners = b.co.reshape(-1, 3)
-    tree = BVHTree.FromPolygons(corners.tolist(), np.arange(len(corners)).reshape(-1, 3).tolist())
+    tree = BVHTree.FromPolygons(b.world.tolist(), b.tri.tolist(), all_triangles=True)
     met, _way, face, _far = tree.find_nearest(Vector(a.frame(spot)[0]))
     if met is None:
         raise ValueError(iface_("The faces of '{name}' have no area").format(name=obj_b.name))
@@ -406,7 +406,7 @@ class OBJECT_OT_TailorTack(Operator):
             return None
         sight = self._area.spaces.active.region_3d
         way = view3d_utils.region_2d_to_vector_3d(region, sight, spot)
-        cloth = {obj for obj in context.visible_objects if obj.type == "MESH" and seam_ops._is_shell(context.scene, obj)}
+        cloth = set(seam_ops.shells_among(context.scene, context.visible_objects))
         top = fasten_ops.cloth_met(context, cloth.__contains__, view3d_utils.region_2d_to_origin_3d(region, sight, spot), way)
         if top is None:
             return None

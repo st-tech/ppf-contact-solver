@@ -818,6 +818,31 @@ def _arap(sc: _Scene, vert: np.ndarray, want_grad=True):
 # Minkowski penalty
 
 
+# numpy reduces an axis of three numbers one row at a time, which was half of a
+# solve. These take the three columns instead, for the same numbers.
+def _least(x: np.ndarray, axis: int = -1) -> np.ndarray:
+    """``x.min(axis)`` over an axis of length three."""
+    x = np.moveaxis(x, axis, 0)
+    return np.minimum(np.minimum(x[0], x[1]), x[2])
+
+
+def _most(x: np.ndarray, axis: int = -1) -> np.ndarray:
+    """``x.max(axis)`` over an axis of length three."""
+    x = np.moveaxis(x, axis, 0)
+    return np.maximum(np.maximum(x[0], x[1]), x[2])
+
+
+def _length(x: np.ndarray) -> np.ndarray:
+    """``np.linalg.norm(x, axis=-1)`` over an axis of length three."""
+    x = x * x
+    return np.sqrt((x[..., 0] + x[..., 1]) + x[..., 2])
+
+
+def _every(x: np.ndarray) -> np.ndarray:
+    """``x.all(axis=1)`` of a mask of three columns."""
+    return x[:, 0] & x[:, 1] & x[:, 2]
+
+
 def _box_pairs(lo: np.ndarray, hi: np.ndarray, max_entries: int = 40_000_000, among: int | None = None):
     """Index pairs (i < j) of boxes that overlap, from a uniform grid. With
     *among*, only the pairs whose i is below it.
@@ -893,8 +918,8 @@ def _candidate_pairs(sc: _Scene, vert: np.ndarray, held_too: bool = False):
     tv = vert[sc.tri]  # (t, 3, 3)
     reach = (sc.tri_off + 0.5 * sc.clearance)[:, None]
     grown = reach + 0.5 * sc.guard
-    lo = tv.min(axis=1)
-    hi = tv.max(axis=1)
+    lo = _least(tv, 1)
+    hi = _most(tv, 1)
     # The pairs are found with every box grown by a skin as well, and kept while no
     # vertex has moved by half of it: two boxes then cannot have met that were
     # farther apart than the skin when the list was made, so the list holds every
@@ -926,13 +951,9 @@ def _candidate_pairs(sc: _Scene, vert: np.ndarray, held_too: bool = False):
         return ia, ib, np.empty(0, bool), np.empty(0, bool)
     # The pairs the list holds for the skin's sake are not candidates: a pair is one
     # when its boxes, grown, overlap.
-    meet = np.all(lo[ia] - grown[ia] <= hi[ib] + grown[ib], axis=1) & np.all(
-        lo[ib] - grown[ib] <= hi[ia] + grown[ia], axis=1
-    )
+    meet = _every(lo[ia] - grown[ia] <= hi[ib] + grown[ib]) & _every(lo[ib] - grown[ib] <= hi[ia] + grown[ia])
     ia, ib, share = ia[meet], ib[meet], share[meet]
-    near = np.all(lo[ia] - reach[ia] <= hi[ib] + reach[ib], axis=1) & np.all(
-        lo[ib] - reach[ib] <= hi[ia] + reach[ia], axis=1
-    )
+    near = _every(lo[ia] - reach[ia] <= hi[ib] + reach[ib]) & _every(lo[ib] - reach[ib] <= hi[ia] + reach[ia])
     return ia, ib, share, near
 
 
@@ -965,26 +986,26 @@ def _sat(a: np.ndarray, b: np.ndarray, margin: np.ndarray, want_grad: bool, pref
     cb = np.cross(b[:, 1] - b[:, 0], b[:, 2] - b[:, 0])
     axes = np.empty((p, _N_AXES, 3))
     scale = np.empty((p, _N_AXES))
-    la = np.linalg.norm(ea, axis=2)
-    lb = np.linalg.norm(eb, axis=2)
-    lca = np.linalg.norm(ca, axis=1)
-    lcb = np.linalg.norm(cb, axis=1)
+    la = _length(ea)
+    lb = _length(eb)
+    lca = _length(ca)
+    lcb = _length(cb)
     axes[:, 0], axes[:, 1] = ca, cb
-    scale[:, 0] = np.linalg.norm(a[:, 1] - a[:, 0], axis=1) * np.linalg.norm(a[:, 2] - a[:, 0], axis=1)
-    scale[:, 1] = np.linalg.norm(b[:, 1] - b[:, 0], axis=1) * np.linalg.norm(b[:, 2] - b[:, 0], axis=1)
+    scale[:, 0] = _length(a[:, 1] - a[:, 0]) * _length(a[:, 2] - a[:, 0])
+    scale[:, 1] = _length(b[:, 1] - b[:, 0]) * _length(b[:, 2] - b[:, 0])
     axes[:, 2:11] = np.cross(ea[:, :, None, :], eb[:, None, :, :]).reshape(p, 9, 3)
     scale[:, 2:11] = (la[:, :, None] * lb[:, None, :]).reshape(p, 9)
     axes[:, 11:14] = np.cross(ca[:, None, :], ea)
     scale[:, 11:14] = lca[:, None] * la
     axes[:, 14:17] = np.cross(cb[:, None, :], eb)
     scale[:, 14:17] = lcb[:, None] * lb
-    length = np.linalg.norm(axes, axis=2)
+    length = _length(axes)
     valid = (length > _AXIS_TOL * scale) & (scale > 0.0)
     unit = axes / np.where(valid, length, 1.0)[:, :, None]
     pa = np.einsum("pkc,pic->pki", unit, a)
     pb = np.einsum("pkc,pic->pki", unit, b)
-    plus = pa.max(axis=2) - pb.min(axis=2)
-    minus = pb.max(axis=2) - pa.min(axis=2)
+    plus = _most(pa) - _least(pb)
+    minus = _most(pb) - _least(pa)
     rows = np.arange(p)
     sym = np.where(valid, np.minimum(plus, minus), np.inf)
     if pref is None:
@@ -1093,16 +1114,16 @@ def _screen(a: np.ndarray, b: np.ndarray, pref=None) -> np.ndarray:
     bound = np.full(len(a), np.inf)
     for p, q in ((a, b), (b, a)):
         c = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-        length = np.linalg.norm(c, axis=1)
-        scale = np.linalg.norm(p[:, 1] - p[:, 0], axis=1) * np.linalg.norm(p[:, 2] - p[:, 0], axis=1)
+        length = _length(c)
+        scale = _length(p[:, 1] - p[:, 0]) * _length(p[:, 2] - p[:, 0])
         ok = (length > _AXIS_TOL * scale) & (scale > 0.0)
         n = c / np.where(ok, length, 1.0)[:, None]
         pp = np.einsum("pc,pic->pi", n, p)
         pq = np.einsum("pc,pic->pi", n, q)
         # p is A or B; the sums below are those of A's projection against B's,
         # so for p = B the roles of the two overlaps are exchanged.
-        hi_a, lo_a = (pp.max(axis=1), pp.min(axis=1)) if p is a else (pq.max(axis=1), pq.min(axis=1))
-        hi_b, lo_b = (pq.max(axis=1), pq.min(axis=1)) if p is a else (pp.max(axis=1), pp.min(axis=1))
+        hi_a, lo_a = (_most(pp), _least(pp)) if p is a else (_most(pq), _least(pq))
+        hi_b, lo_b = (_most(pq), _least(pq)) if p is a else (_most(pp), _least(pp))
         plus = hi_a - lo_b
         minus = hi_b - lo_a
         if pref is not None:
@@ -1120,16 +1141,16 @@ def _screen_edges(a: np.ndarray, b: np.ndarray, pref=None) -> np.ndarray:
     ea = np.roll(a, -1, axis=1) - a
     eb = np.roll(b, -1, axis=1) - b
     axes = np.cross(ea[:, :, None, :], eb[:, None, :, :]).reshape(len(a), 9, 3)
-    la = np.linalg.norm(ea, axis=2)
-    lb = np.linalg.norm(eb, axis=2)
+    la = _length(ea)
+    lb = _length(eb)
     scale = (la[:, :, None] * lb[:, None, :]).reshape(len(a), 9)
-    length = np.linalg.norm(axes, axis=2)
+    length = _length(axes)
     valid = (length > _AXIS_TOL * scale) & (scale > 0.0)
     unit = axes / np.where(valid, length, 1.0)[:, :, None]
     pa = np.einsum("pkc,pic->pki", unit, a)
     pb = np.einsum("pkc,pic->pki", unit, b)
-    plus = pa.max(axis=2) - pb.min(axis=2)
-    minus = pb.max(axis=2) - pa.min(axis=2)
+    plus = _most(pa) - _least(pb)
+    minus = _most(pb) - _least(pa)
     if pref is not None:
         dot = np.einsum("pkc,pc->pk", unit, pref)
         plus = np.where(dot <= _SIDE_TOL, plus, np.inf)

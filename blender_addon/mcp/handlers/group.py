@@ -106,17 +106,19 @@ def resolve_assigned_with_index(group_uuid: str, object_name: str):
     not a member.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
-    from ...core.uuid_registry import get_object_uuid
+    from ...core.uuid_registry import get_object_uuid, object_named
 
-    obj = bpy.data.objects.get(object_name)
+    obj = object_named(object_name)
     if not obj:
         raise MCPError(f"Object '{object_name}' not found in scene")
     obj_uuid = get_object_uuid(obj)
     if not obj_uuid:
         raise MCPError(_unidentified_reason(object_name, group_uuid))
-    for i, assigned in enumerate(group.assigned_objects):
-        if assigned.uuid == obj_uuid:
-            return group, assigned, i, obj_uuid
+    from ...models.groups import assigned_index_of
+
+    i = assigned_index_of(group, obj, obj_uuid)
+    if i >= 0:
+        return group, group.assigned_objects[i], i, obj_uuid
     raise MCPError(f"Object '{object_name}' not in group {group_uuid}")
 
 
@@ -266,18 +268,22 @@ def _add_pin_vertex_group_impl(
     from ...core import mutation
 
     pinned_uuid = get_object_uuid(obj) if obj else None
-    already = any(
-        item.object_uuid == pinned_uuid
-        and decode_vertex_group_identifier(item.name)[1] == vg_name
-        for item in group.pin_vertex_groups
-    )
+    from ...core.uuid_registry import in_settled
+    from ...models.groups import pin_index_of
+
+    # So that a pin not found by name is known to be new; a group of none has
+    # no name to bring up to date.
+    # Only a settled block's sync spares the search below its walk of the pins.
+    if pinned_uuid and len(group.pin_vertex_groups) and in_settled():
+        _sync_pin_names(group, pinned_uuid)
+    already = pin_index_of(group, obj, pinned_uuid, vg_name) >= 0
     if already and indices is None:
         raise MCPError(
             f"Nothing was added: '{pin_identifier(obj_name, vg_name)}' is already a pin of "
             f"group {group_uuid}"
         )
     try:
-        result = mutation.create_pin(group_uuid, obj_name, vg_name)
+        result = mutation.create_pin(group_uuid, obj_name, vg_name, absent=not already)
     except mutation.MutationError as exc:
         raise MCPError(str(exc)) from exc
     if indices is not None:
@@ -572,10 +578,10 @@ def bake_group_animation(group_uuid: str, object_name: str):
             ),
         )
     return {
-        "message": (
+        "message": " ".join([
             f"Started baking the animation of '{object_name}'; poll "
-            "get_modal_job_status until the bake ends"
-        ),
+            "get_modal_job_status until the bake ends.", *said.of("WARNING")
+        ]),
         "group_uuid": group_uuid,
         "object_name": object_name,
         "object_uuid": obj_uuid,
@@ -995,7 +1001,7 @@ def _make_members(operator, object_type, object_names, said) -> dict:
     }
 
 
-# [node] group
+# [node] group, action.make_cloth
 # [feature] tool:make_cloth
 @group_handler
 def make_cloth(object_names: list[str] | str):
@@ -1014,7 +1020,7 @@ def make_cloth(object_names: list[str] | str):
         return _make_members(bpy.ops.object.tailor_make_cloth, "SHELL", object_names, said)
 
 
-# [node] group
+# [node] group, action.make_body
 # [feature] tool:make_body
 @group_handler
 def make_body(object_names: list[str] | str):
@@ -1029,6 +1035,23 @@ def make_body(object_names: list[str] | str):
     """
     with hearing() as said:
         return _make_members(bpy.ops.object.tailor_make_body, "STATIC", object_names, said)
+
+
+# [node] action.dismiss_removed_pins_note
+# [feature] tool:dismiss_removed_pins_note
+@group_handler
+def dismiss_removed_pins_note(group_uuid: str = ""):
+    """Dismiss the note on pins removed with their object.
+
+    get_group_material_properties lists the note while it stands.
+
+    Args:
+        group_uuid: The group whose note to dismiss; every group's when empty
+    """
+    if group_uuid:
+        get_active_group_by_uuid_helper(group_uuid)
+    bpy.ops.object.dismiss_removed_pins_note(group_uuid=group_uuid)
+    return "Note dismissed"
 
 
 # [node] group.objects
@@ -1132,14 +1155,10 @@ def remove_all_objects_from_group(group_uuid: str):
     object_count = len(group.assigned_objects)
 
     from ...ui.dynamics import apply_object_overlays
-    from ...ui.dynamics.group_ops import remove_assigned_object
+    from ...ui.dynamics.group_ops import remove_all_assigned_objects
 
-    from ...core.pc2 import group_pointers, uuids_held_outside
-
-    held = uuids_held_outside(group_pointers([group]))
     try:
-        while group.assigned_objects:
-            remove_assigned_object(group, len(group.assigned_objects) - 1, held)
+        remove_all_assigned_objects(group)
     finally:
         # A cache file that cannot be deleted stops here, after the objects
         # before it have left; their removal keeps its undo step.
@@ -1260,6 +1279,8 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
         "included": bool(assigned.included),
         "refine_in_passes": bool(assigned.refine_in_passes),
         "refined": bool(refine_ops.refined([obj])),
+        "triangle_count": refine_ops.triangles([obj]) if obj.type == "MESH" else 0,
+        "original_triangle_count": refine_ops.coarse_triangles([obj]) if obj.type == "MESH" else 0,
         "missing": False,
         "locks": {
             "lock_translation_enable": bool(assigned.lock_translation_enable),
@@ -1306,6 +1327,7 @@ def get_group_objects(group_uuid: str):
     - "included" (set_object_included), "refine_in_passes" (set_object_refine_in_passes, read for SHELL), "locks" (set_object_locks), "pdrd_hinge" (set_pdrd_hinge).
     - "tet" (set_object_tet_settings) and "rest_shape_source", "pattern_uv_map", "pattern_scale" (set_rest_shape_source), "grain_angle" in degrees (set_grain_angle).
     - "refined": the mesh is a refined one, temporary until baked (restore_original_meshes).
+    - "triangle_count" now and "original_triangle_count" before refining. The Multi-Pass Cloth box's "N to M triangles": N sums the original count over shells with refine_in_passes, M is N times max_increase.
     - "start_frame": the solved frame it starts from (start_from_frame), or null at its first start.
     - Three row counts. Read rows with list_static_ops, list_velocity_keyframes and list_collision_windows.
     - "notes": panel status lines on locks, rest shape and bending reference. Level "error" names what Transfer or build refuses.
@@ -2022,15 +2044,24 @@ def add_pin_vertex_group(
     )
 
 
-def _sync_pin_names(group) -> None:
-    """Bring the group's pins up to date with their objects' present names.
+def _sync_pin_names(group, object_uuid: str = "") -> None:
+    """Bring the group's pins up to date with their objects' present names;
+    with *object_uuid*, the pins of that object alone, which are all a tool
+    that acts on one of them reads.
 
     A vertex group renamed outside the add-on, or by another scene's pin
     rename, leaves the stored name behind until the panel next draws; a reader
     that never draws (these tools) follows the object here, as the panel does.
     """
-    from ...core.uuid_registry import object_index, pin_names_synced, resolve_pin
+    from ...core.uuid_registry import (
+        in_settled, object_index, pin_names_synced, resolve_pin)
 
+    # A ``settled`` block syncs every pin once for all of its calls.
+    if object_uuid and not in_settled():
+        for pin_item in group.pin_vertex_groups:
+            if pin_item.object_uuid == object_uuid:
+                resolve_pin(pin_item)
+        return
     if pin_names_synced(group.uuid):
         return
     # One walk of the file finds every pin's object. Blender's lookup by name
@@ -2072,12 +2103,11 @@ def _find_pin(group, group_uuid: str, vertex_group_identifier: str):
     if not obj_uuid:
         raise ValidationError(_unidentified_reason(obj_name, group_uuid))
 
-    for index, item in enumerate(group.pin_vertex_groups):
-        if item.object_uuid != obj_uuid:
-            continue
-        _, item_vg = decode_vertex_group_identifier(item.name)
-        if item_vg == vg_name:
-            return index, item, obj_name, obj_uuid, vg_name
+    from ...models.groups import pin_index_of
+
+    index = pin_index_of(group, obj, obj_uuid, vg_name)
+    if index >= 0:
+        return index, group.pin_vertex_groups[index], obj_name, obj_uuid, vg_name
 
     raise ValidationError(
         f"Pin '{obj_name}::{vg_name}' (object_uuid={obj_uuid}) "
@@ -2932,8 +2962,10 @@ def get_group_material_properties(group_uuid: str):
         report["description"] = _SAND_GRAIN_RADIUS_FIXED
     from ...ui.dynamics import status_notes
     from ...ui.dynamics.panels import group_has_stitch
+    from ...ui.dynamics.removed_pins import removed_pin_notes
 
-    notes = [status_notes.note_dict(n) for n in status_notes.group_notes(group)]
+    notes = [status_notes.note_dict(n) for n in
+             status_notes.group_notes(group) + removed_pin_notes(bpy.context.scene, group.uuid)]
     has_stitches = None
     if group.object_type in ("SHELL", "SOLID"):
         has_stitches = group_has_stitch(group)
@@ -3239,10 +3271,16 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         invalid_props = set(props.keys()) - valid_props
 
         if invalid_props:
-            raise ValidationError(
+            said = (
                 f"Invalid properties for {object_type} group: {invalid_props}. "
                 + f"Valid properties: {sorted(valid_props)}"
             )
+            if object_type == "SHELL" and props.get("shrink", 1.0) != 1.0:
+                said += (
+                    f". 'shrink' is {props['shrink']}: it shrinks a SOLID only. "
+                    "A SHELL group shrinks by shrink_x and shrink_y."
+                )
+            raise ValidationError(said)
 
     # Get and validate group
     group = get_active_group_by_uuid_helper(group_uuid)

@@ -192,33 +192,53 @@ def emitter_name(emitter) -> str:
     return obj.name if obj is not None else emitter.name
 
 
-def object_problem(scene, obj) -> str:
-    """Why *obj* cannot blow air, or "". It reads declarations only, so a
-    panel may ask while it draws; Transfer also reads the mesh."""
-    from ..core.uuid_registry import get_object_uuid
-    from .groups import iterate_active_object_groups
+class SceneFacts:
+    """What :func:`object_problem` asks of *scene*, read once for many
+    objects: asked per object, each answer walks the scene and its groups."""
 
-    if scene.objects.get(obj.name) != obj:
+    def __init__(self, scene):
+        from .groups import iterate_active_object_groups
+
+        self.by_name, self.group_of = {}, {}
+        for obj in scene.objects:
+            self.by_name.setdefault(obj.name, obj)
+        for group in iterate_active_object_groups(scene):
+            for assigned in group.assigned_objects:
+                self.group_of.setdefault(assigned.uuid, group)
+
+
+def object_problem(scene, obj, facts=None) -> str:
+    """Why *obj* cannot blow air, or "". It reads declarations only, so a
+    panel may ask while it draws; Transfer also reads the mesh. *facts* is the
+    :class:`SceneFacts` of the scene, for a caller that asks about many. One
+    that asks within ``object_index`` need not hold them: they are read once
+    there."""
+    from ..core.uuid_registry import get_object_uuid, index_memo
+
+    if facts is None:
+        facts = index_memo(("scene facts", scene.as_pointer()), lambda: SceneFacts(scene))
+    if facts.by_name.get(obj.name) != obj:
         return iface_("it is not in this scene")
     if obj.type != "MESH":
         return iface_("it is not a mesh")
     if not len(obj.data.polygons) and not len(obj.modifiers):
         return iface_("it has no faces")
     uid = get_object_uuid(obj)
-    for group in iterate_active_object_groups(scene):
-        if uid and any(a.uuid == uid for a in group.assigned_objects):
-            return iface_("it is in the dynamics group '{group}', whose objects do not blow "
-                          "air; use a separate object").format(
-                              group=group.name or iface_("Dynamics Group"))
+    group = facts.group_of.get(uid) if uid else None
+    if group is not None:
+        return iface_("it is in the dynamics group '{group}', whose objects do not blow "
+                      "air; use a separate object").format(
+                          group=group.name or iface_("Dynamics Group"))
     return ""
 
 
-def emitter_problem(scene, emitter) -> str:
-    """Why *emitter* cannot be sent, or "", from declarations only."""
+def emitter_problem(scene, emitter, facts=None) -> str:
+    """Why *emitter* cannot be sent, or "", from declarations only. *facts* is
+    as for :func:`object_problem`."""
     obj = emitter_object(emitter)
     if obj is None:
         return iface_("it is no longer in the file")
-    return object_problem(scene, obj)
+    return object_problem(scene, obj, facts)
 
 
 def emitter_is_idle(emitter) -> bool:
@@ -236,15 +256,15 @@ def find_emitter(sim, name: str) -> int:
     return next((i for i, e in enumerate(sim.emitters) if emitter_name(e) == name), -1)
 
 
-def add_emitter(scene, sim, obj):
+def add_emitter(scene, sim, obj, facts=None):
     """Make *obj* blow air into *sim*. Raises ValueError saying why it
-    cannot."""
+    cannot. *facts* is as for :func:`object_problem`."""
     from ..core.encoder import seed_window_at_start
     from ..core.fluid_sim import surface_problem
     from ..core.uuid_registry import get_or_create_object_uuid
     from .groups import get_addon_data
 
-    why = object_problem(scene, obj)
+    why = object_problem(scene, obj, facts)
     if why:
         raise ValueError(iface_("'{name}' cannot be an emitter: {why}").format(name=obj.name, why=why))
     uid = get_or_create_object_uuid(obj)

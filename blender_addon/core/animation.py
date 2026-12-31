@@ -4,8 +4,11 @@
 # License: GPL-3.0-or-later
 import numpy
 
+from .compat.anchors import anchored_by_frame_one_key
 from ..models.groups import get_addon_data, iterate_active_object_groups
+from .curve_rod import set_handle_types, write_points
 from .pc2 import cleanup_mesh_cache, has_mesh_cache
+from .stepped import drain, sliced
 from .utils import get_id_fcurves, keyframe_frames
 
 
@@ -18,54 +21,67 @@ def sync_scene_timeline_to_sim(scene, state) -> None:
     scene.frame_end = max(int(scene.frame_end), required_end)
 
 
-def clear_animation_data(context, move_to_frame: bool = True):
+def clear_animation_steps(context, move_to_frame: bool = True, job=None):
+    """Take the solved animation of every active group's objects away, an
+    object a step. The record of fetched frames goes first, so a run left
+    between two steps counts as not fetched, and the caches it had not reached
+    play on until they are cleared or fetched again."""
+    from ..models.groups import iterate_object_groups
+    from .fluid_cache import clear_fluid_cache
+    from .pc2 import group_pointers, held_outside, uuids_held_outside
+    from .statistics_cache import clear_statistics_cache
+    from .uuid_registry import get_object_by_uuid, object_index, resolve_assigned
+
     if move_to_frame:
         from .encoder import resolve_start_frame
         context.scene.frame_set(
             resolve_start_frame(get_addon_data(context.scene).state)
         )
+    if job is not None:
+        job.wrote = True
     get_addon_data(context.scene).state.clear_fetched_frames()
-    from .fluid_cache import clear_fluid_cache
-    from .statistics_cache import clear_statistics_cache
     clear_statistics_cache()
     clear_fluid_cache()
-    from ..models.groups import iterate_object_groups
-    from .pc2 import group_pointers, held_outside, uuids_held_outside
     mine = group_pointers(iterate_object_groups(context.scene))
     held = uuids_held_outside(mine)
-    from .uuid_registry import object_index, resolve_assigned
-    # One walk of the file answers every lookup (a lookup by name walks the
-    # object list); no object is added, removed or renamed below.
+    # UUIDs, not the objects: one may be deleted between two steps.
+    members = []
     with object_index():
         for group in iterate_active_object_groups(context.scene):
             for assigned in group.assigned_objects:
-                obj = resolve_assigned(assigned)
-                if not obj:
-                    continue
-                # A Linked Copy shares its objects: a group of another scene
-                # that still holds this one keeps playing its cache.
-                if held_outside(assigned.uuid, mine, held):
-                    continue
-                if group.object_type == "STATIC":
-                    # UI-op static objects get MESH_CACHE when they're
-                    # animated via move/spin/scale ops; drop it here. Rest-
-                    # pose and fcurve-driven static objects have no cache,
-                    # so cleanup_mesh_cache is a no-op for them.
-                    if obj.type in ("MESH", "CURVE"):
-                        cleanup_mesh_cache(obj)
-                    continue
-                # Clear curve animation (MESH_CACHE + PC2). A Hair Curves
-                # object is cleared the same way: its groom was never
-                # overwritten, so there is no shape to restore afterwards.
-                if obj.type in ("CURVE", "CURVES"):
-                    cleanup_mesh_cache(obj)
-                    continue
-                if obj.type != "MESH":
-                    continue
-                # Remove the output MESH_CACHE modifier and its PC2 file.
-                # Keyframed-pin PC2 caches use a separate key and are left
-                # intact — their playback handler keeps driving the mesh.
+                if resolve_assigned(assigned):
+                    members.append((assigned.uuid, group.object_type == "STATIC"))
+
+    def clear():
+        for index, (uid, static) in enumerate(members):
+            if job is not None:
+                job.progress = index / len(members)
+            yield
+            # A Linked Copy shares its objects: a group of another scene that
+            # still holds this one keeps playing its cache.
+            if held_outside(uid, mine, held):
+                continue
+            obj = get_object_by_uuid(uid)
+            # Mesh and curve: the MESH_CACHE modifier or playback and the PC2
+            # file. UI-op static objects get a MESH_CACHE when they are
+            # animated via move/spin/scale ops; rest-pose and fcurve-driven
+            # ones have none, so for them this does nothing. A Hair Curves
+            # object's groom was never overwritten, so there is no shape to
+            # restore afterwards. Keyframed-pin PC2 caches use a separate key
+            # and are left intact: their playback handler keeps driving the
+            # mesh.
+            if obj is not None and obj.type in (
+                    ("MESH", "CURVE") if static else ("MESH", "CURVE", "CURVES")):
                 cleanup_mesh_cache(obj)
+
+    # One walk of the file a slice answers its lookups (a lookup by name walks
+    # the object list); no object is added, removed or renamed in one.
+    yield from sliced(clear(), object_index)
+
+
+def clear_animation_data(context, move_to_frame: bool = True):
+    """:func:`clear_animation_steps` in one call."""
+    drain(clear_animation_steps(context, move_to_frame))
 
 
 def _iterate_dynamic_objects(scene):
@@ -129,16 +145,15 @@ def _restore_object_geometry(obj, snapshot):
     for spline, spline_snapshot in zip(obj.data.splines, data, strict=False):
         snapshot_type, points = spline_snapshot
         if snapshot_type == "BEZIER":
-            for bp, point in zip(spline.bezier_points, points, strict=False):
-                co, hl, hr, hl_type, hr_type = point
-                bp.co = co
-                bp.handle_left = hl
-                bp.handle_right = hr
-                bp.handle_left_type = hl_type
-                bp.handle_right_type = hr_type
+            write_points(spline.bezier_points, "co", [p[0] for p in points])
+            write_points(spline.bezier_points, "handle_left", [p[1] for p in points])
+            write_points(spline.bezier_points, "handle_right", [p[2] for p in points])
+            set_handle_types(spline, [p[3:] for p in points])
         else:
-            for pt, point in zip(spline.points, points, strict=False):
-                pt.co = point
+            write_points(spline.points, "co", points)
+            if points and len(spline.points):
+                # A bulk write tells nobody.
+                spline.points[0].co = points[0]
 
 
 # Mesh ID-property that records "the current shape in
@@ -172,32 +187,7 @@ def _has_frame_one_geometry_keys(obj):
         return True
     if obj.type == "MESH" and obj.data.get(_FRAME_ONE_MARKER):
         return True
-    if obj.type == "MESH":
-        path_prefixes = ("vertices[",)
-    elif obj.type == "CURVE":
-        path_prefixes = ("splines[",)
-    else:
-        return False
-    # Curves anchor on ``splines[N].co`` fcurves (no heap-corruption
-    # issue at this volume) and a marker-less mesh file may carry the
-    # anchor as a frame-1 keyframe on each pinned vertex's ``co``
-    # fcurve. Both are still recognized so the check is correct on
-    # those layouts; the next ``prepare_animation_targets`` pass on a
-    # marker-less mesh writes the marker, after which this branch
-    # short-circuits above.
-    #
-    # The literal 1 is deliberate and does NOT follow the Starting Frame
-    # setting: this branch only ever reads files saved before the marker
-    # existed, and back then every solve started at frame 1, so 1 is where
-    # their anchor key actually sits.
-    # Only the data-block's own slot counts: an action shared with another
-    # mesh or curve holds that one's anchor keys under its own slot.
-    for fc in get_id_fcurves(obj.data):
-        if not fc.data_path.startswith(path_prefixes):
-            continue
-        if (numpy.rint(keyframe_frames(fc)) == 1).any():
-            return True
-    return False
+    return anchored_by_frame_one_key(obj)
 
 
 def prepare_animation_targets(context):

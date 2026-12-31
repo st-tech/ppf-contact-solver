@@ -6,12 +6,12 @@
 //! Stitch lines on the device (`crate::stitch_line`): the rod's stretch and
 //! bending dispatches over the lines' own edges, properties and materials.
 
-use ppf_cts_compute::{AllocLabel, Device, StagedBuffer};
+use ppf_cts_compute::{Device, StagedBuffer};
 
 use super::fixedcsr::FixedCsr;
 use super::kernels::{RodBendEmbedArgs, RodStretchEmbedArgs};
 use super::scene::{Fatal, FatalResult};
-use super::state::SolverState;
+use super::state::{stage_nonempty, SolverState};
 use crate::data::{DataSet, EdgeParam, EdgeProp, Vec2u, Vec3u, VertexProp};
 
 /// The bends dispatched together: no two of them share a middle vertex.
@@ -35,19 +35,6 @@ pub struct State {
     layers: Vec<Layer>,
     /// The lines carry no slot table, so the kernels search the row.
     no_slots: StagedBuffer<u32>,
-}
-
-fn stage<D: Device, T: ppf_cts_compute::Pod + Default>(
-    device: &mut D,
-    buffer: &mut StagedBuffer<T>,
-    source: &[T],
-    label: &'static str,
-) -> FatalResult<()> {
-    // One element at least, so an empty array still names an allocation.
-    buffer.size(device, source.len().max(1), AllocLabel(label))?;
-    buffer.at()[..source.len()].copy_from_slice(source);
-    buffer.upload(device)?;
-    Ok(())
 }
 
 impl State {
@@ -79,10 +66,10 @@ impl State {
             }
         }
         let flat: Vec<u32> = edge.iter().flat_map(|e| [e[0], e[1]]).collect();
-        stage(device, &mut self.edge, &flat, "stitch_line.edge")?;
-        stage(device, &mut self.prop, prop, "stitch_line.prop")?;
-        stage(device, &mut self.param, param, "stitch_line.param")?;
-        stage(device, &mut self.no_slots, &[], "stitch_line.no_slots")?;
+        stage_nonempty(device, &mut self.edge, &flat, "stitch_line.edge")?;
+        stage_nonempty(device, &mut self.prop, prop, "stitch_line.prop")?;
+        stage_nonempty(device, &mut self.param, param, "stitch_line.param")?;
+        stage_nonempty(device, &mut self.no_slots, &[], "stitch_line.no_slots")?;
 
         let node: &[Vec3u] = super::scene::slice(&data.line_node);
         let pair: &[Vec2u] = super::scene::slice(&data.line_site_edge);
@@ -100,9 +87,9 @@ impl State {
                 v.rest_bend_angle = angle[s];
             }
             let mut staged = Layer { count: nodes.len() / 3, ..Default::default() };
-            stage(device, &mut staged.node, &nodes, "stitch_line.node")?;
-            stage(device, &mut staged.edge, &edges, "stitch_line.site_edge")?;
-            stage(device, &mut staged.vertex, &vertex, "stitch_line.vertex")?;
+            stage_nonempty(device, &mut staged.node, &nodes, "stitch_line.node")?;
+            stage_nonempty(device, &mut staged.edge, &edges, "stitch_line.site_edge")?;
+            stage_nonempty(device, &mut staged.vertex, &vertex, "stitch_line.vertex")?;
             self.layers.push(staged);
         }
         ::log::info!("Stitch lines: {} edges, {} bends", self.count, layer.len());

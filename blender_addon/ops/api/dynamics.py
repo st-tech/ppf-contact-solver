@@ -7,6 +7,7 @@ See :mod:`blender_addon.ops.api` for the package overview.
 
 import bpy  # pyright: ignore
 
+from ...core.compat.api import refuse_retired_param
 from ...models.defaults import SCENE_PARAM_ALIASES
 from ...models.groups import get_addon_data
 from .._api_markers import blender_api
@@ -202,25 +203,6 @@ class _DynParamBuilder:
 # Scene proxy
 # ---------------------------------------------------------------------------
 
-# Scene keys published scripts name that are not settings of this add-on,
-# each with the reason. A force field is evaluated exactly at every vertex,
-# so nothing sizes, spaces, samples or bounds it; a script naming one of
-# these is told so rather than stopped by a bare "not found".
-RETIRED_SCENE_PARAMS = {
-    key: ("force fields are evaluated exactly at every vertex, with no sampled box, "
-          "spacing, time samples or size limit, and an animated or parented field is "
-          "sampled at every solve frame; delete the line")
-    for key in ("force_field_padding", "force_field_spacing",
-                "force_field_time_samples", "force_field_max_mb")
-}
-
-
-def _refuse_retired(key: str) -> None:
-    why = RETIRED_SCENE_PARAMS.get(key)
-    if why is not None:
-        raise AttributeError(f"solver.param.{key} is not a setting: {why}")
-
-
 # [feature] api:_SceneProxy
 @blender_api
 class _SceneProxy:
@@ -273,7 +255,7 @@ class _SceneProxy:
         return _DynParamBuilder(key)
 
     def __setattr__(self, key, value):
-        _refuse_retired(key)
+        refuse_retired_param(key)
         # A datablock (the force field's Collection or script Text) travels
         # by name, and None clears the pointer.
         if isinstance(value, bpy.types.ID):
@@ -306,7 +288,7 @@ class _SceneProxy:
         bpy.ops.zozo_contact_solver.set(key=str(key), value=str(value))
 
     def __getattr__(self, key):
-        _refuse_retired(key)
+        refuse_retired_param(key)
         key = SCENE_PARAM_ALIASES.get(key, key)
         scene = bpy.context.scene
         addon_data = get_addon_data(scene)

@@ -9,6 +9,7 @@ from ...i18n.text import iface_
 
 from ...core.param_introspect import copy_scalar_props
 from ...core.utils import redraw_all_areas
+from ...core.uuid_registry import with_object_index
 from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
 from ...models.groups import invalidate_overlays, unsent_spin_refusal
 from .utils import get_assigned_by_selection_uuid, get_group_from_index
@@ -16,7 +17,7 @@ from ...core.availability import refuse_when_unavailable
 
 # VelocityKeyframe.preview is a per-keyframe viewport toggle, not
 # simulation state — don't shuttle it across objects.
-_VELOCITY_KF_CLIPBOARD_EXCLUDE = frozenset({"preview"})
+_VELOCITY_KF_CLIPBOARD_EXCLUDE = frozenset({"preview", "from_graph"})
 
 
 def _copy_velocity_keyframes_collection(src_kfs, dst_kfs):
@@ -118,7 +119,10 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
     # [feature] prop:OBJECT_OT_RemoveVelocityKeyframe.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
+    # Each group's pulldown lists the file's objects when it is read: in one
+    # ``object_index`` block the reads share one walk.
     @classmethod
+    @with_object_index
     def poll(cls, context):
         from .list_buttons import velocity_rows, some_row_acts
 

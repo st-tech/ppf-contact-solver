@@ -31,7 +31,7 @@ pub(crate) mod summary;
 ///     reports the build that wrote it (`Build::Built`).
 ///   * `summary` while the solver is `Running` / `Saving`.
 ///   * `average_summary` in any non-active state (`Idle` or `Failed`)
-///     when log files exist.
+///     when log files exist and the state reports the build that was run.
 ///   * `rest_easing` while shells of the run, going or ended, have not all
 ///     reached their rest shape.
 ///   * `stitch_gap` once a run of a scene with stitches, going or ended, has
@@ -112,7 +112,10 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
                 );
                 m.insert("summary".into(), Value::Object(live));
             }
-            _ => {
+            // The logs outlive the run they time. Over a new upload, or a
+            // build that runs or failed, they would be read as timings of a
+            // scene that was never run.
+            _ if state.build == Build::Built => {
                 let pairs = summary::average_summary_pairs(&config.log_filenames);
                 let data_dir = session_data_dir(&PathBuf::from(&state.root));
                 let avg = summary::build_average_summary(&data_dir, &pairs);
@@ -120,6 +123,7 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
                     m.insert("average_summary".into(), Value::Object(avg));
                 }
             }
+            _ => {}
         }
     }
 
@@ -639,6 +643,29 @@ mod tests {
         assert!(avg.contains_key("time-per-frame"));
         // No live `summary` when idle.
         assert!(!r.as_object().unwrap().contains_key("summary"));
+    }
+
+    #[test]
+    fn average_summary_is_omitted_beside_a_build_that_was_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("session").join("output").join("data");
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("tpf.out"), "0 1000\n").unwrap();
+        let cfg = EngineConfig {
+            log_filenames: vec![("time-per-frame".into(), "tpf.out".into())],
+            ..Default::default()
+        };
+        for build in [Build::None, Build::Building, Build::Failed] {
+            let s = ServerState {
+                root: dir.path().to_string_lossy().into_owned(),
+                data: Data::Uploaded,
+                build,
+                solver: Solver::Idle,
+                ..Default::default()
+            };
+            let r = build_response(&s, &cfg);
+            assert!(!r.as_object().unwrap().contains_key("average_summary"));
+        }
     }
 
     #[test]

@@ -24,6 +24,9 @@
 #      once, not once for every object of its group.
 #   F. previews_are_built_from_arrays: velocity and arrow overlays hand the
 #      GPU arrays, with one triangle per fanned face corner.
+#   G. a_sewn_piece_is_read_once: the stitch lines read a piece once however many
+#      pairs it is in, make their triangles in one go, and the line of held edges
+#      looks at no piece that nothing holds.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -128,6 +131,7 @@ try:
     bpy.context.view_layer.update()
     redraw()
     counted(pins, "_vertex_group_members")
+    pins._object_dots.clear()
     state.overlay_version += 1
     redraw()
     first = counts.pop("_vertex_group_members", 0)
@@ -306,6 +310,7 @@ try:
     # ----- E -----
     real_resolve_pin = counted(uuids, "resolve_pin")
     counts.clear()
+    pins._object_dots.clear()
     pins._build_pin_data(scene, bpy.context.evaluated_depsgraph_get())
     resolved = counts.pop("resolve_pin", 0)
     uuids.resolve_pin = real_resolve_pin
@@ -352,6 +357,32 @@ try:
           fill_arrays and arrows == [("ndarray", 30 * pinned)],
           {"fills": len(fills), "faces": faces, "arrows": arrows,
            "pinned": pinned})
+
+    # ----- G -----
+    seams = __import__(pkg + ".mesh_ops.seam_ops", fromlist=["add_seam"])
+    hold_ops = __import__(pkg + ".mesh_ops.hold_ops", fromlist=["slots"])
+    chain = [grid("Sewn%d" % i, (i * 2.1, -6.0, 0.0)) for i in range(4)]
+    for ob in chain:
+        cloth.add(ob.name)
+    bpy.context.view_layer.update()
+    side = round(len(chain[0].data.vertices) ** 0.5)
+    right = [j * side + side - 1 for j in range(side)]
+    left = [j * side for j in range(side)]
+    for one, other in zip(chain, chain[1:]):
+        seams.add_seam(scene, one, right, other, left)
+    names = ("_overlay_object_points", "_segment_tris")
+    real = [counted(pins, name) for name in names] + [counted(hold_ops, "slots")]
+    counts.clear()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    _batches, dots = pins._build_snap_batches(scene, depsgraph)
+    pins._build_hold_batches(scene, depsgraph, state.overlay_version)
+    seen = dict(counts)
+    for name, was in zip(names, real):
+        setattr(pins, name, was)
+    hold_ops.slots = real[2]
+    check("G_a_sewn_piece_is_read_once",
+          seen == {"_overlay_object_points": len(chain), "_segment_tris": 1},
+          {"counts": seen, "pieces": len(chain), "pairs": len(chain) - 1})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

@@ -17,8 +17,11 @@ from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.bvhtree import BVHTree  # pyright: ignore
 from ...core.availability import refuse_when_unavailable
+from ...core.op_reports import told
 from ...core.selection import active_object
-from .utils import dialog_target_changed
+from ...core.stepped import drain, in_thread
+from ...core.stepped_op import SteppedOperator
+from .utils import dialog_target_changed, unregister_classes
 
 
 # Poisson-disk seeding constants. Grains are placed by blue-noise elimination
@@ -33,19 +36,72 @@ from .utils import dialog_target_changed
 POISSON_MARGIN = 0.05
 CAND_PER_CELL = 2.5
 MAX_CANDIDATES = 2_500_000
-# The conversion runs on Blender's main thread, so its size is refused before
-# any work. A unit cube at the schema minimum radius asks for 2.4 million
-# grains and holds Blender for seconds; a larger box at that radius exhausts
-# memory. The cap is on the estimated grain count (about 1.41 / r_min^3 per
+# The size is refused before any work. A unit cube at the schema minimum radius
+# asks for 2.4 million grains and minutes of work; a larger box at that radius
+# exhausts memory. The cap is on the estimated grain count (about 1.41 / r_min^3 per
 # unit of volume, the densest packing) and on the cells along one axis. The
 # largest scene in the repo (the Sand examples and scenarios) holds ten
 # thousand grains; the cap sits a hundred times above that and below the
-# point where one conversion blocks Blender for tens of seconds.
+# point where a script waits minutes for one conversion.
 MAX_GRAINS = 1_000_000
 MAX_AXIS_CELLS = 1_000_000
+# Points handled between two yields, and the most in one search tree: balancing
+# a tree is a single call that grows with it (30 ms for 100,000 points).
+_STEP_POINTS = 1024
+_TREE_POINTS = 50_000
+
+
+class _Neighbors:
+    """The candidates within a distance of a point, from search trees over
+    slabs of them along the longest axis, each small enough to be balanced
+    between two redraws. They find what one tree over all of them finds."""
+
+    def __init__(self, points):
+        self._points = points
+        self._trees = []  # (lowest, highest coordinate along the axis, tree)
+        self._axis = 0
+
+    def build_steps(self):
+        from mathutils.kdtree import KDTree
+
+        points = self._points
+        if not len(points):
+            return
+        self._axis = int(np.argmax(np.ptp(points, axis=0)))
+        along = points[:, self._axis]
+        order = yield from in_thread(lambda: np.argsort(along, kind="stable"), len(points))
+        for start in range(0, len(order), _TREE_POINTS):
+            slab = order[start:start + _TREE_POINTS]
+            ends = along[slab[0]], along[slab[-1]]
+            # Balancing takes the square of the count on points in sorted order.
+            slab = np.random.default_rng(0).permutation(slab)
+            tree = KDTree(len(slab))
+            for at in range(0, len(slab), _STEP_POINTS):
+                part = slab[at:at + _STEP_POINTS]
+                for index, co in zip(part.tolist(), points[part].tolist()):
+                    tree.insert(co, index)
+                yield
+            tree.balance()
+            self._trees.append((float(ends[0]), float(ends[1]), tree))
+            yield
+
+    def within(self, co, distance):
+        """The index of every candidate within *distance* of *co*."""
+        # A little past the distance: each tree decides in single precision.
+        reach = distance * 1.001
+        at = co[self._axis]
+        for low, high, tree in self._trees:
+            if low - reach <= at <= high + reach:
+                for _co, index, _distance in tree.find_range(co, distance):
+                    yield index
 
 
 def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
+    """:func:`seed_steps` in one call."""
+    return drain(seed_steps(obj, radius, extra_spacing, rng_seed))
+
+
+def seed_steps(obj, radius, extra_spacing, rng_seed=0, job=None):
     """Fill ``obj`` with non-overlapping grains of ``radius`` at a chosen spacing.
 
     Grains are placed by Poisson-disk (blue-noise) elimination with a minimum
@@ -96,10 +152,12 @@ def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
     sign = -1.0 if (far - loc).dot(nrm) < 0 else 1.0
     fn = bvh.find_nearest
 
-    def inside_mask(pts):
+    def inside_steps(pts):
         """BVH sign test + erosion: keep grains whose whole sphere is inside."""
         keep = np.zeros(len(pts), bool)
         for i in range(len(pts)):
+            if i % _STEP_POINTS == 0:
+                yield
             p = pts[i]
             lc, nr, ix, dd = fn((float(p[0]), float(p[1]), float(p[2])))
             if lc is None:
@@ -121,50 +179,56 @@ def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
     # (far fewer than random dart-throwing needs for the same fill).
     g = r_min / CAND_PER_CELL
     axes = [np.arange(mn[i] + 0.5 * g, mx[i], g) for i in range(3)]
-    # The cells are drawn by index and only those drawn are built: a radius
-    # small against the box asks for more cells than memory holds, and the cap
-    # has to apply before any of them exists.
     shape = tuple(len(axis) for axis in axes)
     total = shape[0] * shape[1] * shape[2]
-    picked = (
-        rng.choice(total, MAX_CANDIDATES, replace=False)
-        if total > MAX_CANDIDATES
-        else np.arange(total)
-    )
-    cells = np.unravel_index(picked, shape) if total else (picked,) * 3
-    cand = np.stack(
-        [axis[cell] for axis, cell in zip(axes, cells, strict=True)], 1
-    ).astype(np.float32)
-    cand += (rng.random(cand.shape, np.float32) - 0.5) * g
+
+    def candidates():
+        # The cells are drawn by index and only those drawn are built: a radius
+        # small against the box asks for more cells than memory holds, and the
+        # cap has to apply before any of them exists.
+        picked = (
+            rng.choice(total, MAX_CANDIDATES, replace=False)
+            if total > MAX_CANDIDATES
+            else np.arange(total)
+        )
+        cells = np.unravel_index(picked, shape) if total else (picked,) * 3
+        cand = np.stack(
+            [axis[cell] for axis, cell in zip(axes, cells, strict=True)], 1
+        ).astype(np.float32)
+        cand += (rng.random(cand.shape, np.float32) - 0.5) * g
+        return cand, rng.permutation(len(cand))
+
+    yield
+    cand, visits = yield from in_thread(candidates, total)
 
     # Poisson-disk elimination: visit candidates in random order; keep one only
     # if no already-kept candidate lies within r_min, and reject every
     # undecided candidate inside its r_min ball. The kept set is a blue-noise
     # sample with guaranteed minimum separation r_min. mathutils' KD-tree does
     # the neighbor search in C so the Python loop is one pass over the candidates.
-    from mathutils.kdtree import KDTree
-
     n_cand = len(cand)
-    kd = KDTree(n_cand)
-    for i in range(n_cand):
-        kd.insert((float(cand[i, 0]), float(cand[i, 1]), float(cand[i, 2])), i)
-    kd.balance()
+    neighbors = _Neighbors(cand)
+    yield from neighbors.build_steps()
 
     state = np.zeros(n_cand, np.int8)  # 0 undecided, 1 kept, -1 rejected
     kept = []
-    for i in rng.permutation(n_cand):
-        if state[i]:
-            continue
-        state[i] = 1
-        kept.append(int(i))
-        for _co, j, _d in kd.find_range(
-            (float(cand[i, 0]), float(cand[i, 1]), float(cand[i, 2])), r_min
-        ):
-            if state[j] == 0:
-                state[j] = -1
+    for start in range(0, n_cand, _STEP_POINTS):
+        if job is not None:
+            job.progress = 0.9 * start / n_cand
+        for i in visits[start:start + _STEP_POINTS].tolist():
+            if state[i]:
+                continue
+            state[i] = 1
+            kept.append(i)
+            if len(kept) % 64 == 0:
+                yield
+            for j in neighbors.within(cand[i].tolist(), r_min):
+                if state[j] == 0:
+                    state[j] = -1
+        yield
     pts = cand[kept]
 
-    pts = pts[inside_mask(pts)]
+    pts = pts[(yield from inside_steps(pts))]
     # Map the world-space seed points back to local so obj.data stores local
     # vertices; the encoder re-applies obj.matrix_world to recover the exact
     # world positions (with their guaranteed >= r_min world separation).
@@ -246,19 +310,24 @@ def _build_particle_mesh_node_group(grain_radius, material):
 
 
 def build_and_commit_particle_mesh(obj, radius, extra_spacing=0.0, rng_seed=0):
+    """:func:`particle_mesh_steps` in one call."""
+    return drain(particle_mesh_steps(obj, radius, extra_spacing, rng_seed))
+
+
+def particle_mesh_steps(obj, radius, extra_spacing=0.0, rng_seed=0, job=None):
     """Seed grains inside ``obj`` and commit the particle-mesh representation.
 
-    Headless-callable (no operator context, no dialog): the test rig calls
-    this directly. ``radius`` is the user-chosen grain radius and the single
+    ``radius`` is the user-chosen grain radius and the single
     locked source of truth for both the rendered sphere and the contact skin;
     ``extra_spacing`` is the gap added beyond touching (0 = densest). The grain
     count is whatever fills the volume at that separation. Replaces ``obj.data``
     with a faceless mesh of N loose vertices, adds the "Particle Mesh"
     geometry-nodes modifier, and stamps the ``particle_mesh`` /
     ``seed_count`` / ``grain_radius`` custom properties. Returns N. When no
-    grain fits, returns 0 and writes nothing.
+    grain fits, returns 0 and writes nothing. Everything is written in the
+    last step, so a canceled run leaves the object as it was.
     """
-    cloud, _stats = seed_inside_eroded(obj, radius, extra_spacing, rng_seed)
+    cloud, _stats = yield from seed_steps(obj, radius, extra_spacing, rng_seed, job)
     if not len(cloud):
         return 0
     grain_radius = float(radius)
@@ -316,6 +385,8 @@ def build_and_commit_particle_mesh(obj, radius, extra_spacing=0.0, rng_seed=0):
     # The group this object's own modifier used before, when nothing else does.
     if previous_group is not None and previous_group is not ng and previous_group.users == 0:
         bpy.data.node_groups.remove(previous_group)
+    if job is not None:
+        job.wrote = True
     return n
 
 
@@ -392,7 +463,7 @@ def particle_mesh_refusal(obj, grain_radius=None, extra_spacing=0.0):
 # [node] action.convert_to_particle_mesh
 # [feature] op:ppf.convert_to_particle_mesh
 @refuse_when_unavailable
-class OBJECT_OT_ConvertToParticleMesh(Operator):
+class OBJECT_OT_ConvertToParticleMesh(SteppedOperator, Operator):
     """Replace this solid mesh with a faceless cloud of loose vertices
     (grain centers) plus a render-only Particle Mesh modifier. Destructive:
     the original faces are discarded."""
@@ -446,8 +517,9 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         return _is_convertible_solid_mesh(active_object(context)) and poll_mesh_edit(cls)
 
     def invoke(self, context, event):
+        self._from_ui = True
         self.opened_for = str(active_object(context).session_uid)
-        return context.window_manager.invoke_props_dialog(self)
+        return context.window_manager.invoke_props_dialog(self, width=480)
 
     def draw(self, context):
         layout = self.layout
@@ -466,7 +538,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         # [feature] hint:OBJECT_OT_ConvertToParticleMesh.and_replaced_by_a_loose_vertex
         warn.label(text="and replaced by a loose-vertex particle cloud.")
 
-    def execute(self, context):
+    def steps(self, context, job):
         obj = active_object(context)
         if dialog_target_changed(self, str(obj.session_uid) if obj else "none"):
             return {"CANCELLED"}
@@ -479,12 +551,12 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
-        n = build_and_commit_particle_mesh(
-            obj, self.grain_radius, self.extra_spacing, rng_seed=self.rng
+        n = yield from particle_mesh_steps(
+            obj, self.grain_radius, self.extra_spacing, rng_seed=self.rng, job=job
         )
         if n < 1:
             # [feature] msg:OBJECT_OT_ConvertToParticleMesh.no_grains_fit_reduce_the_grain
-            self.report(
+            told(self).report(
                 {"ERROR"},
                 iface_("No grains fit; reduce the grain radius or the extra spacing"),
             )
@@ -506,5 +578,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

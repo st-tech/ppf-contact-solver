@@ -140,6 +140,9 @@ pub fn analyze_solver_error(log_lines: &[String], err_lines: &[String]) -> Optio
         let lower = lower.trim();
         for (pat, msg) in ERROR_PATTERNS {
             if lower.contains(pat) {
+                if *pat == "### intersection detected" {
+                    return Some(with_crossing_pair(msg, &all));
+                }
                 return Some((*msg).to_string());
             }
         }
@@ -165,6 +168,25 @@ pub fn analyze_solver_error(log_lines: &[String], err_lines: &[String]) -> Optio
         }
     }
     None
+}
+
+/// `msg` with the crossing pair the solver named (`intersecting: A and B,
+/// near (..)`), when it named one.
+fn with_crossing_pair(msg: &str, lines: &[&str]) -> String {
+    let Some(pair) = lines
+        .iter()
+        .find_map(|line| line.trim().strip_prefix("intersecting: "))
+    else {
+        return msg.to_string();
+    };
+    let mut text = format!("{msg}: {pair}");
+    let elements = pair.split(", near ").next().unwrap_or(pair);
+    if let Some((a, b)) = elements.split_once(" and ") {
+        if a == b {
+            text.push_str(". Both are the same element: it is listed twice in its mesh");
+        }
+    }
+    text
 }
 
 // ---------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from ...core.direction_pairs import (
 from ...core.grain import degrees as grain_degrees
 from ...core.selected_row import selected_row
 from ..deferred import Press
+from ..tool_steps import run_steps_over_redraws
 from ...models.collection_utils import index_range, safe_update_index, sort_keyframes_by_frame
 from ...models.defaults import MAX_COLLISION_WINDOWS
 from ..decorators import (
@@ -60,11 +61,11 @@ def _resolve_assigned(group_uuid: str, object_name: str):
 
 def _resolve_pin(group, vertex_group_identifier: str):
     """Locate a pin in a group by identifier. Returns (pin_item, obj_uuid, vg_name)."""
-    from ...models.groups import decode_vertex_group_identifier
-    from ...core.uuid_registry import get_object_uuid
+    from ...models.groups import pin_index_of
+    from ...core.uuid_registry import get_object_uuid, object_named
 
     obj_name, vg_name = _parse_pin_identifier(vertex_group_identifier)
-    obj = bpy.data.objects.get(obj_name)
+    obj = object_named(obj_name)
     if not obj:
         raise MCPError(f"Object '{obj_name}' not found in scene")
     obj_uuid = get_object_uuid(obj)
@@ -74,13 +75,10 @@ def _resolve_pin(group, vertex_group_identifier: str):
         raise MCPError(_unidentified_reason(obj_name, group.uuid))
 
     from .group import _sync_pin_names
-    _sync_pin_names(group)
-    for item in group.pin_vertex_groups:
-        if item.object_uuid != obj_uuid:
-            continue
-        _, item_vg = decode_vertex_group_identifier(item.name)
-        if item_vg == vg_name:
-            return item, obj_uuid, vg_name
+    _sync_pin_names(group, obj_uuid)
+    index = pin_index_of(group, obj, obj_uuid, vg_name)
+    if index >= 0:
+        return group.pin_vertex_groups[index], obj_uuid, vg_name
     raise MCPError(
         f"Pin '{obj_name}::{vg_name}' not found in group {group.uuid}"
     )
@@ -2432,8 +2430,9 @@ def _static_ops_warnings(object_name: str) -> list[str]:
     an object's static ops."""
     from ...core.pc2 import has_static_deform_animation
     from ...core.utils import has_transform_fcurves
+    from ...core.uuid_registry import object_named
 
-    obj = bpy.data.objects.get(object_name)
+    obj = object_named(object_name)
     if has_static_deform_animation(obj):
         return [
             f"'{object_name}' has a captured deformation cache, so its static "
@@ -3774,8 +3773,8 @@ def convert_to_particle_mesh(
         rng_seed: Poisson-disk seed for a repeatable cloud.
     """
     from ...ui.dynamics.sand_ops import (
-        build_and_commit_particle_mesh,
         particle_mesh_refusal,
+        particle_mesh_steps,
     )
 
     obj = bpy.data.objects.get(object_name)
@@ -3829,8 +3828,10 @@ def convert_to_particle_mesh(
             "converted from the panel; nothing was changed."
         )
 
-    n = build_and_commit_particle_mesh(
-        obj, grain_radius, extra_spacing, rng_seed=rng_seed
+    n = yield from run_steps_over_redraws(
+        "Convert To Solid Particle Mesh",
+        lambda job, _seconds: particle_mesh_steps(
+            obj, grain_radius, extra_spacing, rng_seed=rng_seed, job=job),
     )
     if n < 1:
         raise MCPError(

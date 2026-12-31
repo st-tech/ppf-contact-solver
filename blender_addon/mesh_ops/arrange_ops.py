@@ -266,14 +266,12 @@ def _arrange_at_start_steps(context, job, objects, collider, clearance, layers):
     from ..core.encoder.params import object_contact_lengths
     from ..core.pattern import EASE_IN_LIMIT, PatternError, assigned_pattern
     from ..core.transform import world_matrix
-    from ..core.utils import vertex_group_reads
-    from ..models.groups import get_addon_data
+    from ..models.groups import get_addon_data, member_index
     from ..models.material_maps import eases_in
 
     scene = context.scene
     state = get_addon_data(scene).state
-    with vertex_group_reads():
-        everything = start_check._pieces(context, state, [])
+    everything = yield from start_check._piece_steps(context, state, [])
     named = {p.obj.name: p for p in everything}
     objects, collider, layers = _names(objects), _names(collider), _names(layers)
     for name in (*objects, *collider, *layers):
@@ -329,9 +327,13 @@ def _arrange_at_start_steps(context, job, objects, collider, clearance, layers):
             asked=p.obj.name in objects))
     base = np.concatenate([[0], np.cumsum([len(p.points) for p in cloth])])
     owner = np.repeat(np.arange(len(cloth)), np.diff(base))
+    yield
     welded = start_check._welds(context, state, cloth, base)
-    ties = _ties(scene, state, {p.uuid: k for k, p in enumerate(cloth)}, base,
-                 np.concatenate([g.rest for g in given]), owner, welded)
+    yield
+    with member_index():
+        ties = _ties(scene, state, {p.uuid: k for k, p in enumerate(cloth)}, base,
+                     np.concatenate([g.rest for g in given]), owner, welded)
+    yield
     tri = np.concatenate([p.tri + b for p, b in zip(cloth, base)])
     split = _split_as_drawn(cloth, base, tri)
     order = [layers.index(p.obj.name) if p.obj.name in layers else None for p in cloth]
@@ -586,6 +588,15 @@ class OBJECT_OT_TailorArrange(SteppedOperator, Operator):
         return {"FINISHED"}
 
 
+def _can_reach(points, move, corners) -> np.ndarray:
+    """Which of *points* can meet the triangles *corners* on their way by the
+    vector *move*: those whose way enters the box round them."""
+    low, high = corners.reshape(-1, 3).min(axis=0), corners.reshape(-1, 3).max(axis=0)
+    slack = 1e-5 + 1e-5 * float(max(np.abs(low).max(), np.abs(high).max(), np.abs(points).max(initial=0.0)))
+    first, last = np.minimum(points, points + move), np.maximum(points, points + move)
+    return ((last >= low - slack) & (first <= high + slack)).all(axis=1)
+
+
 def figure_in_the_way(context, piece, move) -> bool:
     """Whether a Static object lies in the way of *piece* moved by *move*, a
     vector in Blender's world."""
@@ -603,12 +614,16 @@ def figure_in_the_way(context, piece, move) -> bool:
     with vertex_group_reads():
         everything = start_check._pieces(context, get_addon_data(context.scene).state, [])
     way = Vector(_swap_axes(move / far))
-    points = [p.points.tolist() for p in everything if p.obj == piece]
+    move_there = np.array(way) * far
+    points = [np.asarray(p.points) for p in everything if p.obj == piece]
     for solid in everything:
         if solid.group.object_type != "STATIC" or not len(solid.tri):
             continue
+        rows = [row for rows in points for row in rows[_can_reach(rows, move_there, solid.points[solid.tri])].tolist()]
+        if not rows:
+            continue
         tree = BVHTree.FromPolygons(solid.points.tolist(), solid.tri.tolist())
-        if any(tree.ray_cast(p, way, far)[0] is not None for rows in points for p in rows):
+        if any(tree.ray_cast(p, way, far)[0] is not None for p in rows):
             return True
     return False
 

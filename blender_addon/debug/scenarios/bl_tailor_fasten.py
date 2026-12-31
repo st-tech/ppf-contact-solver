@@ -935,7 +935,7 @@ try:
 
     cls = ops.OBJECT_OT_TailorFasten
     done = []
-    Fake = type("Fake", (), {"modal": cls.modal, "_beside": cls._beside})
+    Fake = type("Fake", (), {"modal": cls.modal, "_beside": cls._beside, "_hover": cls._hover, "_nodes": None})
     op = Fake()
     op._leave = lambda: done.append("left")
     op._put_back = lambda context: done.append("put back")

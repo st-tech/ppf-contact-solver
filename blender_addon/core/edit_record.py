@@ -13,6 +13,8 @@ import hashlib
 
 import numpy as np
 
+from .numpy_mesh_utils import loop_vertex_indices
+
 # session_uid of an object -> (what its digest was read from, the digest).
 _digests: dict = {}
 
@@ -33,9 +35,11 @@ def _placement(obj) -> bytes:
     rows = []
     while obj is not None:
         if not _is_animated(obj):
-            rows += [value for row in obj.matrix_basis for value in row]
+            # In one go: value by value was half of the check of 2000 objects,
+            # which the Run button makes at every redraw.
+            rows.append(np.array(obj.matrix_basis, dtype=np.float32).tobytes())
         obj = obj.parent
-    return np.array(rows, dtype=np.float32).tobytes()
+    return b"".join(rows)
 
 
 def _shape(mesh) -> str:
@@ -48,8 +52,14 @@ def _shape(mesh) -> str:
         found.update(values.tobytes())
 
     add(mesh.vertices, "co", 3 * len(mesh.vertices), np.float32)
-    add(mesh.loops, "vertex_index", len(mesh.loops), np.int32)
-    add(mesh.polygons, "loop_total", len(mesh.polygons), np.int32)
+    # The corners and the face sizes, the bytes ``loops.vertex_index`` and
+    # ``polygons.loop_total`` hand out one element at a time (90 ms on a mesh
+    # of a million triangles), from the layers those are stored in.
+    found.update(loop_vertex_indices(mesh).tobytes())
+    starts = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", starts)
+    ends = np.full(1, len(mesh.loops), dtype=np.int32)
+    found.update(np.diff(starts, append=ends).tobytes())
     keys = mesh.shape_keys
     if keys is not None:
         for block in keys.key_blocks:
@@ -80,15 +90,18 @@ def digests(scene) -> dict:
     solves (``numpy_mesh_utils.SOLVED_FOLDS``)."""
     from ..models.groups import iterate_active_object_groups
     from .numpy_mesh_utils import folds_names
-    from .uuid_registry import get_object_by_uuid
+    from .uuid_registry import get_object_by_uuid, object_index
 
     out = {}
-    for group in iterate_active_object_groups(scene):
-        for assigned in group.assigned_objects:
-            obj = get_object_by_uuid(assigned.uuid) if assigned.included and assigned.uuid else None
-            if obj is not None:
-                folds = folds_names(obj.data)[0] if obj.type == "MESH" else ""
-                out[assigned.uuid] = [obj.name, _digest(obj), folds]
+    # The Run button asks this at every redraw: a lookup per object walked the
+    # file's object list, which grew with the square of the objects.
+    with object_index():
+        for group in iterate_active_object_groups(scene):
+            for assigned in group.assigned_objects:
+                obj = get_object_by_uuid(assigned.uuid) if assigned.included and assigned.uuid else None
+                if obj is not None:
+                    folds = folds_names(obj.data)[0] if obj.type == "MESH" else ""
+                    out[assigned.uuid] = [obj.name, _digest(obj), folds]
     return out
 
 

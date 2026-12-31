@@ -14,10 +14,11 @@ from mathutils import Vector, kdtree  # pyright: ignore
 
 from ..core import stitch_cache
 from ..models.collection_utils import find_merge_pair_index
-from ..models.groups import get_addon_data, iterate_active_object_groups, pair_supports_cross_stitch
+from ..models.groups import get_addon_data, iterate_active_object_groups, member_memo, member_row, member_rows, pair_supports_cross_stitch
 from ..core.uuid_registry import with_object_index
 from ..ui.state import get_snap_objects
 from ..core.availability import refuse_when_unavailable
+from ..core.selected_row import name_key
 from ..core.selection import active_object
 from ..core.stepped import Job, drain
 from ..core.op_reports import told
@@ -37,14 +38,8 @@ _ANCHOR_CHUNK = 500
 
 def _get_group_type_by_obj(scene, obj):
     from ..core.uuid_registry import get_object_uuid
-    uid = get_object_uuid(obj)
-    if not uid:
-        return None
-    for group in iterate_active_object_groups(scene):
-        for assigned in group.assigned_objects:
-            if assigned.uuid == uid:
-                return group.object_type
-    return None
+    group, _row = member_row(scene, get_object_uuid(obj))
+    return group.object_type if group is not None else None
 
 
 def _get_snap_points(scene, obj):
@@ -99,9 +94,10 @@ def _shipped_world_point_steps(scene, obj):
     return points
 
 
-def _shipped_local_positions(scene, obj):
+def _shipped_local_positions(scene, obj, synced=False):
     """``(N, 3)`` local positions of the pose the encoder ships, or None where
-    no evaluation keeps the vertex count (then the rest positions stand)."""
+    no evaluation keeps the vertex count (then the rest positions stand).
+    *synced*: ``eval_deform_local_positions``."""
     from ..core.pc2 import display_only_modifier_names
     from ..core.utils import eval_deform_local_positions
 
@@ -110,16 +106,17 @@ def _shipped_local_positions(scene, obj):
         exclude_modifier_names=display_only_modifier_names(
             obj, _get_group_type_by_obj(scene, obj),
         ),
+        synced=synced,
     )
 
 
-def _shipped_world_array(scene, obj):
+def _shipped_world_array(scene, obj, synced=False):
     """``_shipped_world_points`` of a mesh as an ``(N, 3)`` float64 array,
     computed with numpy, bit for bit what ``matrix_world @ co`` gives: the
     products in float32, the sum in float64, the result rounded to float32."""
     import numpy as np
 
-    local = _shipped_local_positions(scene, obj)
+    local = _shipped_local_positions(scene, obj, synced)
     if local is None:
         vertices = obj.data.vertices
         local = np.empty(len(vertices) * 3, dtype=np.float32)
@@ -158,14 +155,14 @@ def _get_pair_contact_gaps(scene, obj_a, obj_b):
     from ..core.uuid_registry import get_object_uuid
     uid_a = get_object_uuid(obj_a)
     uid_b = get_object_uuid(obj_b)
-    gap_a = gap_b = 0.0
-    for group in iterate_active_object_groups(scene):
-        for assigned in group.assigned_objects:
-            if uid_a and assigned.uuid == uid_a:
-                gap_a = sum(object_contact_lengths(group, assigned))
-            elif uid_b and assigned.uuid == uid_b:
-                gap_b = sum(object_contact_lengths(group, assigned))
-    return gap_a, gap_b
+
+    def gap_of(uid):
+        rows = list(member_rows(scene, uid))
+        return sum(object_contact_lengths(*rows[-1])) if rows else 0.0
+
+    gap_a = member_memo(("contact gap", scene.session_uid, uid_a), lambda: gap_of(uid_a))
+    # An object paired with itself has its gap once.
+    return gap_a, 0.0 if uid_a == uid_b else member_memo(("contact gap", scene.session_uid, uid_b), lambda: gap_of(uid_b))
 
 
 def _apply_world_translation(obj, world_translation):
@@ -937,6 +934,10 @@ class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
         if _frame_job_running(cls):
             return False
         state = get_addon_data(context.scene).state
+        # With nothing chosen, which is how it mostly is, no list is read.
+        if any(state.get(name_key(prop)) in (None, "", "NONE")
+               for prop in ("snap_object_a", "snap_object_b")):
+            return False
         return (
             state.snap_object_a != "NONE"
             and state.snap_object_b != "NONE"

@@ -11,12 +11,14 @@ from typing import Literal
 
 import bpy  # pyright: ignore
 
-from ._press import activate, press
+from ...core.uuid_registry import object_named
+from ._press import press_on
 from ..decorators import MCPError, mcp_handler
+from ..tool_steps import run_steps_over_redraws
 
 
 def _mesh(name: str):
-    obj = bpy.data.objects.get(name)
+    obj = object_named(name)
     if obj is None:
         raise MCPError(f"Object '{name}' not found in scene")
     if obj.type != "MESH":
@@ -99,7 +101,11 @@ def add_stitch_line(
         object_name, points, curve_name, edges, closed=bool(closed), name=name, preset=preset,
         stretch=stretch, bend=bend, shorten=shorten,
         color=color)
-    item, count = _call(_ops().add_line, *args, **values)
+    try:
+        item, count = yield from run_steps_over_redraws(
+            "Draw Stitch Line", lambda *_run: _ops().add_line_steps(*args, **values))
+    except ValueError as exc:
+        raise MCPError(str(exc)) from None
     obj = args[1]
     return {
         "message": f"Added stitch line '{item.name}' to {obj.name}: {count} edges",
@@ -205,7 +211,6 @@ def select_stitch_line(object_name: str, line: str):
     index = next((i for i, item in enumerate(obj.ppf_stitch_lines) if item.name == line), None)
     if index is None:
         raise MCPError(f"'{object_name}' has no stitch line '{line}'; see list_stitch_lines")
-    activate(obj)
     with hearing() as said:
-        press(bpy.ops.object.stitch_line_select, said, "The line could not be selected", index=index)
+        press_on(obj, bpy.ops.object.stitch_line_select, said, "The line could not be selected", index=index)
     return {"message": f"Selected stitch line '{line}' of '{object_name}'"}

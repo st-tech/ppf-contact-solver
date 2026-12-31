@@ -152,6 +152,11 @@ class Facts:
             shown = _unshared({
                 arg: {**_presentation(prop), **({"label": _ARGUMENT_LABELS[arg]} if arg in _ARGUMENT_LABELS else {})}
                 for arg, prop in tool_bindings(name, func).items()})
+            defaults = info["schema"]["inputSchema"]["properties"]
+            for arg, prop in tool_bindings(name, func).items():
+                # Where the tool says no default, the panel's property does.
+                if prop.type in ("FLOAT", "INT", "BOOLEAN") and defaults.get(arg, {}).get("default") is None:
+                    shown[arg] = {**shown[arg], "start": _default_of(prop)}
             for arg, row in shown.items():
                 properties = schema["inputSchema"]["properties"]
                 if arg in properties:
@@ -256,12 +261,12 @@ class Facts:
     def subgraph(self, name: str) -> dict:
         from .catalog import Socket
         from .graph import interface
-        from .tree import find_tree, raw_graph
+        from .tree import find_tree, interface_rows
 
         tree = find_tree(name)
         if tree is None:
             return {"inputs": [], "outputs": []}
-        sides = interface(raw_graph(tree))
+        sides = interface({"nodes": interface_rows(tree)})
         return {side: [Socket(n, kind, default) for n, kind, default in rows] for side, rows in sides.items()}
 
 

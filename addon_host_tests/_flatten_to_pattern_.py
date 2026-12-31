@@ -97,3 +97,48 @@ def test_a_sliver_the_pattern_cannot_read_is_refused():
     with pytest.raises(F.FlattenError) as found:
         F.flatten(points, np.array([[0, 1, 2], [0, 2, 3]]))
     assert found.value.why == "degenerate"
+
+
+def _bumps(n):
+    return _grid(n, n, lambda u, v: (0.6 * u, 0.6 * v, 0.1 * np.sin(2.4 * u) * np.cos(1.8 * v)))
+
+
+def test_the_factored_matrix_solves_the_system():
+    points, tri = _bumps(12)
+    count = len(points)
+    edges = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    rng = np.random.default_rng(1)
+    rows, cols, values = F._laplacian(edges, rng.uniform(0.1, 2.0, len(edges)))
+    held = np.array([5, 40])
+    # Skew, imaginary and small, as the area of the outline is.
+    twist = 1e-3j * np.ones(len(edges))
+    for more in ((), (edges[:, 0], edges[:, 1], twist, -twist)):
+        r, c, v = rows, cols, values
+        if more:
+            r, c = np.concatenate([rows, more[0], more[1]]), np.concatenate([cols, more[1], more[0]])
+            v = np.concatenate([values, more[2], more[3]])
+        full = np.zeros((count, count), dtype=v.dtype)
+        np.add.at(full, (r, c), v)
+        rhs = rng.normal(size=(count, 2)).astype(v.dtype)
+        given = rng.normal(size=(count, 2)).astype(v.dtype)
+        got = F.drain(F._Direct.steps(F._levels(tri, count, 0), r, c, v, held)).solve(rhs, given)
+        assert np.allclose(got[held], given[held])
+        free = np.setdiff1d(np.arange(count), held)
+        assert np.allclose((full @ got)[free], rhs[free], atol=1e-9)
+
+
+def test_what_is_kept_between_two_blocks_grows_with_the_piece():
+    # Dense, it was the length of one block times the other: 8 times as much
+    # for 4 times the vertices, and 56 s on 40000 of them.
+    for n in (20, 40):
+        points, tri = _bumps(n)
+        edges = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+        system = F.drain(F._Direct.steps(F._levels(tri, len(points), 0), *F._laplacian(edges, np.ones(len(edges))),
+                                         np.array([0])))
+        assert sum(len(part) for side in system.side for part in side) < 40 * len(points)
+
+
+def test_it_hands_back_between_the_blocks_and_the_rounds():
+    points, tri = _bumps(20)
+    steps = sum(1 for _ in F.flatten_steps(points, tri))
+    assert steps > 2 * len(F._levels(tri, len(points), 0))

@@ -13,9 +13,12 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import seam as _seam
+from .stepped import drain
 
 # Weights of the score; they sum to 1.
 W_LENGTH = 0.55
@@ -66,6 +69,7 @@ class _Run:
                     else np.asarray(cut, dtype=np.float64).reshape(-1, 3))
         self.corner_deg = corner_deg
         self.length = _seam.chain_length(self.cut)
+        self.ends = (self.points[0], self.points[-1]) if len(self.points) else ()
         self._ways: dict = {}
 
     def way(self, reverse):
@@ -97,19 +101,26 @@ def _shape_score(a, b):
     return float(max(0.0, 1.0 - 4.0 * np.abs(a[3][ca] - b[3][cb]).max()))
 
 
+def _length_between(a, b):
+    """``np.linalg.norm(a - b)``, without what that looks at first."""
+    d = a - b
+    return math.sqrt(d.dot(d))
+
+
 def _ease(run_a, run_b):
-    """``(ease_percent, reverse, a, b)``: B read in the direction that meets
-    A's ends."""
-    reverse = _seam.should_reverse(run_a.points, run_b.points)
+    """``(ease_percent, reverse, a, b, ends)``: B read in the direction that meets
+    A's ends (``seam.should_reverse``), and how far apart they are then, added up."""
+    (a0, a1), (b0, b1) = run_a.ends, run_b.ends
+    ends, crossed = _length_between(a0, b0) + _length_between(a1, b1), _length_between(a0, b1) + _length_between(a1, b0)
+    reverse = crossed < ends
     a, b = run_a.way(False), run_b.way(reverse)
     ease = 100.0 * (a[1] - b[1]) / b[1] if b[1] > 0.0 else 0.0
-    return ease, reverse, a, b
+    return ease, reverse, a, b, crossed if reverse else ends
 
 
-def _score(ease, a, b):
-    pa, pb = a[0], b[0]
+def _score(ease, a, b, ends):
     length = max(a[1], b[1], 1e-12)
-    ends = (np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[-1] - pb[-1])) / 2.0
+    ends = ends / 2.0
     length_score = max(0.0, 1.0 - abs(ease) / MAX_EASE_PERCENT)
     near_score = float(1.0 / (1.0 + ends / length))
     score = (W_LENGTH * length_score + W_SHAPE * _shape_score(a, b)
@@ -122,13 +133,19 @@ def score_pair(points_a, points_b, corner_deg=35.0, cut_a=None, cut_b=None):
     score is 0 to 1; B is read in the direction that meets A's ends. *cut_a*
     and *cut_b* are the runs on the flat patterns the pieces are cut from, for
     their lengths and corners; the placed points otherwise."""
-    ease, reverse, a, b = _ease(
+    ease, reverse, a, b, ends = _ease(
         _Run(points_a, corner_deg, cut_a), _Run(points_b, corner_deg, cut_b))
-    return _score(ease, a, b), float(ease), bool(reverse)
+    return _score(ease, a, b, ends), float(ease), bool(reverse)
 
 
 def suggest(pieces, min_score=0.6, max_ease_percent=10.0, min_length=0.0,
             corner_deg=35.0):
+    """:func:`suggest_steps` run to its end."""
+    return drain(suggest_steps(pieces, min_score, max_ease_percent, min_length, corner_deg))
+
+
+def suggest_steps(pieces, min_score=0.6, max_ease_percent=10.0, min_length=0.0,
+                  corner_deg=35.0):
     """The seams worth sewing among *pieces*.
 
     *pieces*: ``[{"name": str, "runs": [{"vertices": [...], "points": (n, 3),
@@ -139,13 +156,14 @@ def suggest(pieces, min_score=0.6, max_ease_percent=10.0, min_length=0.0,
     than *min_length* are left out. Best first; each run is used by at most one
     suggestion. Returns ``[{"object_a", "vertices_a", "object_b",
     "vertices_b", "score", "ease_percent", "reverse", "length_a",
-    "length_b"}, ...]``.
+    "length_b"}, ...]``. It yields how much is done, from 0 to 1.
     """
     facts = [[_Run(r["points"], corner_deg, r.get("cut")) for r in p["runs"]]
              for p in pieces]
     cands = []
     for i, pa in enumerate(pieces):
         for j in range(i + 1, len(pieces)):
+            yield (i + (j - i) / (len(pieces) - i)) / len(pieces)
             pb = pieces[j]
             for ia, ra in enumerate(pa["runs"]):
                 for ib, rb in enumerate(pb["runs"]):
@@ -157,10 +175,10 @@ def suggest(pieces, min_score=0.6, max_ease_percent=10.0, min_length=0.0,
                     la, lb = run_a.length, run_b.length
                     if min(la, lb) <= 0.0 or min(la, lb) < min_length:
                         continue
-                    ease, reverse, a, b = _ease(run_a, run_b)
+                    ease, reverse, a, b, ends = _ease(run_a, run_b)
                     if abs(ease) > max_ease_percent:
                         continue
-                    score = _score(ease, a, b)
+                    score = _score(ease, a, b, ends)
                     if score < min_score:
                         continue
                     cands.append((score, i, ia, j, ib, float(ease), bool(reverse), la, lb))

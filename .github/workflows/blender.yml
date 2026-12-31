@@ -179,6 +179,13 @@ on:
           - '2'
           - '4'
           - '8'
+      # RELEASE THE ADD-ON AFTER A GREEN RUN (the release-addon job). Not a
+      # workflow_call input: Full Deploy has its own add-on release stage.
+      release_addon:
+        description: 'After a full green run, release the Blender add-on (release-extension.yml)'
+        required: false
+        default: false
+        type: boolean
   # Full Deploy (full-deploy.yml) calls this workflow as one of its stages,
   # with these inputs; each default is the dispatch input's (`*name`).
   workflow_call:
@@ -238,6 +245,37 @@ permissions:
   contents: read
 
 jobs:
+  # THE RELEASE TAG OF A RUN THAT WILL RELEASE THE ADD-ON (release-addon, at the
+  # end), created now, while this commit is the branch head: GITHUB_TOKEN is
+  # refused one on a commit the branch has been pushed past (release.yml, the
+  # version job). Its condition is the whole of when a run releases: asked for,
+  # on every platform, with the whole scenario set, not a pipeline test, and not
+  # called by another workflow (which passes its reserved capacity). A run that
+  # then fails keeps the tag.
+  release-tag:
+    name: Tag the add-on release
+    if: >-
+      ${{ inputs.release_addon && !inputs.capacity && inputs.platforms == 'all'
+      && !inputs.scenarios && !inputs.pipeline_test && !inputs.dispatch_test }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      STAMP: ${{ steps.tag.outputs.STAMP }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Create the release tag at the branch head
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          STAMP="$(TZ='Asia/Tokyo' date '+%Y_%m_%d_%H%M')"
+          # The dated add-on tag, as release-extension.yml names it.
+          bash .github/workflows/scripts/release/tag.sh create "addon-${STAMP//_/-}"
+          echo "STAMP=$STAMP" >> "$GITHUB_OUTPUT"
+
   # Every EC2 instance this workflow launches, reserved before any job runs
   # (capacity.yml; scripts/aws/capacity.py describes the plan).
   capacity:
@@ -1856,6 +1894,26 @@ jobs:
             echo "deleting key pair $k"
             aws ec2 delete-key-pair --key-name "$k" --region "$AWS_REGION" || true
           done
+
+  # The add-on release, from the commit this run tested. Only a run of the
+  # whole set on every platform releases: one that names scenarios or one
+  # platform, or a pipeline or dispatch test, has not tested the add-on enough,
+  # and this job is then skipped. So is a run another workflow called, which
+  # passes its reserved capacity: Full Deploy releases in its own stage, and
+  # has an input of the same name.
+  release-addon:
+    name: Release Blender Extension
+    needs: [release-tag, macos-ssh, linux-gpu, windows-gpu]
+    if: >-
+      ${{ !cancelled() && needs.release-tag.result == 'success'
+      && needs.macos-ssh.result == 'success' && needs.linux-gpu.result == 'success'
+      && needs.windows-gpu.result == 'success' }}
+    uses: ./.github/workflows/release-extension.yml
+    permissions:
+      contents: write
+    with:
+      dry_run: false
+      stamp: ${{ needs.release-tag.outputs.STAMP }}
 
   # After every job that launches, however the run went (passed, failed or
   # cancelled): cancel any reservation still open, then confirm none is.

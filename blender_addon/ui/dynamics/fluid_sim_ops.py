@@ -95,9 +95,10 @@ class SCENE_OT_FluidEmitterAdd(Operator):
     def execute(self, context):
         sim = _active_sim(context)
         added = 0
+        facts = model.SceneFacts(context.scene)
         for obj in _selected_meshes(context):
             try:
-                model.add_emitter(context.scene, sim, obj)
+                model.add_emitter(context.scene, sim, obj, facts)
                 added += 1
             except ValueError as why:
                 self.report({"ERROR"}, str(why))

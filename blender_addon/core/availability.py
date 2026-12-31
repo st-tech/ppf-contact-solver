@@ -119,12 +119,18 @@ def guard_scene_writes(package: str) -> None:
         and value.__module__.startswith(package + ".")
     }
     for cls in found:
-        idname = cls.__dict__.get("bl_idname")
-        if idname is None or "_ppf_scene_guarded" in cls.__dict__:
-            continue
-        options = _declared(cls, "bl_options")
-        if idname in _RECORDS_ON_SCENE or (options and "UNDO" in options):
-            _guard(cls)
+        guard_scene_write(cls)
+
+
+def guard_scene_write(cls) -> None:
+    """:func:`guard_scene_writes` for one operator class, for a class built
+    while registering, which that sweep cannot find."""
+    idname = cls.__dict__.get("bl_idname")
+    if idname is None or "_ppf_scene_guarded" in cls.__dict__:
+        return
+    options = _declared(cls, "bl_options")
+    if idname in _RECORDS_ON_SCENE or (options and "UNDO" in options):
+        _guard(cls)
 
 
 def refuse_when_unavailable(cls):

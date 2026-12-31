@@ -68,6 +68,7 @@ class Tidy:
         self.uvs = list(bm.loops.layers.uv.values())
 
     def run(self):
+        """Steps, one for each triangle mended."""
         self.limit = limit = self._limit()
         # A vertex that slides must take only triangles along.
         many = {f for v in self.added for e in v.link_edges
@@ -76,10 +77,16 @@ class Tidy:
             bmesh.ops.triangulate(self.bm, faces=list(many))
         for _ in range(_PASSES):
             faces = {f for v in self.touched if v.is_valid for f in v.link_faces}
-            thin = sorted(((a, f.index, f) for f in faces if len(f.verts) == 3
+            thin = sorted(([a, f.index, f] for f in faces if len(f.verts) == 3
                            for a in (self._angle(f),) if a < limit), key=lambda x: x[:2])
-            done = [self._mend(f) for _, _, f in thin if f.is_valid and self._angle(f) < limit]
-            if not any(done):
+            self.rows = {row[2]: row for row in thin}
+            done = False
+            for row in thin:
+                f = row[2]  # Read here: a weld puts the new triangle in place of the old.
+                if f.is_valid and self._angle(f) < limit:
+                    done = self._mend(f) or done
+                    yield
+            if not done:
                 return
 
     def _limit(self) -> float:
@@ -287,7 +294,7 @@ class Tidy:
         if gone in self.corners:
             self.corners.remove(gone)
             self.corners.add(stays)
-        bmesh.ops.weld_verts(self.bm, targetmap={gone: stays})
+        self._weld(gone, stays)
         self.touched.add(stays)
         for v, line, fold, seam, smooth in kept:
             e = self.bm.edges.get((stays, v))
@@ -296,6 +303,27 @@ class Tidy:
                 e[self.fold] = fold
         for f in stays.link_faces:
             f.normal_update()
+
+    def _weld(self, gone, stays):
+        """What ``bmesh.ops.weld_verts`` does to the triangles around *gone*.
+        Every operator of ``bmesh.ops`` walks the whole mesh, however little it changes."""
+        bm = self.bm
+        for edge in list(gone.link_edges):
+            v = edge.other_vert(gone)
+            if v is not stays and bm.edges.get((stays, v)) is None:
+                bm.edges.new((stays, v), edge)
+        for face in list(gone.link_faces):
+            verts = [stays if v is gone else v for v in face.verts]
+            row = self.rows.pop(face, None)
+            if verts.count(stays) == 1 and bm.faces.get(verts) is None:
+                made = bm.faces.new(verts, face)
+                made.index = face.index
+                for new, old in zip(made.loops, list(face.loops)):
+                    new.copy_from(old)
+                if row is not None and row[2].is_valid:
+                    row[2] = made
+                    self.rows[made] = row
+        bm.verts.remove(gone)
 
     def _take_values(self, source, target):
         """Give *target* what the layers hold on *source*. ``copy_from`` would

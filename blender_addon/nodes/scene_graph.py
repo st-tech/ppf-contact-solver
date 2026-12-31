@@ -16,17 +16,19 @@ from contextlib import contextmanager
 
 import bpy  # pyright: ignore
 
+from ..core.encoder import resolve_start_frame
 from ..core.encoder.scene_anim import REPLACEABLE_SETTINGS, setting_not_in_use
 from ..core.fold_lines import runs_text
 from ..core.seam import chains_from_edges
 from ..core.stepped import BUDGET, drain, lent, sliced
-from ..core.uuid_registry import object_index, settled
+from ..core.uuid_registry import index_memo, object_index, settled
 from ..models.fluid_sims import EMITTER_SETTINGS, SETTINGS
 from .apply import Planner, call
-from .evaluate import simplified
+from .evaluate import map_sample_rows, painted_map_property, simplified
 from .facts import catalog
 from .graph import GraphError, normalized, split_end
-from .tree import MAX_ID_BYTES, TREE_ID, reports, scene_nodes, write_graph
+from .tree import MAX_ID_BYTES, TREE_ID, mark_applied, reports, scene_nodes, states, write_graph
+from .world import objects_by_name
 
 # The tool whose arguments a node's inputs are.
 _TOOLS = {
@@ -74,11 +76,18 @@ class _Builder:
 
         self.scene, self.state = scene, get_addon_data(scene).state
         self.nodes, self.links, self.left = [], [], []
+        # What was recorded onto the scene, which no node holds: listed apart,
+        # as it is no setting the graph failed to say.
+        self.recorded: list = []
         self.ids: set = set()
         self.materials: dict = {}  # what a material says -> (its node, its nodes' ids, its groups)
         self.matches: dict = {}    # some object names -> the node that says an object is one of them
         self.names: dict = {}      # node id -> the name it was made for, as written
         self.grouped: set = set()  # objects of the groups in the graph
+
+    def objects(self) -> dict:
+        """``{name: object}`` of the scene, read once in a slice (:func:`_reading`)."""
+        return index_memo("scene objects by name", lambda: objects_by_name(self.scene))
 
     def add(self, name, kind, props=None, /, **values) -> str:
         """A node called *name*, holding those of *values* its inputs take
@@ -192,9 +201,20 @@ class _Builder:
         made = len(self.nodes), len(self.links)
         material = self.shared_material(self.material(group, name), name, *made)
         self.link(f"{material}.material", f"{node}.material")
+        if kind == "STATIC":
+            self.captures(group, names)
         yield from self.settings(group, node, objects)
         yield from self.pins(group, node, objects)
         return node
+
+    def captures(self, group, names):
+        """List the deformation captures, which no node holds."""
+        from ..ui.dynamics.static_deform_ops import object_has_deformation_cache
+
+        for name in names:
+            # A member may be unlinked from the scene.
+            if object_has_deformation_cache(bpy.data.objects[name]):
+                self.recorded.append(f"the captured deformation of {name} in STATIC group '{group.name}'")
 
     def material(self, group, name) -> str:
         from ..core.uuid_registry import get_object_by_uuid
@@ -217,8 +237,9 @@ class _Builder:
             keys = self.curve(f"zozo_contact_solver.object_group_{slot}.{prop}", 1) if row["animatable"] else None
             if keys is not None:
                 keyed[prop] = keys
-        # The encoder sends only a map that is on and names its weights.
-        objects = [o for a in group.assigned_objects if (o := get_object_by_uuid(a.uuid)) is not None]
+        # The encoder sends only a map that is on and names its weights. Each
+        # is read as a Weight Map node, which keeps the meshes' own source, so
+        # repainting it still changes what is sent.
         maps = {}
         for held_map in group.material_maps:
             why = ""
@@ -226,40 +247,52 @@ class _Builder:
                 why = "which is off"
             elif not held_map.source_name:
                 why = "with no source"
-            elif held_map.source_type == "ATTRIBUTE" and any(
-                    held_map.source_name not in o.data.attributes
-                    or (o.type == "MESH" and held_map.source_name in o.vertex_groups) for o in objects):
-                # A node reads the mesh as it is stored, the vertex group first.
-                why = "whose attribute a modifier writes"
+            else:
+                why = self.map_refusal(group.object_type, held_map)
             if why:
                 self.left.append(f"a {held_map.parameter} weight map of group '{name}', {why}")
             else:
                 maps[held_map.parameter] = held_map
+        painted = []
         for prop, row in facts.items():
             entry = maps.pop(row["map"], None) if row["map"] else None
-            if entry is None:
-                if prop in keyed:
-                    held.pop(prop, None)
-                    self.keyed(f"{node}.{prop}", keyed[prop], f"{name} {prop}")
-                continue
-            if len(entry.samples) or prop in keyed:
-                self.left.append(f"the {row['map']} weight map of group '{name}' changes with time")
-                continue
-            held.pop(prop, None)
-            source = self.add(f"{name} {prop} weight", "vertex_attribute", name=entry.source_name)
-            spread = self.add(f"{name} {prop}", "map_range", to_min=_decimal(getattr(group, prop)),
-                              to_max=_decimal(entry.target_value))
-            self.link(f"{source}.value", f"{spread}.value")
-            self.link(f"{spread}.value", f"{node}.{prop}")
+            if prop in keyed:
+                held.pop(prop, None)
+                self.keyed(f"{node}.{prop}", keyed[prop], f"{name} {prop}")
+            if entry is not None:
+                painted.append(entry)
         for left in maps:
             self.left.append(f"the {left} weight map of group '{name}'")
+        end = node
+        for entry in painted:
+            samples = [[s.frame, s.source_name, s.source_type] for s in entry.samples]
+            made = self.add(f"{name} {entry.parameter} map", "weight_map", parameter=entry.parameter,
+                            source_type=entry.source_type, source_name=entry.source_name,
+                            target_value=_decimal(entry.target_value),
+                            **({"samples": json.dumps(samples)} if samples else {}))
+            self.link(f"{end}.material", f"{made}.material")
+            end = made
         # A padlock of a type the group had before stays on it, unused.
         locks = [n for n in catalog().facts.lockable() if n in facts and is_locked(group, n)]
         if locks:
             lock = self.add(f"{name} padlocks", "lock_material", parameters=locks)
-            self.link(f"{node}.material", f"{lock}.material")
+            self.link(f"{end}.material", f"{lock}.material")
             return lock
-        return node
+        return end
+
+    def map_refusal(self, kind, held_map) -> str:
+        """Why a Weight Map node would not take *held_map*, or "". The panel
+        holds a sample before its source is picked, and keeps the samples of a
+        map through a change of the group's type or of the starting frame."""
+        try:
+            item = {"node": "", "parameter": held_map.parameter, "target": _decimal(held_map.target_value),
+                    "samples": map_sample_rows(
+                        [[s.frame, s.source_name, s.source_type] for s in held_map.samples],
+                        held_map.source_type, "")}
+            painted_map_property(catalog(), kind, item, resolve_start_frame(self.state))
+        except GraphError as exc:
+            return f"which no node takes: {exc.message}"
+        return ""
 
     def shared_material(self, end, group, first_node, first_link) -> str:
         """*end*, the material just made for *group* from the nodes and links
@@ -441,7 +474,7 @@ class _Builder:
             maps = []
         for k, values in enumerate(maps):
             if values["strength_keys"]:
-                values["strength_keys"] = self.strength_keys(self.scene.objects[row["name"]], k)
+                values["strength_keys"] = self.strength_keys(self.objects()[row["name"]], k)
             # A size left out is chosen from the mesh, so every map says its own.
             plain = {"elongation": 1.0, "direction": 0.0, "mask": "", "keep_folds": True, "enabled": True}
             values = {f: v for f, v in values.items() if f not in plain or v != plain[f]}
@@ -478,7 +511,7 @@ class _Builder:
             if static_pin_refusal(group):
                 self.left.append(f"the pin '{vertices}' of {name}, which STATIC group '{group.name}' does not use")
                 continue
-            obj = self.scene.objects[name]
+            obj = self.objects()[name]
             if obj.type == "MESH" and vertices not in obj.vertex_groups:
                 self.left.append(f"the pin '{vertices}' of {name}, whose vertex group is gone")
                 continue
@@ -486,6 +519,10 @@ class _Builder:
                               vertex_group_identifier=pin["vertex_group_identifier"])["operations"]
             steps = [[op["op_type"], _said("pin_operation", {"op_type": op["op_type"]}, op)]
                      for op in reversed(operations) if op["op_type"] != "EMBEDDED_MOVE"]
+            if any(op["op_type"] == "EMBEDDED_MOVE" for op in operations):
+                # Positions per frame, which no node holds, and Clear All takes them.
+                self.recorded.append(f"the recorded motion (vertex keyframes or a captured deformation) "
+                                 f"of the pin '{vertices}' of {name}")
             if group.object_type == "PDRD" and (pin.get("use_pull") or any(
                     op["op_type"] not in RIGID_PIN_OP_TYPES
                     or (op["op_type"] == "SPIN" and op.get("spin_center_mode") not in RIGID_PIN_SPIN_CENTERS)
@@ -725,7 +762,6 @@ class _Builder:
         for view in finished_ops.finished_views(self.scene):
             values = finished_ops.settings_of(self.scene, view)
             objects = values.pop("objects")
-            values["firm"] = ", ".join(values["firm"])
             if not values["plies"]:
                 del values["plies"]
             node = self.add(view.name, "finished_view", **values)
@@ -837,12 +873,13 @@ def _decimal(value):
 
 # It reads the scene through one tool call per group and object, and adds,
 # removes, renames or copies no object.
-def graph_from_scene(name: str, backend: bool = True) -> tuple:
+def graph_from_scene(name: str, backend: bool = True, recorded: bool = True) -> tuple:
     """``(tree, what is not in it)``. The tree becomes the scene's graph.
 
     Without *backend* it leaves the connection and the project name to the
-    panels, unmentioned."""
-    return drain(graph_from_scene_steps(name, backend, seconds=None))
+    panels, unmentioned. Without *recorded* the list names settings only, not
+    the motion and captures recorded onto the scene."""
+    return drain(graph_from_scene_steps(name, backend, seconds=None, recorded=recorded))
 
 
 @contextmanager
@@ -854,10 +891,11 @@ def _reading():
         yield
 
 
-def graph_from_scene_steps(name: str, backend: bool = True, job=None, seconds: "float | None" = BUDGET):
+def graph_from_scene_steps(name: str, backend: bool = True, job=None, seconds: "float | None" = BUDGET,
+                           recorded: bool = True):
     """:func:`graph_from_scene` in slices of *seconds* (in one when None).
     Closed between two of them, it removes the tree it has made."""
-    return (yield from sliced(_describe_steps(name, backend, job, seconds), _reading, seconds))
+    return (yield from sliced(_describe_steps(name, backend, job, seconds, recorded), _reading, seconds))
 
 
 def _at(job, progress: float) -> None:
@@ -865,7 +903,7 @@ def _at(job, progress: float) -> None:
         job.progress = min(1.0, progress)
 
 
-def _describe_steps(name, backend, job, seconds):
+def _describe_steps(name, backend, job, seconds, recorded):
     from ..models.groups import iterate_active_object_groups
     from .service import evaluated
 
@@ -905,6 +943,11 @@ def _describe_steps(name, backend, job, seconds):
             raise GraphError(first["message"], first["node"], first["socket"])
         record = {"groups": {uuid: {"node": node, "sections": {}} for uuid, node in groups.items()},
                   "colliders": {g["values"]["name"]: ["", ""] for g in setup.scene.get("colliders", ())}}
+        # What an earlier graph wrote over stays on record, for the settings
+        # this one names: leaving one out later gives it back.
+        named = {*setup.scene.get("parameters", {}), *setup.scene.get("parameter_keys", {})}
+        earlier = json.loads(scene_nodes(scene).record).get("scene", {})
+        record["scene"] = {k: v for k, v in earlier.items() if k.startswith("value ") and k[6:] in named}
         yield
         planner = Planner(setup, record, scene, adopting=True)
         _at(job, 0.8)
@@ -928,4 +971,10 @@ def _describe_steps(name, backend, job, seconds):
         raise
     store = scene_nodes(scene)
     store.tree, store.record = tree, json.dumps(planner.record, sort_keys=True)
-    return tree, [*dict.fromkeys(builder.left), *(f"Apply would {s.text}" for s in left)]
+    # Writing the nodes counted as edits. The scene is what they were made
+    # from, so the graph is edited only where an Apply would still change it.
+    states.pop(tree.session_uid, None)
+    if not left:
+        mark_applied(tree, scene)
+    return tree, [*dict.fromkeys(builder.left + (builder.recorded if recorded else [])),
+                  *(f"Apply would {s.text}" for s in left)]

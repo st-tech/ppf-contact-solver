@@ -66,6 +66,10 @@
 #       The clearance is raised to what the tree resolves, and the room left
 #       at each joint is measured: left as asked, a joint ends within the
 #       tree's rounding of touching, on either side of it.
+#   `M_a_large_object_is_read_in_pieces`: between two yields of a run on two
+#       spheres of 10,000 vertices at most 4096 rays are cast and one tree is
+#       built. All rays of an object and both its trees in one step kept the
+#       window waiting for a third of a second at 40,000 vertices.
 
 from __future__ import annotations
 
@@ -744,6 +748,56 @@ try:
          "rooms_after_in_resolutions": [r / resolution for r in rooms_after],
          "iterations": report["iterations"],
          "remaining": report["remaining_pairs"]},
+    )
+
+    # ---- M: a large object is read in pieces ------------------------------
+    import mathutils.bvhtree as bvhtree
+    core = __import__(dh.pkg + ".core.intersection_correction", fromlist=["resolve_steps"])
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=100, ring_count=101, radius=1.0)
+    ball = bpy.context.object.data
+    ball.calc_loop_triangles()
+    points = np.array([v.co[:] for v in ball.vertices])
+    faces = np.array([t.vertices[:] for t in ball.loop_triangles])
+    work, steps, real = {"rays": 0, "trees": 0}, [], bvhtree.BVHTree
+
+    class Counted:
+        def __init__(self, tree):
+            self.tree = tree
+
+        @staticmethod
+        def FromPolygons(*args, **kw):
+            work["trees"] += 1
+            return Counted(real.FromPolygons(*args, **kw))
+
+        def ray_cast(self, *args):
+            work["rays"] += 1
+            return self.tree.ray_cast(*args)
+
+        def overlap(self, other):
+            return self.tree.overlap(other.tree)
+
+        def find_nearest(self, *args):
+            return self.tree.find_nearest(*args)
+
+    bvhtree.BVHTree = Counted
+    try:
+        run = core.resolve_steps(
+            [core.Body(name, points + (x, 0.0, 0.0), faces, movable=True,
+                       offset=0.0, clearance=1e-3) for name, x in (("M0", 0.0), ("M1", 1.9))],
+            max_iterations=1)
+        while len(steps) < 14:
+            next(run)
+            steps.append(dict(work))
+            work.update(rays=0, trees=0)
+        run.close()
+    finally:
+        bvhtree.BVHTree = real
+    dh.record(
+        "M_a_large_object_is_read_in_pieces",
+        sum(k["rays"] for k in steps) == 2 * len(points)
+        and max(k["rays"] for k in steps) <= 4096
+        and sum(k["trees"] for k in steps) >= 6 and max(k["trees"] for k in steps) == 1,
+        {"steps": steps, "vertices": len(points)},
     )
 
 except Exception as exc:

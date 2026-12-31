@@ -22,6 +22,13 @@ from ..core.availability import refuse_when_unavailable
 # (GitHub issue #66).
 
 
+# The install operators wait for their install to end, however long it takes:
+# the thread cannot be stopped and pip gives up by itself. A clock of the
+# operator's own reported "Operation timed out" while pip went on, and then
+# nothing redrew the panel or reported how the install ended.
+_UNTIL_IT_ENDS = float("inf")
+
+
 def _report_install_failure(op) -> None:
     """Say so when the install that just ended failed: the buttons come back
     as they were, so a failed install otherwise looks like nothing happened."""
@@ -33,21 +40,19 @@ def _report_install_failure(op) -> None:
 # [node] action.install_cbor2
 # [feature] op:ssh.install_cbor2
 @refuse_when_unavailable
+# Recovery path for installs where the manifest's bundled cbor2 wheel was never
+# installed (the addon was copied in manually, or a 5.0->5.1 settings migration
+# carried it over without reinstalling its wheels). The normal path is the wheel
+# in blender_manifest.toml; this button pip-installs the matching wheel for the
+# running interpreter into addons/modules, which is on sys.path. Pinned to
+# 6.0.1 to match the bundled wheel set.
 class REMOTE_OT_InstallCbor2(AsyncOperator):
-    """Install the cbor2 library.
-
-    Recovery path for installs where the manifest's bundled cbor2 wheel
-    was never installed (the addon was copied in manually, or a
-    5.0->5.1 settings migration carried it over without reinstalling its
-    wheels). The normal path is the wheel in ``blender_manifest.toml``;
-    this button pip-installs the matching wheel for the running
-    interpreter into the addons/modules directory, which is on
-    ``sys.path``. Pinned to 6.0.1 to match the bundled wheel set."""
+    """Install the cbor2 library that Transfer and Run need, for an add-on that came without it"""
 
     bl_idname = "ssh.install_cbor2"
     bl_label = "Install cbor2 to Add-on Directory"
 
-    timeout: float = 120.0
+    timeout: float = _UNTIL_IT_ENDS
     auto_redraw: bool = True
 
     @classmethod
@@ -77,7 +82,7 @@ class REMOTE_OT_InstallParamiko(AsyncOperator):
     bl_idname = "ssh.install_paramiko"
     bl_label = "Install Paramiko to Add-on Directory"
 
-    timeout: float = 120.0
+    timeout: float = _UNTIL_IT_ENDS
     auto_redraw: bool = True
 
     @classmethod
@@ -107,7 +112,7 @@ class REMOTE_OT_InstallDocker(AsyncOperator):
     bl_idname = "ssh.install_docker"
     bl_label = "Install Docker-Py to Add-on Directory"
 
-    timeout: float = 120.0
+    timeout: float = _UNTIL_IT_ENDS
     auto_redraw: bool = True
 
     @classmethod

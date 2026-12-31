@@ -11,10 +11,12 @@
 # sliders it reads is the encoder's own rule, ``keyable_material_props``, so a
 # key these tools write is one Transfer samples.
 
+import functools
 import math
 from typing import Literal, Optional
 
 import bpy  # pyright: ignore
+import numpy as np
 
 from ...core.encoder.param_anim import keyable_material_props
 from ...core.encoder.scene_anim import (
@@ -23,8 +25,8 @@ from ...core.encoder.scene_anim import (
     keyed_scene_settings,
     setting_not_in_use,
 )
-from ...core.utils import check_vec3, get_id_fcurves
-from ...models.groups import get_addon_data, get_group_slot_index
+from ...core.utils import check_vec3, get_id_fcurves, keyframe_frames
+from ...models.groups import get_addon_data, get_group_slot_index, owner_data_path
 from ...models.material_locks import LOCKABLE_MATERIAL_PROPS, is_locked
 from ..decorators import MCPError, group_handler, mcp_handler
 from ..rna_bindings import value_refusal
@@ -119,7 +121,7 @@ def _refuse_unkeyable(owner, path: str, verb: str) -> None:
     refused first, with nothing written. *path* is the property's path from
     *owner*.
     """
-    full = owner.path_from_id(path)
+    full = owner_data_path(owner, path)
     scene = owner.id_data
     for fcurve in get_id_fcurves(scene):
         if fcurve.data_path != full:
@@ -156,7 +158,8 @@ def _insert_key(owner, path: str, value, frame: int) -> None:
     if hasattr(previous, "__len__") and not isinstance(previous, str):
         previous = tuple(previous)
     setattr(owner, path, value)
-    if not owner.keyframe_insert(data_path=path, frame=frame):
+    if not owner.id_data.keyframe_insert(
+            data_path=owner_data_path(owner, path), frame=frame):
         setattr(owner, path, previous)
         raise MCPError(
             f"Blender inserted no keyframe on '{path}' at frame {frame}; "
@@ -206,18 +209,17 @@ def _set_key_interpolation(
     """Set *interpolation* and *easing* on the key of *owner*'s *path* at
     *frame*, on every curve of the property, as Interpolation Mode and Easing
     do to selected keys. They shape the segment from that key to the next."""
-    full = owner.path_from_id(path)
+    full = owner_data_path(owner, path)
     done = 0
     for fcurve in get_id_fcurves(owner.id_data):
         if fcurve.data_path != full:
             continue
-        for point in fcurve.keyframe_points:
-            if int(round(point.co[0])) == int(frame):
-                if interpolation is not None:
-                    point.interpolation = interpolation
-                if easing is not None:
-                    point.easing = easing
-                done += 1
+        for point in _points_at(fcurve, int(frame)):
+            if interpolation is not None:
+                point.interpolation = interpolation
+            if easing is not None:
+                point.easing = easing
+            done += 1
         fcurve.update()
     if not done:
         raise MCPError(
@@ -230,8 +232,9 @@ def _delete_keys(owner, path: str, frames) -> None:
     """Delete *owner*'s keys on *path* at each of *frames*, or refuse with
     none deleted."""
     _refuse_unkeyable(owner, path, "deletes")
+    full = owner_data_path(owner, path)
     for frame in frames:
-        if not owner.keyframe_delete(data_path=path, frame=frame):
+        if not owner.id_data.keyframe_delete(data_path=full, frame=frame):
             raise MCPError(
                 f"Blender deleted no keyframe of '{path}' at frame {frame}"
             )
@@ -389,6 +392,11 @@ def _scene_keys(scene) -> dict:
         length = state.bl_rna.properties[prop].array_length
         frames = sorted({float(p.co[0]) for c in curves for p in c.keyframe_points})
         by_index = {c.array_index: c for c in curves}
+        kinds_at, eases_at = {}, {}
+        for curve in curves:
+            for p in curve.keyframe_points:
+                kinds_at.setdefault(p.co[0], set()).add(p.interpolation)
+                eases_at.setdefault(p.co[0], set()).add(p.easing)
         rows = []
         for frame in frames:
             if length:
@@ -400,14 +408,7 @@ def _scene_keys(scene) -> dict:
                 ]
             else:
                 value = float(curves[0].evaluate(frame))
-            kinds = {
-                p.interpolation for c in curves for p in c.keyframe_points
-                if p.co[0] == frame
-            }
-            eases = {
-                p.easing for c in curves for p in c.keyframe_points
-                if p.co[0] == frame
-            }
+            kinds, eases = kinds_at[frame], eases_at[frame]
             rows.append({
                 "frame": frame, "value": value,
                 # The key's interpolation and easing, which shape the segment
@@ -423,32 +424,45 @@ def _scene_keys(scene) -> dict:
 _WIND_PROPS = ("wind_direction", "wind_strength")
 
 
-def _point_values(kp) -> dict:
-    """Every writable setting of a keyframe point, to put it back as it was."""
-    out = {}
-    for prop in kp.bl_rna.properties:
-        if prop.is_readonly or prop.identifier == "rna_type":
-            continue
-        value = getattr(kp, prop.identifier)
-        if hasattr(value, "__len__") and not isinstance(value, str):
-            value = tuple(value)
-        out[prop.identifier] = value
-    return out
+@functools.cache
+def _point_settings() -> tuple:
+    """``(name, numpy type, numbers a key)`` of every setting of a keyframe
+    point that can be written. ``co_ui`` is ``co`` again, moving the handles
+    along. The handle types come first: a point given an automatic one would
+    otherwise recompute the handles written before it."""
+    kinds = {"FLOAT": np.float32, "ENUM": np.int32, "INT": np.int32, "BOOLEAN": bool}
+    found = [(prop.identifier, kinds[prop.type], getattr(prop, "array_length", 0) or 1)
+             for prop in bpy.types.Keyframe.bl_rna.properties
+             if not prop.is_readonly and prop.identifier not in ("rna_type", "co_ui")]
+    return tuple(sorted(found, key=lambda row: not row[0].endswith("_type")))
 
 
-def _restore_points(fcurve, saved: list) -> None:
-    """Put *fcurve*'s keyframe points back to *saved* (``_point_values`` of
-    each, in order). Handle types go first: a point given an automatic one
-    would otherwise recompute the handles written before it."""
+def _saved_points(fcurve) -> dict:
+    """Every writable setting of *fcurve*'s keyframe points, to put them back
+    as they were. Read in bulk: every edit of a schedule keeps the whole of it,
+    so key by key the cost of a schedule grew with the square of its keys."""
+    points = fcurve.keyframe_points
+    saved = {}
+    for name, kind, width in _point_settings():
+        saved[name] = np.empty(len(points) * width, dtype=kind)
+        points.foreach_get(name, saved[name])
+    return saved
+
+
+def _restore_points(fcurve, saved: dict) -> None:
+    """Put *fcurve*'s keyframe points back to *saved* (:func:`_saved_points`)."""
     points = fcurve.keyframe_points
     points.clear()
-    points.add(len(saved))
-    for kp, values in zip(points, saved):
-        for name in ("handle_left_type", "handle_right_type", "interpolation"):
-            if name in values:
-                setattr(kp, name, values[name])
-        for name, value in values.items():
-            setattr(kp, name, value)
+    points.add(len(saved["co"]) // 2)
+    for name, values in saved.items():
+        points.foreach_set(name, values)
+
+
+def _points_at(fcurve, frame: int) -> list:
+    """*fcurve*'s keyframe points at *frame*; one between whole frames counts
+    for the nearest."""
+    points = fcurve.keyframe_points
+    return [points[int(i)] for i in np.flatnonzero(np.rint(keyframe_frames(fcurve)) == frame)]
 
 
 def _refuse_wind_key_change(
@@ -473,15 +487,14 @@ def _refuse_wind_key_change(
 
     length = state.bl_rna.properties[prop_name].array_length
     curves = {c.array_index: c for c in keyed_scene_settings(scene).get(prop_name, [])}
-    saved = {i: [_point_values(kp) for kp in c.keyframe_points] for i, c in curves.items()}
+    saved = {i: _saved_points(c) for i, c in curves.items()}
     probes = {}
     try:
         for i in range(max(length, 1)):
             fc = curves.get(i)
             if new is None:
                 if fc is not None:
-                    for kp in [kp for kp in fc.keyframe_points
-                               if int(round(kp.co[0])) == int(frame)]:
+                    for kp in reversed(_points_at(fc, int(frame))):
                         fc.keyframe_points.remove(kp)
                 continue
             value = float(new[i]) if length else float(new)

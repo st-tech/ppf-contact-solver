@@ -62,12 +62,16 @@ ACTION_MENU = (
         "flatten_to_pattern", "arrange_on", "bring_pieces_together", "suggest_seams", "rebuild_seams",
         "remove_seam", "remove_stitch_line", "topstitch", "bar_tack", "buttonhole", "turn_edge",
         "remove_tack", "fasten", "unfasten", "add_finished_view", "remove_finished_view", "select_seam",
-        "select_fold_lines", "select_stitch_line"
+        "select_fold_lines", "select_stitch_line", "make_cloth", "make_body"
+    )),
+    ("Fluid Simulator", (
+        "add_air_nozzle", "aim_air_nozzle", "resize_air_nozzle"
     )),
     ("Pins and Objects", (
         "select_pin_vertices", "create_vertex_group", "rename_pin_vertex_group", "move_pin_vertex_group",
         "add_pin_keyframe", "delete_pin_keyframes", "set_pin_animation", "refresh_full_pin_state",
-        "rename_group_object", "resnap_merge_pair", "remove_rest_angle_map"
+        "rename_group_object", "resnap_merge_pair", "remove_rest_angle_map",
+        "dismiss_removed_pins_note"
     )),
     ("Copy, Paste and Profiles", (
         "copy_material_parameters", "paste_material_parameters", "copy_pin_operations",
@@ -129,7 +133,14 @@ class Socket:
     labels: tuple = ()        # names of the whole numbers 0, 1, ... it takes
     shown: bool = False       # a node added in the editor starts with it
     names: bool = False       # a list of names, held as a list or as text
-    picks: str = ""           # names this datablock: "object", "field", "collection", "image", "text"
+    # What the text names, so that a rename follows: a datablock ("object",
+    # "field", "collection", "image", "text", "material"), a list of objects
+    # ("objects"), a dynamics group ("group", "groups"), a fluid simulator
+    # ("sim") or a pin ("pin").
+    picks: str = ""
+    start: Any = None         # what the add-on's property holds, for a tool that has no default
+    numbers: str = ""         # "INT" or "FLOAT": a list of them, typed as "20, 21" or as JSON
+    empty_is_list: bool = False  # left blank it gives the empty list, which says "none"
 
     @property
     def title(self) -> str:
@@ -137,15 +148,14 @@ class Socket:
 
     @property
     def starting(self) -> Any:
-        """What a new input holds: its default, or for one that has none a
-        value it accepts, so a node just added can be read back."""
-        if self.default is not None:
-            return list(self.default) if self.kind == "VECTOR" else self.default
+        """What a new input holds: the tool's default, or what the add-on
+        starts the same setting at. None where there is neither, and the input
+        then gives nothing until it is given."""
+        for value in (self.default, self.start):
+            if value is not None:
+                return list(value) if self.kind == "VECTOR" else value
         if self.kind == "STRING" and self.choices:
             return self.choices[0]
-        if self.kind in ("FLOAT", "INT"):
-            low = 0 if self.minimum is None else max(0, self.minimum)
-            return low if self.maximum is None else min(low, self.maximum)
         return None
 
 
@@ -228,12 +238,14 @@ def socket_from_schema(name: str, schema: dict, **over) -> Socket:
     if "anyOf" in schema:
         text = next((s for s in schema["anyOf"] if s.get("type") == "string"), None)
         schema = {**schema, **(text or {"type": "any"})}
+    items = schema.get("items", {}).get("type") if schema.get("type") == "array" else None
+    numbers = {"integer": "INT", "number": "FLOAT"}.get(items, "")
     kind = _JSON_KINDS.get(schema.get("type"), "ANY")
     bounds = schema
     if (schema.get("type") == "array" and schema.get("minItems") == 3
             and schema.get("maxItems") == 3
             and schema.get("items", {}).get("type") == "number"):
-        kind, bounds = "VECTOR", schema["items"]
+        kind, bounds, numbers = "VECTOR", schema["items"], ""
     names = schema.get("type") == "array" and schema.get("items", {}).get("type") == "string"
     if names:
         kind = "STRING"
@@ -243,8 +255,12 @@ def socket_from_schema(name: str, schema: dict, **over) -> Socket:
         low = None
     if high is not None and high >= _UNBOUNDED:
         high = None
+    start = shown.get("start")
+    fits = {"FLOAT": (int, float), "INT": int, "BOOL": bool, "VECTOR": list}
+    if not isinstance(start, fits.get(kind, ())) or kind == "VECTOR" and len(start) != 3:
+        start = None
     return replace(Socket(
-        name=name, kind=kind, default=schema.get("default"),
+        name=name, start=start, numbers=numbers, kind=kind, default=schema.get("default"),
         description=schema.get("description", ""), minimum=low, maximum=high,
         choices=tuple(schema.get("enum", ())), choice_names=tuple(shown.get("choice_names", ())),
         label=shown.get("label", ""), subtype=shown.get("subtype", ""),
@@ -256,7 +272,7 @@ def tool_sockets(facts, tool: str, skip=(), only=None, optional=True) -> list:
     schema = facts.tool(tool)["inputSchema"]
     required = schema.get("required", ())
     return [
-        socket_from_schema(name, arg, optional=optional and name not in required)
+        _argument(socket_from_schema(name, arg, optional=optional and name not in required), tool)
         for name, arg in schema["properties"].items()
         if name not in skip and (only is None or name in only)
     ]
@@ -348,13 +364,14 @@ def _scene_inputs(facts, props):
 
 # The connection settings each server type reads, beside those all of them do.
 _SSH = ("host", "port", "username", "key_path", "proxy_jump")
-_CONNECTION_COMMON = ("server_type", "server_idle_timeout", "ping_interval", "native_device", "native_gpu_backend")
+# docker_port is the server port of every connection type, whatever its name.
+_CONNECTION_COMMON = ("server_type", "docker_port", "server_idle_timeout", "ping_interval", "native_device", "native_gpu_backend")
 CONNECTION_READS = {
     "CUSTOM": (*_SSH, "ssh_remote_path"),
     "COMMAND": ("command", "ssh_remote_path"),
-    "DOCKER": ("container", "docker_path", "docker_port"),
-    "DOCKER_SSH": (*_SSH, "container", "docker_path", "docker_port"),
-    "DOCKER_SSH_COMMAND": ("command", "container", "docker_path", "docker_port"),
+    "DOCKER": ("container", "docker_path"),
+    "DOCKER_SSH": (*_SSH, "container", "docker_path"),
+    "DOCKER_SSH_COMMAND": ("command", "container", "docker_path"),
     "WIN_NATIVE": ("win_native_path",),
     "MAC_NATIVE": ("mac_native_path",),
     "LINUX_NATIVE": ("linux_native_path",),
@@ -376,26 +393,68 @@ def _connection_inputs(facts, props):
 def _dyn_inputs(facts, props):
     kind = props["param_type"]
     names = {"GRAVITY": ("gravity",), "WIND": ("wind_direction", "wind_strength")}.get(kind, ("value",))
+    sockets = tool_sockets(facts, "add_dynamic_param_keyframe", only=names)
+    if kind == "WIND":
+        # Either part may be left out: it is then the scene's own, as a
+        # keyframe added without it.
+        return [replace(s, optional=True, shown=True, animatable=True, default=None) for s in sockets]
     return [replace(s, optional=False, animatable=True,
                     default=s.default if s.default is not None
                     else ((0.0, 0.0, 0.0) if s.kind == "VECTOR" else 0.0))
-            for s in tool_sockets(facts, "add_dynamic_param_keyframe", only=names)]
+            for s in sockets]
 
 
 FLOW_IN = Socket("after", "FLOW", multi=True, description="Actions that must finish first.")
 
 
-# Tool arguments that name one object, so the input holds it and follows a rename.
+# Tool arguments that name one thing of the file, so the input holds it and
+# follows a rename.
 _OBJECT_ARGUMENTS = ("object_name", "object_a", "object_b", "reference_object_name",
-                     "tracer_object")
+                     "tracer_object", "piece", "curve_name", "body_name")
+_OBJECT_LIST_ARGUMENTS = ("object_names", "objects", "collider", "layers", "firm")
+_PICKS = {"group_uuid": "group", "vertex_group_identifier": "pin", "fluid_sim": "sim",
+          "lining": "material", "edge": "material", "material_name": "material",
+          "collection": "collection", "script_text": "text"}
+# The same for an argument whose name says it only beside its tool.
+_TOOL_PICKS = {("set_fluid_sim", "name"): "sim", ("remove_fluid_sim", "name"): "sim",
+               ("get_fluid_grid", "name"): "sim",
+               ("topstitch", "material"): "material", ("bar_tack", "material"): "material",
+               ("buttonhole", "material"): "material"}
 _GROUP_ARGUMENTS = {"group_uuid": "Group name, or its UUID.", "group_uuids": "Group names or UUIDs."}
 
 
-def _action_argument(socket):
-    if socket.name in _OBJECT_ARGUMENTS and socket.kind == "STRING":
-        return replace(socket, picks="object")
+def _argument(socket, tool):
+    """The input of a tool argument, holding what it names."""
     if socket.name in _GROUP_ARGUMENTS:
-        return replace(socket, description=_GROUP_ARGUMENTS[socket.name])
+        socket = replace(socket, description=_GROUP_ARGUMENTS[socket.name])
+        if socket.name == "group_uuids":
+            return replace(socket, picks="groups")
+    if socket.kind != "STRING":
+        return socket
+    if socket.name in _OBJECT_LIST_ARGUMENTS:
+        # An empty "firm" makes no piece firm, where one left out stays as it is.
+        return replace(socket, names=True, picks="objects", empty_is_list=socket.name == "firm")
+    if socket.name in _OBJECT_ARGUMENTS:
+        return replace(socket, picks="object")
+    picks = _TOOL_PICKS.get((tool, socket.name), _PICKS.get(socket.name, ""))
+    return replace(socket, picks=picks) if picks else socket
+
+
+# What a step of these tools starts from, where the tool's own default is a
+# size or a direction it computes: a new input has to hold a value the tool takes.
+_ARGUMENT_STARTS = {
+    "add_air_nozzle": {"radius": 0.05, "width": 0.1, "height": 0.02, "length": 0.12,
+                       "direction": (1.0, 0.0, 0.0)},
+    "resize_air_nozzle": {"radius": 0.05},
+}
+_ARGUMENT_CHOICES = {"add_air_nozzle": {"shape": ("ROUND", "SLOT")}}
+
+
+def _action_argument(socket, tool):
+    if socket.name in _ARGUMENT_STARTS.get(tool, {}):
+        socket = replace(socket, default=_ARGUMENT_STARTS[tool][socket.name])
+    if socket.name in _ARGUMENT_CHOICES.get(tool, {}):
+        socket = replace(socket, choices=_ARGUMENT_CHOICES[tool][socket.name])
     return socket
 
 
@@ -404,7 +463,7 @@ def _action_inputs(facts, props):
         return [FLOW_IN]
     # A step also takes a group by its name (actions._group_uuid), which an
     # agent building a graph knows before the group has a UUID.
-    return [FLOW_IN] + [_action_argument(s) for s in tool_sockets(facts, props["tool"])]
+    return [FLOW_IN] + [_action_argument(s, props["tool"]) for s in tool_sockets(facts, props["tool"])]
 
 
 _BINARY = ("ADD", "SUBTRACT", "MULTIPLY", "DIVIDE", "POWER", "MODULO", "MINIMUM", "MAXIMUM", "ATAN2")
@@ -564,6 +623,16 @@ def _types() -> list:
         # [feature] node:material_preset
         NodeType("material_preset", "Material Preset", "Group", "A bundled material preset.",
                  inputs=(Socket("preset", "STRING", ""),), outputs=(Socket("material", "MATERIAL"),)),
+        # [feature] node:weight_map
+        NodeType("weight_map", "Weight Map", "Group",
+                 "A material map of weights the meshes hold, as the panel's Material Maps make one, with "
+                 "later samples.",
+                 inputs=lambda facts, props: [Socket("material", "MATERIAL")] + tool_sockets(
+                     facts, "add_material_map", skip=("group_uuid", "enabled")) + [
+                         Socket("samples", "STRING", "",
+                                description="Later weights of a SHELL map, as [frame, name] or "
+                                "[frame, name, source type] rows, such as [[24, \"Wet\"]].")],
+                 outputs=(Socket("material", "MATERIAL"),), width=280),
         # [feature] node:lock_material
         NodeType("lock_material", "Lock Material Values", "Group",
                  "Padlocks parameters, so presets and paste leave them alone.",
@@ -666,7 +735,8 @@ def _types() -> list:
         # -- Scene ---------------------------------------------------------
         # [feature] node:scene_settings
         NodeType("scene_settings", "Scene Settings", "Scene",
-                 "Solver settings of the scene. Settings left out keep what the scene holds.",
+                 "Solver settings of the scene. A setting left out keeps what the scene holds; "
+                 "one Apply set and that is left out now goes back to what it was before.",
                  inputs=_scene_inputs, outputs=(Socket("scene", "SCENE"),), width=260),
         # [feature] node:dynamic_parameter
         NodeType("dynamic_parameter", "Dynamic Parameter", "Scene",
@@ -817,7 +887,8 @@ def _types() -> list:
                  outputs=(Socket("scene", "SCENE"),)),
         # [feature] node:flow_view
         NodeType("flow_view", "Flow View", "Scene", "How the viewport draws the air of the Fluid Simulator.",
-                 inputs=lambda f, p: tool_sockets(f, "set_flow_view_settings"),
+                 inputs=lambda f, p: [replace(s, picks="object") if s.name == "tracer_object" else s
+                                      for s in tool_sockets(f, "set_flow_view_settings")],
                  outputs=(Socket("scene", "SCENE"),)),
         # [feature] node:connection
         NodeType("connection", "Connection", "Scene", "How to reach the solver host.",
@@ -926,7 +997,7 @@ def _types() -> list:
         # [feature] node:expression
         NodeType("expression", "Expression", "Math",
                  "A formula. It may use frame, seconds, x, y, z, u, v, w (position in the bounding box), "
-                 "nx, ny, nz, i (vertex), index and count (object) and pi. Any other name it reads becomes an input.",
+                 "nx, ny, nz, i (vertex), index and count (object), pi, tau and e. Any other name it reads becomes an input.",
                  props=(Prop("expression", "0", description="Python arithmetic with sin, cos, tan, sqrt, exp, log, abs, "
                              "floor, ceil, min, max, clamp, lerp, smoothstep, where, noise, rand."),
                         Prop("variables", "", description="Inputs that take the place of a built-in name, such as x. "

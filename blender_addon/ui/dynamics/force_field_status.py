@@ -107,6 +107,24 @@ def format_size(nbytes: int) -> str:
 # --- wrapping ----------------------------------------------------------------
 
 
+def _longest_fit(word: str, width: float, measure) -> int:
+    """How many characters of ``word``, too wide as a whole, fit in ``width``:
+    at least one. Measured at doubling lengths and then by halves: a character
+    less at a time, a text of 4000 characters without a space took 2 s in each
+    redraw."""
+    fits, over = 1, 2
+    while over < len(word) and measure(word[:over]) <= width:
+        fits, over = over, 2 * over
+    over = min(over, len(word))
+    while over - fits > 1:
+        middle = (fits + over) // 2
+        if measure(word[:middle]) <= width:
+            fits = middle
+        else:
+            over = middle
+    return fits
+
+
 def wrap_lines(text: str, width: float, measure) -> list[str]:
     """``text`` cut into lines no wider than ``width`` as ``measure`` (a str
     to its drawn width) reads them: at spaces where it can, inside a word
@@ -124,9 +142,7 @@ def wrap_lines(text: str, width: float, measure) -> list[str]:
             current = ""
         # The word alone does not fit: cut it where the width runs out.
         while measure(word) > width and len(word) > 1:
-            cut = len(word) - 1
-            while cut > 1 and measure(word[:cut]) > width:
-                cut -= 1
+            cut = _longest_fit(word, width, measure)
             lines.append(word[:cut])
             word = word[cut:]
         current = word
@@ -155,12 +171,16 @@ def draw_wrapped(layout, context, text: str, icon: str = "NONE", depth: int = 1)
     marking the cut, and a refusal's actionable end ("turn it off") is what
     gets cut. ``icon`` goes on the first row and a blank of the same width on
     the rest, so the block reads as one message. ``depth`` is how many boxes
-    the label sits in. ``text`` is drawn as given, already translated.
+    the label sits in. ``text`` is drawn as given, already translated. The
+    lines go into a column of their own, so they stack even where ``layout``
+    is a row, which would set them side by side.
     """
     region = getattr(context, "region", None)
     width = float(getattr(region, "width", 0) or 0)
     if width > 0.0:
         import blf  # pyright: ignore
+
+        from ...core.uuid_registry import index_memo
 
         prefs = context.preferences
         # 0 in a background session, which draws at scale 1.
@@ -168,13 +188,19 @@ def draw_wrapped(layout, context, text: str, icon: str = "NONE", depth: int = 1)
         points = float(prefs.ui_styles[0].widget.points)
         avail = width - scale * (
             _PANEL_MARGIN_PX + depth * _BOX_MARGIN_PX + _ICON_PX + _LABEL_PAD_PX)
-        blf.size(0, points * scale)
-        lines = wrap_lines(text, max(avail, 40.0 * scale), lambda s: blf.dimensions(0, s)[0])
+
+        def wrap():
+            blf.size(0, points * scale)
+            return wrap_lines(text, max(avail, 40.0 * scale), lambda s: blf.dimensions(0, s)[0])
+
+        # A panel that lists many objects says the same few sentences of each.
+        lines = index_memo(("wrapped", str.__str__(text), avail, points * scale), wrap)
     else:
         lines = wrap_lines(text, _FALLBACK_CHARS, len)
     blank = "NONE" if icon == "NONE" else "BLANK1"
+    column = layout.column(align=True)
     for i, line in enumerate(lines):
-        layout.label(text=line, icon=icon if i == 0 else blank, translate=False)
+        column.label(text=line, icon=icon if i == 0 else blank, translate=False)
 
 
 # --- the field's source, and what Transfer would refuse -----------------------
@@ -520,3 +546,9 @@ def fluid_lines(info: dict) -> list[tuple[str, str]]:
             frames=last["frames"], size=format_size(last["bytes"]),
             occupancy=f"{last['occupancy']:.0%}"), "BLANK1"))
     return rows
+
+
+# draw_wrapped for a fixed line of explanation. The docs-marker check
+# (blender_addon/debug/feature_markers.py) reads the calls by this name and asks
+# the docs to say what each one says.
+draw_hint = draw_wrapped

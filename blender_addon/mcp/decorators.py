@@ -443,6 +443,13 @@ def humanize(name: str) -> str:
 _VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
 
 
+# Read once per handler: a graph made from a scene of thousands of objects
+# calls tools by the ten thousand, and reading a signature costs more than most
+# of them do.
+_signature = functools.cache(inspect.signature)
+_type_hints = functools.cache(get_type_hints)
+
+
 def accepts_undeclared_arguments(func: Callable) -> bool:
     """Whether a handler takes arguments it does not name (``**kwargs``).
 
@@ -451,7 +458,7 @@ def accepts_undeclared_arguments(func: Callable) -> bool:
     name when called.
     """
     return any(p.kind is inspect.Parameter.VAR_KEYWORD
-               for p in inspect.signature(func).parameters.values())
+               for p in _signature(func).parameters.values())
 
 
 def generate_tool_schema(
@@ -731,8 +738,8 @@ def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str,
     Raises:
         ValidationError: If validation fails
     """
-    sig = inspect.signature(func)
-    type_hints = get_type_hints(func)
+    sig = _signature(func)
+    type_hints = _type_hints(func)
     validated_args = {}
 
     # AN ARGUMENT THE TOOL DOES NOT TAKE IS REFUSED BY NAME, never dropped: a
@@ -882,9 +889,14 @@ def _refuse_under_a_button_run(tool: str) -> None:
     are held back, so nothing can be edited under it. A call is held back the
     same way, unless it only reads or only stops work."""
     from ..core import stepped
+    from ..core.client import communicator as com
     from .undo_steps import READS
 
     if tool in READS or tool in _STOPS_ONLY:
+        return
+    # While an attempt is under way, Disconnect is what cancels it, and a
+    # graph's stop presses it.
+    if tool == "disconnect" and com.is_connecting():
         return
     if reason := stepped.refusal():
         raise MCPError(reason)
@@ -960,11 +972,19 @@ def mcp_handler(
     def _body(args: dict[str, Any]):
         # A copy that fired no update (Scene > Full Copy) still shares its
         # original's UUID; the call reads and writes the file as it is.
+        # The pins' content hashes are for a call that acts on the file. One
+        # that only reports was made to read every pinned vertex of a mesh
+        # just edited, 0.5 s for 640,000, and a client polls such a call.
         from ..core.uuid_registry import settle_shared_uuids
+        from .undo_steps import NO_STEP_ANYTIME, READS
 
-        settle_shared_uuids()
+        settle_shared_uuids(
+            hashes=func.__name__ not in READS | NO_STEP_ANYTIME)
 
         # Validate and convert arguments
+        from ..core.compat.api import current_arguments
+
+        args = current_arguments(func.__name__, args)
         validated_args = validate_and_convert_args(func, args)
 
         # An argument that carries an add-on property's value is held to

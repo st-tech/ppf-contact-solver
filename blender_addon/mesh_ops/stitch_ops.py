@@ -23,6 +23,9 @@ from ..core import finished, selection, stitches
 from ..core import seam as seam_math
 from ..core.availability import refuse_when_unavailable
 from ..core.linked_data import linked_data_refusal
+from ..core.numpy_mesh_utils import loop_triangle_indices
+from ..core.op_reports import told as speaker
+from ..core.stepped_op import SteppedOperator
 from ..i18n.text import iface_
 from . import dent_ops, fasten_ops, finished_ops, seam_ops, stitch_line_ops
 
@@ -75,15 +78,22 @@ def _toward_cloth(run, flat, tri, borders) -> float:
 
 def _pattern(scene, piece) -> tuple:
     """``(pattern lengths per meter, corners of the triangles and each vertex
-    on the pattern in meters, triangles)``."""
-    corners, _co, _name = fasten_ops._triangles(scene, piece)
-    per_unit = fasten_ops.pattern_per_meter(scene, piece)
-    tri = np.empty(3 * len(piece.data.loop_triangles), dtype=np.int32)
-    piece.data.loop_triangles.foreach_get("vertices", tri)
-    tri = tri.reshape(-1, 3)
+    on the pattern in meters, triangles)``. The arrays are not to be written to."""
+    return fasten_ops.read_once(piece, "in meters", lambda: _pattern_now(scene, piece))
+
+
+def _pattern_now(scene, piece) -> tuple:
+    read = fasten_ops._triangles(scene, piece)
+    corners, per_unit = read[0], fasten_ops.pattern_per_meter(scene, piece, read)
+    tri = loop_triangle_indices(piece.data)
     flat = np.zeros((len(piece.data.vertices), 2))
     flat[tri] = corners / per_unit
     return per_unit, corners / per_unit, flat, tri
+
+
+def ready_steps(scene, piece):
+    """``fasten_ops.ready_steps`` for stitches, which are drawn on the pattern in meters."""
+    return fasten_ops.ready_steps(scene, piece, lambda: _pattern(scene, piece))
 
 
 def _different(points) -> bool:
@@ -147,7 +157,9 @@ def _line_paths(scene, piece, ids) -> list:
     edges, of = stitch_line_ops.edge_ids(piece)
     wanted = {tuple(sorted(e)) for e in edges[np.isin(of, list(ids))].tolist()}
     sides = {}                          # each edge in the triangles beside it
-    for (a, b, c), at in zip(tri.tolist(), corners):
+    # Only the triangles along the lines are looked up.
+    beside = np.isin(tri, edges[np.isin(of, list(ids))]).sum(axis=1) >= 2
+    for (a, b, c), at in zip(tri[beside].tolist(), corners[beside]):
         for p, q, i, j in ((a, b, 0, 1), (b, c, 1, 2), (c, a, 2, 0)):
             if (min(p, q), max(p, q)) in wanted:
                 sides.setdefault((p, q), []).append((at[i], at[j]))
@@ -204,6 +216,7 @@ def threads_of(scene, piece, item=None) -> list:
             if line["id"] == item.line_id or line["id"] not in known and line["id"] and line["name"] == item.name]
 
 
+@fasten_ops.reads_once()
 def follow_lines(scene, pieces) -> list:
     """Draw the threads on *pieces* again whose stitch line has moved since, as
     when it was drawn again. One whose line is gone stays where it is."""
@@ -256,15 +269,14 @@ def _drawn(scene, piece, rows, thread, close=False) -> tuple:
     """``(vertices, faces, left out)`` of *rows* of stitches: x and y at the u
     and v of *piece*, z in meters, and how many had no cloth under them."""
     per_unit, corners = _pattern(scene, piece)[:2]
-    cloth = _cloth_there(corners)
     parts, off_cloth = [], 0
     for line, ends in rows:
         row = stitches.threads(line, ends, thread, close)
         # A stitch is whole or not there: both ends and its middle are on cloth.
-        spots = np.stack([row[:, 2, :2], row[:, -3, :2], row[:, :, :2].mean(axis=1)], axis=1).tolist()
-        on = [all(cloth.find_nearest(Vector((*spot, 0.0)))[3] < 1e-6 for spot in one) for one in spots]
-        parts.append(row[np.array(on, dtype=bool)])
-        off_cloth += on.count(False)
+        spots = np.stack([row[:, 2, :2], row[:, -3, :2], row[:, :, :2].mean(axis=1)], axis=1)
+        on = (_off_cloth(corners, spots) < 1e-6).all(axis=1)
+        parts.append(row[on])
+        off_cloth += len(on) - int(on.sum())
     row = np.concatenate(parts)
     if not len(row):
         raise ValueError(iface_("No stitch fits there: none would lie on '{name}'").format(name=piece.name))
@@ -284,12 +296,10 @@ def tell_by_hand(scene, obj, piece, seed) -> None:
     rest = rest.reshape(-1, stitches.POINTS, 3).astype(np.float64)
     per_unit, corners = _pattern(scene, piece)[:2]
     rest[..., :2] /= per_unit
-    cloth = _cloth_there(corners)
     loose = np.ones(max(len(rest) - 1, 0))
     while True:
         move = stitches.by_hand(rest, seed, loose)
-        off = np.array([any(cloth.find_nearest(Vector((*spot, 0.0)))[3] > 1e-6 for spot in one)
-                        for one in (rest + move)[..., :2].tolist()])
+        off = (_off_cloth(corners, (rest + move)[..., :2]) > 1e-6).any(axis=1)
         held = loose * (off[1:] | off[:-1])
         if not held.any():
             break
@@ -299,6 +309,7 @@ def tell_by_hand(scene, obj, piece, seed) -> None:
     told.data.foreach_set("vector", move.astype(np.float32).ravel())
 
 
+@fasten_ops.reads_once()
 def topstitch(scene, piece, runs=None, path=None, offset=None, length=LENGTH, gap=GAP, thread=THREAD, name="",
               material=None, inside=None, lift=None, line=None, seam=None) -> dict:
     """Lay a row of stitches on *piece* beside *runs*, lists of its vertices in
@@ -328,6 +339,7 @@ def topstitch(scene, piece, runs=None, path=None, offset=None, length=LENGTH, ga
     return _keep(scene, done, "topstitch", inside, lift, **asked, length=length, gap=gap, thread=thread)
 
 
+@fasten_ops.reads_once()
 def bar_tack(scene, piece, a, b, width=BAR, thread=THREAD, name="", material=None, inside=None,
              lift=None) -> dict:
     """Lay a bar tack on *piece*, a dense zigzag *width* wide from *a* to *b*,
@@ -337,6 +349,7 @@ def bar_tack(scene, piece, a, b, width=BAR, thread=THREAD, name="", material=Non
     return _keep(scene, done, "bar_tack", inside, lift, a=list(a), b=list(b), width=width, thread=thread)
 
 
+@fasten_ops.reads_once()
 def buttonhole(scene, piece, a, b, eye=True, width=LIP, thread=THREAD, name="", material=None, inside=None,
                lift=None) -> dict:
     """Draw a worked buttonhole on *piece* from *a*, where its button sits, to *b*,
@@ -359,8 +372,7 @@ def buttonhole(scene, piece, a, b, eye=True, width=LIP, thread=THREAD, name="", 
     verts[:, :2] = verts[:, :2] @ way + (ax, ay)
     move[:, :2] = move[:, :2] @ way
     per_unit, corners = _pattern(scene, piece)[:2]
-    cloth = _cloth_there(corners)
-    if any(cloth.find_nearest(Vector((*spot, 0.0)))[3] > 1e-6 for spot in verts[:, :2].tolist()):
+    if (_off_cloth(corners, verts[:, :2]) > 1e-6).any():
         raise ValueError(iface_("The buttonhole does not fit there: part of it would lie beside '{name}'").format(name=piece.name))
     verts[:, :2] *= per_unit
     move[:, :2] *= per_unit
@@ -452,11 +464,42 @@ def _fastened(scene, piece, mesh, held, mark, inside, lift) -> tuple:
     return obj, done
 
 
-def _cloth_there(corners):
-    """The pattern of these *corners* of triangles, to find what lies on it."""
+def _off_cloth(corners, spots) -> np.ndarray:
+    """How far each of *spots* ``(..., 2)`` is from the triangles *corners*
+    ``(T, 3, 2)`` of a pattern, infinite where none is near."""
+    flat = spots.reshape(-1, 2)
+    near = corners[_beside_spots(corners, flat)]
+    if not len(near):
+        return np.full(spots.shape[:-1], np.inf)
     # Each triangle at its own corners: a vertex on a seam of the UV map has two places.
-    return BVHTree.FromPolygons([(*p, 0.0) for p in corners.reshape(-1, 2).tolist()],
-                                np.arange(3 * len(corners)).reshape(-1, 3).tolist())
+    cloth = BVHTree.FromPolygons([(*p, 0.0) for p in near.reshape(-1, 2).tolist()],
+                                 np.arange(3 * len(near)).reshape(-1, 3).tolist())
+    return np.array([cloth.find_nearest(Vector((*spot, 0.0)))[3] for spot in flat.tolist()]).reshape(spots.shape[:-1])
+
+
+# Cells to a side of the raster that tells which triangles lie by the stitches.
+_RASTER = 256
+
+
+def _beside_spots(corners, spots) -> np.ndarray:
+    """The triangles of *corners* that can touch one of *spots* ``(N, 2)``: all
+    that do, and few others. A row of stitches lies on a small part of a piece,
+    and a tree of all its triangles takes far longer to build than to ask."""
+    if not len(spots):
+        return np.empty(0, dtype=np.int64)
+    a, b, c = (corners[:, k] for k in range(3))
+    # The tree holds 32-bit floats, so a spot may meet a triangle by a rounding.
+    slack = 1e-5 + 1e-6 * float(np.abs(spots).max())
+    origin = spots.min(axis=0)
+    size = max(float(np.ptp(spots, axis=0).max()) / _RASTER, slack)
+    held = np.zeros((_RASTER + 1, _RASTER + 1), dtype=np.int64)
+    at = np.minimum(((spots - origin) / size).astype(np.int64), _RASTER - 1)
+    held[at[:, 0] + 1, at[:, 1] + 1] = 1
+    held = held.cumsum(axis=0).cumsum(axis=1)       # how many cells are taken below and to the left
+    low, high = (np.clip(np.floor((edge - origin) / size) + step, 0, _RASTER).astype(np.int64)
+                 for edge, step in ((np.minimum(np.minimum(a, b), c) - slack, 0), (np.maximum(np.maximum(a, b), c) + slack, 1)))
+    taken = held[high[:, 0], high[:, 1]] - held[low[:, 0], high[:, 1]] - held[high[:, 0], low[:, 1]] + held[low[:, 0], low[:, 1]]
+    return np.flatnonzero(taken)
 
 
 def _selected(obj) -> list:
@@ -488,7 +531,7 @@ def places(scene, piece, vertices) -> list:
 # [node] topstitch, topstitch.runs, topstitch.offset, topstitch.length, topstitch.gap, topstitch.thread
 # [feature] op:object.tailor_topstitch
 @refuse_when_unavailable
-class OBJECT_OT_TailorTopstitch(Operator):
+class OBJECT_OT_TailorTopstitch(SteppedOperator, Operator):
     """Lay a row of stitches beside the selected edges, or straight from vertex to vertex in the order they were selected. Along a cut edge it runs inside the cloth. It is drawn on the cloth and takes no part in the simulation"""
 
     bl_idname = "object.tailor_topstitch"
@@ -524,22 +567,24 @@ class OBJECT_OT_TailorTopstitch(Operator):
             return False
         return seam_ops._poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         obj = selection.active_object(context)
         runs = [seam_ops.seam_chain(*run) for run in seam_ops.chains_from_selection(obj)]
         chosen = [] if runs else _picked(obj)
         if not runs and len(chosen) < 2:
             # [feature] msg:OBJECT_OT_TailorTopstitch.select_the_edges_to_stitch_beside
-            self.report({"ERROR"}, iface_("Select the edges to stitch beside, or vertices one after another"))
+            speaker(self).report({"ERROR"}, iface_("Select the edges to stitch beside, or vertices one after another"))
             return {"CANCELLED"}
+        ready = yield from ready_steps(context.scene, obj)
         try:
-            along = {"runs": runs} if runs else {"path": places(context.scene, obj, chosen)}
-            done = topstitch(context.scene, obj, **along, offset=self.offset, length=self.length, gap=self.gap,
-                             thread=self.thread)
+            with ready:
+                along = {"runs": runs} if runs else {"path": places(context.scene, obj, chosen)}
+                done = topstitch(context.scene, obj, **along, offset=self.offset, length=self.length, gap=self.gap,
+                                 thread=self.thread)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(speaker(self), exc)
         # [feature] msg:OBJECT_OT_TailorTopstitch.topstitched_with_stitches
-        self.report({"INFO"}, iface_("Topstitched '{piece}' with {count} stitches").format(
+        speaker(self).report({"INFO"}, iface_("Topstitched '{piece}' with {count} stitches").format(
             piece=done["piece"], count=done["stitches"]))
         return {"FINISHED"}
 
@@ -547,7 +592,7 @@ class OBJECT_OT_TailorTopstitch(Operator):
 # [node] bar_tack, bar_tack.width, bar_tack.thread, bar_tack.vertices
 # [feature] op:object.tailor_bar_tack
 @refuse_when_unavailable
-class OBJECT_OT_TailorBarTack(Operator):
+class OBJECT_OT_TailorBarTack(SteppedOperator, Operator):
     """Lay a bar tack from one of the two selected vertices to the other: a dense zigzag, as at the corners of a pocket. It is drawn on the cloth and takes no part in the simulation"""
 
     bl_idname = "object.tailor_bar_tack"
@@ -573,26 +618,28 @@ class OBJECT_OT_TailorBarTack(Operator):
             return False
         return seam_ops._poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         obj = selection.active_object(context)
         ends = _selected(obj)
         if len(ends) != 2:
             # [feature] msg:OBJECT_OT_TailorBarTack.select_two_vertices_the_ends_of
-            self.report({"ERROR"}, iface_("Select two vertices, the ends of the bar tack"))
+            speaker(self).report({"ERROR"}, iface_("Select two vertices, the ends of the bar tack"))
             return {"CANCELLED"}
+        ready = yield from ready_steps(context.scene, obj)
         try:
-            done = bar_tack(context.scene, obj, *places(context.scene, obj, ends), self.width, self.thread)
+            with ready, fasten_ops.reads_once():
+                done = bar_tack(context.scene, obj, *places(context.scene, obj, ends), self.width, self.thread)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(speaker(self), exc)
         # [feature] msg:OBJECT_OT_TailorBarTack.bar_tack_on
-        self.report({"INFO"}, iface_("Bar tack on '{piece}'").format(piece=done["piece"]))
+        speaker(self).report({"INFO"}, iface_("Bar tack on '{piece}'").format(piece=done["piece"]))
         return {"FINISHED"}
 
 
 # [node] buttonhole, buttonhole.eye, buttonhole.width, buttonhole.thread, buttonhole.vertices
 # [feature] op:object.tailor_buttonhole
 @refuse_when_unavailable
-class OBJECT_OT_TailorButtonhole(Operator):
+class OBJECT_OT_TailorButtonhole(SteppedOperator, Operator):
     """Draw a worked buttonhole from the vertex selected first, where the button sits, to the second. It is drawn on the cloth, which is not cut, and takes no part in the simulation"""
 
     bl_idname = "object.tailor_buttonhole"
@@ -623,25 +670,27 @@ class OBJECT_OT_TailorButtonhole(Operator):
             return False
         return seam_ops._poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         obj = selection.active_object(context)
         ends = _picked(obj)
         if len(ends) != 2:
             # [feature] msg:OBJECT_OT_TailorButtonhole.click_two_vertices_the_place_of
-            self.report({"ERROR"}, iface_("Click two vertices, the place of the button first"))
+            speaker(self).report({"ERROR"}, iface_("Click two vertices, the place of the button first"))
             return {"CANCELLED"}
+        ready = yield from ready_steps(context.scene, obj)
         try:
-            done = buttonhole(context.scene, obj, *places(context.scene, obj, ends), self.eye, self.width, self.thread)
+            with ready, fasten_ops.reads_once():
+                done = buttonhole(context.scene, obj, *places(context.scene, obj, ends), self.eye, self.width, self.thread)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
-        self.report({"INFO"}, iface_("Buttonhole on '{piece}'").format(piece=done["piece"]))
+            return seam_ops._fail(speaker(self), exc)
+        speaker(self).report({"INFO"}, iface_("Buttonhole on '{piece}'").format(piece=done["piece"]))
         return {"FINISHED"}
 
 
 # [node] topstitch, topstitch.stitch_line, topstitch.offset, topstitch.length, topstitch.gap, topstitch.thread, action.topstitch
 # [feature] op:object.stitch_line_thread
 @refuse_when_unavailable
-class OBJECT_OT_StitchLineThread(stitch_line_ops._RowOperator):
+class OBJECT_OT_StitchLineThread(SteppedOperator, stitch_line_ops._RowOperator):
     """Show the thread of this line as stitches on the cloth, or take them off again. They lie on the line and go with it, also in the finished view"""
 
     bl_idname = "object.stitch_line_thread"
@@ -674,7 +723,7 @@ class OBJECT_OT_StitchLineThread(stitch_line_ops._RowOperator):
             return False
         return True
 
-    def execute(self, context):
+    def steps(self, context, job):
         obj, item = self.row(context)
         if item is None:
             return {"CANCELLED"}
@@ -683,10 +732,13 @@ class OBJECT_OT_StitchLineThread(stitch_line_ops._RowOperator):
             for one in shown:
                 bpy.data.objects.remove(one)
             return {"FINISHED"}
+        name = item.name
+        ready = yield from ready_steps(context.scene, obj)
         try:
-            topstitch(context.scene, obj, line=item.name, length=self.length, gap=self.gap, thread=self.thread)
+            with ready:
+                topstitch(context.scene, obj, line=name, length=self.length, gap=self.gap, thread=self.thread)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(speaker(self), exc)
         return {"FINISHED"}
 
 

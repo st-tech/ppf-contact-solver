@@ -171,6 +171,10 @@ _OUTCOME = "get_modal_job_status tells it under last_outcomes"
 _STATED = "the reply states it in its own fields"
 _UNREACHED = "the tool sets or refuses the state this is about before the press"
 _TOPOLOGY = "the reply's warnings field carries the same line"
+_WIND = "the reply's warnings field carries the same line, from wind_said"
+_SAND = "the reply's warnings field carries the same line, from sand_said"
+_CONNECTION = "get_connection_info carries it as connection_status.warning"
+_PUFF = "the reply's warnings field carries the same line, from inflation_said"
 _CANCEL = "the Cancel of a stepped run, which a tool's synchronous press has not"
 _CLEANING = {
     "Cleared invalidated": _STATED,
@@ -179,6 +183,9 @@ _CLEANING = {
     "message": _CANCEL,
     "{verb} {count}": _STATED,
 }
+# The tool words the same warning itself and puts it in the reply's `warnings`.
+_IN_WARNINGS = "the reply's warnings carry it"
+
 EXEMPT = {
     "flow.save_pictures": {"Saved {count} frames": _STATED, "message": _CANCEL},
     "object.refine_shells": {"Refined": _STATED},
@@ -224,11 +231,14 @@ EXEMPT = {
         "Scanned": _STATED, "Select one or more": _UNREACHED, "message": _CANCEL,
     },
     "object.tailor_bring_together": {"done['said']": _STATED, "Moved": _STATED, "message": _CANCEL},
+    "object.tailor_flatten": {"Laid": _STATED, "message": _CANCEL},
     "object.tailor_arrange": {"summary(done, context.scene)": _STATED, "message": _CANCEL},
     "object.symmetric_triangulate": {
         "Select one or more": _UNREACHED, "Symmetric-triangulated": _STATED,
+        "message": _CANCEL,
     },
     "object.triangulate_for_solver": _CLEANING,
+    "ppf.tool_steps": {"message": _CANCEL},
     "solver.check_start_pose": {"message": _CANCEL, "start_check.summary": _STATED},
     "solver.delete_remote_data": {
         "Remote data deleted": _STATUS, "str(exc)": _STAGED,
@@ -247,20 +257,26 @@ EXEMPT = {
     "solver.remove_stale_caches": {
         "No stale caches": _STATED, "Removed stale cache": _STATED,
     },
-    "solver.resume": {"msg": _TOPOLOGY, "str(exc)": _STAGED},
-    "solver.resume_from": {"msg": _TOPOLOGY, "str(exc)": _STAGED},
-    "solver.run": {"msg": _TOPOLOGY, "str(exc)": _STAGED},
+    "solver.resume": {
+        "_wind_said": _WIND, "_sand_said": _SAND, "_inflation_said": _PUFF, "msg": _TOPOLOGY, "str(exc)": _STAGED, "warning": _IN_WARNINGS},
+    "solver.resume_from": {
+        "_wind_said": _WIND, "_sand_said": _SAND, "_inflation_said": _PUFF, "msg": _TOPOLOGY, "str(exc)": _STAGED, "warning": _IN_WARNINGS},
+    "solver.run": {
+        "_wind_said": _WIND, "_sand_said": _SAND, "_inflation_said": _PUFF, "msg": _TOPOLOGY, "str(exc)": _STAGED},
     "solver.transfer": {
+        "_wind_said": _WIND, "_sand_said": _SAND, "_inflation_said": _PUFF,
         "Build ": _STATUS, "Canceled before": _STATUS,
         "line": _STATED, "str(exc)": _STAGED,
     },
     "solver.update_params": {
+        "_wind_said": _WIND, "_sand_said": _SAND, "_inflation_said": _PUFF,
         "Build ": _STATUS, "Canceled before": _STATUS,
         "line": _STATED, "str(exc)": _STAGED,
     },
     "ssh.install_cbor2": {"str(exc)": _STAGED},
     "ssh.install_docker": {"str(exc)": _STAGED},
     "ssh.install_paramiko": {"str(exc)": _STAGED},
+    "ssh.run_command": {"warning": _CONNECTION},
     "ssh.start_server": {"str(exc)": _STAGED},
     "ssh.stop_server": {"str(exc)": _STAGED},
     "ssh.triangulate_degenerate_faces": {

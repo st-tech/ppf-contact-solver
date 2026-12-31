@@ -42,8 +42,8 @@ The box is collapsible and holds:
 - **Project Name**; Docker types add **Docker Port**.
 - Collapsed **Advanced**: **Stop Idle Server After (s)** and **Ping Interval
   (s)** ([Idle Server Stop](../connections/index.md#idle-server-stop)).
-- **Connect**, **Disconnect**, **Start Server on Remote**, **Stop Server on
-  Remote**, and a next-step hint.
+- **Connect**, **Disconnect**, **Start Server**, **Stop Server
+  **, and a next-step hint.
 
 ### Force Terminate Process
 
@@ -70,7 +70,7 @@ program on the server port, so read the line under it. See
 
 Buttons:
 
-- **Transfer**, **Update Params on Remote** <!-- [feature] op:solver.update_params -->
+- **Transfer**, **Update Params** <!-- [feature] op:solver.update_params -->
 - [**Check Start Pose**](../workflow/sim/simulating.md#check-start-pose)
 - **Run**, **Resume** <!-- [feature] op:solver.resume --> <!-- [feature] op:solver.resume_from -->
 - **Fetch All Animation**, **Delete Remote Data** <!-- [feature] op:solver.delete_remote_data -->
@@ -98,7 +98,7 @@ The collapsible **JupyterLab** and **MCP Server** sections are here too; see
 [MCP](../integrations/mcp.md).
 
 ```{figure} ../images/tour/solver.png
-:alt: Solver panel with the Transfer, Update Params on Remote, Check Start Pose, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
+:alt: Solver panel with the Transfer, Update Params, Check Start Pose, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
 :width: 500px
 
 The Solver panel before connecting.
@@ -232,7 +232,9 @@ The Mesh Repair panel before a scan.
 Collapsed by default. Builds [Gallery](../gallery.md#scenes-built-by-a-python-script)
 example scenes, with no download. Pick one by name from the menu; a sentence
 below describes it. **Refresh Examples**
-reads the scripts again. With none found, the panel says *No example scripts found*. <!-- [feature] hint:EXAMPLES_PT_Examples.no_example_scripts_found -->
+reads the scripts again. While they are read the first time, the panel says
+*Reading the example scripts...*. <!-- [feature] hint:EXAMPLES_PT_Examples.reading_the_example_scripts -->
+With none found, the panel says *No example scripts found*. <!-- [feature] hint:EXAMPLES_PT_Examples.no_example_scripts_found -->
 
 ```{figure} ../images/tour/examples.png
 :alt: Examples panel with House of cards selected, its description, the Parameters box with one field per setting, the Target buttons New Scene and Current Scene, the Setup buttons Panels and Node Graph, and the Populate button

@@ -8,6 +8,7 @@ from ...core.availability import refuse_when_unavailable
 from ...i18n.text import iface_
 
 from ...core.utils import redraw_all_areas
+from ...core.uuid_registry import with_object_index
 from ...models.collection_utils import safe_update_index
 from ...models.defaults import MAX_COLLISION_WINDOWS
 from .utils import get_assigned_by_selection_uuid, get_group_from_index
@@ -77,7 +78,10 @@ class OBJECT_OT_RemoveCollisionWindow(Operator):
     # [feature] prop:OBJECT_OT_RemoveCollisionWindow.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
+    # Each group's pulldown lists the file's objects when it is read: in one
+    # ``object_index`` block the reads share one walk.
     @classmethod
+    @with_object_index
     def poll(cls, context):
         from .list_buttons import collision_window_rows, some_row_acts
 

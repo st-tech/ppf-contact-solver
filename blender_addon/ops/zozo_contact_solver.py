@@ -74,7 +74,9 @@ def _is_json_property(python_type):
     )
 
 
-def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
+def _build_operator_class(
+    name: str, handler_info: dict[str, Any], idname: str = "",
+) -> type:
     """Build a bpy.types.Operator subclass for a single MCP handler."""
     from ..mcp.undo_steps import operator_pushes_undo, scene_not_editable
 
@@ -101,13 +103,17 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
                 _is_json_property(python_type),
             )
 
+    from ..core.compat.api import operator_parameters
+
+    params_info.update(operator_parameters(name))
+
     # Get param descriptions from schema
     schema_props = schema.get("inputSchema", {}).get("properties", {})
 
     # Build class attributes
     annotations = {}
     class_attrs = {
-        "bl_idname": f"zozo_contact_solver.{name}",
+        "bl_idname": f"zozo_contact_solver.{idname or name}",
         "bl_label": name.replace("_", " ").title(),
         "bl_description": schema.get("description", ""),
         # As the panel operator of the same job declares it, so one invoked
@@ -184,7 +190,7 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
     class_attrs["__annotations__"] = annotations
 
     # Create the class
-    cls = type(f"ZOZO_CTS_OT_{name}", (bpy.types.Operator,), class_attrs)
+    cls = type(f"ZOZO_CTS_OT_{idname or name}", (bpy.types.Operator,), class_attrs)
     return cls
 
 
@@ -206,6 +212,14 @@ def register():
             _generated_classes.append(cls)
         except Exception as e:
             print(f"Failed to register zozo_contact_solver.{name}: {e}")
+
+    # The names a released script calls, for the tools that replaced them.
+    from ..core.compat.api import RETIRED_TOOLS
+
+    for old, new in RETIRED_TOOLS.items():
+        cls = _build_operator_class(new, registry[new], idname=old)
+        bpy.utils.register_class(cls)
+        _generated_classes.append(cls)
 
     # Register state_ops operators
     from . import state_ops

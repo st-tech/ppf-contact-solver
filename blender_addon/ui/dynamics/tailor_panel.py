@@ -7,15 +7,18 @@
 # the other, press Sew. The seams of every merge pair are listed below.
 #
 # Draw cost: the edit-mode readout walks the edges of the objects in Edit Mode
-# only while edges are selected and under a size cap; the seam list parses the
+# only while edges are selected and under a size cap, once per change of the
+# selection or of a mesh (``_runs_cache``); the seam list parses the
 # stored JSON once per string (``_seam_cache``). The ease and tie chips of the
 # rows come from ``_info_of``: one ``seam_stats`` per seam, each piece read
 # once per redraw, kept for ``_INFO_TTL`` seconds per pair and skipped on pieces
-# over ``_INFO_MAX_WORK``.
+# over ``_INFO_MAX_WORK``. After that they are read again only when a mesh, a place,
+# the frame or a setting they depend on changed.
 
 import re
 import textwrap
 import time
+from itertools import chain
 
 import bpy  # pyright: ignore
 
@@ -32,7 +35,7 @@ from .utils import dialog_target_changed
 from ..icons import ICON_NAMES, icon_id
 from ...i18n.text import iface_, tip_
 from ...mesh_ops import carry_ops, fasten_ops, finished_ops, fold_ops, fuzz_ops, hold_ops, seam_ops, tack_ops, trim_ops, wear_ops
-from ...models.groups import get_addon_data, has_addon_data, iterate_active_object_groups
+from ...models.groups import get_addon_data, has_addon_data, iterate_active_object_groups, member_index, member_memo, member_rows
 
 # Above this many edges a mesh is not walked on redraw; the count is shown.
 _MAX_EDGES_READOUT = 200_000
@@ -67,12 +70,14 @@ _ERROR_WIDTH = 44
 
 # pair index -> (stored string, parsed seams)
 _seam_cache: dict[int, tuple[str, list]] = {}
-# pair index -> (time, key, {"problem": str | None, "fold": str | None, "stats": [dict | None]})
-_info_cache: dict[int, tuple[float, tuple, dict]] = {}
+# pair index -> (time, key, {"problem": str | None, "fold": str | None, "stats": [dict | None]}, what it was made of)
+_info_cache: dict[int, tuple[float, tuple, dict, tuple]] = {}
 # The last piece whose fold lines were checked: "key", "time" and "issue"
 _fold_cache: dict = {}
 # The same of the last tack checked
 _tack_cache: dict = {}
+# The runs selected in Edit Mode: "key" and "found"
+_runs_cache: dict = {}
 
 
 def _seams_of(pair_index, pair):
@@ -95,23 +100,40 @@ def selection_runs(context):
     the selection could not be read (else ``""``). The panel shows the first
     two, so only they are measured: the rest have None for length and
     vertices, since Select All gives a run for nearly every edge.
+
+    Every redraw asks, so the answer is kept while Blender reports no update of
+    a mesh, which a change of the selection is too.
     """
+    from ...core.pattern import pattern_layer
+    from ...mesh_ops.seam_ops import pattern_settings
+
+    if selection.mode(context) != "EDIT_MESH":
+        return [], "Enter Edit Mode and select edges"
+    objs = [o for o in selection.objects_in_mode(context) if o.type == "MESH"]
+    # What was selected and not reported yet is reported first.
+    context.evaluated_depsgraph_get()
+    settings = [pattern_settings(context.scene, o) for o in objs]
+    active = selection.active_object(context)
+    key = (edit_sync.touches(), active and active.session_uid, [
+        (o.session_uid, o.name, o.data.total_edge_sel, o.data.total_vert_sel, tuple(map(tuple, o.matrix_world)), how,
+         getattr(pattern_layer(o.data, how[0]), "name", None) if how else None) for o, how in zip(objs, settings)])
+    if _runs_cache.get("key") != key:
+        _runs_cache.update(key=key, found=_selection_runs_now(context, objs, settings))
+    return _runs_cache["found"]
+
+
+def _selection_runs_now(context, objs, settings):
     import bmesh  # pyright: ignore
     import numpy as np
 
     from ...core.pattern import missing_layer
     from ...core.seam import chain_length, chains_from_edges
-    from ...mesh_ops.seam_ops import pattern_settings
 
-    if selection.mode(context) != "EDIT_MESH":
-        return [], "Enter Edit Mode and select edges"
-    objs = selection.objects_in_mode(context)
+    how = dict(zip(objs, settings))
     active = selection.active_object(context)
     objs.sort(key=lambda o: o is not active)
     out = []
     for obj in objs:
-        if obj.type != "MESH":
-            continue
         mesh = obj.data
         if mesh.total_edge_sel == 0:
             continue
@@ -120,31 +142,31 @@ def selection_runs(context):
         bm = bmesh.from_edit_mesh(mesh)
         edges = [(e.verts[0].index, e.verts[1].index) for e in bm.edges if e.select]
         mw = obj.matrix_world
-        coords = {}
         # A piece cut from a flat pattern is measured on it, as its seams are.
-        settings = pattern_settings(context.scene, obj)
+        settings = how[obj]
         if settings is not None:
             why = missing_layer(obj, settings[0])
             if why is not None:
                 return [], why
             uvs = bm.loops.layers.uv
             layer = uvs.get(settings[0]) if settings[0] else uvs.active
-        for v in bm.verts:
-            if v.select:
-                if settings is None:
-                    coords[v.index] = mw @ v.co
-                elif v.link_loops:
-                    coords[v.index] = (*(v.link_loops[0][layer].uv * settings[1]), 0.0)
-        for chain, closed in chains_from_edges(edges):
-            if any(i not in coords for i in chain):
-                return [], "The selection holds an edge of no face"
-            if len(out) >= 2:
-                out.append((obj.name, None, len(chain), closed, None))
-                continue
-            pts = np.array([coords[i][:] for i in chain], dtype=np.float64)
+        there = {v.index for v in bm.verts if v.select and (settings is None or v.link_loops)}
+        if not there.issuperset(chain.from_iterable(edges)):
+            return [], "The selection holds an edge of no face"
+        bm.verts.ensure_lookup_table()
+
+        def place(vertex):
+            v = bm.verts[vertex]
+            return (mw @ v.co)[:] if settings is None else (*(v.link_loops[0][layer].uv * settings[1]), 0.0)
+
+        runs = chains_from_edges(edges)
+        shown = max(2 - len(out), 0)
+        for run, closed in runs[:shown]:
+            pts = np.array([place(i) for i in run], dtype=np.float64)
             if closed:
                 pts = np.vstack([pts, pts[:1]])
-            out.append((obj.name, chain_length(pts), len(chain), closed, pts))
+            out.append((obj.name, chain_length(pts), len(run), closed, pts))
+        out += [(obj.name, None, len(run), closed, None) for run, closed in runs[shown:]]
     return out, ""
 
 
@@ -158,9 +180,31 @@ def _stats_or_reason(scene, pair, si, arrays):
         return {"error": str(exc)}
 
 
+def _facts_of(scene, uuid):
+    """What the length, the ease and the start gap of a seam depend on of the
+    piece *uuid*, but for its mesh, of which Blender reports every change."""
+    from ...core.pattern import pattern_layer
+    from ...core.uuid_registry import get_object_by_uuid
+    from ...mesh_ops import seam_ops
+    from ...models.material_maps import eases_in
+
+    def read():
+        obj = get_object_by_uuid(uuid) if uuid else None
+        if obj is None or obj.type != "MESH":
+            return None
+        how = seam_ops.pattern_settings(scene, obj)
+        return (
+            obj.session_uid, obj.name, obj.data.session_uid, obj.mode, tuple(map(tuple, obj.matrix_world)),
+            how, getattr(pattern_layer(obj.data, how[0]), "name", None) if how else None,
+            seam_ops.snap_ops._get_pair_contact_gaps(scene, obj, obj)[0],
+            [(group.uuid, group.object_type, eases_in(group)) for group, _row in member_rows(scene, uuid)])
+    return member_memo(("seam facts", scene.session_uid, uuid), read)
+
+
 def _info_of(scene, pi, pair, seams, arrays):
     """``{"problem", "fold", "stats"}`` of a pair: why its seams are stale, why
-    a welded one cannot fold, and per seam the length/ease/ties (None when unknown). Kept for ``_INFO_TTL`` s."""
+    a welded one cannot fold, and per seam the length/ease/ties (None when unknown). Kept for ``_INFO_TTL`` s,
+    and for as long as nothing it is made of changed."""
     from ...mesh_ops import seam_ops
 
     raw = getattr(pair, "seams_json", "") or ""
@@ -168,6 +212,12 @@ def _info_of(scene, pi, pair, seams, arrays):
     now = time.monotonic()
     hit = _info_cache.get(pi)
     if hit is not None and hit[1] == key and now - hit[0] < _INFO_TTL:
+        return hit[2]
+    # A frame change moves what is animated without a report.
+    made_of = (edit_sync.touches(), scene.session_uid, scene.frame_current, scene.frame_subframe, bpy.app.translations.locale,
+               _facts_of(scene, pair.object_a_uuid), _facts_of(scene, pair.object_b_uuid))
+    if hit is not None and hit[1] == key and hit[3] == made_of:
+        _info_cache[pi] = (now, *hit[1:])
         return hit[2]
     info = {"problem": seam_ops.seam_problem(scene, pair), "fold": None, "stats": [None] * len(seams)}
     if info["problem"] is None and (pair.weld or any(map(seam_ops.one_cloth, seams))):
@@ -179,7 +229,7 @@ def _info_of(scene, pi, pair, seams, arrays):
             if work <= _INFO_MAX_WORK:
                 for si in range(len(seams)):
                     info["stats"][si] = _stats_or_reason(scene, pair, si, arrays)
-    _info_cache[pi] = (now, key, info)
+    _info_cache[pi] = (now, key, info, made_of)
     return info
 
 
@@ -1097,7 +1147,8 @@ class TAILOR_PT_Tailor(Panel):
 
     def draw(self, context):
         # Draws read meshes in Edit Mode without redrawing themselves.
-        with edit_sync.drawing():
+        # Each seam asks for the groups of its two pieces, several times over.
+        with edit_sync.drawing(), member_index():
             _draw_panel(self.layout, context)
 
 
@@ -1211,7 +1262,7 @@ class _MakeMembers(_TailorWrite):
         return {"FINISHED"}
 
 
-# [node] group
+# [node] group, action.make_cloth
 # [feature] op:object.tailor_make_cloth
 @refuse_when_unavailable
 class OBJECT_OT_TailorMakeCloth(_MakeMembers, Operator):
@@ -1251,7 +1302,7 @@ class OBJECT_OT_TailorMakeCloth(_MakeMembers, Operator):
         return iface_("Select the flat pieces first")
 
 
-# [node] group
+# [node] group, action.make_body
 # [feature] op:object.tailor_make_body
 @refuse_when_unavailable
 class OBJECT_OT_TailorMakeBody(_MakeMembers, Operator):
@@ -1508,5 +1559,6 @@ def unregister():
     _info_cache.clear()
     _fold_cache.clear()
     _tack_cache.clear()
+    _runs_cache.clear()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

@@ -399,6 +399,26 @@ try:
     online = wait_connected()
     second = call(native_tool, {"path": RIG_SOLVER_PATH})
     second_generic = call("connect")
+    # ----- N --------------------------------------------------------
+    # While it is up, writing what a setting already holds changes nothing and
+    # is no refusal; a graph whose Connection node describes the live
+    # connection applies. Another value is refused.
+    field = "win_native_path" if native_type == "win_native" else "linux_native_path"
+    held_path = getattr(ssh_state, field)
+    same = call("set_connection_settings", {"settings": {field: held_path}})
+    other = call("set_connection_settings", {"settings": {field: held_path + "/elsewhere"}})
+    call("create_node_graph", {"name": "Held", "graph": {"nodes": [
+        {"id": "Out", "type": "output"},
+        {"id": "Con", "type": "connection", "values": {field: held_path}}],
+        "links": [["Con.scene", "Out.scene"]]}})
+    applied = call("apply_node_graph", {"name": "Held"})
+    mcp_check(result, "N_an_unchanged_setting_is_no_refusal",
+              same.get("status") == "success" and other.get("status") == "error"
+              and "disconnect first" in other.get("message", "")
+              and applied.get("status") == "success"
+              and getattr(ssh_state, field) == held_path,
+              {"same": same.get("message"), "other": other.get("message"),
+               "applied": applied.get("message") or applied.get("changes")})
     released = call("disconnect")
     after = settle_offline()
     mcp_check(result, "K_connect_refuses_while_a_connection_is_up",
@@ -416,6 +436,21 @@ try:
                "second": second.get("message"),
                "second_generic": second_generic.get("message"),
                "released": released.get("message"), "after": after})
+
+    # ----- M --------------------------------------------------------
+    # An empty solver folder is refused by the panel's label, "Solver Path",
+    # which is no argument of any tool. The tool's answer names the setting.
+    field = "win_native_path" if native_type == "win_native" else "linux_native_path"
+    settle_offline()
+    call("set_connection_settings",
+         {"settings": {"server_type": native_type.upper(), field: ""}})
+    empty = call("connect")
+    message = empty.get("message", "")
+    mcp_check(result, "M_an_empty_solver_path_names_the_setting",
+              empty.get("status") == "error" and "Solver Path is empty" in message
+              and field in message and "set_connection_settings" in message
+              and "connect_" + native_type in message,
+              {"reply": message})
 
     mcp_mod.stop_mcp_server()
 

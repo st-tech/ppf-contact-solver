@@ -30,23 +30,25 @@ from ...core.pc2 import (
     CAPTURE_SAMPLED,
     capture_record_for,
     display_only_modifier_names,
+    pin_anim_pc2_key,
     pin_capture_held_elsewhere,
     remove_pin_anim_pc2,
     resume_mesh_cache_display,
+    stage_pin_anim,
     suspend_mesh_cache_display,
-    write_pin_anim_pc2,
 )
+from ...core import stepped
 from ...core.op_reports import told
 from ...core.transform import zup_to_yup
 from ...core.utils import (
     attach_modal,
     _may_move,
-    eval_deform_local_positions,
     has_deforming_modifier_stack,
+    own_timer_event,
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
-from . import job_scene
+from . import capture_end, job_scene
 from .job_outcomes import (
     PIN_CAPTURE,
     clear_outcome,
@@ -84,6 +86,10 @@ _capture_job: dict = {
     # {obj_uuid: prior show_viewport} for ContactSolverCache modifiers
     # suspended for the duration of the capture (see _start_job).
     "suspended_caches": {},
+    # The runner of the first read of the pins' vertices, until it is over.
+    "read": None,
+    # What follows the last frame, in steps (see capture_end).
+    **capture_end.fresh(),
 }
 
 
@@ -101,6 +107,8 @@ def _reset_job() -> None:
         "status": "",
         "error": "",
         "suspended_caches": {},
+        "read": None,
+        **capture_end.fresh(),
     })
 
 
@@ -201,6 +209,7 @@ def _live_pin(scene, entry):
 
 def _build_entry(scene, group_index, pin_index, error_collector: list):
     """Validate a single pin and return a ready-to-capture entry."""
+    from ...core.client import _simulated_point_count
     from ...core.encoder.pin import _get_pin_indices
     from ...core.uuid_registry import resolve_pin, get_or_create_object_uuid
     from ...models.groups import decode_vertex_group_identifier
@@ -241,8 +250,7 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
     if torque:
         error_collector.append(torque)
         return None
-    pin_indices = _get_pin_indices(obj, vg_name)
-    if not pin_indices:
+    if not _holds_a_vertex(obj, vg_name):
         error_collector.append(
             iface_(
                 "Pin '{pin}' on '{object}': no pinned vertices to capture"
@@ -285,7 +293,11 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
         )
         return None
     from .static_deform_ops import capture_size_refusal
-    too_big = capture_size_refusal(obj.name, n_frames, len(pin_indices))
+    # The vertices are counted here only where all of the object's would be too
+    # many: the read takes as long as the mesh is large, and the job makes it
+    # in steps.
+    too_big = capture_size_refusal(obj.name, n_frames, _simulated_point_count(obj)) and \
+        capture_size_refusal(obj.name, n_frames, len(_get_pin_indices(obj, vg_name)))
     if too_big:
         error_collector.append(too_big)
         return None
@@ -294,18 +306,20 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
         "obj_name": obj.name,
         "vg_name": vg_name,
         "group_uuid": group.uuid,
-        "pin_indices": np.asarray(pin_indices, dtype=np.int64),
+        # Both are given their size by the job's first read (_hold_pins).
+        "pin_indices": np.empty(0, dtype=np.int64),
         "object_type": group.object_type,
         "frame_start": frame_start,
         "frame_end": frame_end,
         "range_source": range_source,
-        "frames": np.empty((n_frames, len(pin_indices), 3), dtype=np.float32),
+        "frames": np.empty((n_frames, 0, 3), dtype=np.float32),
         "frames_done": 0,
     }
 
 
-def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
-    """Capture one frame of one pin's deformed positions into ``entry``."""
+def _process_one_frame(scene, depsgraph, entry, frame: int, reader) -> tuple[bool, str]:
+    """Capture one frame of one pin's deformed positions into ``entry``.
+    *reader* is the slice's (``capture_end.slice_of_frames``)."""
     from ...core.client import _simulated_point_count
     from ...core.uuid_registry import get_object_by_uuid
     from .static_deform_ops import unevaluated_refusal
@@ -339,12 +353,9 @@ def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
     # sits), so row 0 of the cache is the shipped pose by construction.
     # Indexing a mesh whose count a modifier changed would read other
     # vertices, or none at all.
-    local = eval_deform_local_positions(
-        obj, bpy.context,
-        exclude_modifier_names=display_only_modifier_names(
-            obj, entry["object_type"],
-        ),
-    )
+    local = reader.points(
+        obj, entry["obj_uuid"], bpy.context,
+        display_only_modifier_names(obj, entry["object_type"]), frame)
     if local is None:
         return False, (
             iface_(
@@ -414,26 +425,162 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "status": iface_("Capturing pin..."),
         "error": "",
         "suspended_caches": suspended,
+        "read": stepped.Runner(_members_steps(entries), stepped.Job(""), clock=time.perf_counter),
+        **capture_end.fresh(),
     })
     return True, ""
 
 
+# Reads of the pins' vertices begun again after an edit under them, before one
+# is made in a single step: edits that never pause would keep the job for ever.
+_READS_AGAIN = 3
+# Vertices of a mesh read per step.
+_READ_STEP = 4096
+
+
+def _holds_a_vertex(obj, vg_name: str) -> bool:
+    """Whether the pin *vg_name* of *obj* holds anything, looking no further
+    than its first vertex."""
+    from ...core.encoder.pin import _get_pin_indices
+
+    if obj.type != "MESH":
+        return bool(_get_pin_indices(obj, vg_name))
+    group = obj.vertex_groups.get(vg_name)
+    if group is None:
+        return False
+    index, vertices = group.index, obj.data.vertices
+    return any(
+        g.group == index
+        for start in range(0, len(vertices), 1024)
+        for vertex in vertices[start:start + 1024]
+        for g in vertex.groups
+    )
+
+
+def _members_key(entry):
+    """What the vertices of the pin of *entry* depend on, or None where
+    Blender does not report every change of them."""
+    from ...core.uuid_registry import get_object_by_uuid
+    from .overlay_geometry.pins import geometry_edits, reported_updates
+
+    obj = get_object_by_uuid(entry["obj_uuid"])
+    if obj is None or obj.data.library is not None or reported_updates(obj) is None:
+        return None
+    group = obj.vertex_groups.get(entry["vg_name"])
+    return (geometry_edits(obj), obj.data.session_uid, len(obj.data.vertices),
+            None if group is None else group.index)
+
+
+def _members_steps(entries: list):
+    """The vertices each pin of *entries* holds now, in steps: an index array
+    per entry, or None for one whose object is gone.
+
+    They are all of one moment, the end of the last step: a pin edited while
+    they are read has them read again.
+    """
+    from ...core.encoder.pin import _get_pin_indices
+    from ...core.uuid_registry import get_object_by_uuid
+    from .overlay_geometry.pins import _vertex_group_members
+
+    def keys():
+        # An edit no handler has been told of yet is reported by this.
+        bpy.context.view_layer.update()
+        return [_members_key(entry) for entry in entries]
+
+    for again in range(_READS_AGAIN + 1):
+        before = keys()
+        read: dict = {}
+        # Those read in one step come last, after the last yield.
+        for entry, key in zip(entries, before):
+            uid = entry["obj_uuid"]
+            if key is None or again == _READS_AGAIN or uid in read:
+                continue
+            members = read[uid] = {}
+            for start in range(0, key[2], _READ_STEP):
+                obj = get_object_by_uuid(uid)
+                if obj is None or len(obj.data.vertices) != key[2]:
+                    break
+                for first in range(start, min(start + _READ_STEP, key[2]), 1024):
+                    _vertex_group_members(
+                        obj.data, first, min(first + 1024, start + _READ_STEP, key[2]), members)
+                yield
+        if keys() == before:
+            break
+    live = []
+    for entry, key in zip(entries, before):
+        obj = get_object_by_uuid(entry["obj_uuid"])
+        members = read.get(entry["obj_uuid"]) if key is not None else None
+        if obj is None:
+            live.append(None)
+            continue
+        live.append(np.asarray(
+            _get_pin_indices(obj, entry["vg_name"]) if members is None
+            else members.get(key[3], ()), dtype=np.int64))
+    return live
+
+
+def _hold_pins(entries: list, live: list) -> str:
+    """Record the vertices *live* of the pins, or say why there is nothing to
+    record."""
+    for entry, indices in zip(entries, live):
+        if indices is None:
+            return iface_("'{name}' disappeared during capture").format(name=entry["obj_name"])
+        if not len(indices):
+            return iface_(
+                "Pin '{pin}' on '{object}': no pinned vertices to capture"
+            ).format(pin=entry["vg_name"], object=entry["obj_name"])
+        entry["pin_indices"] = indices
+        entry["frames"] = np.empty((entry["frames"].shape[0], len(indices), 3), dtype=np.float32)
+    return ""
+
+
 def _tick_job(context, *, budget_ms: int = 40) -> bool:
-    """Capture frames until the per-tick budget expires; once the last frame
-    is in, stop instead of finishing if a pin's vertices changed meanwhile
-    (:func:`changed_pin_refusal`)."""
-    more = _tick_frames(context, budget_ms=budget_ms)
-    if not more and not _capture_job["aborted"]:
-        refusal = changed_pin_refusal(_capture_job["entries"])
-        if refusal:
-            _capture_job["error"] = refusal
-            _capture_job["aborted"] = True
-    return more
+    """Read the pins' vertices, capture the frames, then write what was
+    captured beside the caches, until the per-tick budget expires. Returns
+    ``True`` if more of it remains, ``False`` once :func:`_finalize_job` can
+    put it in place, or when aborted/failed, as it is when a pin's vertices
+    changed meanwhile (:func:`changed_pin_refusal`)."""
+    deadline = time.perf_counter() + budget_ms / 1000.0
+    entries = _capture_job["entries"]
+    if _capture_job["read"] is not None:
+        if not _still_wanted(context):
+            return False
+        done, live = _capture_job["read"].advance(budget_ms / 1000.0)
+        if not done:
+            return True
+        _capture_job["read"] = None
+        return not _stop(_hold_pins(entries, live))
+    if _capture_job["finish"] is None:
+        if _tick_frames(context, budget_ms=budget_ms):
+            return True
+        if _capture_job["aborted"]:
+            return False
+        capture_end.begin(_capture_job, capture_end.steps(
+            (_staged(entry) for entry in entries),
+            lambda: _restore(context), _check_pins))
+    elif not _still_wanted(context):
+        return False
+    return capture_end.advance(_capture_job, deadline)
 
 
-def changed_pin_refusal(entries: list) -> str:
+def _stop(reason: str) -> bool:
+    """Stop the job for *reason*, if there is one. Whether it is stopped."""
+    if reason:
+        _capture_job["error"] = reason
+        _capture_job["aborted"] = True
+    return _capture_job["aborted"]
+
+
+def _check_pins():
+    """The last steps before the captures are put in place."""
+    entries = _capture_job["entries"]
+    _stop(changed_pin_refusal(entries, (yield from _members_steps(entries))))
+
+
+def changed_pin_refusal(entries: list, live: list) -> str:
     """Why a capture whose frames are all in must not be written because a
-    pin's vertices changed while it ran, or "".
+    pin's vertices changed while it ran, or "". *live* are the vertices the
+    pins hold now (:func:`_members_steps`).
 
     The vertices a pin holds are read once, when the capture starts, and each
     frame records those. The panel, the MCP tools and Blender's own vertex
@@ -444,15 +591,8 @@ def changed_pin_refusal(entries: list) -> str:
     tell when the count is the same. The job ends with this reason and writes
     nothing.
     """
-    from ...core.encoder.pin import _get_pin_indices
-    from ...core.uuid_registry import get_object_by_uuid
-
-    for entry in entries:
-        obj = get_object_by_uuid(entry["obj_uuid"])
-        if obj is None:
-            continue
-        live = np.asarray(_get_pin_indices(obj, entry["vg_name"]), dtype=np.int64)
-        if not np.array_equal(live, entry["pin_indices"]):
+    for entry, indices in zip(entries, live):
+        if indices is not None and not np.array_equal(indices, entry["pin_indices"]):
             return iface_(
                 "Pin '{pin}' on '{object}' holds other vertices than when its "
                 "capture started, so the pin capture was stopped and no pin was "
@@ -461,73 +601,77 @@ def changed_pin_refusal(entries: list) -> str:
     return ""
 
 
-def _tick_frames(context, *, budget_ms: int) -> bool:
-    """Capture frames until the per-tick budget expires."""
-    deadline = time.perf_counter() + budget_ms / 1000.0
+def _still_wanted(context) -> bool:
+    """False, with the job stopped for it, once the scene or a pin is no
+    longer what the capture was started on."""
     entries = _capture_job["entries"]
     # The scene change first: the pin check below reads the active scene.
-    reason = job_scene.changed(
+    if _stop(job_scene.changed(
         _capture_job["scene_uid"],
         iface_(
             "The active scene changed while the pin capture ran, so it "
             "was stopped; run it again on the scene it was started on"
         ),
-    )
-    if reason:
-        _capture_job["error"] = reason
-        _capture_job["aborted"] = True
+    )):
         return False
     # The panel stays live while the job runs, so what was refused at the
     # start can be added since.
     from ...core.pin_follow import other_motion_refusal
 
-    for entry in _capture_job["entries"]:
+    for entry in entries:
         pin_item = _live_pin(context.scene, entry)
-        refusal = "" if pin_item is None else _torque_refusal(
+        if pin_item is not None and _stop(_torque_refusal(
             pin_item, entry["vg_name"], entry["obj_name"]
-        ) or other_motion_refusal(pin_item)
-        if refusal:
-            _capture_job["error"] = refusal
-            _capture_job["aborted"] = True
+        ) or other_motion_refusal(pin_item)):
             return False
-    scene = context.scene
-    refusal = removed_pin_refusal(scene, entries)
-    if refusal:
-        _capture_job["error"] = refusal
-        _capture_job["aborted"] = True
+    return not _stop(removed_pin_refusal(context.scene, entries))
+
+
+def _tick_frames(context, *, budget_ms: int) -> bool:
+    """Capture frames until the per-tick budget expires."""
+    deadline = time.perf_counter() + budget_ms / 1000.0
+    entries = _capture_job["entries"]
+    if not _still_wanted(context):
         return False
-    while time.perf_counter() < deadline:
-        if _capture_job["aborted"]:
-            return False
-        idx = _capture_job["entry_cursor"]
-        if idx >= len(entries):
-            return False
-        entry = entries[idx]
-        if entry["frames_done"] >= entry["frames"].shape[0]:
-            _capture_job["entry_cursor"] += 1
-            continue
-        frame = entry["frame_start"] + entry["frames_done"]
-        scene.frame_set(frame)
-        depsgraph = context.evaluated_depsgraph_get()
-        ok, reason = _process_one_frame(scene, depsgraph, entry, frame)
-        if not ok:
-            _capture_job["error"] = reason
-            _capture_job["aborted"] = True
-            return False
-        _capture_job["total_frames_processed"] += 1
-        _capture_job["status"] = (
-            iface_(
-                "Capturing pin '{pin}' on '{object}' "
-                "[{done}/{total}] ({source})"
-            ).format(
-                pin=entry['vg_name'],
-                object=entry['obj_name'],
-                done=entry['frames_done'],
-                total=entry['frames'].shape[0],
-                source=entry['range_source'],
+    scene = context.scene
+    # Every entry is read at a frame before the next frame is set: a frame costs
+    # an evaluation of the whole scene, whichever object is read there. They all
+    # begin at the starting frame, so the cursor going round keeps them level.
+    shown = None
+    with capture_end.slice_of_frames(_capture_job) as reader:
+        while time.perf_counter() < deadline:
+            if _capture_job["aborted"]:
+                return False
+            if _capture_job["total_frames_processed"] >= _capture_job["total_frames"]:
+                return False
+            entry = entries[_capture_job["entry_cursor"]]
+            _capture_job["entry_cursor"] = (_capture_job["entry_cursor"] + 1) % len(entries)
+            if entry["frames_done"] >= entry["frames"].shape[0]:
+                continue
+            frame = entry["frame_start"] + entry["frames_done"]
+            if frame != shown:
+                scene.frame_set(frame)
+                shown = frame
+            depsgraph = context.evaluated_depsgraph_get()
+            ok, reason = _process_one_frame(scene, depsgraph, entry, frame, reader)
+            if not ok:
+                _capture_job["error"] = reason
+                _capture_job["aborted"] = True
+                return False
+            _capture_job["total_frames_processed"] += 1
+            _capture_job["status"] = (
+                iface_(
+                    "Capturing pin '{pin}' on '{object}' "
+                    "[{done}/{total}] ({source})"
+                ).format(
+                    pin=entry['vg_name'],
+                    object=entry['obj_name'],
+                    done=entry['frames_done'],
+                    total=entry['frames'].shape[0],
+                    source=entry['range_source'],
+                )
             )
-        )
-    return _capture_job["entry_cursor"] < len(entries)
+    return _capture_job["total_frames_processed"] < _capture_job["total_frames"]
 
 
 def removed_pin_refusal(scene, entries: list) -> str:
@@ -559,18 +703,33 @@ def removed_pin_refusal(scene, entries: list) -> str:
     return ""
 
 
-def _finalize_job(context) -> tuple[int, int]:
-    """Write completed entries to PC2 and restore the saved frame."""
+def _staged(entry):
+    """The staged cache of *entry*, or None for one whose object is gone or
+    whose frames are not all in."""
     from ...core.uuid_registry import get_object_by_uuid
+
+    obj = get_object_by_uuid(entry["obj_uuid"])
+    if obj is None or entry["frames_done"] < entry["frames"].shape[0]:
+        return None
+    return capture_end.staged(
+        _capture_job, pin_anim_pc2_key(obj, entry["vg_name"]),
+        lambda: stage_pin_anim(
+            obj, entry["vg_name"], entry["frames"],
+            capture_record_for(
+                entry["start_matrix"], entry["frame_start"], CAPTURE_SAMPLED,
+            ),
+        ))
+
+
+def _finalize_job(context) -> tuple[int, int]:
+    """Put the completed entries in the place of their caches."""
     from .pin_ops import _ensure_embedded_move_op
 
     pins_written = 0
     frames_written = 0
     for entry in _capture_job["entries"]:
-        if entry["frames_done"] < entry["frames"].shape[0]:
-            continue
-        obj = get_object_by_uuid(entry["obj_uuid"])
-        if obj is None:
+        capture = _staged(entry)
+        if capture is None:
             continue
         # Re-resolve the live pin item by identity, not by its row: the
         # panel stays live while the job runs, so a pin moved or removed in
@@ -578,12 +737,7 @@ def _finalize_job(context) -> tuple[int, int]:
         pin_item = _live_pin(context.scene, entry)
         if pin_item is None:
             continue
-        write_pin_anim_pc2(
-            obj, entry["vg_name"], entry["frames"],
-            capture_record_for(
-                entry["start_matrix"], entry["frame_start"], CAPTURE_SAMPLED,
-            ),
-        )
+        capture.commit()
         pin_item.has_captured_anim = True
         _ensure_embedded_move_op(pin_item)
         pins_written += 1
@@ -600,21 +754,36 @@ def _restore_frame(context) -> None:
         scene.frame_set(int(saved), subframe=float(_capture_job["saved_subframe"]))
 
 
-def _cleanup_after_job(context) -> None:
-    """Restore the saved frame, resume the suspended ContactSolverCache
-    modifiers, and reset the job singleton (the non-timer half of the modal
-    teardown, shared with the all-pins coordinator)."""
+def _restore(context) -> None:
+    """Put back what the capture changed to read the frames: the solver
+    caches it hid and the frame."""
     from ...core.uuid_registry import get_object_by_uuid
 
-    # The frame is set first and can raise (a tick that failed inside
-    # frame_set fails again here): the caches still come back and the job
-    # still ends, or Bake, Capture and Resolve stay refused for the session.
+    if _capture_job["restored"]:
+        return
+    # The caches first: the frame is then evaluated once, as it is shown.
+    # Either can raise (a tick that failed inside frame_set fails again here),
+    # and the other is still put back.
     try:
+        for uid, prior in _capture_job["suspended_caches"].items():
+            resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+        _capture_job["suspended_caches"] = {}
+    finally:
         _restore_frame(context)
+    _capture_job["restored"] = True
+
+
+def _cleanup_after_job(context) -> None:
+    """Put back what the job changed, drop what it staged and did not put in
+    place, and reset the job singleton (the non-timer half of the modal
+    teardown, shared with the all-pins coordinator)."""
+    # The job ends whatever raises, or Bake, Capture and Resolve stay refused
+    # for the session.
+    try:
+        _restore(context)
     finally:
         try:
-            for uid, prior in _capture_job.get("suspended_caches", {}).items():
-                resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+            capture_end.drop(_capture_job)
         finally:
             _reset_job()
 
@@ -718,7 +887,7 @@ class OBJECT_OT_CapturePinDeformation(Operator):
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if event.type != "TIMER":
+        if event.type != "TIMER" or not own_timer_event(self):
             return {"PASS_THROUGH"}
         # Any exception inside the tick must still run _teardown, or the
         # suspended ContactSolverCache stays disabled and the job flag
@@ -1114,6 +1283,33 @@ def finalize_pin_capture(context) -> tuple[int, int]:
 def cleanup_pin_capture(context) -> None:
     """Restore frame, resume suspended caches, and clear the job state."""
     _cleanup_after_job(context)
+
+
+def scene_has_capturable_pin(context) -> bool:
+    """Whether :func:`collect_capturable_pins` with ``cheap=True`` lists any.
+
+    A poll asks on every redraw. Most pins are on objects nothing deforms, so
+    each object is looked at before its pins are, and one pin is enough.
+    """
+    from ...core.pin_follow import follows
+    from ...core.uuid_registry import get_object_by_uuid
+    from ...models.groups import iterate_active_object_groups
+
+    supports: dict = {}
+    for group in iterate_active_object_groups(context.scene):
+        if group.object_type in ("STATIC", "PDRD"):
+            continue
+        for pin_item in group.pin_vertex_groups:
+            uid = pin_item.object_uuid
+            if not uid:
+                continue
+            can = supports.get(uid)
+            if can is None:
+                can = supports[uid] = pin_object_supports_capture(get_object_by_uuid(uid))
+            if can and not follows(pin_item) and all(
+                    op.op_type != "TORQUE" for op in pin_item.operations):
+                return True
+    return False
 
 
 def collect_pins_with_captured_anim(context) -> list:

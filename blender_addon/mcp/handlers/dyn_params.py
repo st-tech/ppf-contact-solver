@@ -28,7 +28,7 @@ from ...core.scene_schedule import (
     values_at,
 )
 from ...models.collection_utils import collider_keyframe_states, index_after_removal, index_range, safe_update_index, sort_keyframes_by_frame
-from ...models.groups import get_addon_data, invalidate_overlays
+from ...models.groups import get_addon_data, invalidate_overlays, owner_data_path
 from ..decorators import MCPError, ValidationError, mcp_handler, refuse_unreadable_name
 from ..rna_bindings import value_refusal
 from ._helpers import holds, refuse_unshown as _refuse_unshown, refuse_zero_directions
@@ -36,9 +36,10 @@ from .material_keyframes import (
     _check_frame,
     _delete_keys,
     _insert_key,
-    _point_values,
+    _points_at,
     _refuse_unkeyable,
     _restore_points,
+    _saved_points,
     _set_key_interpolation,
 )
 
@@ -108,10 +109,6 @@ def _check_type(param_type: str) -> None:
         )
 
 
-def _points_at(curve, frame: int) -> list:
-    return [p for p in curve.keyframe_points if int(round(p.co[0])) == frame]
-
-
 def _set_value(state, prop: str, value) -> None:
     setattr(state, prop, tuple(value) if isinstance(value, list) else value)
 
@@ -127,7 +124,9 @@ def _restore_schedule(scene, state, saved: dict, values: dict) -> None:
         for index, curve in _curves_by_index(scene, prop).items():
             if (prop, index) not in saved:
                 for time_ in [p.co[0] for p in curve.keyframe_points]:
-                    if not state.keyframe_delete(data_path=prop, index=index, frame=time_):
+                    if not scene.keyframe_delete(
+                            data_path=owner_data_path(state, prop), index=index,
+                            frame=time_):
                         raise MCPError(
                             f"Blender deleted no keyframe of '{prop}' at frame {time_:g}")
         length = state.bl_rna.properties[prop].array_length
@@ -137,9 +136,9 @@ def _restore_schedule(scene, state, saved: dict, values: dict) -> None:
                 continue
             curve = _curves_by_index(scene, prop).get(index)
             if curve is None:
-                if not state.keyframe_insert(
-                        data_path=prop, index=index if length else -1,
-                        frame=points[0]["co"][0]):
+                if not scene.keyframe_insert(
+                        data_path=owner_data_path(state, prop), index=index if length else -1,
+                        frame=float(points["co"][0])):
                     raise MCPError(f"Blender inserted no keyframe on '{prop}'")
                 curve = _curves_by_index(scene, prop)[index]
             _restore_points(curve, points)
@@ -158,7 +157,7 @@ def _schedule_edit(scene, state, param_type: str):
         value = getattr(state, prop)
         values[prop] = value if isinstance(value, float) else list(value)
     saved = {
-        (prop, index): [_point_values(p) for p in curve.keyframe_points]
+        (prop, index): _saved_points(curve)
         for prop in props
         for index, curve in _curves_by_index(scene, prop).items()
     }

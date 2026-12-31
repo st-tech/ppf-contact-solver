@@ -7,7 +7,7 @@ REM
 REM The CUDA backend library, libsimbackend_cuda.dll. build.bat CALLs this where
 REM CUDA is a backend, with the portable MSVC environment already loaded and these
 REM set: BUILD_WIN, SRC_DIR, CPP_DIR, KERNEL_DIR, KERNELGEN, OUT_DIR,
-REM KERNELGEN_DIR, LIB_DIR, DEPS, EIGEN_STEM, CUDA_PATH and PYTHON_EXE.
+REM KERNELGEN_DIR, LIB_DIR, DEPS, CUDA_PATH and PYTHON_EXE.
 REM
 REM IT IS A FILE OF ITS OWN BECAUSE cmd.exe CANNOT SKIP IT ANY OTHER WAY. build.bat
 REM builds this library for one backend of three, and the two ways to make a run of
@@ -48,7 +48,6 @@ echo ============================================================
 echo.
 
 set NVCC="%CUDA_PATH%\bin\nvcc.exe"
-set EIGEN_DIR=%DEPS%\%EIGEN_STEM%
 
 REM Source files. The CUDA backend library is, exactly as the Linux Makefile
 REM builds it, the one ABI translation unit backend\backend.cu, the two mechanism
@@ -115,8 +114,8 @@ REM code=lto_<floor>), but needs the full -gencode list at the link.
 set NVCC_COMMON=-std=c++17 --expt-relaxed-constexpr --extended-lambda -O3 -gen-opt-lto -Wno-deprecated-gpu-targets --diag-error=2803
 REM -Werror=attributes (Linux NVCC_FLAGS) is a GCC flag MSVC rejects (D8021), so it is
 REM not passed here; the Linux build and CI enforce that attribute check.
-set NVCC_DEFINES=-DWIN32 -DNDEBUG -D_WINDOWS -D_USRDLL -D__NVCC__ -DEIGEN_WARNINGS_DISABLED -DTHRUST_IGNORE_DEPRECATED_CPP_DIALECT -DCUB_IGNORE_DEPRECATED_CPP_DIALECT -DSHIPPED_ARCH_STR="\"!ARCH_LIST_STR!\""
-set NVCC_INCLUDES=-I"%EIGEN_DIR%" -I"%KERNELGEN_DIR%" -I"%CPP_DIR%" -I"%KERNEL_DIR%"
+set NVCC_DEFINES=-DWIN32 -DNDEBUG -D_WINDOWS -D_USRDLL -D__NVCC__
+set NVCC_INCLUDES=-I"%KERNELGEN_DIR%" -I"%CPP_DIR%" -I"%KERNEL_DIR%"
 set NVCC_XCOMPILER=-Xcompiler "/EHsc /W0 /MD /O2"
 set NVCC_SUPPRESS=--diag-suppress=1222,2527,2529,2651,2653,2668,2669,2670,2671,2735,2737,2739,20012,20011,20014,177,940,1394
 

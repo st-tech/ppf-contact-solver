@@ -15,6 +15,7 @@ import bpy  # pyright: ignore
 
 from ...core import example_catalog as catalog
 from ..decorators import MCPError, mcp_handler
+from ..tool_steps import run_steps_over_redraws
 from ..undo_steps import mark_written
 
 
@@ -96,7 +97,7 @@ def list_examples():
     - `skipped`: build() parameters without a panel field, which keep their defaults.
     - `error`: why the entry cannot be populated.
     """
-    examples = catalog.read_catalog()
+    examples = yield from run_steps_over_redraws("Examples", lambda _run, _seconds: catalog.read_catalog_steps())
     return {
         "examples": [
             {

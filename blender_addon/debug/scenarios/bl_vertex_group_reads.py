@@ -74,13 +74,14 @@ try:
             cloth.create_pin(obj.name, f"P{k}")
 
     passes = []
-    real_read = utils._read_vertex_groups
+    # The walk that both the whole read and the one in steps run.
+    real_read = utils._read_vertex_groups_steps
 
     def counting_read(obj, wanted):
         passes.append(obj.name)
-        return real_read(obj, wanted)
+        return (yield from real_read(obj, wanted))
 
-    utils._read_vertex_groups = counting_read
+    utils._read_vertex_groups_steps = counting_read
     counts = {}
     for label, run_it in (
         ("mesh_hash", lambda: mesh_mod.compute_mesh_hash(bpy.context)),
@@ -90,7 +91,7 @@ try:
         passes.clear()
         run_it()
         counts[label] = sorted(passes)
-    utils._read_vertex_groups = real_read
+    utils._read_vertex_groups_steps = real_read
     dh.record(
         "A_one_pass_per_pinned_mesh",
         all(sorted(set(v)) == v for v in counts.values())

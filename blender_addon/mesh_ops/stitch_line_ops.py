@@ -25,8 +25,12 @@ from mathutils.interpolate import poly_3d_calc  # pyright: ignore
 from ..core import fold_lines, selection, stitch_lines
 from ..core.selection import selected_objects
 from ..core.availability import refuse_when_unavailable
+from ..core.numpy_mesh_utils import edge_vertex_indices, unique_pairs
 from ..core.pc2 import get_static_deform_cache, has_mesh_cache
+from ..core.op_reports import told
 from ..core.pin_keys import renumbering_refusal
+from ..core.stepped import drain
+from ..core.stepped_op import Outcome, SteppedOperator, StepOwner, owned_by
 from ..core.utils import attach_modal
 from ..i18n.text import iface_
 from ..models import stitch_lines as stitch_models
@@ -69,16 +73,20 @@ def edge_ids(obj) -> tuple:
     ids = np.empty(len(mesh.edges), dtype=np.int32)
     held.data.foreach_get("value", ids)
     marked = np.flatnonzero(ids)
-    ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", ends)
-    return ends.reshape(-1, 2)[marked].astype(np.int64), ids[marked].astype(np.int64)
+    if not len(marked):
+        return none
+    return edge_vertex_indices(mesh)[marked].astype(np.int64), ids[marked].astype(np.int64)
 
 
-def _mesh_keys(mesh) -> np.ndarray:
-    """``fold_lines.edge_keys`` of every edge of *mesh*, in its order."""
-    ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", ends)
-    return fold_lines.edge_keys(ends, len(mesh.vertices))
+def _keys_near(mesh, edges) -> tuple:
+    """``(places, keys)``: the edges of *mesh* that run between two vertices of
+    *edges* ``(N, 2)``, few of a mesh, and the ``fold_lines.edge_keys`` of each."""
+    count = len(mesh.vertices)
+    ends = edge_vertex_indices(mesh)
+    near = np.zeros(count, dtype=bool)
+    near[edges[(edges >= 0) & (edges < count)]] = True
+    places = np.flatnonzero(near[ends[:, 0]] & near[ends[:, 1]])
+    return places, fold_lines.edge_keys(ends[places], count)
 
 
 def _lengths(obj) -> dict:
@@ -147,9 +155,11 @@ def payload(obj) -> dict:
             "'{object}' has edges of a stitch line whose settings are gone, as after "
             "joining objects. Select those edges and press Stitch Selected Edges"
         ).format(object=obj.name))
-    keys, loose = _mesh_keys(obj.data), np.empty(len(obj.data.edges), dtype=bool)
+    loose = np.empty(len(obj.data.edges), dtype=bool)
     obj.data.edges.foreach_get("is_loose", loose)
-    if np.isin(fold_lines.edge_keys(edges, len(obj.data.vertices)), keys[loose]).any():
+    # The line's own edges are of this mesh, so its loose ones are among them.
+    places, keys = _keys_near(obj.data, edges)
+    if np.isin(fold_lines.edge_keys(edges, len(obj.data.vertices)), keys[loose[places]]).any():
         raise ValueError(iface_(
             "'{object}' has a stitch line along a loose edge, which is not cloth. "
             "Remove that line"
@@ -222,11 +232,14 @@ def _growth_refusal(context_scene, obj) -> str:
 # --------------------------------------------------------------------------
 
 
-def _new_item(obj, name, values):
-    """A new row of *obj*, its id and name not taken."""
+def _new_id() -> int:
     # Drawn at random, so that two objects joined into one do not hand each
     # other's thread to their lines: an id with no row is refused at Transfer.
-    line_id = random.SystemRandom().randrange(1, 2**31 - 1)
+    return random.SystemRandom().randrange(1, 2**31 - 1)
+
+
+def _new_item(obj, name, values, line_id):
+    """A new row of *obj* for the line *line_id*, its name not taken."""
     names = {item.name for item in obj.ppf_stitch_lines}
     name = name.strip() or next(
         f"Line {k}" for k in range(1, len(names) + 2) if f"Line {k}" not in names)
@@ -351,15 +364,17 @@ def _on_base(obj, points) -> list:
     return out
 
 
-def _draw(scene, obj, paths, line_id, write=True) -> int:
-    """Cut *paths*, ``[(world points, closed, spacing or None), ...]``, into
-    mesh *obj*. Nothing is written unless all of them fit, nor without *write*."""
+def _draw(scene, obj, paths, line_id, write=True):
+    """Steps that cut *paths*, ``[(world points, closed, spacing or None), ...]``, into
+    mesh *obj*. The last step writes it, if all of them fit and with *write*. Returns the
+    edge count."""
     mesh = obj.data
     old = bool((edge_ids(obj)[1] == line_id).any())
     placed = [(_on_base(obj, world), closed, thin) for world, closed, thin in paths]
     bm = bmesh.new()
     try:
         bm.from_mesh(mesh)
+        yield
         layers = bm.edges.layers.int
         layer = layers.get(stitch_lines.ATTRIBUTE) or layers.new(stitch_lines.ATTRIBUTE)
         if old:
@@ -367,17 +382,17 @@ def _draw(scene, obj, paths, line_id, write=True) -> int:
                 if e[layer] == line_id:
                     e[layer] = 0
         local_paths = []
-        ends, co = np.empty(2 * len(mesh.edges), dtype=np.int32), np.empty(3 * len(mesh.vertices), dtype=np.float32)
-        mesh.edges.foreach_get("vertices", ends)
+        co = np.empty(3 * len(mesh.vertices), dtype=np.float32)
         mesh.vertices.foreach_get("co", co)
-        ends = co.reshape(-1, 3)[ends.reshape(-1, 2)]
+        ends = co.reshape(-1, 3)[edge_vertex_indices(mesh)]
         size = float(np.linalg.norm(ends[:, 0] - ends[:, 1], axis=1).mean()) if len(ends) else 0.0
         for local, closed, thin in placed:
             if thin:
                 local = [Vector(p) for p in stitch_lines.thin_points(np.array(local), thin * size)]
             local_paths.append((local, closed))
+        yield
         try:
-            count = stitch_cut.cut(bm, local_paths, layer, line_id, _pin_groups(scene, obj))
+            count = yield from stitch_cut.cut(bm, local_paths, layer, line_id, _pin_groups(scene, obj))
         except stitch_cut.CutError:
             # Better points would not help a cloth that takes no new vertex.
             if reason := _growth_refusal(scene, obj):
@@ -402,7 +417,8 @@ def _mark_edges(obj, edges, line_id):
         stitch_lines.ATTRIBUTE, "INT", "EDGE")
     ids = np.empty(len(mesh.edges), dtype=np.int32)
     held.data.foreach_get("value", ids)
-    ids[np.isin(_mesh_keys(mesh), fold_lines.edge_keys(edges, len(mesh.vertices)))] = line_id
+    places, keys = _keys_near(mesh, edges)
+    ids[places[np.isin(keys, fold_lines.edge_keys(edges, len(mesh.vertices)))]] = line_id
     held.data.foreach_set("value", ids)
     mesh.update()
 
@@ -426,7 +442,8 @@ def _plan_line(scene, obj, points, curve, runs, closed, name, preset, stretch, b
         paths = [(p, c or closed, _CURVE_SPACING) for p, c in _curve_paths(curve)]
     else:
         runs = [run + run[:1] if closed else run for run in stitch_lines.parse_runs(runs)]
-        edges = sorted({(min(a, b), max(a, b)) for run in runs for a, b in zip(run, run[1:])})
+        pairs = np.array([pair for run in runs for pair in zip(run, run[1:])], dtype=np.int64)
+        edges = [tuple(pair) for pair in unique_pairs(np.sort(pairs, axis=1)).tolist()]
     key = _drawn_along_of(obj, paths) if edges is None else hashlib.sha256(str(edges).encode()).hexdigest()
     # With no name given, the line that runs there is the one meant.
     old = _named(obj, name) if name.strip() else next(
@@ -441,11 +458,20 @@ def _plan_line(scene, obj, points, curve, runs, closed, name, preset, stretch, b
         # The key above names the edges as asked for, so that a line cut across
         # since is known again.
         count = len(obj.data.vertices)
-        edges = stitch_lines.across_cuts(obj.data, edges).tolist()
-        known = np.isin(fold_lines.edge_keys(edges, count), _mesh_keys(obj.data))
-        for (a, b), there in zip(edges, known.tolist()):
-            if not (there and min(a, b) >= 0 and max(a, b) < count):
-                raise ValueError(f"'{obj.name}' has no edge from vertex {a} to {b}")
+        edges = stitch_lines.across_cuts(obj.data, edges)
+        if old is not None:
+            ends, ids = edge_ids(obj)
+            if set(fold_lines.edge_keys(ends[ids == old.line_id], count).tolist()) == set(
+                    fold_lines.edge_keys(edges, count).tolist()):
+                # The edges it runs on already, as a graph read from the scene
+                # asks: it keeps the path it was drawn along, so that drawing
+                # that path again is still known.
+                return values, None, None, old.drawn_along, old, held
+        known = np.isin(fold_lines.edge_keys(edges, count), _keys_near(obj.data, edges)[1])
+        strange = np.flatnonzero(~known | (edges.min(axis=1) < 0) | (edges.max(axis=1) >= count))
+        if len(strange):
+            a, b = edges[strange[0]].tolist()
+            raise ValueError(f"'{obj.name}' has no edge from vertex {a} to {b}")
     return values, paths, edges, key, old, held
 
 
@@ -456,31 +482,35 @@ def check_line(scene, obj, *, points=None, curve=None, runs=None, closed=False, 
     _, paths, _, _, old, _ = _plan_line(
         scene, obj, points, curve, runs, closed, name, preset, stretch, bend, shorten)
     if paths is not None:
-        _draw(scene, obj, paths, old.line_id if old is not None else 2**31 - 1, write=False)
+        drain(_draw(scene, obj, paths, old.line_id if old is not None else 2**31 - 1, write=False))
 
 
-def add_line(scene, obj, *, points=None, curve=None, runs=None, closed=False, name="",
-             preset="TOPSTITCH", stretch=None, bend=None, shorten=None, color=None):
+def add_line(scene, obj, **asked):
+    """:func:`add_line_steps` run to its end."""
+    return drain(add_line_steps(scene, obj, **asked))
+
+
+def add_line_steps(scene, obj, *, points=None, curve=None, runs=None, closed=False, name="",
+                   preset="TOPSTITCH", stretch=None, bend=None, shorten=None, color=None):
     """A new stitch line on *obj*, from exactly one of: *points* on its surface
     (world), a *curve* object lying on it, or *runs* of vertices along its
     edges. A line of that *name* is replaced, so that a node graph or a script
     can run again; one that runs there already keeps its edges. Returns
-    ``(row, edge count)``. Raises ValueError with nothing written."""
+    ``(row, edge count)``. Raises ValueError with nothing written. The scene is
+    as it was until the last step."""
     _check_color(color)
     values, paths, edges, key, old, count = _plan_line(
         scene, obj, points, curve, runs, closed, name, preset, stretch, bend, shorten)
-    item = old or _new_item(obj, name, values)
+    line_id = _new_id() if old is None else old.line_id
     before = _lengths(obj)
     if paths is not None:
-        try:
-            count = _draw(scene, obj, paths, item.line_id)
-        except ValueError:
-            if old is None:
-                _drop_item(obj, item.line_id)
-            raise
-    elif edges is not None:
+        count = yield from _draw(scene, obj, paths, line_id)
+    item = _new_item(obj, name, values, line_id) if old is None else next(
+        row for row in obj.ppf_stitch_lines if row.line_id == line_id)
+    if edges is not None:
         held, ids = edge_ids(obj)
-        _mark_edges(obj, held[ids == item.line_id], 0)
+        if old is not None:
+            _mark_edges(obj, held[ids == item.line_id], 0)
         _mark_edges(obj, edges, item.line_id)
         count = len(edges)
     item.drawn_along = key
@@ -678,11 +708,33 @@ class OBJECT_OT_StitchLineDraw(_LineOperator):
             context.area.header_text_set(None)
             context.area.tag_redraw()
 
+    # What the cut of the drawn line ended with, from Enter until it is read.
+    _cut = None
+
+    def _cut_ended(self, context):
+        if not self._cut:
+            return {"PASS_THROUGH"}
+        outcome, self._cut = self._cut[0], None
+        if "refused" in drawing:
+            # The points stay, to be mended with Backspace and new clicks.
+            context.area.header_text_set(iface_(
+                "{reason} | Backspace: undo a point | Esc: cancel").format(reason=drawing.pop("refused")))
+            context.area.tag_redraw()
+            return {"RUNNING_MODAL"}
+        added = drawing.get("added")
+        self._end(context)
+        if added is None or "FINISHED" not in (outcome.result or ()):
+            return {"CANCELLED"}
+        self.report({"INFO"}, iface_("Added {name}: {count} edges").format(name=added[0], count=added[1]))
+        return {"FINISHED"}
+
     def modal(self, context, event):
         obj = bpy.data.objects.get(drawing.get("object", ""))
         if obj is None or context.area is None:
             self._end(context)
             return {"CANCELLED"}
+        if self._cut is not None:
+            return self._cut_ended(context)
         kind, pressed = event.type, event.value == "PRESS"
         if kind in {"MIDDLEMOUSE", "WHEELUPMOUSE", "WHEELDOWNMOUSE", "TRACKPADPAN", "TRACKPADZOOM"}:
             return {"PASS_THROUGH"}
@@ -701,22 +753,25 @@ class OBJECT_OT_StitchLineDraw(_LineOperator):
             drawing["closed"] = not drawing["closed"]
             context.area.tag_redraw()
         elif kind in {"RET", "NUMPAD_ENTER", "RIGHTMOUSE"} and pressed:
-            points, closed = [tuple(p) for p in drawing["points"]], drawing["closed"]
-            if len(points) < 2:
+            if len(drawing["points"]) < 2:
                 self._end(context)
                 return {"CANCELLED"}
-            try:
-                item, count = add_line(context.scene, obj, points=points, closed=closed)
-            except ValueError as exc:
-                # The points stay, to be mended with Backspace and new clicks.
-                context.area.header_text_set(iface_(
-                    "{reason} | Backspace: undo a point | Esc: cancel").format(reason=exc))
-                context.area.tag_redraw()
-                return {"RUNNING_MODAL"}
-            self._end(context)
-            self.report({"INFO"}, iface_("Added {name}: {count} edges").format(
-                name=item.name, count=count))
-            return {"FINISHED"}
+            # A long line is cut in slices, by an operator of its own that takes
+            # the events until it ends. It may outlive this one, so it is given
+            # a list and not this operator.
+            self._cut = ended = []
+            drawing.pop("added", None)
+            owner = StepOwner(ended.append)
+            reason = _write_refusal(context.scene, obj, edges=True)
+            if reason:                          # a job started since the drawing did
+                drawing["refused"] = reason
+                ended.append(Outcome(canceled=True))
+                return self._cut_ended(context)
+            with owned_by(owner):
+                result = bpy.ops.object.stitch_line_cut("INVOKE_DEFAULT")
+            if not owner.taken:
+                ended.append(Outcome(result=result))
+            return self._cut_ended(context)
         elif kind == "ESC" and pressed:
             self._end(context)
             return {"CANCELLED"}
@@ -724,6 +779,32 @@ class OBJECT_OT_StitchLineDraw(_LineOperator):
 
     def cancel(self, context):
         self._end(context)
+
+
+# [node] none: the end of Draw Stitch Line, which presses it
+# [feature] op:object.stitch_line_cut
+@refuse_when_unavailable
+class OBJECT_OT_StitchLineCut(SteppedOperator, Operator):
+    """Click points on the cloth to draw a stitch line. Edges are made to follow it"""
+
+    bl_idname = "object.stitch_line_cut"
+    bl_label = "Draw Stitch Line"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return poll_mesh_edit(cls) and bool(drawing)
+
+    def steps(self, context, job):
+        try:
+            item, count = yield from add_line_steps(
+                context.scene, bpy.data.objects[drawing["object"]],
+                points=[tuple(p) for p in drawing["points"]], closed=drawing["closed"])
+        except ValueError as exc:
+            drawing["refused"] = str(exc)
+            return {"CANCELLED"}
+        drawing["added"] = item.name, count
+        return {"FINISHED"}
 
 
 # [node] stitch_line.edges
@@ -742,7 +823,8 @@ class OBJECT_OT_StitchLineFromSelection(_LineOperator):
 
     def execute(self, context):
         obj = piece(context)
-        runs = [seam_ops.seam_chain(*run) for run in seam_ops.chains_from_selection(obj)]
+        # A line holds edges, so the selected ones need not be put into runs.
+        runs = seam_ops.selected_edges(obj)
         if not runs:
             return seam_ops._fail(self, iface_("Select the edges the thread runs along"))
         # The step this leaves is then one of Object Mode, which undoes the
@@ -758,7 +840,7 @@ class OBJECT_OT_StitchLineFromSelection(_LineOperator):
 # [node] stitch_line.curve_name
 # [feature] op:object.stitch_line_from_curve
 @refuse_when_unavailable
-class OBJECT_OT_StitchLineFromCurve(_LineOperator):
+class OBJECT_OT_StitchLineFromCurve(SteppedOperator, _LineOperator):
     """Draw the selected curve onto the active mesh as a stitch line. Select the curve, then the mesh"""
 
     bl_idname = "object.stitch_line_from_curve"
@@ -769,11 +851,11 @@ class OBJECT_OT_StitchLineFromCurve(_LineOperator):
         return (poll_mesh_edit(cls) and super().poll(context)
                 and selection.mode(context) == "OBJECT" and other_curve(context) is not None)
 
-    def execute(self, context):
+    def steps(self, context, job):
         try:
-            add_line(context.scene, piece(context), curve=other_curve(context))
+            yield from add_line_steps(context.scene, piece(context), curve=other_curve(context))
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(told(self), exc)
         return {"FINISHED"}
 
 
@@ -832,12 +914,16 @@ class OBJECT_OT_StitchLineSelect(_RowOperator):
         bm.verts.index_update()
         for seq in (bm.faces, bm.edges, bm.verts):
             for element in seq:
-                element.select = False
+                if element.select:
+                    element.select = False
         bm.select_mode = {"EDGE"}
         context.tool_settings.mesh_select_mode = (False, True, False)
-        for e in bm.edges:
-            if tuple(sorted(v.index for v in e.verts)) in wanted:
-                e.select_set(True)
+        # Only the edges at the ends of the line's are looked at.
+        bm.verts.ensure_lookup_table()
+        for i in {i for e in wanted for i in e}:
+            for e in bm.verts[i].link_edges:
+                if tuple(sorted(v.index for v in e.verts)) in wanted:
+                    e.select_set(True)
         bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
         obj.ppf_stitch_lines_index = self.index
         return {"FINISHED"}
@@ -872,6 +958,7 @@ class OBJECT_OT_StitchLinePreset(_RowOperator):
 
 _CLASSES = (
     OBJECT_OT_StitchLineDraw,
+    OBJECT_OT_StitchLineCut,
     OBJECT_OT_StitchLineFromSelection,
     OBJECT_OT_StitchLineFromCurve,
     OBJECT_OT_StitchLineRemove,

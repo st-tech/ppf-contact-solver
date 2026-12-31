@@ -93,6 +93,48 @@ try:
         {"started": started, "finished": finished},
     )
     module.clear_install_status()
+
+    saved_env = {name: os.environ.get(name) for name in
+                 ("PIP_INDEX_URL", "PIP_RETRIES", "PIP_NO_INDEX")}
+    try:
+        # A port nothing listens on: pip is refused, as with no network.
+        os.environ["PIP_INDEX_URL"] = "http://127.0.0.1:9/simple"
+        os.environ["PIP_RETRIES"] = "1"
+        os.environ.pop("PIP_NO_INDEX", None)
+        module.module_exists = lambda packages: False
+        started = tool("install_docker")
+        module.module_exists = real_exists
+        deadline = time.monotonic() + 120.0
+        while time.monotonic() < deadline:
+            finished = tool("get_install_status")
+            if not finished.get("installing"):
+                break
+            time.sleep(0.5)
+    finally:
+        module.module_exists = real_exists
+        for name, value in saved_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    error = (finished or {}).get("last_error") or ""
+    dh.record(
+        "B_unreachable_index_is_said",
+        finished is not None and finished.get("last_result") is False
+        and "could not be reached" in error
+        and "No matching distribution" in error
+        and "0x" not in error and "Retrying" not in error,
+        {"finished": finished},
+    )
+    module.clear_install_status()
+
+    install_ui = mod("ui.install_ops")
+    clocks = {name: getattr(install_ui, name).timeout for name in (
+        "REMOTE_OT_InstallCbor2", "REMOTE_OT_InstallParamiko",
+        "REMOTE_OT_InstallDocker")}
+    dh.record("C_install_has_no_clock_of_its_own",
+              all(value == float("inf") for value in clocks.values()),
+              {name: str(value) for name, value in clocks.items()})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

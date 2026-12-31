@@ -82,7 +82,9 @@ def _has_simulated_frame() -> bool:
 
 _NEEDS_CHECKPOINT = [
     (lambda: len(com.saved_state_frames()) > 0,
-     "no checkpoint is saved; list_checkpoint_frames shows what exists"),
+     "no checkpoint is saved; list_checkpoint_frames shows what exists. "
+     "A run saves one only when Save State on Finish (save_state_on_finish), "
+     "Auto Save (auto_save) or Save Checkpoints is set before run_simulation"),
 ]
 
 
@@ -174,11 +176,28 @@ def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
                 "yet; transfer_data builds it, or build_remote_scene builds "
                 "what the server holds",
         }.get(status, "get_remote_status shows what it is waiting for")
+        # Ready is where a run that saved no checkpoint ends, so the missing
+        # checkpoint is what to tell, not only the status.
+        if needs is _NEEDS_CHECKPOINT and status == RemoteStatus.READY:
+            still_true, message = needs[0]
+            if not still_true():
+                hint = message
         return f"the status is {status.value!r}, which does not allow it: {hint}"
     for still_true, message in needs:
         if not still_true():
             return message
     return ""
+
+
+def _no_dynamics_line() -> tuple:
+    """The line the Solver panel draws, which greys Transfer and Update Params
+    out, as ``_require_operator_poll``'s *also*."""
+    from ...ui.solver import has_simulatable_dynamics
+
+    return () if has_simulatable_dynamics(bpy.context.scene) else (
+        "No dynamics to simulate, as the Solver panel says: no active SOLID, "
+        "SHELL, ROD, PDRD or SAND group holds an object",
+    )
 
 
 def _require_operator_poll(op_cls, action: str, also=(), statuses=(),
@@ -258,11 +277,39 @@ def _refuse_frames_arriving(action: str) -> None:
 def _topology_warnings() -> list[str]:
     """What Run, Resume and Fetch All report as a WARNING in the status bar:
     the mesh topology changed since the last transfer. It does not stop the
-    operation, so the tool says it in its reply too."""
-    from ...ui.solver import mesh_topology_stale_message
+    operation, so the tool says it in its reply too. Asked once the operator
+    has run its check, which is the one the reply tells of."""
+    from ...ui.solver import topology_said
 
-    message = mesh_topology_stale_message(bpy.context)
+    message = topology_said()
     return [message] if message else []
+
+
+def _wind_warnings() -> list[str]:
+    """What the press reported in the status bar on groups the wind does not
+    move, sand meshes with faces and sewn pieces inflation cannot puff. It does
+    not stop the operation."""
+    from ...ui.solver import inflation_said, sand_said, wind_said
+
+    return [message for message in (wind_said(), sand_said(), inflation_said())
+            if message]
+
+
+def _still_air_warnings() -> list[str]:
+    """The same of the scene as it is, for a run that presses no button here."""
+    from ...core import inflate_fronts, sand_mesh, wind_reach
+
+    found = []
+    names = wind_reach.unmoved_in_scene(bpy.context.scene)
+    if names:
+        found.append(wind_reach.WARNING.format(groups=wind_reach.quoted(names)))
+    names = sand_mesh.members_in_scene(bpy.context.scene)
+    if names:
+        found.append(sand_mesh.WARNING.format(names=sand_mesh.quoted(names)))
+    pairs = inflate_fronts.unpuffed_in_scene(bpy.context.scene)
+    if pairs:
+        found.append(inflate_fronts.WARNING.format(pairs=pairs))
+    return found
 
 
 def _fluid_volume_lines() -> list[str]:
@@ -274,13 +321,16 @@ def _fluid_volume_lines() -> list[str]:
 
 
 def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
-                  at_once: dict | None = None, **staged):
-    """Press a staged operator (Transfer, Run, Update Params, Resume) and
-    return the tool's reply, or a ``Deferred`` of it.
+                  at_once: dict | None = None, pressed: str = "EXEC_DEFAULT",
+                  **staged):
+    """Press a staged operator (Transfer, Run, Update Params, Resume, Fetch
+    All) and return the tool's reply, or a ``Deferred`` of it.
 
     The stages encode the scene. Where Blender's event loop turns between the
     calls (``deferred.allowed``), they run as the panel's do, a slice per
     tick, with *staged* passed to the operator, and the reply waits for them.
+    *pressed* is the operator context of that press: Fetch All is staged by
+    its button's own ``invoke``.
     Without one (a background Blender, a script or driver calling the tool)
     they run inside this call, with *at_once* passed.
 
@@ -294,9 +344,9 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
             return f"Cannot {action}: {text.strip()}"
         return f"{name} failed: {text}"
 
-    def press(**kwargs) -> set:
+    def press(how="EXEC_DEFAULT", **kwargs) -> set:
         try:
-            return op("EXEC_DEFAULT", **kwargs)
+            return op(how, **kwargs)
         except RuntimeError as exc:
             # Without *action* the decorator words it, a poll's refusal as
             # its reason alone.
@@ -324,7 +374,7 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
         # The pump runs from a timer, whose context names no window.
         window = bpy.context.window or bpy.context.window_manager.windows[0]
         with bpy.context.temp_override(window=window):
-            return press(**staged)
+            return press(pressed, **staged)
 
     return deferred.press_staged(
         press_from_window, reply, failed, english_text, drift_texts)
@@ -420,25 +470,24 @@ def transfer_data():
     Animation steps the frame (get_render_animation_status), or with no
     dynamics to simulate, as the Solver panel says.
 
+    `warnings` names rod and sand groups the wind does not move, and inflated
+    sewn pieces whose normals disagree across a seam.
+
     Upload and build continue after return. Poll get_remote_status; `error` and
     `violations` there report a server refusal. `fluid_volumes` gives the size
     of each Fluid Flow volume sent.
     """
-    from ...ui.solver import SOLVER_OT_Transfer, has_simulatable_dynamics
+    from ...ui.solver import SOLVER_OT_Transfer
 
     _refuse_scene_job("transfer data")
-    # The line the Solver panel draws, which greys Transfer out.
-    also = () if has_simulatable_dynamics(bpy.context.scene) else (
-        "No dynamics to simulate, as the Solver panel says: no active SOLID, "
-        "SHELL, ROD, PDRD or SAND group holds an object",
-    )
-    _require_operator_poll(SOLVER_OT_Transfer, "transfer data", also)
+    _require_operator_poll(SOLVER_OT_Transfer, "transfer data", _no_dynamics_line())
     return _press_staged(
         bpy.ops.solver.transfer, "transfer_data",
         lambda: {
             "message": "Data transfer initiated",
             "current_status": com.info.status.value,
             "fluid_volumes": _fluid_volume_lines(),
+            "warnings": _wind_warnings(),
         },
         action="transfer data", at_once={"at_once": True})
 
@@ -486,7 +535,7 @@ def run_simulation(passes: int = 1, max_increase: float | None = None):
         except ValueError as exc:
             raise MCPError(f"Cannot start simulation: {exc}") from exc
         return {"message": f"Started {passes} passes", "current_status": com.info.status.value,
-                "warnings": [], "passes": now}
+                "warnings": _still_air_warnings(), "passes": now}
     _refuse_frame_delivery("start simulation")
     if (com.is_connected() and not SOLVER_OT_Run.poll(bpy.context)
             and local_animation_blocks_run(bpy.context)):
@@ -497,13 +546,12 @@ def run_simulation(passes: int = 1, max_increase: float | None = None):
         )
     _require_operator_poll(SOLVER_OT_Run, "start simulation",
                            statuses=_RUNNABLE)
-    warnings = _topology_warnings()
     return _press_staged(
         bpy.ops.solver.run, "run_simulation",
         lambda: {
             "message": "Simulation started",
             "current_status": com.info.status.value,
-            "warnings": warnings,
+            "warnings": _topology_warnings() + _wind_warnings(),
         },
         action="start simulation", at_once={"at_once": True})
 
@@ -521,7 +569,8 @@ def resume_simulation():
     (get_fetch_status `frames_arriving`).
 
     `warnings` holds the status bar line when mesh topology changed since the
-    last transfer, else it is empty. It does not stop the run.
+    last transfer. It also holds a line when the checkpoint is the last frame:
+    no frame is left to simulate. Neither stops the run; else it is empty.
     """
     from ...ui.solver import SOLVER_OT_Resume
 
@@ -529,13 +578,17 @@ def resume_simulation():
     _refuse_frames_arriving("resume simulation")
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation",
                            statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
-    warnings = _topology_warnings()
+    from ...core.client import communicator
+    from ...ui.solver import past_last_frame_warning
+
+    ended = past_last_frame_warning(
+        bpy.context, max(communicator.saved_state_frames()))
     return _press_staged(
         bpy.ops.solver.resume, "resume_simulation",
         lambda: {
             "message": "Simulation resumed",
             "current_status": com.info.status.value,
-            "warnings": warnings,
+            "warnings": _topology_warnings() + _wind_warnings() + ([ended] if ended else []),
         },
         staged=True)
 
@@ -643,7 +696,8 @@ def update_params():
 
     Re-encodes and uploads the parameters, force fields included. A Fluid Flow
     volume is sent again, and re-read at every solve frame when its source
-    changed. `fluid_volumes` gives the size of each one sent.
+    changed. `fluid_volumes` gives the size of each one sent. `warnings` names
+    rod and sand groups the wind does not move.
 
     Refused during a bake, deformation capture or Resolve Intersections run
     (get_modal_job_status), or while Render Animation steps the frame
@@ -655,13 +709,14 @@ def update_params():
 
     _refuse_scene_job("update parameters")
     _require_operator_poll(SOLVER_OT_UpdateParams, "update parameters",
-                           statuses=_UPLOADED)
+                           _no_dynamics_line(), statuses=_UPLOADED)
     return _press_staged(
         bpy.ops.solver.update_params, "update_params",
         lambda: {
             "message": "Parameter update initiated",
             "current_status": com.info.status.value,
             "fluid_volumes": _fluid_volume_lines(),
+            "warnings": _wind_warnings(),
         },
         staged=True)
 
@@ -696,8 +751,10 @@ def delete_remote_data():
 def fetch_animation():
     """Fetch the simulated frames from the server onto the objects.
 
-    The Fetch All Animation button. Returns once the fetch starts; when it
-    finishes, the timeline is set to the simulated range and playback starts.
+    The Fetch All Animation button. Returns once the fetch starts. When it
+    finishes, the playhead goes to the scene's Start and playback starts.
+    Start is left as it is. A shorter End is raised to the last fetched frame.
+    End is never lowered.
     get_fetch_status reports the outcome (`last_fetch`) and fetched frames.
 
     Refused when the scene's project name differs from the connection's
@@ -725,14 +782,14 @@ def fetch_animation():
         needs=[(_has_simulated_frame,
                 "the server holds no simulated frame yet; run_simulation "
                 "makes them")])
-    warnings = _topology_warnings()
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.solver.fetch_remote_data()
-    return {
-        "message": "Animation fetch initiated",
-        "current_status": com.info.status.value,
-        "warnings": warnings,
-    }
+    return _press_staged(
+        bpy.ops.solver.fetch_remote_data, "fetch_animation",
+        lambda: {
+            "message": "Animation fetch initiated",
+            "current_status": com.info.status.value,
+            "warnings": _topology_warnings(),
+        },
+        pressed="INVOKE_DEFAULT")
 
 
 # [feature] tool:clear_local_animation
@@ -801,7 +858,8 @@ def resume_simulation_from(frame: int):
 
     list_checkpoint_frames lists the frames; resume_simulation uses the latest.
     `warnings` holds the status bar line when mesh topology changed since the
-    last transfer, else it is empty. It does not stop the run.
+    last transfer. It also holds a line when the checkpoint is the last frame:
+    no frame is left to simulate. Neither stops the run; else it is empty.
 
     Args:
         frame: Blender frame of the saved checkpoint to resume from, at most
@@ -814,8 +872,11 @@ def resume_simulation_from(frame: int):
     from ...ui.solver import (
         SOLVER_OT_ResumeFrom,
         _check_project_name_sync,
+        past_last_frame_warning,
         saved_checkpoint_frames,
     )
+    from ...core.encoder import resolve_start_frame
+    from ...ui.state import blender_frame_to_checkpoint
 
     from ...core.limits import frame_past_timeline_refusal
 
@@ -866,8 +927,9 @@ def resume_simulation_from(frame: int):
     # Populate the checkpoint-picker state the operator's execute() reads,
     # selecting the requested frame, then drive execute() (com.resume +
     # modal) directly, bypassing the interactive dialog.
-    warnings = _topology_warnings()
     state = get_addon_data(context.scene).state
+    ended = past_last_frame_warning(
+        context, blender_frame_to_checkpoint(target, resolve_start_frame(state)))
     state.checkpoint_frames.clear()
     target_index = -1
     for i, saved_frame in enumerate(saved):
@@ -880,7 +942,7 @@ def resume_simulation_from(frame: int):
         return {
             "message": f"Resuming simulation from checkpoint frame {target}",
             "current_status": com.info.status.value,
-            "warnings": warnings,
+            "warnings": _topology_warnings() + _wind_warnings() + ([ended] if ended else []),
         }
 
     # The operator reads the row as it is pressed.
@@ -1015,10 +1077,14 @@ def export_usd(filepath: str):
             is replaced only by a whole export; a failed one leaves it unchanged.
             A read-only file or a folder there is refused.
     """
-    return _export_sim_cache(
-        bpy.ops.solver.export_usd, filepath, "USD",
-        (".usdc", ".usda", ".usd", ".usdz"),
-    )
+    with hearing() as said:
+        result = _export_sim_cache(
+            bpy.ops.solver.export_usd, filepath, "USD",
+            (".usdc", ".usda", ".usd", ".usdz"),
+        )
+    for warning in said.of("WARNING"):
+        result["message"] += f". {warning}"
+    return result
 
 
 # [feature] tool:export_alembic
@@ -1052,8 +1118,12 @@ def export_alembic(filepath: str):
             failed one leaves it unchanged. A read-only file or a folder there is
             refused.
     """
-    return _export_sim_cache(
-        bpy.ops.solver.export_alembic, filepath, "Alembic", (".abc",))
+    with hearing() as said:
+        result = _export_sim_cache(
+            bpy.ops.solver.export_alembic, filepath, "Alembic", (".abc",))
+    for warning in said.of("WARNING"):
+        result["message"] += f". {warning}"
+    return result
 
 
 # [node] none: a query; it changes nothing, so a step of it would do nothing
@@ -1104,7 +1174,7 @@ def get_fetch_status():
 
     state = get_addon_data(scene).state
     # The record holds solver frames; every frame a tool reports is a Blender
-    # frame, as the Fetch button sets the timeline end from the same record.
+    # frame, as the Fetch button raises the timeline end from the same record.
     start_frame = resolve_start_frame(state)
     fetched = sorted(
         frame + start_frame for frame in state.convert_fetched_frames_to_list()

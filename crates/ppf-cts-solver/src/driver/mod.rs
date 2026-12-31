@@ -1117,9 +1117,6 @@ pub extern "C" fn fetch_rest_angles() {
     }
 }
 
-/// The empty dynamic-CSR contract: a backend with no assembled contact matrix
-/// reports no values and no rows, which is what the checkpoint writer expects.
-///
 /// Rebuild the pin indices and the per-element `fixed` flags for this step.
 ///
 /// See `constraint::rebuild` for what this owes and what it deliberately does

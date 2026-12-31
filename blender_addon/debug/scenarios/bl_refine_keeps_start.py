@@ -13,6 +13,10 @@
 #      meshes, and refining anew is accepted.
 #   D. the_first_start_stays: Back to the First Start on the refined mesh is
 #      not undone by refining anew either.
+#   E. writing_a_mesh_is_in_steps: the event loop can turn between the parts of
+#      writing a refined mesh, and ending the run there leaves nothing of it.
+#   F. an_undone_run_ends_quietly: an undo frees the meshes being made, and
+#      ending the run then does not touch them.
 
 from __future__ import annotations
 
@@ -27,10 +31,13 @@ _CHECKS = (
     "B_restore_gives_it_up",
     "C_an_older_start_is_carried",
     "D_the_first_start_stays",
+    "E_writing_a_mesh_is_in_steps",
+    "F_an_undone_run_ends_quietly",
 )
 
 _DRIVER_BODY = r"""
 import os
+import types
 
 import numpy as np
 
@@ -105,6 +112,67 @@ try:
     record("D_the_first_start_stays",
            again.get("status") == "error" and "another start" in again["message"] and "another start" in why,
            {"refine": again, "passes": why})
+
+    # The event loop can turn between the parts of writing a refined mesh.
+    must("restore_original_meshes")
+    sheet.vertex_groups.new(name="Half").add(list(range(len(sheet.data.vertices))), 0.5, "REPLACE")
+    ticks, seen, real = [0], [], {}
+    refine._VERTICES = 8
+
+    def staged(name):
+        real[name] = getattr(refine, name)
+
+        def wrapper(*args, **kwargs):
+            seen.append((name, ticks[0]))
+            return real[name](*args, **kwargs)
+
+        setattr(refine, name, wrapper)
+
+    def step_through(until=None, undone=False):
+        pretend()
+        ticks[0] = 0
+        del seen[:]
+        job = types.SimpleNamespace(progress=0.0, wrote=False, stale=False)
+        before = set(bpy.data.meshes)
+        steps = refine.refine_steps(bpy.context, [sheet], 2.0, job)
+        try:
+            while not seen or seen[-1][0] != until:
+                next(steps)
+                ticks[0] += 1
+        except StopIteration:
+            pass
+        if undone:
+            for made in set(bpy.data.meshes) - before:
+                bpy.data.meshes.remove(made)
+            job.stale = True
+        try:
+            steps.close()
+        except ReferenceError as exc:
+            return str(exc)
+        return ""
+
+    parts = ("_plain_mesh", "_carry_attributes", "_carry_shape_keys", "_give_meshes")
+    for name in parts:
+        staged(name)
+    try:
+        coarse, held = sheet.data, len(bpy.data.meshes)
+        step_through("_carry_attributes")
+        left = (sheet.data == coarse, len(bpy.data.meshes) - held)
+        undone = (step_through("_carry_attributes", True), sheet.data == coarse,
+                  len(bpy.data.meshes) - held)
+        step_through()
+    finally:
+        for name in parts:
+            setattr(refine, name, real[name])
+    at = [tick for _name, tick in seen]
+    weights = {round(g.weight, 4) for v in sheet.data.vertices for g in v.groups}
+    many = len(sheet.data.vertices)
+    record("E_writing_a_mesh_is_in_steps",
+           [name for name, _tick in seen] == list(parts) and at == sorted(set(at))
+           and at[1] - at[0] >= many // 8 and weights == {0.5}
+           and many > len(coarse.vertices) and left == (True, 0),
+           {"seen": list(seen), "vertices": many, "weights": sorted(weights), "canceled": left})
+    record("F_an_undone_run_ends_quietly", undone == ("", True, 0), {"undone": undone})
 except Exception as exc:
     failed(exc)
 """

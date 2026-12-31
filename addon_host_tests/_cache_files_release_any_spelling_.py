@@ -67,3 +67,20 @@ def test_a_release_of_another_file_keeps_this_one(tmp_path):
     cache_files.writer(str(a))
     cache_files.release(str(b))
     assert cache_files.held() == 1
+
+
+def test_a_release_with_nothing_held_resolves_no_name(tmp_path, monkeypatch):
+    # Clearing the caches of many objects releases each file: resolving its
+    # name, folder by folder, was a fifth of that where none is held.
+    asked = []
+    real = cache_files._spelling
+    monkeypatch.setattr(cache_files, "_spelling",
+                        lambda path: (asked.append(path), real(path))[1])
+    path = tmp_path / "a.pc2"
+    path.write_bytes(b"x")
+    cache_files.wrote(str(path))
+    cache_files.release(str(path))
+    assert asked == [] and not cache_files._unread
+    held = cache_files.writer(str(path))
+    cache_files.release(str(path))
+    assert asked and held.closed and cache_files.held() == 0

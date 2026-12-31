@@ -132,6 +132,9 @@ try:
     patched = [(enc_mesh, "compute_data_hash"), (enc_params, "compute_param_hash"),
                (ui_solver, "compute_data_hash"), (ui_solver, "compute_param_hash")]
     originals = [getattr(mod, name) for mod, name in patched]
+    # A scene that can resume has sent the upload the server names.
+    saved_record = state.mesh_hash_json
+    state.set_mesh_hash({"sent": True})
     try:
         state.project_name = "rig-drift"
         runner.project_name = "rig-drift"
@@ -179,6 +182,7 @@ try:
         runner._response_cache.clear()
         engine.reset()
         state.project_name = saved_field
+        state.mesh_hash_json = saved_record
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

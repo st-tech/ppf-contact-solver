@@ -11,6 +11,7 @@ from ...models.groups import (
     contact_gap_limit_fraction,
     get_addon_data,
     iterate_object_groups,
+    member_index,
     multigrid_refusal,
 )
 from ...models.intersection_allowances import (
@@ -43,7 +44,7 @@ from . import (
 from .curve_refusal import refuse_unsampled_curves
 from .. import seam_fold, sew_first
 from ..limits import frame_range_refusal, step_size_refusal
-from ..utils import vertex_group_reads
+from ..utils import pin_group_reads_steps, vertex_group_reads
 from .dyn import _encode_dyn_params, _encode_invisible_colliders
 from .scene_anim import encode_scene_param_anim
 from .param_anim import encode_param_anim
@@ -51,7 +52,7 @@ from .steps import drain
 from .material_maps import encode_material_map_steps
 from .seam_factors import encode_material_factor_steps
 from .mesh import compute_object_bounding_box_diagonal, evaluate_at_start_frame
-from .pin import _encode_pin_config
+from .pin import _encode_pin_config_steps
 from ..pin_follow import track_steps
 from ...i18n.text import iface_
 from ..fluid_sim import check_welds
@@ -490,6 +491,8 @@ def _encode_contact_lengths(group, scale: float):
     follow each object's size. The dict names every object rather than leaving
     one to a default, because a contact distance has no default that is right
     for an object of unknown size.
+
+    Each object's size is read from its vertices, a step (``steps.drain``) each.
     """
     if not contact_lengths_follow_object_size(group):
         # One distance for the whole group, which does not depend on the
@@ -503,11 +506,12 @@ def _encode_contact_lengths(group, scale: float):
         gap, offset = object_contact_lengths(group, assigned, scale)
         gaps[assigned.uuid] = np.float32(gap)
         offsets[assigned.uuid] = np.float32(offset)
+        yield
     return gaps, offsets
 
 
 def _encode_group_params(context, groups, state, fps, start_frame):
-    """Encode per-group material parameters."""
+    """Encode per-group material parameters, in steps (``steps.drain``)."""
     from ..uuid_registry import resolve_assigned
     group_params = []
     for group in groups:
@@ -829,7 +833,7 @@ def _encode_group_params(context, groups, state, fps, start_frame):
         # the mesh by world_scaling on ingest (and collider thickness with it).
         # A float each, or a per-uuid dict when the lengths follow each
         # object size. See `_encode_contact_lengths`.
-        contact_gap_value, contact_offset_value = _encode_contact_lengths(
+        contact_gap_value, contact_offset_value = yield from _encode_contact_lengths(
             group, resolve_world_scaling(state),
         )
 
@@ -1203,6 +1207,7 @@ def _encode_group_params(context, groups, state, fps, start_frame):
     return group_params
 
 
+@member_index()
 def _encode_cross_stitch(context):
     """The stitch of every merge pair and tack, or a refusal naming the one that
     cannot ship.
@@ -1211,7 +1216,7 @@ def _encode_cross_stitch(context):
     a skipped pair is a seam the artist authored that silently fails to form.
     """
     from ...mesh_ops.merge_ops import (
-        merge_pair_problem, pair_bends, pair_label, pair_welds,
+        _member_types, merge_pair_problem, pair_bends, pair_label, pair_welds,
     )
     from ...mesh_ops.seam_ops import read_seams
     from ...mesh_ops.tack_ops import encoded
@@ -1223,8 +1228,10 @@ def _encode_cross_stitch(context):
     # The seams that weld once closed go first: the solver's report names a seam
     # by its place (core/seam_joins.py).
     joined, result = [], []
+    # Read once: it walks every object of every group.
+    member_types = _member_types(scene)
     for pair in state.merge_pairs:
-        problem = merge_pair_problem(scene, pair)
+        problem = merge_pair_problem(scene, pair, member_types)
         if problem is not None:
             raise ValueError(iface_("Merge pair {pair}: {problem}.").format(pair=pair_label(pair), problem=problem))
         data = json.loads(pair.cross_stitch_json)
@@ -1244,8 +1251,8 @@ def _encode_cross_stitch(context):
         if target_points:
             data["target_points"] = [_to_solver(point) for point in target_points]
         data["stitch_stiffness"] = float(pair.stitch_stiffness)
-        data["weld"] = pair_welds(scene, pair)
-        data["bend"] = pair_bends(scene, pair)
+        data["weld"] = pair_welds(scene, pair, member_types)
+        data["bend"] = pair_bends(scene, pair, member_types)
         joins, welded = data.pop("joined_rows", []), data.pop("welded_rows", None)
         for index, rows in joins:
             seam = read_seams(pair)[index]
@@ -1320,12 +1327,23 @@ def _build_param_dict(context) -> dict:
     return drain(_param_dict_steps(context))
 
 
+def _pin_reads_steps(groups):
+    """The pinned vertex groups of the groups' objects, read in steps before
+    the pins are asked about (``utils.pin_group_reads_steps``)."""
+    from ..uuid_registry import resolve_assigned
+
+    for group in groups:
+        for assigned in group.assigned_objects:
+            if assigned.included:
+                yield from pin_group_reads_steps(resolve_assigned(assigned))
+
+
 def _param_dict_steps(context):
     """Assemble the parameter dict that ``encode_param`` serializes.
 
     Factored out so ``compute_param_hash`` and ``encode_param_with_hash``
     can derive a stable fingerprint from the same source-of-truth dict.
-    Both call sites must see identical content; the "Update Params on Remote"
+    Both call sites must see identical content; the "Update Params"
     button's enabled state depends on the fingerprint matching what the
     server computed on the last upload.
     """
@@ -1367,16 +1385,17 @@ def _param_dict_steps(context):
         # A collider's capture rides in the geometry, which Update Params
         # leaves on the server, so a capture the new parameters no longer
         # line up with is refused here as well as at Transfer.
-        from .capture_refusal import static_captures_refusal
-        why = static_captures_refusal(context, groups, start_frame)
+        from .capture_refusal import static_captures_refusal_steps
+        why = yield from static_captures_refusal_steps(context, groups, start_frame)
         if why:
             raise ValueError(why)
         yield
+        yield from _pin_reads_steps(groups)
         scene_params = _encode_scene_params(context, state, fps)
-        group_params = _encode_group_params(context, groups, state, fps, start_frame)
+        group_params = yield from _encode_group_params(context, groups, state, fps, start_frame)
         yield
         follow_tracks = yield from track_steps(context, groups, state, start_frame)
-        pin_config = _encode_pin_config(
+        pin_config = yield from _encode_pin_config_steps(
             context, groups, state, fps, start_frame, follow_tracks)
         yield
         cross_stitch = _encode_cross_stitch(context)

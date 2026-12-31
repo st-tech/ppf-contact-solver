@@ -402,9 +402,13 @@ try:
     Fake = type("Fake", (), {
         k: v for k, v in tm.OBJECT_OT_TailorMode.__dict__.items()
         if k in ("_modal", "_inside", "_left_behind", "_finish", "_act", "_KEYS", "_mouse", "_view", "_step", "_write_step", "_bring",
-                 "_header", "_drag", "_enters_ghosts")
+                 "_header", "_drag", "_enters_ghosts", "_over", "_work", "_long", "_find", "_sync")
     })
     said = []
+    # A long action of the mode (Find Seams) goes on over timer events where it
+    # does not end in its first slice, and none fires while this driver runs.
+    stepped = __import__(pkg + ".core.stepped", fromlist=["Runner"])
+    stepped.Runner.advance.__defaults__ = (float("inf"),)
     op = Fake()
     op._session, op._area = session, area
     op.report = lambda level, text: said.append(text)
@@ -640,6 +644,7 @@ try:
 
     # ----- Q --------------------------------------------------------
     clean()
+    tm._live["session"] = session                   # a run of a mode that was left says nothing
     session.clear()
     mouse("TIMER", 0, 0)
     mouse("F", 0.6, 0.25)
@@ -667,6 +672,7 @@ try:
     mouse("F", 0.6, 0.25)
     mouse("RIGHTMOUSE", 0.6, 0.25)
     q["let_go"] = len(session.suggestions)
+    tm._live["session"] = None
     mcp_check(result, "Q_found_seams_are_kept_or_dropped",
               q == {"found": True, "dropped": 0, "refused": [0, 1, True], "sewn": True, "over": [0, None],
                     "let_go": 0, "beside": [["PASS_THROUGH"], ["RUNNING_MODAL"]]}, q)
@@ -771,6 +777,7 @@ try:
         bpy.ops.ed.redo()
         forth.append(now())
     session.suggestions = []
+    tm._live["mode"] = op
     button = NS(find=True, _step=op._step, report=op.report)
     # A second window can show another scene while the mode runs on this one.
     elsewhere = bpy.data.scenes.new("Elsewhere")

@@ -140,7 +140,7 @@ try:
     # ID-property. The value must land on the new field, not be dropped.
     state.use_scene_fps = False
     state["use_frame_rate_in_output"] = True
-    mig = __import__(pkg + ".core.migrate_renames",
+    mig = __import__(pkg + ".core.compat.scene_renames",
                      fromlist=["migrate_renamed_state_props"])
     moved = mig.migrate_renamed_state_props(bpy.context.scene)
     dh.record(
@@ -159,7 +159,10 @@ try:
         def __init__(self):
             self.said = []
 
-        def label(self, text="", icon="NONE"):
+        def column(self, **kw):
+            return self
+
+        def label(self, text="", icon="NONE", **kw):
             self.said.append(text)
 
     class Socket:

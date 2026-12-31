@@ -355,6 +355,31 @@ fn every_solver_pattern_is_printed_by_the_solver() {
 }
 
 #[test]
+fn analyze_solver_error_names_the_pair_that_crosses() {
+    let lines = |pair: &str| {
+        vec![
+            "### intersection detected: the scene's previous positions carry 1".to_string(),
+            format!("intersecting: {pair}, near (0.0500, 0.0000, 0.0000)"),
+        ]
+    };
+    assert_eq!(
+        analyze_solver_error(&lines("face 0-1-2 of 'a' and edge 3-4 of 'b'"), &[]).as_deref(),
+        Some(
+            "Intersection detected: face 0-1-2 of 'a' and edge 3-4 of 'b', \
+             near (0.0500, 0.0000, 0.0000)"
+        )
+    );
+    assert_eq!(
+        analyze_solver_error(&lines("edge 0-1 of 'r' and edge 0-1 of 'r'"), &[]).as_deref(),
+        Some(
+            "Intersection detected: edge 0-1 of 'r' and edge 0-1 of 'r', \
+             near (0.0500, 0.0000, 0.0000). Both are the same element: it is listed twice \
+             in its mesh"
+        )
+    );
+}
+
+#[test]
 fn analyze_solver_error_carries_the_sentence_of_a_failed_linear_solve() {
     let log = vec!["### cg failed. 'Button' is too stiff for its size".to_string()];
     assert_eq!(

@@ -28,9 +28,10 @@
 //! validations below, which are the loud half, are worth having the moment the
 //! table can arrive at all.
 
-use ppf_cts_compute::{ReadbackBuffer, AllocLabel, Device, Handle, Pod, StagedBuffer};
+use ppf_cts_compute::{ReadbackBuffer, AllocLabel, Device, Handle, StagedBuffer};
 use ppf_cts_core::datamodel::object::MAX_COLLISION_WINDOWS;
 
+use super::state::stage;
 use super::scene::{Fatal, FatalResult, SceneView};
 
 /// The scene's collision-window table and the masks derived from it.
@@ -342,40 +343,6 @@ fn copy_or_report<T: Copy>(source: &[T], what: &str) -> FatalResult<Vec<T>> {
     })?;
     out.extend_from_slice(source);
     Ok(out)
-}
-
-/// Size a CALLER-OWNED mask for `len` elements with every element COLLIDABLE,
-/// staged and uploaded.
-///
-/// One is what the table means before the first `refresh` has had a time to
-/// evaluate the windows at, and it is also what a group with no interval means
-/// forever.
-///
-/// # It takes the buffer rather than returning one, and that is the whole point
-///
-/// A helper that RETURNS a `StagedBuffer` is assigned over a field, and the
-/// buffer that field held is then dropped. A dropped buffer does not free: a
-/// `Drop` cannot reach the device that owns the span, so the arena span is
-/// stranded for the run's life with nothing reporting it. That is the shape the
-/// tree has already been burned by once, in `lbvh::build`.
-///
-/// The explicit form of the same lifetime is to release each array, when one is
-/// held, before allocating it again. `Buffer::size` REUSES the allocation and
-/// grows only past capacity, which is that accounting with no free left to
-/// forget: the element count seen moving here is the face or edge count, which
-/// grows into the same span rather than into a new one.
-fn stage<T: Pod + Default>(
-    device: &mut impl Device,
-    buffer: &mut StagedBuffer<T>,
-    host: &[T],
-    label: &'static str,
-) -> FatalResult<()> {
-    buffer.size(device, host.len(), AllocLabel(label))?;
-    if !host.is_empty() {
-        buffer.at().copy_from_slice(host);
-    }
-    buffer.upload(device)?;
-    Ok(())
 }
 
 fn set_collidable(

@@ -206,6 +206,11 @@ on:
         type: string
         required: false
         default: *cuda_scenes_arm64
+      version:
+        description: 'The version a caller already stamped (and tagged); empty: stamp it here'
+        type: string
+        required: false
+        default: ''
       capacity:
         description: 'The EC2 capacity a caller reserved for this run (capacity.yml); empty: reserve it here'
         type: string
@@ -313,8 +318,9 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           TARGET: ${{ inputs.target }}
+          STAMPED: ${{ inputs.version }}
         run: |
-          VERSION="$(TZ='Asia/Tokyo' date '+%Y-%m-%d-%H-%M')"
+          VERSION="${STAMPED:-$(TZ='Asia/Tokyo' date '+%Y-%m-%d-%H-%M')}"
           # A Test run publishes placeholders, and its tag says so: the only
           # thing that differs from a real run is this prefix, which every
           # later step carries through unchanged.

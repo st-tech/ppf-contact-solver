@@ -18,6 +18,23 @@ def mesh_vertex_positions(mesh):
     return co.reshape(n, 3) if n else co
 
 
+def points_through(co, matrix):
+    """Each point of the float32 ``(N, 3)`` array *co* through the 4x4
+    *matrix*, as ``matrix @ Vector`` computes it (products in single
+    precision, summed in double, rounded once). The result is ``(3, N)``, one
+    contiguous row per axis."""
+    co = co.reshape(-1, 3)  # a mesh of no vertices reads as a flat array
+    matrix = np.array(matrix, dtype=np.float32)
+    world = np.empty((3, len(co)), dtype=np.float32)
+    for row in range(3):
+        total = (co[:, 0] * matrix[row, 0]).astype(np.float64)
+        total += co[:, 1] * matrix[row, 1]
+        total += co[:, 2] * matrix[row, 2]
+        total += float(matrix[row, 3])
+        world[row] = total
+    return world
+
+
 def _int_layer(mesh, name, collection, prop, width=1):
     """A topology array of *mesh* as ``int32``, ``width`` values per element
     of *collection*.
@@ -236,3 +253,17 @@ def loop_triangulate_mesh(mesh, uv_map=""):
     uv = uv_flat.reshape(n_loops, 2)[loops]
 
     return tri, np.ascontiguousarray(uv, dtype=np.float32)
+
+
+def unique_pairs(pairs, **asked):
+    """``np.unique(pairs, axis=0, **asked)`` of pairs ``(N, 2)`` of vertex numbers.
+
+    As one number for each pair they take a fifteenth of the time to sort. Rows
+    are also compared under the interpreter's lock, which stops the window even
+    for the work of another thread."""
+    pairs = np.asarray(pairs)
+    size = int(pairs.max(initial=0)) + 1
+    found = np.unique(pairs[:, 0].astype(np.int64) * size + pairs[:, 1], **asked)
+    keys, rest = (found[0], found[1:]) if isinstance(found, tuple) else (found, ())
+    each = np.stack([keys // size, keys % size], axis=1).astype(pairs.dtype)
+    return (each, *rest) if rest else each

@@ -2,6 +2,8 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import functools
+import itertools
 import json
 
 import bpy  # pyright: ignore
@@ -13,7 +15,8 @@ from mathutils import Vector  # pyright: ignore
 
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
 from ....core import stitch_cache
-from ....core.utils import FINISHED_PIECE_MARK
+from ....core.pc2 import cache_file_names, has_mesh_cache
+from ....core.utils import FINISHED_PIECE_MARK, has_deforming_modifier_stack
 from ....core.uuid_registry import get_object_by_uuid, get_object_uuid
 from ....mesh_ops import tack_ops
 from ....mesh_ops.seam_ops import _shell_pieces
@@ -24,7 +27,9 @@ from .member_reader import MemberReader
 from .primitives import (
     _lines_to_tris,
     _local_positions,
+    _segment_tris,
     _world_positions,
+    _world_positions_of,
 )
 
 # On-screen point sizes baked into the snap_points data tuples at build time.
@@ -129,7 +134,7 @@ def _build_rod_batches(scene, depsgraph):
     return batches
 
 
-def _pc2_frame_positions(obj, scene):
+def _pc2_frame_positions(obj, scene, files=None):
     """Read the current frame's vertex positions from the addon's PC2 cache.
 
     Returns an ``(N, 3)`` array (one row per base-mesh vertex) when the PC2
@@ -139,39 +144,35 @@ def _pc2_frame_positions(obj, scene):
     the source of truth for simulation playback (the MESH_CACHE modifier
     drives it), and reading it directly avoids modifier output that
     would interpolate vertex-group weights.
+
+    *files*, for a loop over many objects, is ``cache_file_names()``: the
+    folder listed once, instead of asked about each object.
     """
     import os
 
     from ....core.pc2 import (
+        cache_file_name,
         get_pc2_path,
         object_pc2_key_readonly,
-        read_pc2_frame,
-        read_pc2_frame_count,
-        read_pc2_n_verts,
+        read_pc2_frame_if,
     )
 
     # Read-only: this runs while the viewport draws, where nothing is
     # written (no UUID assigned, no legacy cache renamed).
     key = object_pc2_key_readonly(obj)
-    if not key:
+    if not key or files is not None and cache_file_name(key) not in files:
         return None
     pc2 = get_pc2_path(key)
-    if not os.path.exists(pc2):
+    if files is None and not os.path.exists(pc2):
         return None
     from ....core.encoder import resolve_start_frame_or_default
 
-    n_verts = len(obj.data.vertices)
-    n_frames = read_pc2_frame_count(pc2)
     # Same mapping the MESH_CACHE modifier applies to this cache: PC2 index 0
     # displays at the solve's starting frame. Reading index ``frame_current - 1``
     # here instead would draw the pin markers at an unrelated moment of the sim
     # whenever the solve does not start at frame 1.
     frame_idx = scene.frame_current - resolve_start_frame_or_default(scene)
-    if n_frames <= 0 or not (0 <= frame_idx < n_frames):
-        return None
-    if read_pc2_n_verts(pc2) != n_verts:
-        return None
-    return read_pc2_frame(pc2, frame_idx, n_verts)
+    return read_pc2_frame_if(pc2, frame_idx, len(obj.data.vertices))
 
 
 def _evaluated_pin_positions(obj, depsgraph, vert_indices, shared=None):
@@ -221,13 +222,17 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices, shared=None):
             pass
 
 
-def _edit_mode_pin_positions(obj, vg_index):
+def _edit_mode_pin_positions(obj, vg_index, shared=None):
     """Return ``(indices, world positions)`` of the verts in vg
     ``vg_index`` on a mesh object that is currently in Edit Mode, as arrays
     in vertex order. Reads positions from
     the live BMesh so vertex drags update the pin overlay in real time
     instead of staying at the object-mode snapshot. Returns ``None`` if
     the object isn't in edit mode or its bmesh has no deform layer.
+
+    *shared*, one dict for all the pins of an object in one build, holds the
+    place of every vertex a pin read before: pins that hold the same vertices
+    read each once.
     """
     if obj.mode != "EDIT":
         return None
@@ -239,18 +244,26 @@ def _edit_mode_pin_positions(obj, vg_index):
     dl = bm.verts.layers.deform.active
     if dl is None:
         return np.empty(0, dtype=np.intp), np.empty((0, 3), dtype=np.float32)
-    indices: list = []
-    coords: list = []
     # Membership alone, whatever the weight, as the encoder pins and the
     # object-mode overlay draws: a member with weight 0 is still pinned.
-    for bv in bm.verts:
-        if vg_index in bv[dl]:
-            indices.append(bv.index)
-            coords.extend(bv.co)
+    held = [(at, bv) for at, bv in enumerate(bm.verts) if vg_index in bv[dl]]
+    rows = np.fromiter((at for at, _ in held), dtype=np.intp, count=len(held))
+    indices = np.fromiter((bv.index for _, bv in held), dtype=np.intp, count=len(held))
+    if shared is None:
+        shared = {}
+    if not shared:
+        shared["read"] = np.zeros(len(bm.verts), dtype=bool)
+        shared["coords"] = np.empty((len(bm.verts), 3), dtype=np.float32)
+    unread = ~shared["read"][rows]
+    if unread.any():
+        fresh = [bv.co for (_, bv), new in zip(held, unread.tolist()) if new]
+        shared["coords"][rows[unread]] = np.fromiter(
+            itertools.chain.from_iterable(fresh), dtype=np.float32,
+            count=3 * len(fresh)).reshape(-1, 3)
+        shared["read"][rows] = True
     # Transformed as one array: a matrix product per vertex costs more than
     # reading the vertex.
-    return np.array(indices, dtype=np.intp), _world_positions(
-        obj.matrix_world, np.array(coords, dtype=np.float32).reshape(-1, 3))
+    return indices, _world_positions(obj.matrix_world, shared["coords"][rows])
 
 
 def _vertex_group_members(mesh, start=0, stop=None, members=None):
@@ -289,6 +302,58 @@ def note_geometry_update(data_block) -> None:
     _geometry_epochs[uid] = _geometry_epochs.get(uid, 0) + 1
 
 
+# session_uid of an object -> how many updates of it Blender has reported, a
+# move, a new shape or a frame that animates it.
+_object_epochs: dict = {}
+# (place of the group, object UUID) -> (what the dots of the object were made
+# from, its runs ``[world positions, color]``, the name of the member read).
+# A move of one object, a frame or a setting of one pin makes the dots of the
+# others as they were.
+_object_dots: dict = {}
+
+
+def note_object_update(obj) -> None:
+    """Blender reported that this object moved or evaluates to another shape."""
+    uid = obj.session_uid
+    _object_epochs[uid] = _object_epochs.get(uid, 0) + 1
+
+
+def reported_updates(obj):
+    """Differs when Blender has reported that *obj* moved or was edited, up to
+    an undo, a redo or a file load, which starts it anew. None when it does not
+    report every change: anything but a mesh, one in Edit Mode, and one the view
+    layer does not show."""
+    if obj.type != "MESH" or obj.mode == "EDIT" or not obj.visible_get():
+        return None
+    return (obj.session_uid, obj.data.session_uid,
+            _object_epochs.get(obj.session_uid, 0), *geometry_edits(obj))
+
+
+def _dots_key(obj, group_type, pins, files):
+    """What the dots of *pins* on the mesh object *obj* are made from, or None
+    when Blender does not report every change of it: an object the view layer
+    does not show, a linked mesh, a mesh in Edit Mode, and one a cache file
+    plays."""
+    mesh = obj.data
+    if (obj.mode == "EDIT" or mesh.library is not None
+            or not obj.visible_get()
+            or (files or len(obj.modifiers)) and has_mesh_cache(obj, files)):
+        return None
+    uid, mesh_uid = obj.session_uid, mesh.session_uid
+    return (
+        uid, mesh_uid, group_type, _object_epochs.get(uid, 0),
+        _geometry_epochs.get(uid, 0), _geometry_epochs.get(mesh_uid, 0),
+        [(pin.name, pin.follow_name, _has_ops(pin)) for pin in pins],
+    )
+
+
+def _has_ops(pin) -> bool:
+    """Whether an operation of *pin* moves it."""
+    operations = pin.operations
+    return len(operations) > 0 and any(
+        op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE") for op in operations)
+
+
 def geometry_edits(obj) -> tuple:
     """Grows when Blender reports an edit of the mesh object *obj*; starts
     anew after an undo, a redo or a file load."""
@@ -301,6 +366,8 @@ def forget_memberships() -> None:
     data they were read from."""
     _members.clear()
     _geometry_epochs.clear()
+    _object_epochs.clear()
+    _object_dots.clear()
 
 
 def members_epoch() -> int:
@@ -325,6 +392,11 @@ def _data_key(obj) -> tuple:
     )
 
 
+def _read_name(obj, overlay_version) -> tuple:
+    """The name of the read of *obj*'s members, as ``MemberReader`` has it."""
+    return obj.data.session_uid, overlay_version, _data_key(obj)
+
+
 def _slice_reader(mesh):
     def read(start, stop, members):
         _vertex_group_members(mesh, start, stop, members)
@@ -345,7 +417,7 @@ def _pin_members(obj, overlay_version, defer=False) -> dict:
     mesh = obj.data
     kept = mesh.library is None and obj.visible_get()
     found = _members.request(
-        (mesh.session_uid, overlay_version, _data_key(obj)),
+        _read_name(obj, overlay_version),
         len(mesh.vertices),
         _slice_reader(mesh),
         where=obj.name_full,
@@ -400,20 +472,25 @@ def stop_members_read() -> None:
     if bpy.app.timers.is_registered(_read_members_tick):
         bpy.app.timers.unregister(_read_members_tick)
     _members.clear()
+    _object_dots.clear()
 
 
 def _build_pin_data(scene, depsgraph, defer=False):
     """Build pin vertex data. Returns a ``PointSet``. *defer*, for a draw,
     leaves the rest of a large mesh's read to timer ticks."""
     from ....core import pin_follow
+    from ....core.uuid_registry import resolve_pin
     from ....mesh_ops import hold_ops
 
     pin_data = PointSet()
     overlay_version = get_addon_data(scene).state.overlay_version
     resolve = assigned_resolver()
+    files = cache_file_names()
+    dots_now: dict = {}
 
-    for group in iterate_active_object_groups(scene):
+    for place, group in enumerate(iterate_active_object_groups(scene)):
         if group.object_type != "STATIC":
+            group_type = group.object_type
             # Frames elapsed since the solve began. A pin duration is a COUNT
             # of frames measured from simulated time zero (the encoder emits
             # ``pin_duration / fps`` with no origin), so comparing it against
@@ -436,12 +513,44 @@ def _build_pin_data(scene, depsgraph, defer=False):
                 pins_of.setdefault(pin_ref.object_uuid, []).append(pin_ref)
             if not pins_of:
                 continue
+            # The runs of dots in order, ``[world positions, color]``, until
+            # the dots are formed. Those read off the cages have None for the
+            # positions, and stand in ``made`` with (object matrix, cage
+            # positions, sampled positions): their world positions are made in
+            # one product for the group, as a row's result does not depend on
+            # the rows beside it, and a pin of a few vertices cost more in
+            # setting up the product than in making it.
+            pending: list = []
+            made: list = []
+
+            def flush_pending(pending=pending, made=made, group=group):
+                if made:
+                    sizes = [len(m[2]) for m in made]
+                    world_all = _world_positions_of(
+                        [m[1] for m in made], sizes,
+                        np.concatenate([m[2] for m in made]))
+                    at = 0
+                    for (run, _, _, eval_positions), size in zip(made, sizes):
+                        # Its own array: a run can be kept for long after the
+                        # others of this product.
+                        world = world_all[at:at + size].copy()
+                        at += size
+                        if eval_positions is not None:
+                            sampled, evaluated = eval_positions
+                            world[sampled] = evaluated
+                        run[0] = world
+                    made.clear()
+                if pending:
+                    dot_size = group.pin_overlay_size
+                    for world, color in pending:
+                        pin_data.add(world, dot_size, color)
+                    pending.clear()
+
             for obj_ref in group.assigned_objects:
                 if not obj_ref.included:
                     continue
                 if obj_ref.uuid not in pins_of:
                     continue
-                from ....core.uuid_registry import resolve_pin
                 obj = resolve(obj_ref)
                 # The finished view stands in front of its pieces.
                 if not obj or FINISHED_PIECE_MARK in obj:
@@ -449,6 +558,16 @@ def _build_pin_data(scene, depsgraph, defer=False):
                 _obj_uuid = obj_ref.uuid
 
                 if obj.type == "MESH":
+                    slot = place, _obj_uuid
+                    pins = pins_of[_obj_uuid]
+                    dots_key = _dots_key(obj, group_type, pins, files)
+                    held = _object_dots.get(slot)
+                    if held is not None and dots_key == held[0]:
+                        pending += held[1]
+                        _members.renew(held[2])
+                        dots_now[slot] = held
+                        continue
+                    runs: list = []
                     # Pin indices are defined on the base cage, so use
                     # obj.data (not eval_obj.data) to find which vertices
                     # belong to the pin's vertex group. The evaluated
@@ -464,11 +583,10 @@ def _build_pin_data(scene, depsgraph, defer=False):
                     # fall back to the base-mesh rest pose otherwise.
                     base_mesh = obj.data
                     world_matrix = obj.matrix_world
-                    animated_positions = _pc2_frame_positions(obj, scene)
+                    animated_positions = _pc2_frame_positions(obj, scene, files)
                     # A mesh cache animates every vertex of the base mesh, so
                     # vertex ``vi`` moves exactly when ``vi < n_animated``.
-                    from ....core.pc2 import has_mesh_cache
-                    n_animated = len(base_mesh.vertices) if has_mesh_cache(obj) else 0
+                    n_animated = len(base_mesh.vertices) if has_mesh_cache(obj, files) else 0
                     # When the cloth has a deforming modifier (Armature,
                     # Lattice, Mesh Deform, shape keys, ...) and the
                     # simulation hasn't produced a PC2 cache for it yet,
@@ -478,7 +596,6 @@ def _build_pin_data(scene, depsgraph, defer=False):
                     # evaluated mesh for the pinned verts so the overlay
                     # follows the live bone deformation. Bounded by the
                     # pin's vertex count, not by the whole mesh.
-                    from ....core.utils import has_deforming_modifier_stack
                     deforms_via_modifiers = (
                         animated_positions is None
                         and has_deforming_modifier_stack(obj)
@@ -489,31 +606,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                     members_by_group = None
                     local = None
                     evaluated: dict = {}
-                    # The pins read off the cage, in order, until the dots
-                    # are formed: (cage positions, sampled positions, color).
-                    # Their world positions are made in one product for the
-                    # object, as a row's result does not depend on the rows
-                    # beside it, and a pin of a few vertices cost more in
-                    # setting up the product than in making it.
-                    pending: list = []
-
-                    def flush_pending(world_matrix=world_matrix,
-                                      pending=pending, group=group):
-                        if not pending:
-                            return
-                        world_all = _world_positions(
-                            world_matrix,
-                            np.concatenate([p[0] for p in pending]))
-                        at = 0
-                        for rows, eval_positions, color in pending:
-                            world = world_all[at:at + len(rows)]
-                            at += len(rows)
-                            if eval_positions is not None:
-                                sampled, evaluated = eval_positions
-                                world[sampled] = evaluated
-                            pin_data.add(world, group.pin_overlay_size, color)
-                        pending.clear()
-
+                    edited: dict = {}
                     for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
                         _, pin_vg_name = decode_vertex_group_identifier(
@@ -521,10 +614,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         )
                         vg = obj.vertex_groups.get(pin_vg_name)
                         if vg:
-                            has_ops = bool(pin_ref.follow_name) or any(
-                                op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
-                                for op in pin_ref.operations
-                            )
+                            has_ops = bool(pin_ref.follow_name) or _has_ops(pin_ref)
                             vg_index = vg.index
                             # While the user is editing this mesh,
                             # the live vertex positions live in
@@ -539,7 +629,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                             # anyway and the user expects to see
                             # what they're dragging.
                             edit_positions = _edit_mode_pin_positions(
-                                obj, vg_index,
+                                obj, vg_index, edited,
                             )
                             if edit_positions is not None:
                                 flush_pending()
@@ -570,7 +660,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                             pinned_idx = members_by_group.get(vg_index)
                             if pinned_idx is None:
                                 continue
-                            if group.object_type == "SHELL" and pin_follow.follows(pin_ref):
+                            if group_type == "SHELL" and pin_follow.follows(pin_ref):
                                 # Its line is drawn (_build_hold_batches).
                                 pinned_idx = np.setdiff1d(pinned_idx, hold_ops.outline(obj, pinned_idx))
                                 if not len(pinned_idx):
@@ -592,14 +682,24 @@ def _build_pin_data(scene, depsgraph, defer=False):
                                 if local is None:
                                     local = _local_positions(base_mesh)
                                 rows = local[pinned_idx]
-                            pending.append((
-                                rows, eval_positions,
-                                _MOVING_PIN if has_ops or n_animated
-                                else _HELD_PIN,
-                            ))
-                    flush_pending()
+                            run = [None, _MOVING_PIN if has_ops or n_animated
+                                   else _HELD_PIN]
+                            runs.append(run)
+                            made.append((run, world_matrix, rows, eval_positions))
+                    pending += runs
+                    # A mesh part way through its read shows the members of
+                    # the last one, or none, until the next build.
+                    name = _read_name(obj, overlay_version)
+                    if dots_key is not None and (
+                            members_by_group is None or _members.has_read(name)):
+                        # Looking a pin up can have brought its name up to
+                        # date.
+                        if [pin.name for pin in pins] != [row[0] for row in dots_key[-1]]:
+                            dots_key = _dots_key(obj, group_type, pins, files)
+                        dots_now[slot] = dots_key, runs, name
 
                 elif obj.type == "CURVES":
+                    flush_pending()
                     # Hair Curves: a pin holds points, and a dot sits where
                     # the viewport shows the point (the frame being played
                     # back, or the groom before any solve).
@@ -614,10 +714,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         _, pin_vg_name = decode_vertex_group_identifier(
                             pin_ref.name
                         )
-                        moves = bool(pin_ref.has_captured_anim or pin_ref.follow_name) or any(
-                            op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
-                            for op in pin_ref.operations
-                        )
+                        moves = bool(pin_ref.has_captured_anim or pin_ref.follow_name) or _has_ops(pin_ref)
                         color = _MOVING_PIN if moves else _HELD_PIN
                         points = np.asarray(
                             hair_pin_indices(obj, pin_vg_name), dtype=np.intp)
@@ -630,6 +727,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         )
 
                 elif obj.type == "CURVE":
+                    flush_pending()
                     world_matrix = obj.matrix_world
                     for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
@@ -641,11 +739,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                         if not raw:
                             continue
                         cp_indices = set(json.loads(raw))
-                        has_ops = any(
-                            op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
-                            for op in pin_ref.operations
-                        )
-                        color = _MOVING_PIN if has_ops else _HELD_PIN
+                        color = _MOVING_PIN if _has_ops(pin_ref) else _HELD_PIN
                         idx = 0
                         found: list = []
                         for spline in obj.data.splines:
@@ -661,8 +755,11 @@ def _build_pin_data(scene, depsgraph, defer=False):
                                             (pt.co[0], pt.co[1], pt.co[2])))
                                     idx += 1
                         pin_data.add(found, group.pin_overlay_size, color)
+            flush_pending()
 
     _members.prune()
+    _object_dots.clear()
+    _object_dots.update(dots_now)
     return pin_data
 
 
@@ -731,6 +828,7 @@ def _arc_tris(mark, thickness):
 def _fold_line_tris(scene, depsgraph, thickness) -> list:
     """The triangles of the fold lines of every Shell piece, and of the arc of
     each that shows its side."""
+    from ....core.fold_lines import ATTRIBUTE
     from ....mesh_ops import fold_ops
 
     out = []
@@ -739,7 +837,13 @@ def _fold_line_tris(scene, depsgraph, thickness) -> list:
             continue
         for assigned in group.assigned_objects:
             obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
-            if obj is None or obj.type != "MESH" or FINISHED_PIECE_MARK in obj or not fold_ops.folded(group, obj):
+            if obj is None or obj.type != "MESH":
+                continue
+            # Nearly every piece has no fold line, which its mesh tells at
+            # once. In Edit Mode the mesh itself shows no attribute.
+            if obj.mode != "EDIT" and ATTRIBUTE not in obj.data.attributes:
+                continue
+            if FINISHED_PIECE_MARK in obj or not fold_ops.folded(group, obj):
                 continue
             points = _overlay_object_points(scene, assigned.uuid, depsgraph)
             if points is None or len(points) != len(obj.data.vertices):
@@ -754,10 +858,11 @@ def _fold_line_tris(scene, depsgraph, thickness) -> list:
     return out
 
 
-def _shows_grain(group, assigned) -> bool:
-    """Whether the grain of a Shell piece matters or was set: an arrow on every
-    isotropic piece would only be in the way."""
-    return bool(assigned.grain_angle or group.bend_warp or group.bend_weft
+def _has_grain(group) -> bool:
+    """Whether the grain of the pieces of a Shell group matters. An arrow is
+    drawn on these and on a piece whose grain was set: on every isotropic
+    piece it would only be in the way."""
+    return bool(group.bend_warp or group.bend_weft
                 or group.shrink_x != group.shrink_y or group.warp_scale != group.weft_scale)
 
 
@@ -772,9 +877,12 @@ def _grain_tris(scene, depsgraph, thickness) -> list:
     for group in iterate_active_object_groups(scene):
         if group.object_type != "SHELL":
             continue
+        has_grain = _has_grain(group)
         for assigned in group.assigned_objects:
-            obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
-            if obj is None or obj.type != "MESH" or FINISHED_PIECE_MARK in obj or not _shows_grain(group, assigned):
+            if not (has_grain or assigned.grain_angle) or not assigned.included:
+                continue
+            obj = get_object_by_uuid(assigned.uuid)
+            if obj is None or obj.type != "MESH" or FINISHED_PIECE_MARK in obj:
                 continue
             points = _overlay_object_points(scene, assigned.uuid, depsgraph)
             # In Edit Mode the mesh itself holds no UV value.
@@ -798,11 +906,16 @@ def _grain_tris(scene, depsgraph, thickness) -> list:
 
 def _build_hold_batches(scene, depsgraph, overlay_version) -> list:
     """A line along what is held on a body (``mesh_ops/hold_ops.py``)."""
+    from ....core.pin_follow import follows
     from ....mesh_ops import hold_ops
 
+    # Nothing is held in most scenes, which the pins tell without the pieces.
+    if not any(follows(pin) for group in iterate_active_object_groups(scene)
+               if group.object_type == "SHELL" for pin in group.pin_vertex_groups):
+        return []
     ends = []
-    for obj in _shell_pieces(scene):
-        slots = hold_ops.slots(scene, obj)
+    pieces = _shell_pieces(scene)
+    for obj, slots in zip(pieces, hold_ops.slots_of_all(scene, pieces)):
         if not slots or FINISHED_PIECE_MARK in obj:
             continue
         if obj.mode == "EDIT":
@@ -866,9 +979,11 @@ def _fold_arcs(pair, source, points, thickness) -> list:
 
 def _build_snap_batches(scene, depsgraph):
     state = get_addon_data(scene).state
-    all_tris = []
+    ties = []
     fold_tris = []
     snap_points = PointSet()
+    # A piece is in several pairs, and to read it is most of the work.
+    points_of = functools.cache(lambda uuid: _overlay_object_points(scene, uuid, depsgraph))
     thickness = 0.0018
     stitch_cache.retain({
         stitch_cache.slot_of(other, pair)
@@ -905,8 +1020,7 @@ def _build_snap_batches(scene, depsgraph):
         if all(obj is not None and FINISHED_PIECE_MARK in obj for obj in sides):
             continue
 
-        source_points = _overlay_object_points(scene, source_uuid, depsgraph)
-        target_points = _overlay_object_points(scene, target_uuid, depsgraph)
+        source_points, target_points = points_of(source_uuid), points_of(target_uuid)
         if source_points is None or target_points is None:
             continue
 
@@ -928,24 +1042,22 @@ def _build_snap_batches(scene, depsgraph):
             weights,
             np.asarray(target_points, dtype=np.float64)[corners],
         ).astype(np.float32)
-        tris, has_length = _lines_to_tris(source_pos, target_pos, thickness)
-        all_tris.append(tris[has_length].reshape(-1, 3).astype(np.float32))
+        ties.append((source_pos, target_pos))
         snap_points.add(source_pos, _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
         snap_points.add(target_pos, _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
         if pair.weld and pair.seams_json:
             fold_tris += _fold_arcs(pair, sides[0], source_points, thickness)
 
-    ends = tack_ops.marks(scene, lambda obj: _overlay_object_points(scene, get_object_uuid(obj), depsgraph))
+    ends = tack_ops.marks(scene, lambda obj: points_of(get_object_uuid(obj)))
     if ends:
         ends = np.asarray(ends, dtype=np.float32)
-        tris, has_length = _lines_to_tris(ends[:, 0], ends[:, 1], thickness)
-        all_tris.append(tris[has_length].reshape(-1, 3).astype(np.float32))
+        ties.append((ends[:, 0], ends[:, 1]))
         snap_points.add(ends[:, 0], _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
         snap_points.add(ends[:, 1], _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
 
     fold_tris += _fold_line_tris(scene, depsgraph, thickness)
     fold_tris = [tris for tris in fold_tris if len(tris)]
-    triangles = np.concatenate(all_tris) if all_tris else ()
+    triangles = _segment_tris(*map(np.concatenate, zip(*ties)), thickness) if ties else ()
     batches = _stitch_line_batches(scene, depsgraph, thickness)
     grain_tris = _grain_tris(scene, depsgraph, thickness)
     if grain_tris:

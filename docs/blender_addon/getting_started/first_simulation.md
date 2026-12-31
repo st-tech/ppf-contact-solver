@@ -83,7 +83,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 
 6. **Connect, then start the server.** Click **Connect**. Native types check the
    build for your device, and the status reads `Status: Waiting for Server
-   Start...`. Click **Start Server on Remote** (also for native types). The
+   Start...`. Click **Start Server** (also for native types). The
    button reads **Server Starting...**, then the status reads `Status: Waiting
    for Data`.
 
@@ -140,8 +140,8 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
     :::
 
 11. **Fetch and play back.** After the run, click **Fetch All Animation**. The
-    **Solver** panel says how many frames are unfetched. Fetching sets the frame
-    range and starts playback. The animation is stored in `data/<blend name>/`
+    **Solver** panel says how many frames are unfetched. Fetching raises the
+    scene's **End** if it is too short, and plays from **Start**. The animation is stored in `data/<blend name>/`
     next to the `.blend` and plays through a **Mesh Cache** modifier,
     `ContactSolverCache`.
 

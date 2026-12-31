@@ -747,6 +747,15 @@ pub(super) async fn launch_solver(
     // first monitor tick fires, and we'd dispatch SolverFinished a
     // few ms after spawn.
     let session_dir = session_dir_for(&root_path);
+    // From the scrub to the spawn the launch changes the project's files,
+    // under the lock a kill and a delete of them take. A kill of the run
+    // before writes its terminate request, signals, and writes it again: a
+    // scrub landing between the two left that request beside the new run,
+    // whose launch failure was then never reported and whose crash read as a
+    // clean stop. A kill or a delete that comes later waits for the spawn,
+    // and finds what the launch made. The lock is let go before the run is
+    // ended (`end`), whose dispatch may carry out effects of its own.
+    let files = engine.lock_project_files().await;
     // STATUS_RECORD / TERMINATE_REQUEST / CRASH_SIGNAL are scrubbed for the
     // same reason: a stale status.cbor, terminate_request or crash_signal from
     // a prior run must not be read by the monitor before the fresh solver
@@ -779,6 +788,7 @@ pub(super) async fn launch_solver(
         // One that cannot be removed stays for the monitor to read as this
         // run's: the launch is refused instead.
         if let Err(e) = remove_sentinel(&output_dir.join(sentinel)) {
+            drop(files);
             end(format!("the earlier run's {sentinel} could not be removed: {e}; this run was not started")).await;
             return LaunchOutcome::NotStarted;
         }
@@ -793,6 +803,7 @@ pub(super) async fn launch_solver(
         let data_dir = ppf_cts_formats::files::session_data_dir(&root_path);
         for (_, file) in crate::response::summary::LIVE_SUMMARY_CHANNELS {
             if let Err(e) = remove_sentinel(&data_dir.join(file)) {
+                drop(files);
                 end(format!("the earlier run's {file} could not be removed: {e}; this run was not started")).await;
                 return LaunchOutcome::NotStarted;
             }
@@ -802,11 +813,6 @@ pub(super) async fn launch_solver(
     let load = resume_from.unwrap_or(0);
     let log_path = session_dir.join(STDOUT_LOG);
     let err_path = session_dir.join(ERROR_LOG);
-    // From here to the spawn the launch makes files in the project: a kill
-    // or a delete of them waits for it, and finds what it made. The lock is
-    // let go before the run is ended (`end`), whose dispatch may carry out
-    // effects of its own.
-    let files = engine.lock_project_files().await;
     // A request handled while the launch was on its way (a Delete, which
     // removed the session, or a Terminate) ended the run it was for: the
     // launch makes nothing, neither the session nor its logs. Made first, a

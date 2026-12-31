@@ -60,7 +60,7 @@ To only run the solver, use the distribution or [Docker](docker.md).
 5. Click **Connect**. It checks for the chosen build and does not start the
    server.
 6. With several NVIDIA cards, pick one in the **GPU** dropdown.
-7. Click **Start Server on Remote**. It waits up to 16 seconds for the server.
+7. Click **Start Server**. It waits up to 16 seconds for the server.
    A `ppf-cts-server` already on the port is attached instead, and keeps its
    GPU.
 
@@ -83,7 +83,7 @@ invalid. Spaces and punctuation are fine in paths, such as
 | **Solver Path** | Folder holding `ppf-cts-server` under `target/release/`, `target/cuda/release/`, `target/rocm/release/`, or `target/cpu/release/`. A subfolder resolves upward to the root, including `bin/` (backend libraries only). |
 | **GPU** / **CPU** toggle | **Compute Device** in tooltips and below. **GPU** (default): CUDA or ROCm. **CPU**: portable, no GPU, substantially slower. Drawn unless **Solver Path** has a forbidden character. Disabled while connecting or connected, or when the sole build is already selected. |
 | **GPU Backend** | **Automatic**, **CUDA**, or **ROCm**. On **GPU**, when the folder holds several GPU builds or lacks the saved one. **Automatic** takes the only build, or the first with a usable device, CUDA first. |
-| **GPU** dropdown | On **GPU**, after **Connect**. Lists `nvidia-smi` devices; applied at **Start Server on Remote**. See {ref}`Picking a GPU <gpu-picker>`. |
+| **GPU** dropdown | On **GPU**, after **Connect**. Lists `nvidia-smi` devices; applied at **Start Server**. See {ref}`Picking a GPU <gpu-picker>`. |
 
 **Connect** refuses a missing build rather than running another (see
 {ref}`Choosing the build <choosing-the-build>`).
@@ -91,7 +91,7 @@ invalid. Spaces and punctuation are fine in paths, such as
 ## Troubleshooting
 
 <!-- [feature] msg:MCP_OT_StartServer.failed_to_start_mcp_server -->
-**Start Server on Remote** errors begin with **Failed to start server:**.
+**Start Server** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 
 ### Build Errors
@@ -104,8 +104,8 @@ Build errors are also refused at **Connect**, without that prefix.
   reverse): switch the toggle, or pick another **Solver Path**.
 - **`<root> holds these GPU builds: cuda, and no rocm build`**: set **GPU
   Backend** to a listed build or **Automatic**.
-- **`No GPU build in this folder has a usable device`**: at **Start Server on
-  Remote** with **Automatic** and several GPU builds. Check the driver, or click
+- **`No GPU build in this folder has a usable device`**: at **Start Server
+  ** with **Automatic** and several GPU builds. Check the driver, or click
   **CPU**. The message quotes each backend. There is no automatic CPU
   fallback.
 ### Server and Port Errors
@@ -173,7 +173,7 @@ The child's stdout and stderr are appended to `server.log` in the solver root.
 
 **Disconnect** leaves the server running for the next **Connect**, until its
 [idle stop](index.md#idle-server-stop). **Stop
-Server on Remote** ends it, affecting only this connection's port:
+Server** ends it, affecting only this connection's port:
 
 - A process the add-on started is terminated, then killed after 5 seconds.
 - An adopted one gets `SIGTERM`, then `SIGKILL` if it survives.

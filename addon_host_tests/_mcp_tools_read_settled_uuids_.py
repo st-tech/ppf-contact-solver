@@ -28,7 +28,7 @@ def registry():
 
 def test_the_pass_runs_before_every_handler(decorators, registry, monkeypatch):
     order = []
-    monkeypatch.setattr(registry, "settle_shared_uuids", lambda: order.append("settle"))
+    monkeypatch.setattr(registry, "settle_shared_uuids", lambda hashes: order.append("settle"))
 
     @decorators.mcp_handler
     def _probe_settled(value: int = 0):
@@ -43,7 +43,7 @@ def test_the_pass_runs_before_every_handler(decorators, registry, monkeypatch):
 
 def test_a_refused_argument_still_settled_first(decorators, registry, monkeypatch):
     order = []
-    monkeypatch.setattr(registry, "settle_shared_uuids", lambda: order.append("settle"))
+    monkeypatch.setattr(registry, "settle_shared_uuids", lambda hashes: order.append("settle"))
 
     @decorators.mcp_handler
     def _probe_settled_refused(value: int = 0):
@@ -54,6 +54,32 @@ def test_a_refused_argument_still_settled_first(decorators, registry, monkeypatc
     reply = decorators.get_handler_registry()["_probe_settled_refused"]["func"]({"value": "x"})
     assert reply["status"] == "error"
     assert order == ["settle"]
+
+
+def test_only_a_call_that_acts_reads_the_edited_pins(decorators, registry, monkeypatch):
+    """A client polls get_fetch_status and get_remote_status: neither reads
+    the members of every pinned vertex again after an edit. The copy pass
+    runs for them all the same."""
+    from blender_addon.mcp import undo_steps
+
+    monkeypatch.setattr(undo_steps, "READS", frozenset({"_probe_reads"}))
+    passes = []
+    monkeypatch.setattr(registry, "_tell_copies_apart", lambda: passes.append("copies"))
+    monkeypatch.setattr(registry, "refresh_edited_pin_hashes", lambda: passes.append("hashes"))
+
+    @decorators.mcp_handler
+    def _probe_reads():
+        """Report something."""
+        return {}
+
+    @decorators.mcp_handler
+    def _probe_acts():
+        """Change something."""
+        return {}
+
+    for name in ("_probe_reads", "_probe_acts"):
+        assert decorators.get_handler_registry()[name]["func"]({})["status"] == "success"
+    assert passes == ["copies", "copies", "hashes"]
 
 
 def test_an_empty_file_settles_to_nothing(registry):

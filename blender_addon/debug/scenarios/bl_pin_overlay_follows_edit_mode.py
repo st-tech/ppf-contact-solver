@@ -15,8 +15,9 @@
 # dot stayed at the pre-edit position until they tabbed out.
 #
 # The fix reads live positions from ``bmesh.from_edit_mesh(obj.data)``
-# when the pinned object is in edit mode, and forces the overlay
-# cache rebuild every redraw while any pinned mesh is being edited.
+# when the pinned object is in edit mode. Blender reports each step of an
+# edit as an update of the object, which is what rebuilds the overlay
+# (``bl_many_pinned_objects_work`` checks the drawn dots).
 #
 # This scenario covers the data layer (the bit that's deterministic
 # without a viewport draw):

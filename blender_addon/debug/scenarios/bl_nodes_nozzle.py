@@ -72,7 +72,7 @@ try:
     number = tree.nodes.new("PPFSolverNode_float")
     number.inputs[0].value = 3.0
     tree.links.new(number.outputs[0], tree.nodes["Jet"].inputs["speed"])
-    before, holding = nozzle_nodes.follow_speed(first, "Air", 9.0)
+    before, holding, _ = nozzle_nodes.follow_speed(first, "Air", 9.0)
     record("C_wired_speed_stays", before == {} and holding == "Jet" and speed("Jet") == 16.0,
            {"before": len(before), "holding": holding})
     tree.links.remove(tree.nodes["Jet"].inputs["speed"].links[0])

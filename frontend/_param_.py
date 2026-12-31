@@ -46,7 +46,7 @@ class ParamHolder:
         return self._rust.items()
 
     def copy(self) -> "ParamHolder":
-        clone = ParamHolder.__new__(ParamHolder)
+        clone = type(self).__new__(type(self))
         clone._default_param = self._default_param.copy()
         clone._rust = self._rust.copy()
         return clone

@@ -132,7 +132,7 @@ after changing one.
 :::{note}
 A running solver can be faster than the download, so some frames are skipped
 until you click **Fetch All Animation**. On a skipped frame the drawing holds
-the one before it, and says *Frame 40 is not fetched. Showing frame 38.*
+the one before it, and says *No air for frame 40. Showing frame 38.*
 :::
 
 ## From Scripts and Agents

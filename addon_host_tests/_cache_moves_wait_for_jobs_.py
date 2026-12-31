@@ -201,7 +201,7 @@ def test_the_removal_refusal_names_every_job_that_does_not_recheck_membership():
         tick_calls = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name in (
-                    "_tick_job", "_tick_frames", "_run_stage_tick",
+                    "_tick_job", "_still_wanted", "_tick_frames", "_run_stage_tick",
                     "_apply_single_frame_steps"):
                 tick_calls |= _called_names(node)
         assert name in tick_calls, (rel, name)

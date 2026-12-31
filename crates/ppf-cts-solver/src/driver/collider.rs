@@ -123,7 +123,7 @@ fn staged<T: Pod + Default>(
 
 /// The mirror sibling of [`staged`], for an array the KERNEL writes and the host
 /// reads back.
-fn readback<T: Pod + Default>(
+pub(super) fn readback<T: Pod + Default>(
     device: &mut impl Device,
     count: usize,
     label: &'static str,

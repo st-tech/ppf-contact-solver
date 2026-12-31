@@ -14,8 +14,12 @@ from ..numpy_mesh_utils import (
     edge_vertex_indices,
     loop_edge_indices,
     loop_vertex_indices,
+    mesh_vertex_positions,
+    points_through,
 )
 from ..utils import (
+    get_id_fcurves,
+    slot_fcurve_bags,
     _may_move,
     eval_deform_local_positions,
     get_vertices_in_group,
@@ -26,6 +30,7 @@ from ..utils import (
     static_mesh_deforms,
     vertex_group_reads,
     vertices_in_any_group,
+    pin_group_reads_steps,
     world_matrix,
 )
 from . import (
@@ -70,10 +75,79 @@ def evaluate_at_start_frame(context, state):
     scene = context.scene
     saved = frame_mark(scene)
     try:
-        scene.frame_set(resolve_start_frame(state))
-        yield
+        with _evaluated_objects(context):
+            scene.frame_set(resolve_start_frame(state))
+            yield
     finally:
         restore_frame(scene, *saved)
+
+
+def _disable_animation(obj) -> list:
+    """The unmuted curves and drivers that animate *obj*'s Disable in
+    Viewports, which every ``frame_set`` would apply again."""
+    ad = obj.animation_data
+    if ad is None:
+        return []
+    curves = get_id_fcurves(obj) + list(ad.drivers)
+    for track in ad.nla_tracks:
+        for strip in track.strips:
+            if strip.action is not None:
+                for bag in slot_fcurve_bags(strip.action, strip.action_slot):
+                    curves.extend(bag)
+    return [c for c in curves if c.data_path == "hide_viewport" and not c.mute]
+
+
+@contextmanager
+def _evaluated_objects(context):
+    """Have Blender evaluate every object in a group while the block runs.
+
+    An object disabled in viewports, or in a collection the view layer leaves
+    out, is not evaluated: its ``matrix_world`` and modifiers stay where they
+    were last seen, whatever the frame. A collider hidden that way was sent
+    frozen although a render shows it move. It is enabled, with the animation
+    of the switch muted, and linked to the scene's own collection when the
+    view layer lacks it, then put back.
+    """
+    from ..uuid_registry import object_index, resolve_assigned
+
+    scene = context.scene
+    enabled, linked, muted = [], [], []
+    try:
+        # One walk of the file finds every object of every group.
+        with object_index():
+            seen = set(context.view_layer.objects) | set(scene.collection.objects)
+            for group in iterate_object_groups(scene):
+                if not group.active:
+                    continue
+                for assigned in group.assigned_objects:
+                    obj = resolve_assigned(assigned) if assigned.included else None
+                    if obj is None:
+                        continue
+                    curves = _disable_animation(obj)
+                    for curve in curves:
+                        curve.mute = True
+                    muted.extend(curves)
+                    if obj.hide_viewport or curves:
+                        enabled.append((obj, obj.hide_viewport))
+                        obj.hide_viewport = False
+                    if obj not in seen:
+                        scene.collection.objects.link(obj)
+                        linked.append(obj)
+                        seen.add(obj)
+        if enabled or linked:
+            context.view_layer.update()
+        yield
+    finally:
+        for obj in linked:
+            scene.collection.objects.unlink(obj)
+        for obj, hidden in enabled:
+            obj.hide_viewport = hidden
+        for curve in muted:
+            curve.mute = False
+        if enabled or linked:
+            # Membership is read from the view layer, which the next caller
+            # would otherwise find as it was before the unlink.
+            context.view_layer.update()
 
 
 def _start_frame_eval_local_verts(obj, context, state, object_type):
@@ -249,6 +323,7 @@ def mesh_hash_steps(context):
                 continue
             vg = obj.vertex_groups.get(vg_name)
             if vg:
+                yield from pin_group_reads_steps(obj)
                 # Count vertices in this vertex group.
                 # Key on (object_uuid, vg_hash) so the mesh-hash is stable
                 # across object/vertex-group renames.
@@ -319,24 +394,12 @@ def compute_object_bounding_box_diagonal(obj):
 
 def _world_vertex_axes(mesh, world_mat):
     """Every vertex of *mesh* in world space, as ``world_mat @ vertex.co``
-    computes it (products in single precision, summed in double, rounded
-    once), read in bulk: this runs for each object on every encode and on
-    every frame a fetch closes stitches on. The result is ``(3, count)``,
-    one contiguous row per axis, which is the layout the box is reduced in.
+    computes it (``points_through``), read in bulk: this runs for each object
+    on every encode and on every frame a fetch closes stitches on. The result
+    is ``(3, count)``, one contiguous row per axis, which is the layout the
+    box is reduced in.
     """
-    count = len(mesh.vertices)
-    co = np.empty(count * 3, dtype=np.float32)
-    mesh.vertices.foreach_get("co", co)
-    co = co.reshape(count, 3)
-    matrix = np.array(world_mat, dtype=np.float32)
-    world = np.empty((3, count), dtype=np.float32)
-    for row in range(3):
-        total = (co[:, 0] * matrix[row, 0]).astype(np.float64)
-        total += co[:, 1] * matrix[row, 1]
-        total += co[:, 2] * matrix[row, 2]
-        total += float(matrix[row, 3])
-        world[row] = total
-    return world
+    return points_through(mesh_vertex_positions(mesh), world_mat)
 
 
 def detect_stitch_edges(mesh):
@@ -1129,6 +1192,7 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                 # instead, inside the starting-frame block, because it has to
                 # judge the pose and the world matrix the encoder ships rather
                 # than whatever the artist's playhead happens to show.
+                yield from pin_group_reads_steps(obj)
                 if obj.type == "MESH" and group.object_type in {"SHELL", "SOLID"}:
                     # A pinned faceless point is a valid SHELL vertex (a sewn
                     # hook), but a SOLID is rebuilt as tetrahedra from its
@@ -1177,12 +1241,12 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                     # crashes the solver's collision-mesh build, which averages
                     # each collider vertex's contact parameters over its faces
                     # and aborts when a vertex has none. STATIC colliders are
-                    # never pinned, so no pin exemption. (The dynamic SHELL/
-                    # SOLID path tolerates a faceless vertex by dropping it
-                    # rather than crashing; promoting that to an error too is a
-                    # possible follow-up.) The "isolated vert" wording is the
-                    # sentinel the Blender panel matches to offer the "Remove
-                    # Isolated Vertices" button.
+                    # never pinned, so no pin exemption. (A SOLID is rebuilt as
+                    # tetrahedra from its faces, and the scene build refuses a
+                    # faceless vertex of any other simulated mesh that nothing
+                    # holds.) The
+                    # "isolated vert" wording is the sentinel the Blender panel
+                    # matches to offer the "Remove Isolated Vertices" button.
                     isolated = detect_isolated_vertices(obj.data)
                     if isolated:
                         preview = ", ".join(str(i) for i in isolated[:8])
@@ -1638,7 +1702,31 @@ def _encode_obj_inner(context, scene, state, data):
                     yield
                     # Two pieces alike but for their grain are two materials.
                     grain = grain_of(group, assigned)
-                    dedup_key = (group.object_type, content_hash, grain)
+                    # A shared mesh ships one set of vertices and one set of
+                    # sewing edges, so both are part of what makes two objects
+                    # the same. The base mesh says neither: a shape key moves
+                    # the pose an object ships, and a loose edge is in no face.
+                    pose = (
+                        _shipped_local_verts(
+                            obj, context, state, group, local_verts,
+                        )
+                        if obj.data.shape_keys is not None else local_verts
+                    )
+                    stitch = detect_stitch_edges(mesh)
+                    # A mirrored object (negative scale) turns every triangle
+                    # over in world space, while Blender draws its faces the
+                    # right way out. A shell's winding says which side is out:
+                    # pressure, fold angles and angle maps all read it.
+                    mirrored = (
+                        group.object_type == "SHELL" and mat.determinant() < 0.0
+                    )
+                    dedup_key = (
+                        group.object_type, content_hash, grain, mirrored,
+                        hashlib.sha256(
+                            np.ascontiguousarray(pose, np.float32).tobytes()
+                        ).digest(),
+                        b"" if stitch is None else stitch[0].tobytes(),
+                    )
                     if dedup_key in canonical_meshes and _dedup_ok:
                         # Duplicate: reference the canonical mesh, send only transform
                         mesh_ref = canonical_meshes[dedup_key]
@@ -1659,15 +1747,22 @@ def _encode_obj_inner(context, scene, state, data):
                         # vertices included, which is the pose every pin
                         # track starts from (``_shipped_local_verts``).
                         tri, uv = mesh_tri, mesh_uv
-                        vert = _shipped_local_verts(
-                            obj, context, state, group, local_verts,
+                        vert = (
+                            pose if obj.data.shape_keys is not None
+                            else _shipped_local_verts(
+                                obj, context, state, group, local_verts,
+                            )
                         )
                         yield
-                        stitch_data = detect_stitch_edges(mesh)
+                        stitch_data = stitch
                         if _has_pattern:
                             pattern_verts, uv = _encode_pattern(
                                 group, assigned, obj, vert, tri,
                             )
+                        if mirrored:
+                            tri = tri[:, [0, 2, 1]]
+                            if len(uv) > 0:
+                                uv = uv[:, [0, 2, 1]]
                         if group.object_type == "SHELL":
                             if len(uv) > 0:
                                 uv = thread_uv(uv, grain)
@@ -1715,8 +1810,8 @@ def _encode_obj_inner(context, scene, state, data):
                                 mesh_count=len(mesh.vertices),
                             )
                         )
-                    from .capture_refusal import static_capture_refusal
-                    why = static_capture_refusal(
+                    from .capture_refusal import static_capture_refusal_steps
+                    why = yield from static_capture_refusal_steps(
                         obj, scene, context.evaluated_depsgraph_get(), start_frame)
                     if why:
                         raise ValueError(why)

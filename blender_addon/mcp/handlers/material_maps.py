@@ -224,7 +224,7 @@ def _serialize_map(group, entry, index: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
-# [node] material
+# [node] material, weight_map
 # [feature] tool:add_material_map
 @group_handler
 def add_material_map(
@@ -409,7 +409,7 @@ def list_material_maps(group_uuid: str):
 # ---------------------------------------------------------------------------
 
 
-# [node] material.map_samples
+# [node] material.map_samples, weight_map.samples
 # [feature] tool:add_material_map_sample
 @group_handler
 def add_material_map_sample(

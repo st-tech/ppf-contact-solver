@@ -19,6 +19,10 @@
 #   F. map_values_come_in_pages.
 #   G. action_arguments: a list is a list of names, the rest is checked as the
 #      tool checks it before a run, and a socket saved as JSON keeps its value.
+#   H. misplaced_names: a property given as a value or linked to, and an input
+#      given as a property, are refused with where they go.
+#   I. varying_values: a value per vertex or over time wired where one value is
+#      taken names that input.
 #
 # Pure UI scenario: no server, no solver.
 
@@ -38,6 +42,8 @@ _CHECKS = (
     "E_discovery",
     "F_map_values_come_in_pages",
     "G_action_arguments",
+    "H_misplaced_names",
+    "I_varying_values",
 )
 
 _DRIVER_BODY = r"""
@@ -156,7 +162,7 @@ try:
         return must("check_node_graph", name=name)
 
     bad = [checked("Args%d" % i, step) for i, step in enumerate((
-        action("set_save_checkpoint_frames", frames="10, 20"),
+        action("set_save_checkpoint_frames", frames="ten, 20"),
         action("set_group_material_properties", group_uuid="One", properties="friction"),
         action("add_objects_to_group", group_uuid="One")))]
     good = checked("Args", action("add_objects_to_group", group_uuid="One", object_names="Cloth1, Cloth2"))
@@ -177,9 +183,40 @@ try:
            [b["errors"][0]["socket"] if b["errors"] else None for b in bad]
            == ["frames", "properties", "object_names"]
            and good["valid"] and kept == ["Cloth1", "Cloth2"] and none["valid"]
-           and now.kind == "STRING" and now.value == "Cloth1, Cloth2",
+           and now.kind == "STRING" and [r.shown for r in now.object_rows] == ["Cloth1", "Cloth2"],
            {"bad": [b["errors"] for b in bad], "good": good["errors"], "kept": kept, "none": none["errors"],
-            "socket": [now.kind, now.value]})
+            "socket": [now.kind, [r.shown for r in now.object_rows]]})
+
+    # ----- H --------------------------------------------------------
+    def refused(name, *nodes, links=()):
+        return tool("create_node_graph", name=name, graph={
+            "nodes": list(nodes), "links": [list(k) for k in links]}).get("message", "")
+
+    said = [refused("H0", node("E", "expression", expression="1")),
+            refused("H1", node("M", "material", object_type="SHELL")),
+            refused("H2", node("M", "material", {"friction": 0.1})),
+            refused("H3", node("F", "float"), node("M", "math", {"operation": "ADD"}),
+                    links=[("F.value", "M.operation")]),
+            tool("get_node_type", type="material", inputs=["object_type"]).get("message", "")]
+    record("H_misplaced_names",
+           all("is a property of node type" in s and "in props" in s for s in said[:2] + said[3:])
+           and "is an input of node type material" in said[2] and "in values" in said[2],
+           {"said": said})
+
+    # ----- I --------------------------------------------------------
+    graph("Vertex", *cloth([node("P", "pin", {"source": "SELECTION"}), node("V", "vertex_info"),
+                            node("S", "separate_xyz"), node("C", "compare")],
+                           [("V.position", "S.vector"), ("S.x", "C.a"), ("C.result", "P.where"),
+                            ("P.pin", "G.pins")]))
+    vertex = must("check_node_graph", name="Vertex")["errors"]
+    graph("Timed", *cloth([node("T", "time"), node("W", "collision_window")],
+                          [("T.frame", "W.frame_start"), ("W.setting", "G.settings")]))
+    timed = must("check_node_graph", name="Timed")["errors"]
+    record("I_varying_values",
+           bool(vertex) and "P.where takes one value per object" in vertex[0]["message"]
+           and "per_vertex" in vertex[0]["message"]
+           and bool(timed) and "W.frame_start takes" in timed[0]["message"],
+           {"vertex": vertex, "timed": timed})
 except Exception as exc:
     failed(exc)
 """

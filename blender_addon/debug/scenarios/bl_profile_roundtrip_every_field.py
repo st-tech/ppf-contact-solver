@@ -312,7 +312,8 @@ try:
 
     # C
     op_skip = ("name", "op_type", "show_max_towards_scale", "show_max_towards_spin",
-               "show_overlay", "show_vertex_scale", "show_vertex_spin")
+               "show_overlay", "show_vertex_scale", "show_vertex_spin",
+               "from_graph")  # Apply's mark, which no profile carries.
     op_types = [i.identifier for i in pin.bl_rna.properties["operations"]
                 .fixed_type.properties["op_type"].enum_items if i.identifier != "EMBEDDED_MOVE"]
 

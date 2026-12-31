@@ -21,6 +21,7 @@
 //! inertia predicts a frame from the last step's incremental rotation, which is
 //! the rotational twin of the position predictor reading `prev` and `curr`.
 
+use crate::union_find;
 use ppf_cts_compute::{AllocLabel, Buffer, Device, Handle, StagedBuffer};
 
 use super::kernels::{
@@ -29,7 +30,7 @@ use super::kernels::{
     CosseratShearRowArgs, CosseratStepRowArgs, DxMagnitudeArgs,
 };
 use super::scene::{Fatal, FatalResult};
-use super::state::SolverState;
+use super::state::{stage_nonempty, SolverState};
 use crate::data::DataSet;
 
 /// The largest turn one Newton iteration may give a frame, in radians.
@@ -147,27 +148,24 @@ pub struct State {
     turn: Buffer<f32>,
 }
 
-/// Stage a flat array of the scene's, `per` words per element, checking its
-/// length against the element count it is declared over.
+/// Stage a flat array of the scene's, `count` words of it, through
+/// [`stage_nonempty`].
 ///
 /// # Safety
-/// `source` must name `count * per` live elements.
-unsafe fn stage<D: Device, T: ppf_cts_compute::Pod + Default>(
-    device: &mut D,
+/// `source` must name `count` live elements, and may be null when `count` is 0.
+unsafe fn stage_raw<T: ppf_cts_compute::Pod + Default>(
+    device: &mut impl Device,
     buffer: &mut StagedBuffer<T>,
     source: *const T,
     count: usize,
     label: &'static str,
 ) -> FatalResult<()> {
-    // ONE ELEMENT AT LEAST, so an empty array still names a real allocation:
-    // a generated entry resolves every buffer before its body runs, and an
-    // absent one takes a real zero-length handle rather than `Handle::NONE`.
-    buffer.size(device, count.max(1), AllocLabel(label))?;
-    if count > 0 {
-        buffer.at()[..count].copy_from_slice(std::slice::from_raw_parts(source, count));
-    }
-    buffer.upload(device)?;
-    Ok(())
+    let host = if count > 0 {
+        std::slice::from_raw_parts(source, count)
+    } else {
+        &[]
+    };
+    stage_nonempty(device, buffer, host, label)
 }
 
 impl State {
@@ -215,7 +213,7 @@ impl State {
             }
             edge_slot[at] = slot as u32;
         }
-        stage(device, &mut self.edge_slot, edge_slot.as_ptr(), edge_slot.len(), "cosserat.edge_slot")?;
+        stage_raw(device, &mut self.edge_slot, edge_slot.as_ptr(), edge_slot.len(), "cosserat.edge_slot")?;
         self.frame_none.size(device, 9, AllocLabel("cosserat.frame_none"))?;
         device.fill_zero(self.frame_none.handle(), 9 * size_of::<f32>())?;
         if slots == 0 {
@@ -293,32 +291,32 @@ impl State {
         self.held_static = fixed.iter().any(|&f| f != 0);
         self.driven = omega.iter().any(|&w| w != 0.0);
 
-        stage(device, &mut self.slot_edge, data.cosserat_edge.data, slots, "cosserat.slot_edge")?;
-        stage(
+        stage_raw(device, &mut self.slot_edge, data.cosserat_edge.data, slots, "cosserat.slot_edge")?;
+        stage_raw(
             device,
             &mut self.edge_nodes,
             data.cosserat_edge_nodes.data as *const u32,
             2 * slots,
             "cosserat.edge_nodes",
         )?;
-        stage(device, &mut self.fixed, data.cosserat_fixed.data, slots, "cosserat.fixed")?;
-        stage(device, &mut self.end_omega, data.cosserat_end_omega.data, slots, "cosserat.end_omega")?;
-        stage(
+        stage_raw(device, &mut self.fixed, data.cosserat_fixed.data, slots, "cosserat.fixed")?;
+        stage_raw(device, &mut self.end_omega, data.cosserat_end_omega.data, slots, "cosserat.end_omega")?;
+        stage_raw(
             device,
             &mut self.bend_slots,
             data.cosserat_bend_slots.data as *const u32,
             2 * sites,
             "cosserat.bend_slots",
         )?;
-        stage(
+        stage_raw(
             device,
             &mut self.rest_darboux,
             data.cosserat_rest_darboux.data as *const f32,
             3 * sites,
             "cosserat.rest_darboux",
         )?;
-        stage(device, &mut self.inv_len, data.cosserat_bend_invlen.data, sites, "cosserat.inv_len")?;
-        stage(
+        stage_raw(device, &mut self.inv_len, data.cosserat_bend_invlen.data, sites, "cosserat.inv_len")?;
+        stage_raw(
             device,
             &mut self.rest_metric,
             data.cosserat_rest_metric.data,
@@ -329,23 +327,13 @@ impl State {
         // THE CHAINS, the connected components of the bend sites. The frame
         // builder splits a rod at every junction and leaves no site across one,
         // so a component is one chain or one closed loop.
-        let mut parent: Vec<usize> = (0..slots).collect();
-        fn root(parent: &mut [usize], mut a: usize) -> usize {
-            while parent[a] != a {
-                parent[a] = parent[parent[a]];
-                a = parent[a];
-            }
-            a
-        }
+        let mut parent = union_find::new(slots);
         for pair in bend {
-            let (a, b) = (root(&mut parent, pair[0] as usize), root(&mut parent, pair[1] as usize));
-            if a != b {
-                parent[a.max(b)] = a.min(b);
-            }
+            union_find::union(&mut parent, pair[0], pair[1]);
         }
-        let mut members: std::collections::BTreeMap<usize, Vec<u32>> = std::collections::BTreeMap::new();
+        let mut members: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
         for slot in 0..slots {
-            let r = root(&mut parent, slot);
+            let r = union_find::root(&mut parent, slot as u32);
             members.entry(r).or_default().push(slot as u32);
         }
         let mut offsets = vec![0u32];
@@ -355,15 +343,15 @@ impl State {
             offsets.push(order.len() as u32);
         }
         self.chains = members.len();
-        stage(device, &mut self.chain_offset, offsets.as_ptr(), offsets.len(), "cosserat.chain_offset")?;
-        stage(device, &mut self.chain_slot, order.as_ptr(), slots, "cosserat.chain_slot")?;
+        stage_raw(device, &mut self.chain_offset, offsets.as_ptr(), offsets.len(), "cosserat.chain_offset")?;
+        stage_raw(device, &mut self.chain_slot, order.as_ptr(), slots, "cosserat.chain_slot")?;
         self.roll.size(device, 3 * slots, AllocLabel("cosserat.roll"))?;
         let mut covered = vec![0u32; vertices];
         for pair in nodes {
             covered[pair[0] as usize] = 1;
             covered[pair[1] as usize] = 1;
         }
-        stage(device, &mut self.covered, covered.as_ptr(), vertices, "cosserat.covered")?;
+        stage_raw(device, &mut self.covered, covered.as_ptr(), vertices, "cosserat.covered")?;
         self.factor.size(device, 45 * slots, AllocLabel("cosserat.factor"))?;
 
         // THE HISTORY STARTS AT REST: all three copies hold the built frames,

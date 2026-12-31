@@ -402,6 +402,9 @@ try:
         def prop(self, data, name, **k):
             self.props.append(name)
 
+        def prop_enum(self, data, name, value, **k):
+            self.props.append(name)
+
     class _PanelCom:
         # Connected, nothing running, and a DATA root that is NOT the solver
         # root, which is the whole point of the check.

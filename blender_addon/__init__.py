@@ -7,7 +7,9 @@ from bpy.app.handlers import persistent  # pyright: ignore
 from .ui import main_panel, console, solver, state, examples
 from .ui import dynamics  # Import the dynamics package
 from . import mesh_ops
+from .core.compat import operators as compat_operators
 from . import nodes
+from .mcp import tool_steps
 from . import i18n  # Import the localization package (bpy.app.translations catalogs)
 from .ops import zozo_contact_solver
 
@@ -138,114 +140,21 @@ def _disconnect_at_exit():
     _safe_disconnect()
 
 
-def _migrate_scene_on_load(scene, console) -> list:
-    """Carry one scene's older saved state forward.
-
-    Returns what failed, one sentence each, after telling the console.
-    """
-    label = f"[auto-migrate] scene '{scene.name}'"
-    failures = []
-
-    def attempt(what, step):
-        try:
-            return step()
-        except Exception as exc:  # noqa: BLE001 - collected and raised by the caller
-            text = f"{label}: {what} failed: {type(exc).__name__}: {exc}"
-            console.write(text)
-            failures.append(text)
-            return None
-
-    # Renamed properties first: a stranded legacy key (e.g. the pre-rename fps
-    # flag) otherwise leaves the scene reading a default that silently changes
-    # its simulation time base. The retired Local connection is the same kind of
-    # stranding through an enum item number rather than a key.
-    def renames():
-        from .core.migrate_renames import (
-            migrate_bend_rest_reference,
-            migrate_renamed_state_props,
-            migrate_retired_connection,
-            migrate_retired_quantity,
-        )
-        return "; ".join(
-            part
-            for part in (
-                migrate_renamed_state_props(scene),
-                migrate_retired_connection(scene),
-                migrate_retired_quantity(scene),
-                migrate_bend_rest_reference(scene),
-            )
-            if part
-        )
-
-    def identifiers():
-        from .core.migrate import migrate_scene_identifiers, needs_migration
-        if needs_migration(scene):
-            return migrate_scene_identifiers(scene)
-        return ""
-
-    def parameter_list():
-        # The addon's own scene-parameter keyframe list is superseded by real
-        # F-curves on the sliders. Convert on load so a saved scene keeps
-        # working and the artist sees the curves on the timeline where every
-        # other keyframe lives.
-        from .core.migrate_dyn_params import (
-            convert_legacy_dyn_params,
-            count_legacy_dyn_params,
-        )
-        if count_legacy_dyn_params(scene):
-            return convert_legacy_dyn_params(scene)
-        return ""
-
-    def looks():
-        # The scene held one look for its one finished view; each view has its own now.
-        from .mesh_ops.finished_ops import take_scene_look
-        moved = take_scene_look(scene)
-        return f"the look of {moved} finished view(s)" if moved else ""
-
-    for what, step in (("renamed settings", renames),
-                       ("identifiers", identifiers),
-                       ("scene-parameter list", parameter_list),
-                       ("finished views", looks)):
-        moved = attempt(what, step)
-        if moved:
-            console.write(f"{label}: {moved}")
-    return failures
-
-
-# The scenes this session has carried forward (``Scene.session_uid``): a scene
-# appended or linked from an older file arrives with its legacy keys and fires
-# no load_post, so a timer migrates every scene it has not seen.
-_migrated_scene_uids: set = set()
-
-
-def _migrate_new_scenes(console) -> list:
-    """Migrate each scene not migrated yet; returns what failed."""
-    import bpy  # pyright: ignore
-
-    failures = []
-    for scene in list(bpy.data.scenes):
-        if scene.session_uid in _migrated_scene_uids:
-            continue
-        _migrated_scene_uids.add(scene.session_uid)
-        failures += _migrate_scene_on_load(scene, console)
-    return failures
-
-
 @persistent
 def _forget_migrated_scenes_post_step(*_args):
-    """undo_post / redo_post hook: a step restores a scene as an earlier step
-    held it, legacy keys included, under the session_uid it had, so the next
-    tick looks at every scene again. A scene already carried forward has
-    nothing left to migrate."""
-    _migrated_scene_uids.clear()
+    """undo_post / redo_post hook (``core.compat.forget_migrated_scenes``)."""
+    from .core.compat import forget_migrated_scenes
+
+    forget_migrated_scenes()
 
 
 def _migrate_appended_scenes_tick():
     """Timer: migrate a scene appended or linked since the last tick. The
     failures are on the console already; a timer that raises is removed."""
+    from .core.compat import migrate_new_scenes
     from .models.console import console
 
-    _migrate_new_scenes(console)
+    migrate_new_scenes(console)
     return 1.0
 
 
@@ -267,8 +176,10 @@ def _reconcile_manifest_on_load(*_args):
     # A migration that fails leaves its scene as the file held it, so the next
     # open tries again; the others still run, and the failures are raised at
     # the end, naming each scene and step.
-    _migrated_scene_uids.clear()
-    failures = _migrate_new_scenes(console)
+    from .core.compat import forget_migrated_scenes, migrate_new_scenes
+
+    forget_migrated_scenes()
+    failures = migrate_new_scenes(console)
     from .core.manifest import reconcile_on_load
     try:
         reconcile_on_load()
@@ -411,9 +322,11 @@ def _register_body():
     dynamics.register()
     examples.register()
     mesh_ops.register()
+    compat_operators.register()
     console.register()
     zozo_contact_solver.register()
     nodes.register()
+    tool_steps.register()
 
     _warn_if_cbor2_missing()
 
@@ -847,7 +760,7 @@ def unregister():
     # property group, the catalogs) registered, so the next enable failed with
     # "already registered". The first error is raised once all have run.
     first_error = None
-    for module in (nodes, zozo_contact_solver, console, mesh_ops, examples,
+    for module in (tool_steps, nodes, zozo_contact_solver, console, compat_operators, mesh_ops, examples,
                    dynamics, solver, main_panel, state, i18n):
         try:
             module.unregister()

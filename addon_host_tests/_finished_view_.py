@@ -6,22 +6,13 @@
 # core/finished.py: which vertices a seam makes one point, and which corners of
 # the cut stay corners. No Blender needed.
 
-import importlib.util
-import os
+import sys
 
 import numpy as np
 
-CORE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "blender_addon", "core")
+from conftest import load_addon_module
 
-
-def _load(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(CORE, name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-finished, seam = _load("finished"), _load("seam")
+finished, seam = load_addon_module("core.finished"), load_addon_module("core.seam")
 
 
 def test_equal_runs_meet_vertex_to_vertex():
@@ -132,6 +123,9 @@ def test_a_point_where_seams_meet_has_no_number():
     runs = [(("A", np.array([0, 1])), ("B", np.array([0, 1]))), (("A", np.array([2, 0])), ("C", np.array([0, 1])))]
     got = finished.seam_numbers(points, runs)
     assert {k: v.tolist() for k, v in got.items()} == {"A": [0, 1, 2, 0], "B": [0, 1, 0], "C": [2, 0]}
+    nothing = np.array([], dtype=np.int64)
+    got = finished.seam_numbers({"A": np.array([0, 5]), "B": nothing}, [])
+    assert {k: v.tolist() for k, v in got.items()} == {"A": [0, 0], "B": []}
 
 
 def test_a_gathered_run_gives_way_by_degrees():
@@ -150,6 +144,21 @@ def test_a_garment_is_all_that_is_sewn_together():
     assert finished.connected(pairs, ["D", "Lamp"]) == ["C", "D"]
     assert finished.connected(pairs, []) == finished.connected(pairs, ["Lamp"]) == ["A", "B", "C", "D", "E"]
     assert finished.connected([], ["A"]) == []
+
+
+def test_a_large_garment_is_walked_once():
+    pairs = [(f"P{k}", f"P{k + 1}") for k in reversed(range(400))]
+    calls = [0]
+
+    def count(_frame, event, _arg):
+        calls[0] += event == "c_call"
+    sys.setprofile(count)
+    try:
+        found = finished.connected(pairs, ["P0"])
+    finally:
+        sys.setprofile(None)
+    assert len(found) == 401
+    assert calls[0] < 20 * len(pairs)       # it looked at every pair for every piece: 160,000
 
 
 def test_the_smaller_part_is_turned():

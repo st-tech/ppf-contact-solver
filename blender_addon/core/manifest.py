@@ -146,7 +146,7 @@ def save_manifest(blend_path: str, manifest: ProjectManifest) -> None:
         raise ManifestError(f"cannot write the manifest {path}: {e}") from e
 
 
-def sha256_file(path: str, chunk_size: int = 65536) -> str:
+def sha256_file(path: str, chunk_size: int = 1 << 20) -> str:
     """Compute the sha256 of a file.  A file that cannot be read raises
     ManifestError."""
     try:
@@ -162,6 +162,23 @@ def sha256_file(path: str, chunk_size: int = 65536) -> str:
         raise ManifestError(f"cannot read {path}: {e}") from e
 
 
+# A file this small takes less time to read than to hand to another thread and
+# back: a thousand of them were slower side by side than one after another.
+_READ_IN_PLACE_BYTES = 128 << 10
+
+
+def _read_pc2_file(path: str) -> tuple[int, int, str]:
+    """``(frame count, size, sha256)`` of the PC2 file at *path*."""
+    from .pc2 import read_pc2_frame_count
+
+    try:
+        frame_count = int(read_pc2_frame_count(path))
+        size_bytes = os.path.getsize(path)
+    except (OSError, ValueError, TypeError, struct.error) as e:
+        raise ManifestError(f"cannot read the PC2 header of {path}: {e}") from e
+    return frame_count, size_bytes, sha256_file(path)
+
+
 def build_pc2_inventory(pc2_dir: str, active_uuids: set[str]) -> list[PC2Entry]:
     """Scan *pc2_dir* and return one PC2Entry per UUID-named .pc2 file.
 
@@ -171,16 +188,26 @@ def build_pc2_inventory(pc2_dir: str, active_uuids: set[str]) -> list[PC2Entry]:
     """
     if not pc2_dir or not os.path.isdir(pc2_dir):
         return []
-    from .pc2 import read_pc2_frame_count
+    with os.scandir(pc2_dir) as found:
+        names = sorted(
+            (item.name, item.stat().st_size) for item in found
+            if item.name.endswith(".pc2") and item.is_file())
+    # The save waits for this and the files are gigabytes of fetched frames,
+    # so the large ones are read side by side (hashing releases the GIL), and
+    # the small ones after them.
+    from concurrent.futures import ThreadPoolExecutor
 
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+        large = {
+            name: pool.submit(_read_pc2_file, os.path.join(pc2_dir, name))
+            for name, size in names if size >= _READ_IN_PLACE_BYTES}
+    # In the order of the names, so the first file that fails is the one named.
+    read = [
+        large[name].result() if name in large
+        else _read_pc2_file(os.path.join(pc2_dir, name))
+        for name, _ in names]
     entries: list[PC2Entry] = []
-    for name in sorted(os.listdir(pc2_dir)):
-        if not name.endswith(".pc2"):
-            continue
-        full = os.path.join(pc2_dir, name)
-        if not os.path.isfile(full):
-            continue
-        stem = name[:-4]
+    for (name, _), (frame_count, size_bytes, sha256) in zip(names, read):
         # Recover the owning UUID for all three namespaces: plain
         # ``<uuid>``, static-deform ``<uuid>_staticdeform``, and
         # pin-deform ``<uuid>__<vg>__pindeform``.  A uuid4 string has no
@@ -188,17 +215,11 @@ def build_pc2_inventory(pc2_dir: str, active_uuids: set[str]) -> list[PC2Entry]:
         # the 36-char UUID; splitting on it yields the owner in every case
         # (and stays correct even when a sanitized vertex-group name
         # contains underscores).
-        owner = stem.split("_", 1)[0]
-        uuid_match = owner if owner in active_uuids else ""
-        try:
-            frame_count = int(read_pc2_frame_count(full))
-            size_bytes = os.path.getsize(full)
-        except (OSError, ValueError, TypeError, struct.error) as e:
-            raise ManifestError(f"cannot read the PC2 header of {full}: {e}") from e
+        owner = name[:-4].split("_", 1)[0]
         entries.append(PC2Entry(
-            object_uuid=uuid_match,
+            object_uuid=owner if owner in active_uuids else "",
             filename=name,
-            sha256=sha256_file(full),
+            sha256=sha256,
             frame_count=frame_count,
             size_bytes=size_bytes,
         ))

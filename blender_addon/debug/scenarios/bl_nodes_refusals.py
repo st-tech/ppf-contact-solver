@@ -25,6 +25,9 @@
 #      the node removes the keys.
 #   I. graph_from_scene_hides_the_preview_size: the arrow counts kept while
 #      Visualize is off are not written to another scene.
+#   J. a_curve_pin_says_how_to_make_one: a selection and an unknown vertex group
+#      on a curve are refused with the tool that pins a curve, and the pin that
+#      tool makes then applies.
 #
 # Pure UI scenario: no server, no solver.
 
@@ -46,6 +49,7 @@ _CHECKS = (
     "G_a_held_pin_value_applies",
     "H_a_dynamic_parameter_reapplies",
     "I_graph_from_scene_hides_the_preview_size",
+    "J_a_curve_pin_says_how_to_make_one",
 )
 
 _DRIVER_BODY = r"""
@@ -266,6 +270,35 @@ try:
            "preview_resolution" not in fields["values"] and applied.get("status") == "success"
            and held_state.force_field_script is not None,
            {"values": fields["values"], "applied": applied.get("message")})
+
+    must("detach_node_graph")
+    data = bpy.data.curves.new("Rope", "CURVE")
+    data.dimensions = "3D"
+    spline = data.splines.new("POLY")
+    spline.points.add(5)
+    for i, point in enumerate(spline.points):
+        point.co = (i * 0.2, 0.0, 1.0, 1.0)
+    bpy.context.scene.collection.objects.link(bpy.data.objects.new("Rope", data))
+    graph("J", [node("o", "objects", names="Rope"), node("g", "group", {"object_type": "ROD"}, name="Ropes")],
+          [("o.objects", "g.objects"), ("g.group", "Setup.groups")])
+    must("apply_node_graph", name="J")
+
+    def pinned(props, extra=(), links=(), /, **values):
+        edit("J", {"op": "add", "node": node("p", "pin", props, **values)},
+             *({"op": "add", "node": n} for n in extra), link("p.pin", "g.pins"), *(link(*k) for k in links))
+        reply = must("check_node_graph", name="J")
+        edit("J", {"op": "remove", "id": "p"}, *({"op": "remove", "id": n["id"]} for n in extra))
+        return [e["message"] for e in reply["errors"]]
+
+    selected = pinned({"source": "SELECTION"}, [node("e", "expression", {"expression": "u < 0.01"})],
+                      [("e.value", "p.selection")])
+    unknown = pinned({"source": "VERTEX_GROUP"}, vertex_group="End")
+    must("add_pin_vertex_group", group_uuid=groups()["Ropes"]["uuid"],
+         vertex_group_identifier="Rope::End", indices=[0])
+    made = pinned({"source": "VERTEX_GROUP"}, vertex_group="End")
+    record("J_a_curve_pin_says_how_to_make_one",
+           all(said and all("add_pin_vertex_group" in m for m in said) for said in (selected, unknown))
+           and made == [], {"selection": selected, "unknown": unknown, "made": made})
 except Exception as exc:
     failed(exc)
 """

@@ -8,8 +8,12 @@
 # scripting API's ``solver.param.dyn``, their operators and the scene profile
 # read and describe a schedule here.
 
+import bpy  # pyright: ignore
+import numpy as np
+
 from .encoder.param_anim import _drop_collinear
 from .encoder.scene_anim import keyed_scene_settings
+from .utils import keyframe_frames
 
 # Parameter type -> ((slider property, field name in a keyframe), ...).
 PARAM_FIELDS = {
@@ -41,9 +45,9 @@ def key_frames(scene, param_type: str) -> list:
     """The frames, in order, that carry a key of *param_type*; a key between
     whole frames counts for the nearest."""
     return sorted({
-        int(round(point.co[0]))
+        int(frame)
         for curve in param_curves(scene, param_type)
-        for point in curve.keyframe_points
+        for frame in np.unique(np.rint(keyframe_frames(curve)))
     })
 
 
@@ -84,22 +88,27 @@ def values_at(scene, state, param_type: str, frame) -> dict:
     }
 
 
-def constant_from(scene, param_type: str, frame: int) -> bool:
-    """True when every curve of *param_type* with a key at *frame* holds that
-    key's value until its next one (Constant interpolation)."""
-    modes = [
-        point.interpolation
-        for curve in param_curves(scene, param_type)
-        for point in curve.keyframe_points
-        if int(round(point.co[0])) == frame
-    ]
-    return bool(modes) and all(mode == "CONSTANT" for mode in modes)
+def constant_frames(scene, param_type: str) -> set:
+    """The frames at which every curve of *param_type* with a key there holds
+    that key's value until its next one (Constant interpolation)."""
+    constant = bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items["CONSTANT"].value
+    held, moving = set(), set()
+    for curve in param_curves(scene, param_type):
+        modes = np.empty(len(curve.keyframe_points), dtype=np.int32)
+        curve.keyframe_points.foreach_get("interpolation", modes)
+        frames = np.rint(keyframe_frames(curve))
+        held.update(frames[modes == constant].astype(int).tolist())
+        moving.update(frames[modes != constant].astype(int).tolist())
+    return held - moving
 
 
-def is_hold(scene, state, param_type: str, previous: int, frame: int) -> bool:
+def is_hold(scene, state, param_type: str, previous: int, frame: int, constant=None) -> bool:
     """True when the key at *frame* repeats the one at *previous* across a
-    Constant segment."""
-    return constant_from(scene, param_type, previous) and same_values(
+    Constant segment. *constant* is :func:`constant_frames`, for a caller that
+    asks of many keys."""
+    if constant is None:
+        constant = constant_frames(scene, param_type)
+    return previous in constant and same_values(
         values_at(scene, state, param_type, previous),
         values_at(scene, state, param_type, frame),
     )
@@ -108,12 +117,13 @@ def is_hold(scene, state, param_type: str, previous: int, frame: int) -> bool:
 def keyframes(scene, state, param_type: str) -> list:
     """The schedule of *param_type* as rows for a client."""
     frames = key_frames(scene, param_type)
+    constant = constant_frames(scene, param_type)
     return [
         {
             "frame": frame,
             "initial": i == 0,
             "use_hold": i > 0 and is_hold(
-                scene, state, param_type, frames[i - 1], frame),
+                scene, state, param_type, frames[i - 1], frame, constant),
             **values_at(scene, state, param_type, frame),
         }
         for i, frame in enumerate(frames)

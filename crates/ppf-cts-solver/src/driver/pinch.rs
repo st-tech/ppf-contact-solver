@@ -80,6 +80,32 @@ pub struct Pinch {
     pub pressers: Vec<Presser>,
 }
 
+/// The object of the pinned vertex that a failed step drove through an
+/// invisible wall or sphere.
+static THROUGH_ANALYTIC: std::sync::Mutex<Option<Option<u32>>> = std::sync::Mutex::new(None);
+
+pub fn record_through_analytic(prop: &VertexProp) {
+    *THROUGH_ANALYTIC.lock().unwrap() = Some(object_of(prop));
+}
+
+pub fn take_through_analytic() -> Option<Option<u32>> {
+    THROUGH_ANALYTIC.lock().unwrap().take()
+}
+
+/// The sentence for a pin driven through an invisible wall or sphere: which
+/// object's pin, and what to change.
+pub fn describe_through_analytic(
+    object: Option<u32>,
+    name: &dyn Fn(Option<u32>) -> String,
+) -> String {
+    let object = name(object);
+    format!(
+        "A pinned vertex of {object} is driven through an invisible wall or sphere. An \
+         invisible collider cannot yield; make the pin on {object} a Pull pin, or \
+         re-author the animation so its path stays clear of the collider"
+    )
+}
+
 fn object_of(prop: &VertexProp) -> Option<u32> {
     (prop.object_index != NO_OBJECT_INDEX).then_some(prop.object_index)
 }

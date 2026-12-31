@@ -184,7 +184,7 @@ It raises `RuntimeError` for:
   `.`, `-`, `_`
 
 Connecting does not start the server: call `solver.start_remote_server()`
-(**Start Server on Remote**) on an open connection.
+(**Start Server**) on an open connection.
 
 A transfer right after `connect()` fails, since the connection is not open yet.
 The Python API cannot report connection or server status. Transfer separately once the panel shows the connection.
@@ -603,7 +603,7 @@ key not after **Starting Frame**.
 | ------------------------ | ------------------------ | ------------------------------------------------------------------------------- |
 | `friction`               | **Friction**             | Friction coefficient, 0 to 1                                                    | <!-- [feature] prop:ObjectGroup.sand_friction --> <!-- [feature] prop:ObjectGroup.friction --> <!-- [feature] prop:InvisibleColliderItem.friction -->
 | `contact_gap`            | **Contact Gap**          | The barrier gap kept between the collider and dynamic geometry                  | <!-- [feature] prop:ObjectGroup.contact_gap --> <!-- [feature] prop:InvisibleColliderItem.contact_gap -->
-| `thickness`              | **Thickness**            | Maximum penetration depth. Geometry that sinks deeper passes through the collider | <!-- [feature] prop:InvisibleColliderItem.thickness -->
+| `thickness`              | **Max Penetration Depth** | Maximum penetration depth. Geometry that sinks deeper passes through the collider | <!-- [feature] prop:InvisibleColliderItem.thickness -->
 | `enable_active_duration` | **Active Duration**      | `True` to limit how long the collider acts                                      | <!-- [feature] prop:InvisibleColliderItem.enable_active_duration -->
 | `active_duration`        | **Active Until (frame)** | The first Blender frame at which the collider stops acting: a frame number, not a frame count | <!-- [feature] prop:InvisibleColliderItem.active_duration -->
 

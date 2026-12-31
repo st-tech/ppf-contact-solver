@@ -763,9 +763,9 @@ try:
                             fromlist=["_encode_group_params"])
     rod_group = groups.get_active_group_by_uuid(bpy.context.scene, strand_uuid)
     rod_state = groups.get_addon_data(bpy.context.scene).state
-    (rod_params, _names, _uuids), = params_mod._encode_group_params(
+    (rod_params, _names, _uuids), = params_mod.drain(params_mod._encode_group_params(
         bpy.context, [rod_group], rod_state, 24.0, 1,
-    )
+    ))
     rod_keys = sorted(rod_params)
     mcp_check(
         result, "P_rod_takes_no_stitch_stiffness",

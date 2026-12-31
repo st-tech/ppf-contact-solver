@@ -104,6 +104,7 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
     - [🌏 Community Translations](#-community-translations)
   - [🌐 JupyterLab](#-jupyterlab)
     - [📚 Python APIs and Parameters](#-python-apis-and-parameters)
+- [🤖 To AI Agents](#-to-ai-agents)
 - [🔍 Obtaining Logs](#-obtaining-logs)
 - [🖼️ Catalogue](#️-catalogue)
   - [🎨 Blender Add-on Examples](#-blender-add-on-examples)
@@ -130,7 +131,6 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 
 ### 📚 Advanced Contents
 
-- 🧑 Setting Up Your Development Environment [(Markdown)](./articles/develop.md#-setting-up-your-development-environment)
 - 🐞 Bug Fixes and Updates [(Markdown)](./articles/bug.md)
 - 🙏 Community Credits [(Markdown)](./articles/community_credits.md)
 
@@ -552,6 +552,46 @@ session.export.animation()
 
 > ⚠️ Our Python APIs are subject to breaking changes. If you need them to stay fixed, please fork.
 
+## 🤖 To AI Agents
+
+Are you an AI agent asked to work with this repository? Start here.
+
+### 🧩 Start With the Node UI
+
+The add-on's node editor, **Contact Solver Nodes**, gives you all the controls. Build scenes there.
+The whole setup is then one graph that your user can read and edit.
+
+Read these first:
+
+- [Node Interface](./docs/blender_addon/workflow/node_editor.md): building, checking, applying and running a graph.
+- [Node Reference](./docs/blender_addon/workflow/node_reference.md): every node and its inputs.
+
+Then work in this order:
+
+1. Start a graph with **Add Starter Nodes**. For a scene already set up, use **Graph from Scene**.
+2. Wire **Objects** and **Material** into a **Dynamics Group**, and that into **Solver Output**.
+3. Add settings, maps, pins, colliders and forces as nodes.
+4. Click **Check** and fix what it reports, then click **Apply**.
+5. Run it from the graph with **Run Actions**.
+
+### 🛠️ Changing the Code
+
+| Path | What is there |
+| --- | --- |
+| `blender_addon/` | The Blender add-on, with its node editor in `nodes/` |
+| `frontend/` | The Python interface used from JupyterLab |
+| `crates/` | The solver engine and its server |
+| `docs/` | The documentation site |
+
+- Before testing the add-on, read the [debug tools](./blender_addon/debug/README.md) and the [test rig](./blender_addon/debug/TEST_RIG.md).
+- The panels and the node editor cover the same settings. A change to one needs the other.
+  Run `python3 blender_addon/debug/node_markers.py check` to find gaps.
+- Read [Contributing](./CONTRIBUTING.md) before proposing a change. Pull requests are not accepted directly.
+
+### 🔌 Invoking a Single Control
+
+To trigger one UI control on the spot, use the add-on's [MCP server](./docs/blender_addon/integrations/mcp.md).
+
 ## 🔍 Obtaining Logs
 
 Query simulation logs through the Python APIs:
@@ -943,6 +983,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | Then why not use &lt;XXX&gt;? | We need to check two things for &lt;XXX&gt;. First, whether it provides a strain limit guarantee, which is very important for us. Second, whether it runs entirely in single precision, since any use of double precision would prevent it from compiling on Apple Metal. |
 | Then, if &lt;XXX&gt; can do all of that, will you adopt it? | The adoption cost is not free. Also, incorporating third-party techniques requires our internal legal review. |
 | Should we use it? | Honestly, not yet for serious use. We still have many bugs, and performance is too slow. A lot needs to be fixed and improved. We are on it, and the [optimization history](#-optimization-history) timeline shows the speed-ups so far. |
+| Why should I use this now that I can vibe-code everything you show me? | To save AI tokens. Yes, you can, but you don't want to drain tokens doing the same thing again. You can extend this, and that would be even better than this. |
 | Is this QA tested? | Yes, through GitHub Actions, for both the [add-on](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml) and the [solver](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml). However, this does not guarantee that all bugs are eliminated. |
 | Can I leave the add-on enabled? | When not in use, disable or uninstall it. Undiscovered bugs may affect performance, auto-save, or other parts of Blender (e.g., [#36](https://github.com/st-tech/ppf-contact-solver/issues/36) and [#145](https://github.com/st-tech/ppf-contact-solver/issues/145), both fixed). |
 | I bumped into a bug. | We kindly ask you to report it via [GitHub Issues](https://github.com/st-tech/ppf-contact-solver/issues). See [Contributing](#-contributing) for what to attach. |

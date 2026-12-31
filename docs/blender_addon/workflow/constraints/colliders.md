@@ -7,7 +7,7 @@ They have no mesh or modifier and ignore render and viewport visibility. They ar
 saved with the `.blend` file.
 
 ## Adding a Collider
-<!-- [feature] list:SCENE_UL_InvisibleCollidersList -->
+<!-- [feature] list:SCENE_UL_InvisibleCollidersList --> <!-- [feature] prop:State.invisible_colliders_index -->
 
 1. Open the sidebar (<kbd>N</kbd>) in the 3D viewport and select the add-on tab.
 2. In **Scene Configuration**, expand the **Invisible Colliders** box.
@@ -24,9 +24,9 @@ The new collider:
 Selecting a collider opens a **properties box**:
 
 - **Wall**: **Name**, **Position**, **Normal**, **Contact Gap**, **Friction**,
-  **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderKeyframe.position --> <!-- [feature] prop:InvisibleColliderItem.position --> <!-- [feature] prop:InvisibleColliderItem.normal -->
+  **Max Penetration Depth**, **Active Duration**. <!-- [feature] prop:InvisibleColliderKeyframe.position --> <!-- [feature] prop:InvisibleColliderItem.position --> <!-- [feature] prop:InvisibleColliderItem.normal -->
 - **Sphere**: **Name**, **Position**, **Radius**, **Invert**, **Hemisphere**,
-  **Contact Gap**, **Friction**, **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderItem.hemisphere --> <!-- [feature] prop:InvisibleColliderItem.invert --> <!-- [feature] prop:InvisibleColliderItem.name -->
+  **Contact Gap**, **Friction**, **Max Penetration Depth**, **Active Duration**. <!-- [feature] prop:InvisibleColliderItem.hemisphere --> <!-- [feature] prop:InvisibleColliderItem.invert --> <!-- [feature] prop:InvisibleColliderItem.name -->
 
 Turning **Active Duration** on adds **Active Until (frame)**. See
 [Types and Options](#types-and-options). Sphere rows show `(Inv)`, `(Hemi)` or
@@ -36,7 +36,7 @@ Turning **Active Duration** on adds **Active Until (frame)**. See
 To remove one, select it and click **Remove** (**Remove Invisible Collider**). It
 is grayed out with no selection.
 
-After adding, removing, or editing colliders, click **Update Params on Remote**
+After adding, removing, or editing colliders, click **Update Params**
 (no new **Transfer** needed; see
 [Running the Simulation](../sim/simulating.md)). The checks on this page run
 then, and at **Transfer**.
@@ -47,7 +47,7 @@ then, and at **Transfer**.
 
 The **Invisible Colliders** box with two entries (`Wall 1` and `Sphere 1`)
 and the properties box open for the selected wall (**Name**, **Position**,
-**Normal**, **Contact Gap**, **Friction**, **Thickness**, **Active
+**Normal**, **Contact Gap**, **Friction**, **Max Penetration Depth**, **Active
 Duration**). Below, the keyframe list shows the automatic **Frame 1
 (Initial)** keyframe. Both preview eyes are open, so both colliders draw in
 the viewport.
@@ -108,7 +108,7 @@ Previews get distinct colors (first wall blue, first sphere green). Hiding one
 can change another's color.
 
 ## Keyframe Animation
-<!-- [feature] list:SCENE_UL_ColliderKeyframesList -->
+<!-- [feature] list:SCENE_UL_ColliderKeyframesList --> <!-- [feature] prop:InvisibleColliderItem.keyframes_index -->
 
 Colliders use their own keyframe list, not Blender's Graph Editor or Action. A
 keyframe stores a frame, **Position**, and (spheres) **Radius**. Values change
@@ -137,7 +137,7 @@ properties above"* and cannot be removed.
 
 Later keyframes must be after the **Starting Frame** and after the previous one.
 **Add Keyframe** accepts a frame at or before the **Starting Frame**.
-**Transfer** and **Update Params on Remote** then refuse it, naming collider and
+**Transfer** and **Update Params** then refuse it, naming collider and
 frame.
 
 **Hold** keeps the previous values, giving a step. To stay until frame 60 then
@@ -209,14 +209,14 @@ later keyframe (**Hold** included) keeps objects inside, whatever **Invert** is.
 | **Radius**                 | Sphere | 1.0 (minimum 0.001)              | The sphere radius.                                                      | <!-- [feature] prop:InvisibleColliderKeyframe.radius --> <!-- [feature] prop:InvisibleColliderItem.radius -->
 | **Contact Gap**            | Both   | 0.001 (minimum 0)                | Barrier gap between collider and dynamic geometry.                      |
 | **Friction**               | Both   | 0.0 (0 to 1)                     | Tangential friction coefficient.                                        |
-| **Thickness**              | Both   | 1 m (minimum 0.00001)            | Maximum penetration depth. Deeper geometry passes through, with no contact or continuous collision detection. Lower it for a thin shell. |
+| **Max Penetration Depth**              | Both   | 1 m (minimum 0.00001)            | Maximum penetration depth. Deeper geometry passes through, with no contact or continuous collision detection. Lower it for a thin shell. |
 | **Active Duration**        | Both   | off                              | Stops the collider at **Active Until (frame)**.                         |
 | **Active Until (frame)**   | Both   | 60 (minimum 1)                   | First Blender frame where it stops acting (a frame, not a count).       |
 
-**Transfer** and **Update Params on Remote** refuse an **Active Until (frame)**
+**Transfer** and **Update Params** refuse an **Active Until (frame)**
 at or before the **Starting Frame**, naming the collider.
 
-**Contact Gap** and **Thickness** are in scene units. Like position and radius,
+**Contact Gap** and **Max Penetration Depth** are in scene units. Like position and radius,
 they scale with [World Scaling](../params/scene.md#world-scaling), keeping the
 same placement relative to geometry.
 
@@ -247,11 +247,12 @@ in **Scene Configuration**. Opening a profile with colliders replaces the
 scene's, with preview eyes closed. See
 [Scene Parameters](../params/scene.md#scene-profiles).
 
-A profile stores each collider's type, name, position, **Normal** or **Radius**,
-**Invert**, **Hemisphere**, **Contact Gap**, **Friction**, **Thickness**,
-**Active Duration**, **Active Until (frame)**, and keyframes. Entries from older
-add-ons lack **Thickness** and **Active Duration**, so get defaults (1 m, off,
-60). Material profiles and groups do not store colliders.
+A profile stores each collider's type, name, position and keyframes. It also
+stores **Normal** or **Radius**, **Invert**, **Hemisphere**, **Contact Gap**,
+**Friction**, **Max Penetration Depth**, **Active Duration** and **Active Until
+(frame)**. Entries from older add-ons lack **Max Penetration Depth** and
+**Active Duration**, so get defaults (1 m, off, 60).
+Material profiles and groups do not store colliders.
 
 ## Blender Python API
 

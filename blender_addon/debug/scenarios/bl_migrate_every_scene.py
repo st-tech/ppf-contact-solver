@@ -54,7 +54,7 @@ result.setdefault("checks", {})
 try:
     groups = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])
     utils = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
-    renames = __import__(pkg + ".core.migrate_renames", fromlist=["x"])
+    renames = __import__(pkg + ".core.compat.scene_renames", fromlist=["x"])
     console_mod = __import__(pkg + ".models.console", fromlist=["console"])
     native, path_field = renames._PLATFORM_NATIVE.get(
         sys.platform, renames._DEFAULT_NATIVE)
@@ -184,7 +184,8 @@ try:
 
     # E: a pair whose stored stitch cannot be read fails the identifier step.
     bpy.ops.wm.read_homefile(use_empty=True)
-    main = __import__(pkg, fromlist=["_migrate_new_scenes"])
+    main = __import__(pkg, fromlist=["_migrate_appended_scenes_tick"])
+    compat = __import__(pkg + ".core.compat", fromlist=["x"])
     scene_e = bpy.context.scene
     root_e = groups.get_addon_data(scene_e)
     cloth = bpy.data.objects.new("ClothE", bpy.data.meshes.new("ME"))
@@ -193,12 +194,12 @@ try:
     pair.object_a = cloth.name
     pair.object_b = cloth.name
     pair.cross_stitch_json = "{not json"
-    main._migrated_scene_uids.clear()
+    compat._migrated_scene_uids.clear()
     said_e = []
     real_write = console_mod.console.write
     console_mod.console.write = lambda text, *a, **k: said_e.append(str(text))
     try:
-        failures_e = main._migrate_new_scenes(console_mod.console)
+        failures_e = compat.migrate_new_scenes(console_mod.console)
     finally:
         console_mod.console.write = real_write
     result["checks"]["E_unreadable_stitch_is_a_failure"] = {
@@ -231,19 +232,20 @@ try:
     # timer that migrated every scene every second would rewrite them all),
     # and one made after the last tick is migrated once.
     bpy.ops.wm.read_homefile(use_empty=True)
-    main = __import__(pkg, fromlist=["_migrate_new_scenes"])
-    main._migrated_scene_uids.clear()
+    main = __import__(pkg, fromlist=["_migrate_appended_scenes_tick"])
+    compat = __import__(pkg + ".core.compat", fromlist=["x"])
+    compat._migrated_scene_uids.clear()
     seen = []
-    real_step = main._migrate_scene_on_load
-    main._migrate_scene_on_load = lambda scene, console: (seen.append(scene.name) or [])
+    real_step = compat.migrate_scene
+    compat.migrate_scene = lambda scene, console: (seen.append(scene.name) or [])
     try:
-        first = main._migrate_new_scenes(console_mod.console)
-        again = main._migrate_new_scenes(console_mod.console)
+        first = compat.migrate_new_scenes(console_mod.console)
+        again = compat.migrate_new_scenes(console_mod.console)
         bpy.data.scenes.new("SceneG")
-        added = main._migrate_new_scenes(console_mod.console)
+        added = compat.migrate_new_scenes(console_mod.console)
         last = list(seen)
     finally:
-        main._migrate_scene_on_load = real_step
+        compat.migrate_scene = real_step
     names = sorted(s.name for s in bpy.data.scenes)
     result["checks"]["G_a_carried_scene_is_migrated_once"] = {
         "ok": first == [] and again == [] and added == []

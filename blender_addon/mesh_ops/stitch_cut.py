@@ -66,15 +66,17 @@ class Cutter:
         self.parts: dict[int, set] = {}
 
     def close(self, keep_layer):
-        """Triangulate what the cuts left with more corners, turn the diagonals
+        """Steps that triangulate what the cuts left with more corners, turn the diagonals
         around the cut for better shaped triangles, and drop the face layer.
         Edges with a value in *keep_layer*, a line's, are not turned."""
         many = {f for v in self.added for f in v.link_faces if len(f.verts) > 3}
         if many:
             bmesh.ops.triangulate(self.bm, faces=list(many))
+        yield
         self._unflatten(keep_layer)
         self._improve(keep_layer)
-        Tidy(self.bm, self.added, keep_layer, self.fold, self._pinned, self.corners).run()
+        yield
+        yield from Tidy(self.bm, self.added, keep_layer, self.fold, self._pinned, self.corners).run()
         self.bm.faces.layers.int.remove(self.bm.faces.layers.int[_SOURCE])
         self.bm.normal_update()
 
@@ -146,6 +148,30 @@ class Cutter:
             raise CutError("The line could not be cut across a face")
         self.parts[source].add(new_face)
 
+    def _triangulate(self, face, index):
+        """What ``bmesh.ops.triangulate`` does to *face*, of original face *index*. That walks
+        the whole mesh, so it is asked about a copy of the face alone."""
+        verts, loops = list(face.verts), list(face.loops)
+        alone = bmesh.new()
+        try:
+            alone.faces.new([alone.verts.new(v.co) for v in verts]).normal_update()
+            alone.verts.index_update()
+            bmesh.ops.triangulate(alone, faces=list(alone.faces))
+            made = [[v.index for v in f.verts] for f in alone.faces]
+        finally:
+            alone.free()
+        parts = []
+        for corners in made:
+            part = self.bm.faces.new([verts[k] for k in corners], face)
+            for new, k in zip(part.loops, corners):
+                new.copy_from(loops[k])
+            part.normal_update()
+            parts.append(part)
+        self.parts[self._source(face)].update(parts)
+        if self.original[index] == face:
+            self.original[index] = parts[0]
+        self.bm.faces.remove(face)
+
     def _connect(self, a, b):
         """The edge from *a* to *b*, splitting a face they share; None when they share none."""
         edge = self.bm.edges.get((a, b))
@@ -188,8 +214,7 @@ class Cutter:
         # edges the point may lie on.
         if len(face.verts) > 3:
             source = self._source(face)
-            made = bmesh.ops.triangulate(self.bm, faces=[face])["faces"]
-            self.parts[source].update(made)
+            self._triangulate(face, index)
             face = min(
                 (f for f in self.parts[source] if f.is_valid and len(f.verts) == 3),
                 key=lambda f: (closest_point_on_tri(p, *[v.co for v in f.verts]) - p).length,
@@ -247,8 +272,9 @@ class Cutter:
 
     # -- a segment -----------------------------------------------------
 
-    def path(self, start, end) -> list:
-        """The vertices from *start* to *end* over the surface, cutting faces on the way."""
+    def path(self, start, end):
+        """The vertices from *start* to *end* over the surface, cutting faces on
+        the way. Yields after each cut."""
         chain = [start]
         v = start
         for _ in range(4 * len(self.bm.faces) + 16):
@@ -258,6 +284,7 @@ class Cutter:
                 return chain + [end]
             v = self._step(v, end)
             chain.append(v)
+            yield
         raise CutError(_FAR)
 
     def _step(self, v, end):
@@ -305,14 +332,15 @@ class Cutter:
         return vert
 
 
-def cut(bm, paths, line_layer, line_id, pins=()) -> int:
-    """Make edges of *bm* run through each of *paths*, ``[(points, closed), ...]``
+def cut(bm, paths, line_layer, line_id, pins=()):
+    """Steps that make edges of *bm* run through each of *paths*, ``[(points, closed), ...]``
     in mesh coordinates, and give them *line_id*. Returns how many edges the
     line has. *pins*: see :class:`Cutter`."""
     cutter = Cutter(bm, pins)
     for points, closed in paths:
         verts, numbers = [], []
         for k, co in enumerate(points):
+            yield
             vert = cutter.point(co)
             if not verts or verts[-1] != vert:
                 verts.append(vert)
@@ -326,11 +354,11 @@ def cut(bm, paths, line_layer, line_id, pins=()) -> int:
         cutter.corners.update(b for a, b, c in turns if a != b != c and (b.co - a.co).angle(c.co - b.co, 0.0) > _CORNER)
         for k, (start, end) in enumerate(zip(verts, verts[1:])):
             try:
-                chain = cutter.path(start, end)
+                chain = yield from cutter.path(start, end)
             except CutError as exc:
                 raise CutError(f"{exc} (points {numbers[k]} and {numbers[k + 1]})") from None
             for a, b in zip(chain, chain[1:]):
                 edge = bm.edges.get((a, b))
                 edge[line_layer] = line_id
-    cutter.close(line_layer)
+    yield from cutter.close(line_layer)
     return sum(1 for e in bm.edges if e[line_layer] == line_id)

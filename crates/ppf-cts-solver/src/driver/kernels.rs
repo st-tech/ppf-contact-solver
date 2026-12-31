@@ -29,11 +29,6 @@
 //! this table the thing a second backend implements against rather than a thing
 //! it re-derives.
 
-// Records for phases not yet converted are absent rather than stubbed, so
-// nothing here is unused; the allow covers the constructors a test does not
-// reach.
-#![allow(dead_code)]
-
 use std::mem::{size_of};
 
 use ppf_cts_compute::{Handle, HostRef, KernelArgs, KernelDecl, KernelId, Scatter};

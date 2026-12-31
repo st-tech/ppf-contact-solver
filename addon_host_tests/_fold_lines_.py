@@ -51,6 +51,28 @@ def test_faces_that_disagree_and_a_crowded_edge_are_told(fl):
     assert fl.beside([(1, 4)], *corners([*FACES, [4, 1, 6]]), 7)[2].tolist() == [fl.CROWDED]
 
 
+def test_only_the_corners_at_the_edges_are_searched(fl, monkeypatch):
+    n = 60
+    at = np.arange(n * n).reshape(n, n)
+    faces = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=2).reshape(-1, 4).tolist()
+    run = at[30]
+    searched = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        def isin(self, values, among):
+            searched.append(len(values))
+            return np.isin(values, among)
+
+    monkeypatch.setattr(fl, "np", Counting())
+    found, _ways, issue = fl.beside(np.stack([run[:-1], run[1:]], axis=1), *corners(faces), n * n)
+    # The rows of faces above and below, one square apart.
+    assert not issue.any() and (np.abs(found[:, 0] - found[:, 1]) == n - 1).all()
+    assert 0 < sum(searched) <= 4 * n
+
+
 def test_lines_join_edges_of_one_angle_and_close_a_loop(fl):
     edges = [(3, 2), (1, 2), (3, 4), (7, 8), (8, 9), (9, 7)]
     found = fl.lines(edges, [90, 90, -90, 30, 30, 30])

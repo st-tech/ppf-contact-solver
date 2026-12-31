@@ -261,10 +261,13 @@ def test_capture_cleanup_always_resumes_the_caches_and_ends_the_job():
     root = Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics"
     for name in ("static_deform_ops.py", "pin_capture_ops.py"):
         src = (root / name).read_text(encoding="utf-8")
+        # The frame set can raise; the resume is made before it, and the job reset is in a finally block.
+        back = src[src.index("def _restore(context)"):]
+        back = back[:back.index("\n\n\n")]
+        assert back.index("resume_mesh_cache_display(") < back.index("finally:") < back.index("_restore_frame(context)"), name
         fn = src[src.index("def _cleanup_after_job"):]
         fn = fn[:fn.index("\n\n\n")]
-        # The frame set can raise; the resume and the job reset are in finally blocks.
-        assert fn.index("_restore_frame(context)") < fn.index("finally:") < fn.index("resume_mesh_cache_display") < fn.rindex("finally:") < fn.index("_reset_job()"), name
+        assert fn.index("_restore(context)") < fn.index("finally:") < fn.index("capture_end.drop(") < fn.rindex("finally:") < fn.index("_reset_job()"), name
         # A raise while suspending resumes the ones already hidden.
         start = src[src.index("    suspended: dict = {}"):]
         start = start[:start.index("_capture_job.update(")]
@@ -599,7 +602,7 @@ def test_an_unregister_takes_every_module_down_even_when_one_raises():
     src = (Path(__file__).resolve().parents[1] / "blender_addon" / "__init__.py").read_text(encoding="utf-8")
     at = src.index("    first_error = None\n")
     tail = src[at:at + 700]
-    assert "for module in (nodes, zozo_contact_solver, console, mesh_ops, examples," in tail
+    assert "for module in (tool_steps, nodes, zozo_contact_solver, console, compat_operators, mesh_ops, examples," in tail
     assert tail.index("module.unregister()") < tail.index("raise first_error")
     assert "\n    zozo_contact_solver.unregister()\n" not in src
 
@@ -662,8 +665,9 @@ def test_a_named_profile_file_is_written_and_a_dialog_keeps_its_group():
 def test_an_export_lifts_and_restores_a_selection_lock():
     source = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics"
               / "export_ops.py").read_text(encoding="utf-8")
-    assert "obj.hide_select = False" in source
     assert "obj.hide_select = hide_select" in source
+    assert "_set_shown(obj, False, False, True, False)" in source
+    assert "_set_shown(obj, hide_vp, hide_set, show_vp, hide_select)" in source
     assert "if obj.name not in invisible and not obj.select_get()" in source
 
 

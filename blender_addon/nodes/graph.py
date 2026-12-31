@@ -19,6 +19,7 @@ import copy
 import json
 from difflib import get_close_matches
 import math
+import re
 
 from . import formula
 from .catalog import KINDS, VALUE_KINDS, Catalog, Socket
@@ -55,6 +56,15 @@ def split_end(end: str) -> tuple:
     return node, socket
 
 
+def typed_numbers(text: str, kind: str):
+    """The numbers of a text typed as "20, 21", or None where it is not one."""
+    parts = text.replace(",", " ").split()
+    pattern = r"[+-]?\d+" if kind == "INT" else r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?"
+    if not parts or not all(re.fullmatch(pattern, part) for part in parts):
+        return None
+    return [(int if kind == "INT" else float)(part) for part in parts]
+
+
 def split_names(text: str) -> list:
     """Names separated by commas or lines, or a JSON list of them, which can
     hold a name with a comma in it."""
@@ -82,6 +92,12 @@ def shown_node(node_id: str) -> str:
     return node_id.partition("/")[0]
 
 
+def takes(socket, source: str) -> bool:
+    """Whether the input *socket* takes a link that gives *source*. A list of
+    objects an action names takes an object list too."""
+    return can_link(source, socket.kind) or source == "OBJECTS" and socket.picks == "objects"
+
+
 def can_link(source: str, target: str) -> bool:
     if source == target:
         return True
@@ -100,6 +116,8 @@ def check_value(socket, value, node: str = ""):
     kind = socket.kind
     if kind not in VALUE_KINDS:
         refuse("this input takes a link, not a value")
+    if socket.numbers and isinstance(value, str) and (rows := typed_numbers(value, socket.numbers)) is not None:
+        return rows
     if value is None or kind == "ANY":
         return value
     if socket.names:
@@ -147,6 +165,9 @@ def check_props(catalog: Catalog, node_id: str, type_id: str, given: dict) -> di
     for name, value in given.items():
         prop = known.get(name)
         if prop is None:
+            if name in catalog.inputs(type_id, catalog.props(type_id, {})):
+                raise GraphError(f"'{name}' is an input of node type {type_id}, not a property: "
+                                 "give it in values", node_id)
             raise GraphError(
                 f"node type {type_id} has no property '{name}'" + near(name, known)
                 + (f"; it has {', '.join(known)}" if known else ""), node_id)
@@ -159,6 +180,13 @@ def check_props(catalog: Catalog, node_id: str, type_id: str, given: dict) -> di
             raise GraphError(f"{name} takes a {type(prop.default).__name__}, got {value!r}", node_id)
         out[name] = value
     return out
+
+
+def refuse_property(catalog: Catalog, node_id: str, type_id: str, name: str) -> None:
+    """A property named where an input goes is refused with where it goes."""
+    if any(p.name == name for p in catalog.get(type_id).props):
+        raise GraphError(f"'{name}' is a property of node type {type_id}, not an input: "
+                         "give it in props; it takes no link", node_id)
 
 
 def normalized(catalog: Catalog, doc: dict) -> dict:
@@ -197,6 +225,7 @@ def normalized(catalog: Catalog, doc: dict) -> dict:
         values = {}
         for name, value in (row.get("values") or {}).items():
             if name not in inputs:
+                refuse_property(catalog, node_id, type_id, name)
                 raise GraphError(
                     f"node type {type_id} has no input '{name}' with these properties" + near(name, inputs)
                     + (f"; it has {', '.join(inputs)}" if inputs else ""), node_id, name)
@@ -213,7 +242,7 @@ def normalized(catalog: Catalog, doc: dict) -> dict:
         nodes.append(out)
     result = {"nodes": nodes, "links": []}
     view = View(catalog, result)
-    taken = set()
+    taken, filled = set(), set()  # the links, and the inputs they fill
     for link in doc.get("links", ()):
         if not isinstance(link, (list, tuple)) or len(link) != 2:
             raise GraphError(f"a link is [\"node.output\", \"node.input\"], got {link!r}")
@@ -226,14 +255,16 @@ def normalized(catalog: Catalog, doc: dict) -> dict:
             raise GraphError(f"no output '{out_name}'{near(out_name, view.outputs(a))}; "
                              f"it has {', '.join(view.outputs(a)) or 'none'}", a)
         if target is None:
+            refuse_property(catalog, b, view.nodes[b]["type"], in_name)
             raise GraphError(f"no input '{in_name}'{near(in_name, view.inputs(b))}; "
                              f"it has {', '.join(view.inputs(b)) or 'none'}", b)
-        if not can_link(source.kind, target.kind):
+        if not takes(target, source.kind):
             raise GraphError(f"takes {target.kind}, and {link[0]} gives {source.kind}", b, in_name)
         pair = (f"{a}.{out_name}", f"{b}.{in_name}")
-        if pair in taken or (not target.multi and any(t == pair[1] for _, t in taken)):
+        if pair in taken or (not target.multi and pair[1] in filled):
             raise GraphError("this input is linked twice", b, in_name)
         taken.add(pair)
+        filled.add(pair[1])
         result["links"].append(list(pair))
     order = View(catalog, result).order()
     # A node given no location, as an agent adds one, gets a free spot.
@@ -585,7 +616,7 @@ def bypassed(catalog: Catalog, doc: dict) -> dict:
         numbers = ("FLOAT", "INT")
         return through == out or "ANY" in (through, out) or (through in numbers and out in numbers)
 
-    def past(source, target_kind, seen):
+    def past(source, target, seen):
         node_id, output = source
         if not view.nodes[node_id].get("mute") or kind(node_id, output) not in (*VALUE_KINDS, "MATERIAL", "OBJECTS"):
             return source
@@ -594,9 +625,9 @@ def bypassed(catalog: Catalog, doc: dict) -> dict:
         found = []
         for name in view.inputs(node_id):
             for linked in view.sources.get((node_id, name), ()):
-                end = past(linked, target_kind, {*seen, node_id})
+                end = past(linked, target, {*seen, node_id})
                 if (end is not None and drawn(kind(*end), kind(node_id, output))
-                        and can_link(kind(*end), target_kind)):
+                        and takes(target, kind(*end))):
                     found.append(end)
         same = [end for end in found if kind(*end) == kind(node_id, output)]
         return (same or found or [None])[0]
@@ -604,7 +635,7 @@ def bypassed(catalog: Catalog, doc: dict) -> dict:
     links = []
     for source, target in doc["links"]:
         a, b = split_end(source), split_end(target)
-        end = past(a, view.inputs(b[0])[b[1]].kind, set())
+        end = past(a, view.inputs(b[0])[b[1]], set())
         if end is not None:
             links.append([f"{end[0]}.{end[1]}", target])
     return {**doc, "links": links}

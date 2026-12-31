@@ -149,7 +149,7 @@ first.*). **Bake Single Frame** does not check this.
 
 During a bake, these are grayed out:
 
-- **Transfer**, **Update Params on Remote**, **Run**, **Resume**, **Fetch All
+- **Transfer**, **Update Params**, **Run**, **Resume**, **Fetch All
   Animation**, **Clear Local Animation** and the bake buttons.
 - **Transfer without Build** in **JupyterLab**. <!-- [feature] op:debug.transfer_without_build -->
 - The **Deformations** and **Export** boxes.

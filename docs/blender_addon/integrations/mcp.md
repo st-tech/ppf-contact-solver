@@ -249,6 +249,9 @@ Some replies carry what the panel draws beside a control:
   in `get_group`, `get_active_groups` and `get_group_objects`, and pairs in
   `list_merge_pairs`. The add-on soon drops such rows and pairs itself. Until
   then, `remove_object_from_group` removes a row by the reported name. <!-- [feature] tool:get_group --> <!-- [feature] tool:get_active_groups --> <!-- [feature] tool:remove_object_from_group --> <!-- [feature] tool:get_group_objects --> <!-- [feature] tool:list_merge_pairs -->
+- Pins that left a group with their object (deleted, or joined into another)
+  are listed in the `notes` of `get_group_material_properties` until
+  `dismiss_removed_pins_note`. <!-- [feature] tool:dismiss_removed_pins_note -->
 
 A timer or modal operator that raises writes its traceback to Blender's
 console. It also adds `[<site>] failed: <error>` to the add-on console. It then

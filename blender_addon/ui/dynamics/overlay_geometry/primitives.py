@@ -268,6 +268,27 @@ def _world_positions(matrix_world, local):
     ).astype(np.float32)
 
 
+def _world_positions_of(matrices, counts, local):
+    """:func:`_world_positions` of the rows of *local*, the first
+    ``counts[0]`` of them by ``matrices[0]`` and so on, in one product."""
+    m = np.array(matrices, dtype=np.float32)
+    x, y, z = local[:, 0], local[:, 1], local[:, 2]
+
+    def of(r, c):
+        # One coefficient a row at a time: a whole matrix a row is five times
+        # the memory of the rows, and slower to read.
+        return np.repeat(m[:, r, c], counts)
+
+    return np.stack(
+        [
+            (x * of(r, 0)).astype(np.float64) + (y * of(r, 1)) + (z * of(r, 2))
+            + of(r, 3)
+            for r in range(3)
+        ],
+        axis=1,
+    ).astype(np.float32)
+
+
 def _centroid(points):
     """Mean of the ``(N, 3)`` *points* as a ``Vector``."""
     return Vector(points.mean(axis=0, dtype=np.float64).tolist())

@@ -161,9 +161,6 @@ FILE_PORTABLE_MSVC=portable-msvc.py
 MSVC_VERSION=14.44
 WINDOWS_SDK_VERSION=26100
 
-URL_EIGEN=https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.zip
-FILE_EIGEN=eigen-3.4.0.zip
-
 # THE ROCm SDK, fetched only where ROCm is a backend. AMD's "TheRock"
 # self-contained Windows distribution, multiarch form, which carries hipcc and the
 # offload toolchain for every target in crates/ppf-cts-compute/rocm/rocm_arch.txt

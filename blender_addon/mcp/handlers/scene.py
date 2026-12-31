@@ -37,7 +37,8 @@ def set_current_frame(frame: int):
 
     add_pin_keyframe, bake_all_single_frame, bake_group_single_frame and
     get_force_field_settings read the current frame. get_scene_info reports it.
-    The frame may lie outside the playback range.
+    The frame may lie outside the playback range. Playback, which a finished
+    fetch starts, is stopped.
 
     Refused during a bake, capture, scene encode, Render Animation or Resolve
     Intersections run, or a pending Run or Resume. A negative frame is refused unless the Blender
@@ -71,6 +72,12 @@ def set_current_frame(frame: int):
             "negative frame while the Blender preference Allow Negative Frames "
             "is off. Nothing was changed."
         )
+    # Playing on, the timeline would have left the frame before the next call
+    # reads it. A call comes from a timer, whose context names no window.
+    for window in bpy.context.window_manager.windows:
+        if window.screen.is_animation_playing:
+            with bpy.context.temp_override(window=window):
+                bpy.ops.screen.animation_cancel(restore_frame=False)
     bpy.context.scene.frame_set(frame)
     return {"frame_current": bpy.context.scene.frame_current}
 
@@ -427,7 +434,7 @@ def bake_all_animation():
                 "baked (a Hair Curves object keeps its solver cache).",
             ),
         )
-    return "Bake-all initiated"
+    return " ".join(["Bake-all initiated", *said.of("WARNING")])
 
 
 # [feature] tool:bake_all_single_frame

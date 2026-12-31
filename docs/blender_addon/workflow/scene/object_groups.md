@@ -172,7 +172,7 @@ After it, a deformer affects display only.
 :::
 
 ### The Object List
-<!-- [feature] list:OBJECT_UL_AssignedObjectsList -->
+<!-- [feature] list:OBJECT_UL_AssignedObjectsList --> <!-- [feature] prop:ObjectGroup.assigned_objects_index -->
 
 - Unticking **Include** leaves the object out of the next **Transfer** and
   resets its color to white.
@@ -203,7 +203,7 @@ A **Shell** group with one `Cloth` mesh. The list checkbox is **Include**.
 ```
 
 ## Active Collision Windows
-<!-- [feature] list:OBJECT_UL_CollisionWindowsList -->
+<!-- [feature] list:OBJECT_UL_CollisionWindowsList --> <!-- [feature] prop:AssignedObject.collision_windows_index -->
 
 On **Solid**, **Shell**, **Rod** and **PDRD** groups, contact can be limited to
 frame ranges per object. Turn on **Collision Active Duration Windows** in

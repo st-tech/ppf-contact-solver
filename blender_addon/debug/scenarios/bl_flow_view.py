@@ -119,6 +119,13 @@ try:
           shown == 2 and str(start + 4) in note and str(start + 2) in note
           and before is None and view.held_note(scene, state) == "",
           {"note": note, "shown": shown, "before_first": before})
+    # Past the run's last frame nothing is left to fetch, and the note must not
+    # send the reader after it.
+    scene.frame_set(start + 200)
+    past = view.held_note(scene, state)
+    scene.frame_set(start + 5)
+    check("B_past_the_last_frame_the_note_asks_for_no_fetch",
+          str(start + 200) in past and "fetch" not in past.lower(), {"note": past})
 
     # --- E
     scene.frame_set(start + 2)
@@ -131,7 +138,7 @@ try:
           {"times": [old.time, new.time]})
 
     # --- K
-    renames = imp(".core.migrate_renames")
+    renames = imp(".core.compat.scene_renames")
     opened = {}
     for number in (2, 3):
         state["flow_view_quantity"] = number

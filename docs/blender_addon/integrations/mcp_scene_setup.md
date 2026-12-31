@@ -80,7 +80,7 @@ Use `run_python_script` only for what no dedicated tool covers:
 | Task | Tools |
 | --- | --- |
 | Scene parameters | `set_scene_parameters`, `set_scene_keyframe`, `list_scene_keyframes`, `remove_scene_keyframe` ([Keyframing](#keyframing-scene-settings)) | <!-- [feature] tool:list_scene_keyframes --> <!-- [feature] tool:set_scene_keyframe --> <!-- [feature] tool:remove_scene_keyframe -->
-| Current frame, as the timeline sets it (refusals below) | `set_current_frame`, `get_scene_info` | <!-- [feature] tool:set_current_frame -->
+| Current frame, as the timeline sets it; playback stops (refusals below) | `set_current_frame`, `get_scene_info` | <!-- [feature] tool:set_current_frame -->
 | Connection settings (including **Compute Device**, **Stop Idle Server After**, **Ping Interval**) | `get_connection_settings`, `set_connection_settings` |
 | Viewport drawing (**Visualization** panel, gravity and wind previews) | `get_visualization_settings`, `set_visualization_settings` | <!-- [feature] tool:get_visualization_settings --> <!-- [feature] tool:set_visualization_settings -->
 | Drawing of the simulated air ([Flow View](../workflow/sim/flow_view.md)) | `get_flow_view_settings`, `set_flow_view_settings`, `look_at_flow_slice`, `save_flow_pictures` |

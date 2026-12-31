@@ -310,8 +310,8 @@ constant constexpr uint simd_width = 32u;
 
 // Generic over the shuffled type, matching cuda/seam_cuda.cuh: a lane
 // shuffle moves a value between lanes and does not care what the value means,
-// and warp_reduce (primitives/reduce.kernel.cpp) is a template over the
-// reduced type. metal::simd_shuffle_down is itself templated.
+// and block_sum and lane_reduce_add below are templates over the reduced
+// type. metal::simd_shuffle_down is itself templated.
 template <class T>
 inline T shuffle_down(T value, uint offset) {
     return simd_shuffle_down(value, ushort(offset));

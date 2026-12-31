@@ -17,6 +17,8 @@ from types import SimpleNamespace
 
 import bpy  # pyright: ignore
 
+from ..i18n.text import iface_, join
+
 from . import guard
 from .graph import GraphError, shown_node
 
@@ -39,6 +41,8 @@ _CONNECTS = frozenset({
 })
 _RUNS = frozenset({"run_simulation", "resume_simulation", "resume_simulation_from"})
 _CLEARS_ERRORS = _CONNECTS | _RUNS | {"transfer_data", "update_params"}
+# Steps whose work is a command, ended with an exit code.
+_COMMANDS = frozenset({"execute_shell_command", "compile_project", "git_pull_remote"})
 
 # The latest run of a graph's actions.
 _run = None
@@ -73,13 +77,44 @@ def _other_job() -> str:
     under or act half way through, or ""."""
     from ..core import stepped
     from ..core.module import get_installing_status
-    from ..ui.debug_ops import is_render_anim_running
+    from ..ui.debug_ops import is_render_anim_running, local_git_pull_result
 
+    if (local_git_pull_result() or {}).get("running"):
+        return "pulling the local repository"
     if is_render_anim_running():
         return "rendering the animation"
     if get_installing_status():
         return "installing a library"
     return stepped.refusal()
+
+
+def _already_done(tool: str, args: dict) -> str:
+    """What a step of *tool* would do and is already so, or "".
+
+    A chain that connects runs again on the same connection. While one is up
+    the add-on refuses to change the settings it was made with, so the live
+    connection is the one the step would make. A step that carries arguments
+    of its own asks for something else and goes to its tool. A chain written
+    to run again clears first, and on its first run there is nothing to clear."""
+    from ..core.client import communicator as com
+
+    if args:
+        return ""
+    if tool == "clear_local_animation" and _nothing_to_clear():
+        return "there is no solved animation to clear"
+    if tool == "connect" and com.is_connected():
+        return "already connected"
+    if tool == "start_remote_server" and com.is_server_running():
+        return "the server is already running"
+    return ""
+
+
+def _nothing_to_clear() -> bool:
+    """Whether no solved animation is here and none is on its way. The tool's
+    own refusal also counts the running actions, which this step is one of."""
+    from ..ui.solver import local_animation_blocks_run, solver_writes_refusal
+
+    return not solver_writes_refusal() and not local_animation_blocks_run(bpy.context)
 
 
 def _outcomes() -> dict:
@@ -93,33 +128,48 @@ def _outcomes() -> dict:
 def _errors() -> dict:
     """What the add-on holds of earlier failures, as a step starts."""
     from ..core.client import communicator as com
+    from ..core.facade import engine
     from ..core.module import get_install_result
-    from ..ui.debug_ops import last_render_run
+    from ..ui.debug_ops import last_render_row, local_git_pull_result
 
     # A job's ending is kept as the row itself: the next ending is another row,
     # even where it reads the same.
-    return {"error": com.error, "server_error": com.server_error, "start_refusal": com.start_refusal,
-            "jobs": _outcomes(), "render": last_render_run(), "install": get_install_result()}
+    return {"failures": engine.failures, "error": com.error, "server_error": com.server_error, "start_refusal": com.start_refusal,
+            "jobs": _outcomes(), "render": last_render_row(), "install": get_install_result(),
+            "command": com.exec_output, "pull": local_git_pull_result()}
 
 
 def failure(since: dict, tool: str) -> str:
     """What went wrong with the work *tool* started, or ""."""
     from ..core.client import communicator as com
+    from ..core.facade import engine
     from ..core.module import get_install_error_message, get_install_result
     from ..core.status import RemoteStatus
-    from ..ui.debug_ops import last_render_run
+    from ..ui.debug_ops import last_render_row, local_git_pull_result
     from . import passes
 
+    # The error line keeps an earlier failure until a request is taken up, so
+    # the same words written since the step started are a failure of its own.
+    raised = engine.failures != since.get("failures")
     for key, text in (("error", com.error), ("server_error", com.server_error), ("start_refusal", com.start_refusal)):
-        before = "" if tool in _CLEARS_ERRORS and key != "server_error" else since.get(key, "")
+        cleared = tool in _CLEARS_ERRORS and key != "server_error" or raised and key == "error"
+        before = "" if cleared else since.get(key, "")
         if text and text != before:
             return str(text)
     for job, row in _outcomes().items():
         if row.get("level") == "ERROR" and since.get("jobs", {}).get(job) is not row:
             return str(row["message"])
-    render = last_render_run()
+    render = last_render_row()
     if render is not None and render is not since.get("render") and render.get("outcome") == "failed":
         return str(render.get("error") or "the render failed")
+    if tool in _COMMANDS:
+        output = com.exec_output
+        if output is not None and output is not since.get("command") and output.get("exit_code"):
+            return _exit_text(output.get("exit_code"), "\n".join(output.get("stderr") or []))
+    if tool == "git_pull_local":
+        pull = local_git_pull_result()
+        if pull is not None and pull is not since.get("pull") and pull.get("exit_code") != 0:
+            return pull.get("error") or _exit_text(pull.get("exit_code"), "")
     if tool.startswith("install_") and get_install_result() is False:
         return str(get_install_error_message() or "the installation failed")
     # What the step was for, whatever the texts say.
@@ -133,6 +183,12 @@ def failure(since: dict, tool: str) -> str:
             and com.info.status is RemoteStatus.SIMULATION_FAILED:
         return "the simulation failed" if tool in _RUNS else "the build failed"
     return ""
+
+
+def _exit_text(code, stderr: str) -> str:
+    """A failed command, with the last line it wrote to its error stream."""
+    last = next((line for line in reversed(stderr.splitlines()) if line.strip()), "")
+    return f"the command exited with code {code}" + (f": {last.strip()}" if last else "")
 
 
 class Plan:
@@ -233,7 +289,7 @@ def prepare(tree, confirmed: bool) -> Plan:
     plan.granted = set(loses)
     connection = _Connection(scene)
     for number, step in enumerate(steps, 1):
-        name = f"{number}. {title(step['tool'])}"
+        name = join("", [f"{number}. ", iface_(title(step['tool']))])
         if step["kind"] == "apply_action":
             _ask_apply(plan, number, setup, result, loses, other if other != tree else None)
             connection.change(result["connection"])
@@ -288,7 +344,7 @@ class _Connection:
             self.named = 0
             return self._used()
         elif tool == "start_remote_server":
-            return [f"uses the connection of step {self.named}"]
+            return [iface_("uses the connection of step {number}").format(number=self.named)]
         return []
 
     def _used(self) -> list:
@@ -299,7 +355,8 @@ class _Connection:
 
         server_type = str(held("server_type")).strip().upper()
         reads = CONNECTION_READS.get(server_type) or sorted({n for row in CONNECTION_READS.values() for n in row})
-        return guard.described({"server_type": server_type, **{name: held(name) for name in reads}})
+        return guard.described({"server_type": server_type,
+                                **{name: held(name) for name in (*reads, "docker_port")}})
 
     def _profile(self, args: dict) -> list:
         """The entry a load_profile step reads, from the file it names. The
@@ -324,11 +381,11 @@ def _ask_apply(plan, number, setup, result, loses, other) -> None:
     another graph, or writes a force field script."""
     if not result["changes"]:
         return
-    name = f"{number}. Apply Graph"
+    name = join("", [f"{number}. ", iface_("Apply Graph")])
     if loses:
-        plan.asks.append((name, "delete", [f"Deletes {item}" for item in loses]))
+        plan.asks.append((name, "delete", [iface_("Deletes {item}").format(item=item) for item in loses]))
     if other is not None:
-        plan.asks.append((name, "change", [guard.printable(f"Takes this scene from the graph '{other.name}'")]))
+        plan.asks.append((name, "change", [guard.printable(iface_("Takes this scene from the graph '{name}'").format(name=other.name))]))
     redirect = guard.redirect_lines(result["connection"])
     if redirect:
         plan.asks.append((name, "connect", redirect))
@@ -441,14 +498,18 @@ class Steps:
         from ..core.client import communicator as com
         from ..core.status import RemoteStatus
 
+        # The answer of a step is read first: the step itself may have opened
+        # another scene, which the steps after it then act in.
+        if self.task is not None:
+            self._collect()
+            if self.task is not None and (reason := self.gone()):
+                self.fail(reason)
+            return
         if reason := self.gone():
             self.fail(reason)
             return
         if com.info.status in (RemoteStatus.SIMULATION_IN_PROGRESS, RemoteStatus.SAVING_IN_PROGRESS):
             self.simulating = True
-        if self.task is not None:
-            self._collect()
-            return
         # The work a step started has to end well before the next one starts.
         at_end = self.at >= len(self.steps)
         step = None if at_end else self.steps[self.at]
@@ -514,6 +575,12 @@ class Steps:
         if call is None:
             return
         tool, args = call
+        if done := _already_done(tool, args):
+            # No work was started, so there is nothing to judge afterwards.
+            self.before = {}
+            self._next({"node": step["node"], "tool": tool,
+                        "result": {"status": "success", "message": done}})
+            return
         self.waiting = self.tool = tool
         if tool in _RUNS:
             self.simulating = True
@@ -537,6 +604,8 @@ class Steps:
             self.fail(result.get("message", "failed"))
             return
         step = self.steps[self.at]
+        if step["tool"] == "populate_example":
+            self.scene_uid = bpy.context.scene.session_uid
         self._next({"node": step["node"], "tool": step["tool"] or "apply", "result": result})
 
 
@@ -815,7 +884,7 @@ def _result_rows(state: dict) -> list:
     rows = []
     for number, row in _reported(state):
         lines = _reply_lines(row["result"]) or ["-"]
-        head = f"{number}. {title(row['tool'])}"
+        head = join("", [f"{number}. ", iface_(title(row['tool']))])
         shown = [guard.printable(line[:200]) for line in lines[:_STEP_LINES]]
         rows += [("INFO", head), *(("NONE", line) for line in shown)]
         if len(lines) > _STEP_LINES:
@@ -824,17 +893,28 @@ def _result_rows(state: dict) -> list:
     return rows[-_RUN_LINES:]
 
 
+def _warnings_of(state: dict) -> list:
+    """What the steps of a run warned of: a tool's lines, and an Apply's
+    warnings that are no node's."""
+    said = []
+    for row in state["done"]:
+        for warning in (row.get("result") or {}).get("warnings", ()):
+            if isinstance(warning, str):
+                said.append(warning)
+            elif not warning["node"]:
+                said.append(warning["message"])
+    return list(dict.fromkeys(said))
+
+
 def status_lines(tree_name: str) -> list:
     """The run of *tree_name* as (icon, text) rows for the editor."""
-    from ..i18n.text import iface_
-
     state = status()
     if not _runs(tree_name):
         return []
     count, step = state["step_count"], min(state["step"] + 1, state["step_count"])
     current = state["current"]
     labels = {"apply_action": "Apply Graph", "wait_action": "Wait"}
-    name = "" if current is None else labels.get(current["tool"]) or title(current["tool"])
+    name = "" if current is None else iface_(labels.get(current["tool"]) or title(current["tool"]))
     if state["state"] == "RUNNING" and current is not None:
         rows = [("PLAY", iface_("Step {step} of {count}: {name}").format(step=step, count=count, name=name))]
         if state["waiting_for"]:
@@ -846,6 +926,7 @@ def status_lines(tree_name: str) -> list:
         rows = [("PAUSE", iface_("Stopped after {done} of {count} steps").format(done=len(state["done"]), count=count))]
     else:
         rows = [("CHECKMARK", iface_("Finished {done} of {count} steps").format(done=len(state["done"]), count=count))]
+    rows.extend(("INFO", guard.printable(line)) for line in _warnings_of(state))
     rows.extend(_result_rows(state))
     return rows
 

@@ -40,6 +40,11 @@ The same nine steps, laid out by phase. Optional steps have dashed borders.
   step 7.
 - **Run** also works from [JupyterLab](sim/jupyterlab.md) with Blender closed.
   **Fetch All Animation** still runs in Blender, after you reopen the file.
+- The server keeps one upload per project name. A copy of the file may have
+  transferred under that name since. **Fetch All Animation** is then refused.
+  **Transfer** and **Run** again, or give the two files different names.
+- With the server down, **Bake Animation** and the exporters still run. They
+  warn if solved frames were never fetched. <!-- [feature] msg:warn_offline_unfetched_frames.solved_frames_never_fetched_they_are -->
 
 ## Chapters
 

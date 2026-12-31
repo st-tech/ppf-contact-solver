@@ -76,7 +76,7 @@ it, and **Select** / **Deselect** read it.
 :::
 
 ## The Pins Section in a Group Box
-<!-- [feature] list:OBJECT_UL_PinVertexGroupsList -->
+<!-- [feature] list:OBJECT_UL_PinVertexGroupsList --> <!-- [feature] prop:ObjectGroup.pin_vertex_groups_index -->
 
 Each group box on the **Dynamics Groups** panel has a **Pins** section, below
 **Delete Group** and above **Stats** and **Material Params**. New groups have it
@@ -127,7 +127,10 @@ A deleted vertex group shows as `[Object][VertexGroup] (Missing)` with an
 error icon. Remove the row, or recreate the group under the same name.
 A group renamed to a name containing `][` is not followed. The pin keeps the
 old name, shows as missing, and gives the reason.
-Deleting the object removes its pins.
+Deleting the object, or joining it into another one (**Ctrl+J**), removes its
+pins. The group box, and the **Output** node in the node editor, then say
+*Pins removed with '...': ...* until you press **Dismiss Note**. **Undo** brings
+the object and its pins back. <!-- [feature] op:object.dismiss_removed_pins_note --> <!-- [feature] prop:OBJECT_OT_DismissRemovedPins.group_uuid -->
 
 The list follows renames of the object or vertex group. A renamed group is
 found only if its members are unchanged and no other group on the object has
@@ -240,7 +243,7 @@ The selected pin's settings appear below the list, in this order:
   [Allow Intersections Here](#allow-intersections-here).
 
 ## Operations
-<!-- [feature] list:OBJECT_UL_PinOperationsList -->
+<!-- [feature] list:OBJECT_UL_PinOperationsList --> <!-- [feature] prop:PinVertexGroupItem.operations_index -->
 <!-- [feature] op:object.add_pin_operation -->
 
 ```{figure} ../../images/pins/pin_hierarchy.svg
@@ -365,7 +368,7 @@ or the **Starting Frame**.
 | **Centroid**    | *(none)*                                           | Mean of the pinned vertex positions.                                                                               |
 | **Fixed**       | **Center** XYZ and **Pick from Selected**          | Fixed world position. In Edit Mode (else gray), **Pick from Selected** fills XYZ with the selection's world centroid. | <!-- [feature] op:object.pick_center_from_selected -->
 | **Max Towards** | **Direction** (XYZ)                                | Centroid of the pinned vertices furthest along **Direction**, at the **Start** frame. `(0, 0, 0)`: **Transfer** refuses, naming the pin. |
-| **Vertex**      | **Vertex Index** and an eyedropper                 | That vertex's position at **Transfer** or **Update Params on Remote**, then held there. | <!-- [feature] prop:PinOperation.spin_center_vertex --> <!-- [feature] prop:PinOperation.scale_center_vertex -->
+| **Vertex**      | **Vertex Index** and an eyedropper                 | That vertex's position at **Transfer** or **Update Params**, then held there. | <!-- [feature] prop:PinOperation.spin_center_vertex --> <!-- [feature] prop:PinOperation.scale_center_vertex -->
 
 For **Vertex** mode:
 

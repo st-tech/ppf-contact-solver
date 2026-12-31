@@ -26,6 +26,8 @@
 #      blank one.
 #   E. missing_field_is_empty: a server that predates the field leaves the
 #      tag empty, which is what makes the panel keep its raw-error path.
+#   F. detail_is_whole -- the report's detail line is drawn over as many
+#      labels as it needs; one label was cut with dots at "killed by SIGKILL".
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -143,6 +145,34 @@ try:
         legacy.crash_kind == "" and legacy.server_error == "some failure",
         {"crash_kind": legacy.crash_kind},
     )
+
+    # ----- F: the detail line wraps ------------------------------------
+    main_panel = __import__(pkg + ".ui.main_panel", fromlist=["x"])
+
+    class Layout:
+        def __init__(self, drawn):
+            self.drawn = drawn
+
+        def column(self, **_):
+            return self
+
+        def label(self, text="", **_):
+            self.drawn.append(text)
+
+    class Narrow:
+        region = type("Region", (), {"width": 300})()
+        preferences = bpy.context.preferences
+
+    detail = ("killed by SIGKILL (the run script exited 137); pid 90766 "
+              "stopped after frame 32. No signal record was written.")
+    drawn = []
+    main_panel._draw_crash(
+        Layout(drawn), Narrow(),
+        "The solver process was killed before it could report: " + detail,
+        "killed_externally")
+    record("F_detail_is_whole",
+           detail not in drawn and detail in " ".join(drawn),
+           {"drawn": drawn})
 
     log("checks=" + str(len(result["checks"])) + " done")
 except Exception as exc:

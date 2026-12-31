@@ -137,7 +137,7 @@ def test_the_copy_settle_tick_reports_a_pass_that_raised_and_runs_it_again(monke
         passes.append(1)
         if state["fail"]:
             raise RuntimeError("settle broke")
-    monkeypatch.setattr(registry, "settle_shared_uuids", settle)
+    monkeypatch.setattr(registry, "_tell_copies_apart", settle)
     try:
         assert registry._settle_tick() == registry._SETTLE_INTERVAL_S
         assert registry._settle_tick() == registry._SETTLE_INTERVAL_S
@@ -157,6 +157,6 @@ def test_the_copy_settle_tick_does_nothing_while_the_data_is_unchanged(monkeypat
     registry = load_addon_module("core.uuid_registry")
     passes = []
     monkeypatch.setattr(registry, "_data_key", lambda: registry._settled_key[0])
-    monkeypatch.setattr(registry, "settle_shared_uuids", lambda: passes.append(1))
+    monkeypatch.setattr(registry, "_tell_copies_apart", lambda: passes.append(1))
     assert registry._settle_tick() == registry._SETTLE_INTERVAL_S
     assert passes == []

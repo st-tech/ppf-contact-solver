@@ -132,3 +132,67 @@ def test_static_objects_at_rest_take_larger_cells():
     with_floor = choose(sheet(20), walls=floor)
     assert with_floor.cell == choose(sheet(20)).cell and with_floor.rule == "TRIANGLE"
     assert choose(NONE, walls=floor) is None
+
+
+def _by_one(corners, side, block, margin):
+    """The blocks near each triangle, one triangle after the other."""
+    found = set()
+    for t in corners:
+        low = np.floor((t.min(axis=0) - margin) / block)
+        high = np.floor((t.max(axis=0) + margin) / block)
+        if (high < 0).any() or (low >= side).any():
+            continue
+        low, high = np.maximum(low, 0).astype(np.int64), np.minimum(high, side - 1).astype(np.int64)
+        found |= set(fg._asked_by_one(t, low, high - low + 1, block, margin).tolist())
+    return np.array(sorted(found), dtype=np.int64)
+
+
+def test_many_small_triangles_find_the_blocks_each_of_them_does(monkeypatch):
+    # The first ones find most, and the rest is asked only where a block is missing.
+    monkeypatch.setattr(fg, "_SEEN_FIRST", 50)
+    rng = np.random.default_rng(3)
+    small = sheet(20) * 50.0 + 80.0
+    lone = small[:30] + rng.uniform(-60, 60, (30, 1, 3)).astype(np.float32)
+    large = rng.uniform(-20, 180, (5, 3, 3)).astype(np.float32)
+    for corners in (small, np.concatenate([small, lone, large]), np.concatenate([large, small[::-1], lone])):
+        got = fg._asked(corners, 16, 8.0, 4.0)
+        assert np.array_equal(got, _by_one(corners, 16, 8.0, 4.0))
+
+
+def test_the_blocks_looked_at_do_not_grow_with_the_triangles(monkeypatch):
+    # Every triangle looked at each block of its box: 0.1 s in the viewport's
+    # draw for a cloth of 100000 triangles that found 4000 blocks.
+    looked = [0]
+    real = fg._meets
+
+    def counted(corners, owner, *rest):
+        looked[0] += len(owner)
+        return real(corners, owner, *rest)
+
+    monkeypatch.setattr(fg, "_meets", counted)
+    counts = []
+    for n in (60, 180):
+        looked[0] = 0
+        fg.build(sheet(n), 0.02, 50_000_000)
+        counts.append(looked[0])
+    assert counts[1] < 3 * counts[0]
+
+
+def test_the_boxes_sorted_do_not_grow_with_the_triangles(monkeypatch):
+    # Neighbors in a mesh mostly share their box of blocks, and each triangle's
+    # was sorted.
+    sorted_ = [0]
+    real = np.lexsort
+
+    def counted(keys, *rest, **named):
+        sorted_[0] += len(keys[0])
+        return real(keys, *rest, **named)
+
+    monkeypatch.setattr(fg.np, "lexsort", counted)
+    counts = []
+    for n in (120, 480):
+        sorted_[0] = 0
+        fg._asked(sheet(n) * 100.0 + 128.0, 64, 8.0, 4.0)
+        counts.append(sorted_[0])
+    # 16 times the triangles; the runs of equal boxes grow with the rows.
+    assert 0 < counts[1] < 8 * counts[0]

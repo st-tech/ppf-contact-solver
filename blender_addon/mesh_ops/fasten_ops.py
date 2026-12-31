@@ -21,6 +21,7 @@
 
 import math
 import zlib
+from contextlib import contextmanager
 
 import bpy  # pyright: ignore
 import numpy as np
@@ -33,8 +34,12 @@ from mathutils.interpolate import poly_3d_calc  # pyright: ignore
 from ..core import edit_sync, fasten_across, selection
 from ..core import seam as seam_math
 from ..core.availability import refuse_when_unavailable
+from ..core.numpy_mesh_utils import edge_vertex_indices, loop_edge_indices, loop_vertex_indices
+from ..core.op_reports import told
 from ..core.pattern import corner_uvs, touches
 from ..core.selection import active_object
+from ..core.stepped import BUDGET, Job, Runner, drain, lent
+from ..core.stepped_op import SteppedOperator, history_moves
 from ..core.utils import FASTENED_MARK as MARK
 from ..core.utils import SIMULATED_TRIM_KEY as KEY
 from ..core.utils import FINISHED_VIEW_MARK, attach_modal
@@ -77,12 +82,37 @@ _HINTS = {
 
 def _fasten_nodes():
     """The one node group. A group of an older version is not reused."""
+    return drain(_fasten_nodes_steps())
+
+
+def _fasten_nodes_steps():
+    """Steps of :func:`_fasten_nodes`. The group is known by its mark once it is whole,
+    and one given up is taken away."""
     for group in bpy.data.node_groups:
         if group.get(MARK) == _VERSION and group.library is None:
             return group
+    moves = history_moves()
     n = finished_ops._Nodes(NAME)
     del n.group[FINISHED_VIEW_MARK]
+    try:
+        yield from _fill_nodes(n)
+    except BaseException:
+        if history_moves() == moves:            # else it is gone with an undo or another file
+            bpy.data.node_groups.remove(n.group)
+        raise
     n.group[MARK] = _VERSION
+    return n.group
+
+
+def _drop_unused_nodes():
+    """Take the node group away when nothing came to use it."""
+    for group in list(bpy.data.node_groups):
+        if group.get(MARK) == _VERSION and group.library is None and group.users == 0:
+            bpy.data.node_groups.remove(group)
+
+
+def _fill_nodes(n):
+    """Steps that put the nodes into the empty group *n*."""
     n.group.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     for name, kind in _INPUTS:
         socket = n.group.interface.new_socket(name, in_out="INPUT", socket_type=f"NodeSocket{kind}")
@@ -92,6 +122,7 @@ def _fasten_nodes():
         elif name == "Lift":
             socket.subtype = "DISTANCE"
         socket.hide_in_modifier = name not in ("At", "Lift", "Turn")
+    yield
     given = n.group.nodes.new("NodeGroupInput").outputs
     end = n.socket("OUTPUT")
 
@@ -144,7 +175,9 @@ def _fasten_nodes():
             # thread drawn flush with a pocket's edge stays on the pocket.
             deeper = n.times(n.add("ShaderNodeSeparateXYZ", [(0, given["Per Unit"])]).outputs[0], _FLUSH + 1e-6 * k)
             return vector_op("ADD", laid, n.out("ShaderNodeCombineXYZ", [(2, deeper)]))
+        yield
         parts.append(laid_out(given[f"Next {k}"], given[f"Next Pattern {k}"], place, given[f"Next Way {k}"]))
+    yield
     flat = n.add("GeometryNodeJoinGeometry").outputs[0].node
     for part in parts:
         n.group.links.new(part, flat.inputs[0])
@@ -222,6 +255,7 @@ def _fasten_nodes():
     to_self = n.add("FunctionNodeInvertMatrix", [("Matrix", itself.outputs["Transform"])]).outputs["Matrix"]
     whole = given["Geometry"]
 
+    yield
     # Rigid: a plate the size of the footprint, three rings of points, so that
     # a fold between its middle and its rim is felt too.
     def calc(operation, *values):
@@ -234,7 +268,9 @@ def _fasten_nodes():
     plate = n.out("GeometryNodeSetPosition", [("Geometry", plate), ("Position", n.out("ShaderNodeCombineXYZ", [
         (0, calc("MULTIPLY", spoke, calc("COSINE", angle))), (1, calc("MULTIPLY", spoke, calc("SINE", angle)))]))])
     offset = vector("ADD", given["Middle"], vector("MULTIPLY", n.out("GeometryNodeInputPosition"), given["Half Size"]))
+    yield
     place, way, _off = on_cloth(offset)
+    yield
     plate = n.store(plate, "x", n.out("ShaderNodeSeparateXYZ", [(0, n.out("GeometryNodeInputPosition"))]), "FLOAT", "POINT")
     plate = n.store(plate, "place", place, "FLOAT_VECTOR", "POINT")
     plate = n.store(plate, "way", way, "FLOAT_VECTOR", "POINT")
@@ -243,9 +279,11 @@ def _fasten_nodes():
     def over_plate(value, result, kind="FLOAT_VECTOR"):
         return n.add("GeometryNodeAttributeStatistic", [("Geometry", plate), ("Attribute", value)],
                      data_type=kind, domain="POINT").outputs[result]
+    yield
     up = vector("NORMALIZE", over_plate(n.named("way", "FLOAT_VECTOR"), "Mean"))
     along = over_plate(scaled(place, n.named("x", "FLOAT")), "Mean")
     centre, _way, _off = on_cloth((0.0, 0.0, 0.0))
+    yield
     # As a single value: the centre does not change over the plate.
     single = n.out("GeometryNodeSampleIndex", [
         ("Geometry", n.out("GeometryNodeMeshLine", [("Count", 1)])), ("Value", centre), ("Index", 0)],
@@ -261,6 +299,7 @@ def _fasten_nodes():
         ("Translation", vector("ADD", single, scaled(up, height))), ("Rotation", turn)])
     move = n.out("FunctionNodeMatrixMultiply", [(0, frame), (1, size)])
     move = n.out("FunctionNodeMatrixMultiply", [(0, to_self), (1, move)])
+    yield
     # Sewn on by hand: turned about its middle, and tilted, one side of it off the cloth.
     askew = n.add("ShaderNodeSeparateXYZ", [(0, scaled(given["Askew"], given["Handmade"]))]).outputs
     askance = n.out("ShaderNodeVectorRotate", [("Vector", n.out("GeometryNodeInputPosition")), ("Center", given["Middle"]), ("Angle", askew[0])],
@@ -273,11 +312,13 @@ def _fasten_nodes():
     rigid = n.out("GeometryNodeSetPosition", [("Geometry", whole), ("Position", n.out("FunctionNodeTransformPoint", [
         ("Vector", askance), ("Transform", move)]))])
 
+    yield
     # Bent: every point on its own. What hangs over the edge is left out.
     drawn = vector("ADD", n.out("GeometryNodeInputPosition"), scaled(n.named(BY_HAND, "FLOAT_VECTOR"), given["Handmade"]))
     drawn = n.out("FunctionNodeTransformPoint", [("Vector", drawn), ("Transform", size)])
     split = n.add("ShaderNodeSeparateXYZ", [(0, drawn)]).outputs
     place, way, off = on_cloth(n.out("ShaderNodeCombineXYZ", [(0, split[0]), (1, split[1])]), finished=True)
+    yield
     height = n.out("ShaderNodeMath", [(0, split[2]), (1, given["Lift"])], operation="ADD")
     place = n.out("FunctionNodeTransformPoint", [
         ("Vector", vector("ADD", place, scaled(way, height))), ("Transform", to_self)])
@@ -294,7 +335,6 @@ def _fasten_nodes():
     # Without the piece it is where it was made.
     done = n.out("GeometryNodeSwitch", [("Switch", there), ("False", whole), ("True", done)], input_type="GEOMETRY")
     n.group.links.new(done, end.inputs[0])
-    return n.group
 
 
 def modifier(obj):
@@ -370,6 +410,7 @@ def _pattern(scene, piece) -> tuple:
     """``(name, place of each face corner)`` of the pattern of *piece*: the UV
     map of its group, else the one that renders, else the piece itself when it
     is made flat."""
+    edit_sync.sync(piece)
     settings, mesh = seam_ops.pattern_settings(scene, piece), piece.data
     name = (settings[0] if settings else "") or finished_ops._render_uv(piece)
     if mesh.uv_layers.get(name) is not None:
@@ -377,9 +418,8 @@ def _pattern(scene, piece) -> tuple:
     flat = _laid_flat(piece) if not mesh.uv_layers else None
     if flat is None:
         raise ValueError(iface_("'{name}' has no UV map to say where on it. Unwrap it flat first").format(name=piece.name))
-    of = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("vertex_index", of)
-    return FLAT, flat[of].astype(np.float32)
+    with edit_sync.edited_mesh(piece) as mesh:
+        return FLAT, flat[loop_vertex_indices(mesh)].astype(np.float32)
 
 
 def pattern_name(scene, piece) -> str:
@@ -415,36 +455,134 @@ def _keep_flat(piece) -> None:
     mesh.update_tag()
 
 
+# What was read of each piece since the outermost :func:`reads_once`.
+_read: list = [None]
+
+
+@contextmanager
+def reads_once(kept=None):
+    """The mesh of a piece is read once inside this, for work that changes no piece. *kept* is
+    what was read before, and is added to."""
+    if _read[0] is not None:
+        yield
+        return
+    _read[0] = {} if kept is None else kept
+    try:
+        yield
+    finally:
+        _read[0] = None
+
+
+def read_once(piece, what, make):
+    """``make()``, kept as *what* of *piece* inside :func:`reads_once`."""
+    if _read[0] is None:
+        return make()
+    if (piece, what) not in _read[0]:
+        _read[0][piece, what] = make()
+    return _read[0][piece, what]
+
+
 def _triangles(scene, piece) -> tuple:
     """``(uv of each triangle's corners, places of them in the world, UV map)``
-    of the mesh of *piece*."""
-    if piece.type != "MESH" or not piece.data.polygons:
-        raise ValueError(f"'{piece.name}' has no faces to fasten to")
-    edit_sync.sync(piece)
+    of the mesh of *piece*. The arrays are not to be written to."""
+    return read_once(piece, "triangles", lambda: _triangles_now(scene, piece))
+
+
+def _triangles_now(scene, piece) -> tuple:
+    uv, name = _laid_triangles(scene, piece)
     mesh = piece.data
-    name, uv = _pattern(scene, piece)
-    mesh.calc_loop_triangles()
     co = np.empty(3 * len(mesh.vertices), dtype=np.float32)
-    corner, vertex = (np.empty(3 * len(mesh.loop_triangles), dtype=np.int32) for _ in range(2))
     mesh.vertices.foreach_get("co", co)
-    mesh.loop_triangles.foreach_get("loops", corner)
-    mesh.loop_triangles.foreach_get("vertices", vertex)
+    vertex = _triangle_corners(piece)[1]
     world = np.array(piece.matrix_world)
     co = co.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
-    return uv[corner.reshape(-1, 3)].astype(np.float64), co[vertex.reshape(-1, 3)].astype(np.float64), name
+    return uv, co[vertex].astype(np.float64), name
+
+
+def _laid_triangles(scene, piece) -> tuple:
+    """``(uv of each triangle's corners, UV map)`` of the mesh of *piece*."""
+    return read_once(piece, "laid", lambda: _laid_triangles_now(scene, piece))
+
+
+def _laid_triangles_now(scene, piece) -> tuple:
+    if piece.type != "MESH" or not piece.data.polygons:
+        raise ValueError(f"'{piece.name}' has no faces to fasten to")
+    name, uv = _pattern(scene, piece)
+    piece.data.calc_loop_triangles()
+    return uv[_triangle_corners(piece)[0]].astype(np.float64), name
+
+
+def _triangle_corners(piece) -> tuple:
+    """``(face corners, vertices)`` of each triangle of *piece*, which Blender has cut
+    into triangles (``calc_loop_triangles``)."""
+    return read_once(piece, "corners", lambda: _triangle_corners_now(piece))
+
+
+def _triangle_corners_now(piece) -> tuple:
+    mesh = piece.data
+    corner = np.empty(3 * len(mesh.loop_triangles), dtype=np.int32)
+    mesh.loop_triangles.foreach_get("loops", corner)
+    with edit_sync.edited_mesh(piece) as shown:
+        vertex = loop_vertex_indices(shown)[corner]
+    return corner.reshape(-1, 3), vertex.reshape(-1, 3)
+
+
+def ready_steps(scene, piece, *reads):
+    """Steps that do ahead what takes long of fastening something new to *piece*, so that the
+    fastening itself is one short step. It runs inside the block they return. *reads* are what
+    the caller reads of the piece itself, each a function that keeps it (:func:`read_once`)."""
+    side = yield from _outside_or_why(scene, piece)
+    yield
+    kept = {(piece, "outside"): side}
+    for read in (lambda: _triangles(scene, piece), lambda: pattern_per_meter(scene, piece), *reads):
+        with reads_once(kept):
+            try:
+                read()
+            except ValueError:                  # said by the fastening
+                break
+        yield
+    yield from _fasten_nodes_steps()
+    return _ready(kept)
+
+
+@contextmanager
+def _ready(kept):
+    try:
+        with reads_once(kept), lent():          # what fastens refuses to write under a run, this one too
+            yield
+    finally:
+        _drop_unused_nodes()                    # refused
 
 
 def _faces_outside(scene, piece) -> bool:
     """Whether the faces of *piece* look out of its garment. Those of a piece
     that is sewn to nothing do."""
+    out, why = read_once(piece, "outside", lambda: drain(_outside_or_why(scene, piece)))
+    if why is not None:
+        raise why
+    return out
+
+
+def _outside_or_why(scene, piece):
+    """Steps that give ``(_faces_outside, None)``, or ``(None, the ValueError it raises)``."""
+    try:
+        return (yield from _faces_outside_steps(scene, piece)), None
+    except ValueError as exc:
+        return None, exc
+
+
+def _faces_outside_steps(scene, piece):
+    """Steps of :func:`_faces_outside`."""
     names = finished_ops.sewn_garment(scene, [piece])
     if piece.name not in names:
         return True
-    seams = finished_ops._joined_seams(scene, set(names))
+    yield
+    seams = yield from finished_ops._joined_seams_steps(scene, set(names))
     if piece.name not in seams["objects"]:
         return True
     # The cloth goes on across a seam, but what is folded back there lies on the
     # rest, and its other side looks out.
+    yield
     turned = seams["turned"] ^ seams["folded_back"]
     return finished_ops._faces_out(list(seams["objects"].values()), turned) != (piece.name in turned)
 
@@ -509,8 +647,8 @@ def _spot(scene, vertex, piece) -> tuple:
     mesh = piece.data
     if not 0 <= vertex < len(mesh.vertices):
         raise ValueError(f"'{piece.name}' has no vertex {vertex}")
-    of = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("vertex_index", of)
+    with edit_sync.edited_mesh(piece) as shown:
+        of = loop_vertex_indices(shown)
     found = np.flatnonzero(of == vertex)
     if not len(found):
         raise ValueError(f"Vertex {vertex} of '{piece.name}' is on no face")
@@ -528,12 +666,17 @@ def _drawn_at(obj, uv) -> np.ndarray:
     return centres[np.argmin(np.linalg.norm(centres - middle, axis=1))]
 
 
-def pattern_per_meter(scene, piece) -> float:
-    """Lengths of the pattern of *piece* per meter of its cloth."""
+def pattern_per_meter(scene, piece, read=None) -> float:
+    """Lengths of the pattern of *piece* per meter of its cloth. *read* is what
+    :func:`_triangles` gives, for a caller that has it."""
+    return read_once(piece, "per meter", lambda: _per_meter_now(scene, piece, read))
+
+
+def _per_meter_now(scene, piece, read) -> float:
     settings = seam_ops.pattern_settings(scene, piece)
     if settings:
         return 1.0 / settings[1]
-    uv, co, _name = _triangles(scene, piece)
+    uv, co, _name = read or _triangles(scene, piece)
     sides = uv[:, 1:] - uv[:, :1]
     drawn = np.abs(sides[:, 0, 0] * sides[:, 1, 1] - sides[:, 0, 1] * sides[:, 1, 0]).sum()
     cloth = np.linalg.norm(np.cross(co[:, 1] - co[:, 0], co[:, 2] - co[:, 0]), axis=1).sum()
@@ -559,7 +702,7 @@ def _sewn_to(scene, piece):
             continue
         cuts = seam_ops._piece_arrays(scene, source)[1], seam_ops._piece_arrays(scene, target)[1]
         for seam in seams:
-            if finished_ops._folds_back(pair, seam):
+            if finished_ops._folds_back(pair.weld, seam):
                 continue
             a, b = seam["a"], seam["b"][::-1] if seam["reverse"] else seam["b"]
             if max(a) >= len(cuts[0]) or max(b) >= len(cuts[1]):
@@ -579,16 +722,15 @@ def _sewn_to(scene, piece):
 def _by_vertex(scene, piece):
     """``(pattern map, corners (T, 3, 2), place per vertex, way into the piece
     per vertex, pattern lengths per length of cloth)`` of *piece*."""
-    uv, co, name = _triangles(scene, piece)
-    corner = np.empty(3 * len(piece.data.loop_triangles), dtype=np.int32)
-    piece.data.loop_triangles.foreach_get("vertices", corner)
+    read = uv, _co, name = _triangles(scene, piece)
+    corner = _triangle_corners(piece)[1].ravel()
     place = np.zeros((len(piece.data.vertices), 2))
     place[corner] = uv.reshape(-1, 2)
     into, count = np.zeros_like(place), np.zeros(len(place))
     np.add.at(into, corner, np.repeat(uv.mean(axis=1), 3, axis=0))
     np.add.at(count, corner, 1.0)
     into = into / np.maximum(count, 1.0)[:, None] - place
-    return name, uv, place, into, pattern_per_meter(scene, piece)
+    return name, uv, place, into, pattern_per_meter(scene, piece, read)
 
 
 def _winding(tri) -> bool:
@@ -600,13 +742,10 @@ def _winding(tri) -> bool:
 def _within(piece, side) -> bool:
     """Whether the points *side* of *piece* are sewn away from its edge, as those
     under a patch are."""
-    mesh = piece.data
-    edges = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", edges)
-    corner = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("edge_index", corner)
-    rim = np.zeros(len(mesh.vertices), dtype=bool)
-    rim[edges.reshape(-1, 2)[np.bincount(corner, minlength=len(mesh.edges)) == 1]] = True
+    with edit_sync.edited_mesh(piece) as mesh:
+        edges, corner = edge_vertex_indices(mesh), loop_edge_indices(mesh)
+    rim = np.zeros(len(piece.data.vertices), dtype=bool)
+    rim[edges[np.bincount(corner, minlength=len(edges)) == 1]] = True
     return 2 * sum(bool(rim[i] and rim[j]) for i, j, _w in side) < len(side)
 
 
@@ -682,7 +821,7 @@ def fasten(scene, obj, piece, at=None, lift=None, turn=None, inside=None, bend=N
         drawn = True
     if drawn and not bends:
         raise ValueError("Say where on the piece. Only an object that bends can be drawn on the pattern itself")
-    uv, _co, name = _triangles(scene, piece)
+    read = uv, _co, name = _triangles(scene, piece)
     vertex = isinstance(at, (int, np.integer))
     if drawn:
         at = _drawn_at(obj, uv)
@@ -697,7 +836,7 @@ def fasten(scene, obj, piece, at=None, lift=None, turn=None, inside=None, bend=N
     face = int(np.argmax(within))
     if within[face] < -1e-3:
         raise ValueError(f"({spot[0]:g}, {spot[1]:g}) is not on the pattern of '{piece.name}'")
-    per_unit = pattern_per_meter(scene, piece)
+    per_unit = pattern_per_meter(scene, piece, read)
     mod = modifier(obj)
     if mod is not None and mod.node_group.get(MARK) != _VERSION:
         mod = _renew(obj)
@@ -895,13 +1034,37 @@ def cloth_under(context, obj, origin, direction):
     return None if met is None else met[:3]
 
 
+def _near_ray(origin, direction) -> set:
+    """The objects whose bounding sphere, a little wider than it is, a ray from
+    *origin* touches. A mesh outside it cannot be met. Read for all objects at
+    once: to ask each one takes longer than the ray does."""
+    objects = bpy.data.objects
+    boxes, places = np.empty(24 * len(objects), dtype=np.float32), np.empty(16 * len(objects), dtype=np.float32)
+    objects.foreach_get("bound_box", boxes)
+    objects.foreach_get("matrix_world", places)
+    boxes, places = boxes.reshape(-1, 8, 3).astype(np.float64), places.reshape(-1, 4, 4).astype(np.float64)
+    corners = boxes @ places[:, :3, :3] + places[:, 3:, :3]     # Blender lists a matrix by columns
+    middle = corners.mean(axis=1)
+    radius = np.linalg.norm(corners - middle[:, None], axis=2).max(axis=1)
+    way = np.array(direction, dtype=np.float64)
+    way /= np.linalg.norm(way)
+    off = middle - np.array(origin, dtype=np.float64)
+    along = off @ way
+    aside = np.linalg.norm(off - along[:, None] * way, axis=1)
+    reach = 1.01 * radius + 1e-5 * (np.linalg.norm(off, axis=1) + np.linalg.norm(middle, axis=1))
+    # A box of no size may be one Blender does not know.
+    near = (aside <= reach) & (along >= -reach) | (radius == 0.0)
+    return {obj for obj, is_near in zip(objects, near.tolist()) if is_near}
+
+
 def cloth_met(context, wanted, origin, direction):
     """:func:`cloth_under` among the pieces *wanted* names, with the place and
     the way the faces look there, in the world."""
     graph = context.evaluated_depsgraph_get()
     best = None
+    near = _near_ray(origin, direction)
     for piece in context.visible_objects:
-        if (piece.type != "MESH" or not wanted(piece) or piece.get(FINISHED_VIEW_MARK) or modifier(piece) is not None
+        if (piece not in near or piece.type != "MESH" or not wanted(piece) or piece.get(FINISHED_VIEW_MARK) or modifier(piece) is not None
                 or not piece.data.polygons):
             continue
         shown = piece.evaluated_get(graph)
@@ -954,6 +1117,8 @@ class OBJECT_OT_TailorFasten(Operator):
     bl_label = "Fasten"
     bl_options = {"UNDO"}
 
+    _nodes = None       # the run that makes the node group
+
     @classmethod
     def poll(cls, context):
         if not can_be_fastened(context.scene, active_object(context)):
@@ -972,7 +1137,10 @@ class OBJECT_OT_TailorFasten(Operator):
         self._had_pattern = {o for o in context.visible_objects if o.type == "MESH" and FLAT in o.data.attributes}
         self._was = snapshot(self._obj)
         self._window, self._workspace = context.window, context.workspace
-        self._timer = attach_modal(self, context, 0.5)
+        # At the first use the node group takes long to make, which the first move of the
+        # pointer would wait for.
+        self._nodes, self._history = Runner(_fasten_nodes_steps(), Job(self.bl_label)), history_moves()
+        self._timer = attach_modal(self, context, 0.5 if self._nodes.advance(0.0)[0] else 0.01)
         self._window.cursor_modal_set("EYEDROPPER")
         self._workspace.status_text_set(iface_(_HOW))
         highlight.show(self._area)
@@ -989,7 +1157,16 @@ class OBJECT_OT_TailorFasten(Operator):
         self.report({"ERROR"}, iface_("Click a place on the cloth"))
         return {"CANCELLED"}
 
+    def _make_nodes(self, budget=BUDGET) -> bool:
+        """A slice of the node group. True when it is whole."""
+        if history_moves() != self._history:
+            raise ReferenceError("an undo took the unfinished node group")
+        return self._nodes.advance(budget)[0]
+
     def _leave(self):
+        if self._nodes is not None:
+            self._nodes.cancel()
+            _drop_unused_nodes()
         bpy.context.window_manager.event_timer_remove(self._timer)
         self._window.cursor_modal_restore()
         self._workspace.status_text_set(None)
@@ -1024,6 +1201,13 @@ class OBJECT_OT_TailorFasten(Operator):
         self._show_outline(context, found[0])
         return True
 
+    def _hover(self, context, event):
+        try:
+            self._follow(context, event)
+            self._workspace.status_text_set(iface_(_HOW))
+        except ValueError as exc:
+            self._workspace.status_text_set(iface_(str(exc)))
+
     def _beside(self, event):
         """Whether the pointer is off the 3D view: over its sidebar, toolbar
         or header, or in another editor."""
@@ -1043,18 +1227,23 @@ class OBJECT_OT_TailorFasten(Operator):
                 self._leave()
                 self._put_back(context)
                 return {"CANCELLED", "PASS_THROUGH"}
+            making = self._nodes is not None and self._nodes.running
+            if event.type == "TIMER" and making and self._make_nodes():
+                context.window_manager.event_timer_remove(self._timer)
+                self._timer = context.window_manager.event_timer_add(0.5, window=self._window)
+                if not self._beside(event):
+                    self._hover(context, event)
             if event.type == "MOUSEMOVE":
-                try:
-                    self._follow(context, event)
-                    self._workspace.status_text_set(iface_(_HOW))
-                except ValueError as exc:
-                    self._workspace.status_text_set(iface_(str(exc)))
+                if not making:
+                    self._hover(context, event)
                 return {"RUNNING_MODAL"}
             if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
                 self._leave()
                 self._put_back(context)
                 return {"CANCELLED"}
             if event.type == "LEFTMOUSE" and event.value == "PRESS":
+                if making:
+                    self._make_nodes(math.inf)
                 if self._follow(context, event):
                     self._leave()
                     return {"FINISHED"}
@@ -1120,7 +1309,7 @@ class OBJECT_OT_TailorFastenBend(Operator):
 # [node] fasten.simulate, fasten.material, fasten.tacks, fasten.keep_place
 # [feature] op:object.tailor_fasten_simulate
 @refuse_when_unavailable
-class OBJECT_OT_TailorFastenSimulate(Operator):
+class OBJECT_OT_TailorFastenSimulate(SteppedOperator, Operator):
     """Make the fastened object a rigid body sewn to its cloth, so that it moves with its own weight and touches every layer. Press again to draw it on the cloth only"""
 
     bl_idname = "object.tailor_fasten_simulate"
@@ -1143,18 +1332,24 @@ class OBJECT_OT_TailorFastenSimulate(Operator):
         return (obj is not None and obj.type == "MESH" and (KEY in obj or modifier(obj) is not None)
                 and seam_ops._poll(cls))
 
-    def execute(self, context):
+    def steps(self, context, job):
         from . import trim_ops
 
         obj = active_object(context)
         try:
             if KEY in obj and not self.options.is_repeat:
-                trim_ops.stop(context.scene, obj)
+                piece = trim_ops.fastened_before(obj)
+                ready = lent() if piece is None else (yield from ready_steps(context.scene, piece))
+                with ready:
+                    trim_ops.stop(context.scene, obj)
             else:
-                trim_ops.start(context.scene, obj, material=self.material, tacks=self.tacks,
-                               keep_place=self.keep_place)
+                piece = setting(obj, "Piece") if modifier(obj) is not None and not self.keep_place else None
+                ready = lent() if piece is None else (yield from ready_steps(context.scene, piece))
+                with ready:
+                    trim_ops.start(context.scene, obj, material=self.material, tacks=self.tacks,
+                                   keep_place=self.keep_place)
         except ValueError as exc:
-            self.report({"ERROR"}, str(exc))
+            told(self).report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         return {"FINISHED"}
 

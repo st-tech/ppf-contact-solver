@@ -269,7 +269,7 @@ try:
         def column(self, **_k):
             return _Layout(self.log)
 
-        def label(self, text="", icon="NONE"):
+        def label(self, text="", icon="NONE", **_k):
             self.log.append(("label", text, icon))
 
         def prop(self, _data, attr, **_k):
@@ -354,7 +354,7 @@ try:
 
     # --- K: a file saved with the retired checkboxes migrates ---
     # Written as the raw ID-properties an older .blend carries.
-    mig = __import__(pkg + ".core.migrate_renames",
+    mig = __import__(pkg + ".core.compat.scene_renames",
                      fromlist=["migrate_bend_rest_reference"])
     grp.bend_rest_angle_source = "FLAT"
     grp["bend_rest_from_reference"] = 1

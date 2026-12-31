@@ -9,6 +9,7 @@
 //! The kept vertices close up in order, so the rod, shell and interior ranges
 //! stay contiguous, as in the weld the frontend makes before a run.
 
+use crate::union_find;
 use crate::driver::friction_memory::{FrictionMemoryState, CONE_FLOATS, MEMORY_FLOATS};
 
 // The kinds of contact in the first word of a friction key, as
@@ -34,27 +35,17 @@ pub struct Join {
     pub count: usize,
 }
 
-fn root(parent: &mut [u32], mut v: u32) -> u32 {
-    while parent[v as usize] != v {
-        parent[v as usize] = parent[parent[v as usize] as usize];
-        v = parent[v as usize];
-    }
-    v
-}
-
 impl Join {
     /// Join the two vertices of every pair among `vertices` of them.
     pub fn new(vertices: usize, pairs: &[[u32; 2]]) -> Self {
-        let mut parent: Vec<u32> = (0..vertices as u32).collect();
+        let mut parent = union_find::new(vertices);
         for &[a, b] in pairs {
-            let (a, b) = (root(&mut parent, a), root(&mut parent, b));
-            // The smallest member names its class.
-            parent[a.max(b) as usize] = a.min(b);
+            union_find::union(&mut parent, a, b);
         }
         let mut new_of = vec![0u32; vertices];
         let mut count = 0;
         for v in 0..vertices as u32 {
-            let first = root(&mut parent, v);
+            let first = union_find::root(&mut parent, v);
             new_of[v as usize] = if first == v {
                 count += 1;
                 count - 1
@@ -146,17 +137,16 @@ pub fn closed(x: &[f32], faces: &[[u32; 3]], rows: &[(usize, [u32; 2])]) -> Vec<
 /// loses a corner, no two triangles become one, and no edge of a joined seam
 /// gets a third triangle. The others stay stitches.
 pub fn joinable(vertices: usize, faces: &[[u32; 3]], held: &[bool], pairs: &[[u32; 2]]) -> Vec<usize> {
-    let mut parent: Vec<u32> = (0..vertices as u32).collect();
+    let mut parent = union_find::new(vertices);
     let mut held = held.to_vec();
     let mut kept: Vec<usize> = Vec::new();
     for (k, &[a, b]) in pairs.iter().enumerate() {
-        let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+        let (a, b) = (union_find::root(&mut parent, a), union_find::root(&mut parent, b));
         if a != b && held[a as usize] && held[b as usize] {
             continue;
         }
-        let (low, high) = (a.min(b), a.max(b));
-        parent[high as usize] = low;
-        held[low as usize] |= held[high as usize];
+        union_find::union(&mut parent, a, b);
+        held[a.min(b) as usize] |= held[a.max(b) as usize];
         kept.push(k);
     }
     // Every round leaves out the pairs of the classes at fault, and only a

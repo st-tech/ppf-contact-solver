@@ -25,16 +25,17 @@ import os
 
 import bpy  # pyright: ignore
 
-# Register each entry under both the default context and the operator
-# context. Operator bl_label / bl_description are looked up by Blender under
+# Register each entry under the default, the operator and the node tree
+# context. A node's header is looked up under the "NodeTree" context. Operator bl_label / bl_description are looked up by Blender under
 # the "Operator" context, while panels, property names/descriptions, layout
 # labels, and our runtime pgettext_iface() calls use the default "*" context.
-# Registering under both guarantees a hit regardless of which surface the
-# string came from, and costs only a second dict entry per message.
+# Registering under all three guarantees a hit regardless of which surface the
+# string came from, and costs only two more dict entries per message.
 # Read when the catalogs are built, not at import: every module imports this
 # package for its translators (``i18n.text``), some on a plain interpreter.
 def _contexts():
-    return ("*", bpy.app.translations.contexts.operator_default)
+    contexts = bpy.app.translations.contexts
+    return ("*", contexts.operator_default, contexts.id_nodetree)
 
 
 _HERE = os.path.dirname(__file__)

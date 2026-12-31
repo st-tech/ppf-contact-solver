@@ -232,38 +232,6 @@ if exist "%MINGIT_DIR%\cmd\git.exe" (
     )
 )
 
-REM ============================================================
-REM Download Eigen if not present (the CUDA build only)
-REM ============================================================
-REM Eigen extracts to a directory whose name matches the archive stem
-for %%I in ("%FILE_EIGEN%") do set EIGEN_STEM=%%~nI
-if "!HAS_CUDA!"=="1" (
-    if not exist "%DEPS%\%EIGEN_STEM%" (
-        echo [0/3] Downloading Eigen...
-        if not exist "%DOWNLOADS%" mkdir "%DOWNLOADS%"
-        if not exist "%DEPS%" mkdir "%DEPS%"
-
-        set "EIGEN_ZIP=%DOWNLOADS%\%FILE_EIGEN%"
-
-        if not exist "!EIGEN_ZIP!" (
-            curl.exe -fL -o "!EIGEN_ZIP!" "%URL_EIGEN%"
-            if errorlevel 1 (
-                echo ERROR: Failed to download Eigen
-                exit /b 1
-            )
-        )
-
-        echo Extracting Eigen...
-        powershell -Command "Expand-Archive -Path '!EIGEN_ZIP!' -DestinationPath '%DEPS%' -Force"
-        if errorlevel 1 (
-            echo ERROR: Failed to extract Eigen
-            exit /b 1
-        )
-        echo   [DONE] Eigen ready
-        echo.
-    )
-)
-
 REM Setup portable MSVC environment (required)
 set MSVC_DIR=%BUILD_WIN%\msvc
 echo [clock !TIME!] Visual Studio environment

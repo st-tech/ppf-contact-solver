@@ -16,6 +16,7 @@ from bpy.types import Operator  # pyright: ignore
 from ..core.async_op import AsyncOperator
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
+from ..core import remote_builds
 from ..core.module import module_exists
 from ..core.ssh_command import parse_ssh_command
 from ..core.utils import (
@@ -418,6 +419,9 @@ class REMOTE_OT_Connect(Operator):
         # otherwise be misread as a cancellation since is_connecting() is False.
         if com.is_connected():
             self._connection_established = True
+            warning = remote_builds.server_warning()
+            if warning:
+                self.report({"WARNING"}, warning)
             self._detach_timer(context)
             redraw_all_areas(context)
             return {"FINISHED"}
@@ -556,7 +560,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
     """Start the remote server process."""
 
     bl_idname = "ssh.start_server"
-    bl_label = "Start Server on Remote"
+    bl_label = "Start Server"
 
     timeout: float = 60.0
     auto_redraw: bool = True
@@ -644,7 +648,7 @@ class REMOTE_OT_StopServer(AsyncOperator):
     """Stop the remote server process."""
 
     bl_idname = "ssh.stop_server"
-    bl_label = "Stop Server on Remote"
+    bl_label = "Stop Server"
 
     timeout: float = 60.0
     auto_redraw: bool = True
@@ -826,7 +830,7 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
       still holds the port, where Stop Server is unreachable.
     - Connected, any server type: the kill goes through the live backend on
       the worker thread (``KillServerRequested``, the same effect Stop Server
-      on Remote runs), and the state is left the way Stop Server leaves it:
+        runs), and the state is left the way Stop Server leaves it:
       connected to the host, server stopped, Start Server next.
 
     A remote type with no connection has no transport to act through, so

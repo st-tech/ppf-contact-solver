@@ -583,27 +583,36 @@ def test_start_server_refuses_to_attach_to_the_other_build(
 
 
 @pytest.mark.parametrize(
-    "gpu,cpu,selected,is_open",
+    "gpu,cpu,selected,gpu_open,cpu_open",
     [
-        (True, True, "GPU", True),
-        (True, True, "CPU", True),
-        (False, True, "GPU", True),
-        (False, True, "CPU", False),
-        (True, False, "CPU", True),
-        (True, False, "GPU", False),
+        (True, True, "GPU", True, True),
+        (True, True, "CPU", True, True),
+        (False, True, "GPU", True, True),
+        (False, True, "CPU", False, True),
+        (True, False, "CPU", True, True),
+        (True, False, "GPU", True, False),
+        (False, False, "GPU", True, True),
     ],
 )
-def test_the_selector_is_open_exactly_when_there_is_something_to_change(
-    conn, gpu, cpu, selected, is_open
+def test_each_device_button_is_open_when_it_has_something_to_say(
+    conn, gpu, cpu, selected, gpu_open, cpu_open
 ):
-    """Open with both builds, or while the selection names the absent one.
+    """A button is open for a build the root holds, and for the selection.
 
-    A CPU-only folder starts on GPU, the property's default. A selector locked
-    there offers nothing Connect can run; one left open on the build that IS
-    there would let the artist move off it onto nothing.
+    A CPU-only folder starts on GPU, the property's default: CPU must be open.
     """
     have = {conn.DEVICE_GPU: gpu, conn.DEVICE_CPU: cpu}
-    assert conn.native_device_choice_open(have, selected) is is_open
+    assert conn.native_device_button_open(have, selected, conn.DEVICE_GPU) is gpu_open
+    assert conn.native_device_button_open(have, selected, conn.DEVICE_CPU) is cpu_open
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+@pytest.mark.parametrize("cpu", [False, True])
+@pytest.mark.parametrize("clicked", ["GPU", "CPU"])
+def test_choosing_a_device_never_disables_the_button_clicked(conn, gpu, cpu, clicked):
+    """Blender keeps the clicked button active; disabling it freezes the sidebar."""
+    have = {conn.DEVICE_GPU: gpu, conn.DEVICE_CPU: cpu}
+    assert conn.native_device_button_open(have, clicked, clicked)
 
 
 @pytest.mark.parametrize("native", NATIVES)

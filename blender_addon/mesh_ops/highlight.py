@@ -12,6 +12,7 @@ import numpy as np
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 
 from ..core import finished
+from ..core.numpy_mesh_utils import unique_pairs
 from .finished_ops import _mesh_arrays
 
 PIECE, SHAPE = (0.25, 0.80, 1.0, 0.9), (1.0, 0.85, 0.2, 1.0)
@@ -74,7 +75,7 @@ def _silhouette(graph, obj, sight) -> np.ndarray:
     way = (a + b + c) / 3.0 - eye[:3, 3] if sight.is_perspective else -eye[:3, 2]
     front = (np.cross(b - a, c - a) * way).sum(axis=1) < 0.0
     sides = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
-    edges, at, count = np.unique(sides, axis=0, return_inverse=True, return_counts=True)
+    edges, at, count = unique_pairs(sides, return_inverse=True, return_counts=True)
     facing = np.bincount(at.ravel(), weights=np.tile(front, 3), minlength=len(edges))
     return points[edges[(count == 1) | (facing == 1)]].reshape(-1, 3)
 

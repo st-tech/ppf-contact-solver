@@ -11,11 +11,13 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import re
 import struct
 import time
 import uuid as _uuid
 
 import bpy  # pyright: ignore
+import numpy as np
 
 _OBJ_UUID_KEY = "_solver_uuid"
 
@@ -189,7 +191,7 @@ def _names_records_hold(uids: "set[str]") -> "dict[str, set[str]]":
     return found
 
 
-def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
+def _rewrite_uids(pg, mapping: dict, changed: set) -> None:
     """Replace each UUID *old* of *mapping* (old -> (new, new_name)) by its
     *new* in every string of the property group *pg* and the groups nested
     in it, and give each record that named the object by *old* the display
@@ -201,6 +203,33 @@ def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
     for every copy of a scene: a walk per copy made a Full Copy of a scene
     of n objects cost n walks of n records.
     """
+    _rewrite_uids_in(pg, mapping, _held_uuids(mapping), changed, 0)
+
+
+# A UUID as ``uuid4`` writes it, also where one overlaps another.
+_UUID_TEXT = re.compile(
+    r"(?=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))")
+
+
+def _held_uuids(mapping: dict):
+    """A function giving the keys of *mapping* a text contains, in the order
+    of *mapping*. Trying each key on each text cost keys times texts."""
+    order = {old: i for i, old in enumerate(mapping)}
+    others = [old for old in mapping if len(old) != 36 or not _UUID_TEXT.match(old)]
+    shortest = min(map(len, mapping))
+
+    def held(text: str) -> list:
+        if len(text) <= shortest:
+            return []
+        found = {uid for uid in _UUID_TEXT.findall(text) if uid in order}
+        found.update(old for old in others if old in text)
+        return sorted(found, key=order.__getitem__)
+
+    return held
+
+
+def _rewrite_uids_in(pg, mapping: dict, held, changed: set, depth: int) -> None:
+    """:func:`_rewrite_uids`, *held* being its ``_held_uuids``."""
     from ..models.groups import (
         decode_vertex_group_identifier,
         encode_vertex_group_identifier,
@@ -208,7 +237,6 @@ def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
 
     if depth > 8:
         return
-    shortest = min(len(old) for old in mapping)
     props = {prop.identifier: prop for prop in pg.bl_rna.properties}
     for ident, prop in props.items():
         if ident == "rna_type":
@@ -217,12 +245,10 @@ def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
             value = getattr(pg, ident)
             hit = mapping.get(value)
             if hit is None:
-                if len(value) <= shortest:
-                    continue
                 rewritten = value
-                for old, (new, _) in mapping.items():
+                for old in held(value):
                     if old in rewritten:
-                        rewritten = rewritten.replace(old, new)
+                        rewritten = rewritten.replace(old, mapping[old][0])
                         changed.add(old)
                 if rewritten != value:
                     setattr(pg, ident, rewritten)
@@ -243,11 +269,11 @@ def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
         elif prop.type == "POINTER":
             child = getattr(pg, ident)
             if isinstance(child, bpy.types.PropertyGroup):
-                _rewrite_uids(child, mapping, changed, depth + 1)
+                _rewrite_uids_in(child, mapping, held, changed, depth + 1)
         elif prop.type == "COLLECTION":
             for item in getattr(pg, ident):
                 if isinstance(item, bpy.types.PropertyGroup):
-                    _rewrite_uids(item, mapping, changed, depth + 1)
+                    _rewrite_uids_in(item, mapping, held, changed, depth + 1)
 
 
 def _hand_over_copies(pairs: list) -> set:
@@ -328,6 +354,29 @@ def adopt_copy_in_scenes(copy: bpy.types.Object, owner: bpy.types.Object,
     return copy.as_pointer() in _hand_over_copies([(copy, owner, uid, new_uid)])
 
 
+def _drop_copied_tints(pairs: list) -> None:
+    """Give a copy of a group's member back the default viewport color.
+
+    Shift+D, Alt+D, copy and paste and Separate hand the member's group tint
+    to the new object, which is in no group: it read as simulated while the
+    solver never saw it. *pairs* is ``(copy, owner, uid)`` for copies no
+    scene was handed to. A color that is not the member's is the user's own.
+    """
+    from ..models.groups import has_addon_data, iterate_active_object_groups
+
+    if not pairs:
+        return
+    members = {
+        assigned.uuid
+        for scene in bpy.data.scenes if has_addon_data(scene)
+        for group in iterate_active_object_groups(scene)
+        for assigned in group.assigned_objects
+    }
+    for copy, owner, uid in pairs:
+        if uid in members and tuple(copy.color) == tuple(owner.color):
+            copy.color = (1.0, 1.0, 1.0, 1.0)
+
+
 def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
     """Get or assign a stable UUID for a Blender object.
 
@@ -361,12 +410,20 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
         # Gather every object currently carrying this UUID. A duplicate
         # (e.g. produced by duplicate-obj) copies the custom property, so
         # more than one object may share it; handle >2-way collisions too.
-        objs = [
-            o for o in bpy.data.objects
-            if str(o.get(_OBJ_UUID_KEY, "")) == uid
-        ]
+        # The walk warms the cache for every UUID on one object: a script in
+        # a background Blender, where no settle pass runs, asks about each
+        # object of a file it just opened, and a walk each grew with the
+        # square of the file.
+        carriers: dict = {}
+        for o in bpy.data.objects:
+            held = o.get(_OBJ_UUID_KEY)
+            if held:
+                carriers.setdefault(str(held), []).append(o)
+        for held, owners in carriers.items():
+            if len(owners) == 1:
+                _cache[held] = owners[0].name
+        objs = carriers.get(uid, [])
         if len(objs) <= 1:
-            # Warm the cache so the next lookup for this object is O(1).
             _cache[uid] = obj.name
             return uid
         # Decide who keeps the UUID using the same policy as the depsgraph
@@ -385,7 +442,8 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
             other[_OBJ_UUID_KEY] = new_uid
             _index.objects = None
             _cache[new_uid] = other.name
-            adopt_copy_in_scenes(other, owner, uid, new_uid)
+            if not adopt_copy_in_scenes(other, owner, uid, new_uid):
+                _drop_copied_tints([(other, owner, uid)])
             # If the object we were handed is itself a non-owner, return
             # its NEW UUID rather than the original.
             if other is obj:
@@ -410,8 +468,11 @@ def get_object_uuid(obj: bpy.types.Object) -> str:
 _cache: dict[str, str] = {}  # uuid -> object name (lazy, warm)
 
 
-# Marks a UUID several objects of this file carry: asked the slow way.
-_SHARED = object()
+class _Shared(list):
+    """The objects of this file that carry one UUID, in Blender's order: a
+    copy the settle pass has not told apart yet."""
+
+
 class _ObjectIndex:
     """What the open ``object_index`` blocks share, and how many ``settled``
     blocks are open. Empty outside them, so there is nothing of a file here
@@ -465,6 +526,21 @@ def index_memo(key, build):
     return found
 
 
+def object_named(name: str) -> "bpy.types.Object | None":
+    """``bpy.data.objects.get(name)``, from one walk of the file while an
+    ``object_index`` block is open: that lookup walks the object list."""
+    if not _index.depth:
+        return bpy.data.objects.get(name)
+    return index_memo("objects by name", _first_by_name).get(name)
+
+
+def _first_by_name() -> dict:
+    found: dict = {}
+    for obj in bpy.data.objects:
+        found.setdefault(obj.name, obj)
+    return found
+
+
 def with_object_index(fn):
     """Run *fn*, a function taking the arguments it is given, inside
     ``object_index``. For draw methods and poll functions."""
@@ -488,13 +564,14 @@ def _indexed_objects() -> dict:
             held = found.get(uid)
             if held is None:
                 found[uid] = obj
-            elif held is not _SHARED:
+            elif obj.library is None:
                 # An object of this file before a linked one, as below.
-                if held.library is not None:
-                    if obj.library is None:
-                        found[uid] = obj
-                elif obj.library is None:
-                    found[uid] = _SHARED
+                if isinstance(held, _Shared):
+                    held.append(obj)
+                elif held.library is not None:
+                    found[uid] = obj
+                else:
+                    found[uid] = _Shared((held, obj))
         _index.objects = found
     return found
 
@@ -505,8 +582,14 @@ def get_object_by_uuid(uid: str) -> "bpy.types.Object | None":
         raise ValueError("get_object_by_uuid called with empty/None UUID")
     if _index.depth:
         obj = _indexed_objects().get(uid)
-        if obj is not _SHARED:
+        if not isinstance(obj, _Shared):
             return obj
+        # The one the cache names, else the first, as below. Asking Blender by
+        # name walks the object list, once for each object after a Full Copy.
+        name = _cache.get(uid)
+        obj = next((one for one in obj if one.name == name), obj[0])
+        _cache[uid] = obj.name
+        return obj
     # Try cache
     name = _cache.get(uid)
     if name:
@@ -533,7 +616,7 @@ def resolve_assigned(assigned) -> "bpy.types.Object | None":
     """Resolve an AssignedObject by UUID.
 
     Syncs display-cache names if the object was renamed.
-    Auto-migration at load_post (core.migrate.migrate_legacy_data) populates
+    Auto-migration at load_post (core.compat.scene_identifiers) populates
     UUIDs on every AssignedObject before this is reached — a missing UUID
     here means the record was never migrated (e.g. programmatic insertion
     without going through the proper API), and we return None to surface
@@ -612,6 +695,14 @@ def _sync_names(names: "dict[str, str]"):
         pass
 
 
+@functools.cache
+def _pin_name_decoder():
+    # ``models.groups`` needs this module first, and an import statement for
+    # each pin of a redraw is a good part of looking the pin up.
+    from ..models.groups import decode_vertex_group_identifier
+    return decode_vertex_group_identifier
+
+
 def resolve_pin(pin_item) -> "bpy.types.Object | None":
     """Resolve a PinVertexGroupItem's object by UUID, syncing stale names."""
     uid = getattr(pin_item, "object_uuid", "")
@@ -625,10 +716,11 @@ def resolve_pin(pin_item) -> "bpy.types.Object | None":
         return None
     # Sync stale pin identifier for object and vertex group renames
     try:
-        from ..models.groups import decode_vertex_group_identifier
-        obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
+        obj_name, vg_name = _pin_name_decoder()(pin_item.name)
         if obj_name and vg_name:
             updated_obj = obj_name != obj.name
+            if not updated_obj and _vg_slot_exists(obj, vg_name):
+                return obj  # nearly every pin of every draw and tool call
             # Resolve VG rename via content hash
             stored_hash = int(pin_item.vg_hash) if pin_item.vg_hash else 0
             old_vg_name = vg_name
@@ -710,11 +802,11 @@ def _get_vg_indices(obj: bpy.types.Object, vg_name: str) -> list[int]:
     return sorted(indices)
 
 
-def _hash_indices(indices: list[int]) -> int:
+def hash_indices(indices: list[int]) -> int:
     """Compute a 64-bit blake2b hash from sorted vertex indices."""
     if not indices:
         return 0
-    data = struct.pack(f"<{len(indices)}I", *sorted(indices))
+    data = np.sort(np.array(indices, dtype="<u4")).tobytes()
     digest = hashlib.blake2b(data, digest_size=8).digest()
     return struct.unpack("<Q", digest)[0]
 
@@ -731,11 +823,11 @@ def _get_curve_pin_indices(obj: bpy.types.Object, vg_name: str) -> list[int]:
 def compute_vg_hash(obj: bpy.types.Object, vg_name: str) -> int:
     """Compute a 64-bit content hash from vertex/pin indices."""
     if obj.type == "CURVE":
-        return _hash_indices(_get_curve_pin_indices(obj, vg_name))
+        return hash_indices(_get_curve_pin_indices(obj, vg_name))
     if obj.type == "CURVES":
         from .hair_curves import pin_indices
-        return _hash_indices(pin_indices(obj, vg_name))
-    return _hash_indices(_get_vg_indices(obj, vg_name))
+        return hash_indices(pin_indices(obj, vg_name))
+    return hash_indices(_get_vg_indices(obj, vg_name))
 
 
 def _iter_vg_candidates(obj: bpy.types.Object):
@@ -752,16 +844,16 @@ def _iter_vg_candidates(obj: bpy.types.Object):
                     if not found or found[-1] != index:
                         found.append(index)
         for vg in obj.vertex_groups:
-            yield vg.name, _hash_indices(members.get(vg.index, []))
+            yield vg.name, hash_indices(members.get(vg.index, []))
     elif obj.type == "CURVE":
         for key in obj.keys():
             if key.startswith("_pin_"):
                 name = key[5:]
-                yield name, _hash_indices(_get_curve_pin_indices(obj, name))
+                yield name, hash_indices(_get_curve_pin_indices(obj, name))
     elif obj.type == "CURVES":
         from .hair_curves import pin_indices, pin_names
         for name in pin_names(obj):
-            yield name, _hash_indices(pin_indices(obj, name))
+            yield name, hash_indices(pin_indices(obj, name))
 
 
 def _vg_slot_exists(obj: bpy.types.Object, vg_name: str) -> bool:
@@ -847,6 +939,7 @@ def _adopt_stripped_copy(copy, owner, uid: str) -> None:
     if adopt_copy_in_scenes(copy, owner, uid, new_uid):
         _cache[new_uid] = copy.name
         return
+    _drop_copied_tints([(copy, owner, uid)])
     del copy[_OBJ_UUID_KEY]
     _index.objects = None
 
@@ -867,6 +960,25 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
     mismatch would fire _sync_all_names, swapping the group's AssignedObject
     name from the original to the duplicate.
     """
+    # Every tool call and every edit of an object comes here, nearly always to
+    # find each UUID on one object.
+    alone: dict[str, bpy.types.Object] = {}
+    names: dict[str, str] = {}
+    carriers = 0
+    for obj in bpy.data.objects:
+        uid = obj.get(_OBJ_UUID_KEY)
+        if uid:
+            uid = str(uid)
+            carriers += 1
+            alone[uid] = obj
+            names[uid] = obj.name
+    if len(alone) == carriers:
+        # Warm the lookup cache: after a file is opened it is empty, and
+        # get_or_create_object_uuid would otherwise scan every object for
+        # each object it is asked about.
+        _cache.update(names)
+        return alone
+
     by_uuid: dict[str, list[bpy.types.Object]] = {}
     for obj in bpy.data.objects:
         uid = obj.get(_OBJ_UUID_KEY)
@@ -888,9 +1000,6 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
     for uid, objs in by_uuid.items():
         if len(objs) == 1:
             uuid_index[uid] = objs[0]
-            # Warm the lookup cache: after a file is opened it is empty, and
-            # get_or_create_object_uuid would otherwise scan every object for
-            # each object it is asked about.
             _cache[uid] = objs[0].name
             continue
         # Resolve the original via the shared policy: prefer the object
@@ -914,6 +1023,10 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
     # A copy takes a fresh UUID only where a scene that holds it and not its
     # original names the shared one.
     handed = _hand_over_copies(stripped)
+    _drop_copied_tints([
+        (copy, owner, uid) for copy, owner, uid, _ in stripped
+        if copy.as_pointer() not in handed
+    ])
     for copy, _, _, new_uid in stripped:
         if copy.as_pointer() in handed:
             copy[_OBJ_UUID_KEY] = new_uid
@@ -966,63 +1079,146 @@ def _note_edited_members(depsgraph) -> None:
             _edited_members[str(uid)] = now
 
 
-def _member_hash(obj, vg_name: str) -> "int | None":
-    """The content hash of the pin slot *vg_name* of *obj* as it stands, or
-    None when there is no such slot (a rename not followed yet)."""
+# Vertices whose members are read between two yields of ``_hash_members_steps``
+# (about 2 ms).
+_MEMBERS_PER_STEP = 4096
+
+
+def _hash_members_steps(uid: str, names: "set[str]", current):
+    """The content hash of each pin slot in *names* of the object *uid*, as
+    ``{name: hash}``, with None for a slot it does not have (a rename not
+    followed yet). In steps: one walk over the vertices reads every slot.
+
+    None as a whole when the mesh changed under the read (``current()`` answers
+    False, or Edit Mode was entered or left): what was read is then of no
+    single state of it.
+    """
+    obj = get_object_by_uuid(uid)
+    if obj is None or obj.type not in ("MESH", "CURVES"):
+        return dict.fromkeys(names)
     if obj.type == "CURVES":
         from .hair_curves import pin_exists
-        return compute_vg_hash(obj, vg_name) if pin_exists(obj, vg_name) else None
-    group = obj.vertex_groups.get(vg_name)
-    if group is None:
-        return None
-    if not obj.data.is_editmode:
-        return compute_vg_hash(obj, vg_name)
-    # The mesh data-block is behind the edit session; read the session.
-    import bmesh  # pyright: ignore
+        return {
+            name: compute_vg_hash(obj, name) if pin_exists(obj, name) else None
+            for name in names
+        }
+    slots = {name: group.index for name in names
+             if (group := obj.vertex_groups.get(name)) is not None}
+    members: dict = {index: [] for index in slots.values()}
+    start, editing = 0, obj.data.is_editmode
+    while slots:
+        # Taken anew each step: the mesh or the edit session read in the last
+        # one can have been replaced while the interface ran.
+        if obj.data.is_editmode != editing:
+            return None
+        if editing:
+            # The mesh data-block is behind the edit session; read the session.
+            import bmesh  # pyright: ignore
 
-    session = bmesh.from_edit_mesh(obj.data)
-    weights = session.verts.layers.deform.active
-    if weights is None:
-        return _hash_indices([])
-    return _hash_indices([
-        index for index, vert in enumerate(session.verts)
-        if group.index in vert[weights]
-    ])
+            session = bmesh.from_edit_mesh(obj.data)
+            weights = session.verts.layers.deform.active
+            if weights is None:
+                break
+            session.verts.ensure_lookup_table()
+            verts = session.verts
+        else:
+            verts = obj.data.vertices
+        stop = min(start + _MEMBERS_PER_STEP, len(verts))
+        for at, vert in enumerate(verts[start:stop], start):
+            held = vert[weights].keys() if editing else [g.group for g in vert.groups]
+            for index in held:
+                listed = members.get(index)
+                if listed is not None and (not listed or listed[-1] != at):
+                    listed.append(at)
+        start = stop
+        if start >= len(verts):
+            break
+        yield
+        if not current():
+            return None
+        obj = get_object_by_uuid(uid)
+        # A group deleted or moved renumbers the ones after it.
+        if obj is None or obj.type != "MESH" or slots != {
+                name: group.index for name in names
+                if (group := obj.vertex_groups.get(name)) is not None}:
+            return None
+    return {name: hash_indices(members[slots[name]]) if name in slots else None
+            for name in names}
 
 
-def refresh_edited_pin_hashes(quiet_for: float = 0.0) -> None:
-    """Restate the content hash of every pin of an object whose geometry has
-    been quiet for *quiet_for* seconds since it last changed."""
+def _edited_pins(ready):
+    """``(uid, slot name, pin item)`` of every pin on an object of *ready*."""
     from ..models.groups import (
         decode_vertex_group_identifier,
         iterate_object_groups,
     )
 
-    now = time.monotonic()
-    ready = {
-        uid for uid, at in _edited_members.items() if now - at >= quiet_for
-    }
-    if not ready:
-        return
-    for uid in ready:
-        del _edited_members[uid]
-    hashes: dict[tuple[str, str], "int | None"] = {}
     for scene in bpy.data.scenes:
         for group in iterate_object_groups(scene):
             for pin_item in group.pin_vertex_groups:
                 uid = pin_item.object_uuid
-                if uid not in ready:
-                    continue
-                _, vg_name = decode_vertex_group_identifier(pin_item.name)
-                obj = get_object_by_uuid(uid)
-                if obj is None or obj.type not in ("MESH", "CURVES") or not vg_name:
-                    continue
-                key = (uid, vg_name)
-                if key not in hashes:
-                    hashes[key] = _member_hash(obj, vg_name)
-                value = hashes[key]
-                if value is not None and pin_item.vg_hash != str(value):
-                    pin_item.vg_hash = str(value)
+                if uid in ready:
+                    _, vg_name = decode_vertex_group_identifier(pin_item.name)
+                    if vg_name:
+                        yield uid, vg_name, pin_item
+
+
+def _refresh_pin_hashes_steps(quiet_for: float):
+    """:func:`refresh_edited_pin_hashes` in steps.
+
+    An object stays in ``_edited_members`` until its hashes are written. One
+    edited again while it was read (its time there moved on), or read across
+    an undo or a redo, is left there for the next pass, so nothing written is
+    of a mesh read part before and part after a change.
+    """
+    from ..mcp.undo_steps import history_moves
+
+    now = time.monotonic()
+    ready = {
+        uid: at for uid, at in _edited_members.items() if now - at >= quiet_for
+    }
+    if not ready:
+        return
+    moves = history_moves()
+    names: "dict[str, set[str]]" = {}
+    for uid, vg_name, _pin in _edited_pins(ready):
+        names.setdefault(uid, set()).add(vg_name)
+
+    def current(uid):
+        return _edited_members.get(uid) == ready[uid] and history_moves() == moves
+
+    hashes = {}
+    for uid, wanted in names.items():
+        if current(uid):
+            hashes[uid] = yield from _hash_members_steps(
+                uid, wanted, lambda uid=uid: current(uid))
+            yield
+    # Written in one go, from the pins as they are named now: one renamed or
+    # made while the meshes were read has no hash here and is read next time.
+    missed = set()
+    for uid, vg_name, pin_item in _edited_pins(ready):
+        if not current(uid):
+            continue
+        read = hashes.get(uid)
+        if read is None or vg_name not in read:
+            missed.add(uid)
+        elif read[vg_name] is not None and pin_item.vg_hash != str(read[vg_name]):
+            pin_item.vg_hash = str(read[vg_name])
+    for uid in ready:
+        if uid not in missed and current(uid):
+            del _edited_members[uid]
+
+
+def refresh_edited_pin_hashes(quiet_for: float = 0.0) -> None:
+    """Restate the content hash of every pin of an object whose geometry has
+    been quiet for *quiet_for* seconds since it last changed."""
+    if not _edited_members:
+        return
+    # Run in one go, so one walk of the file finds every object: an undo of a
+    # large scene reports each of them as edited.
+    with object_index():
+        for _ in _refresh_pin_hashes_steps(quiet_for):
+            pass
 
 
 @contextlib.contextmanager
@@ -1043,6 +1239,18 @@ def settled():
             _index.pins_synced.clear()
 
 
+def in_settled() -> bool:
+    """Whether a ``settled`` block is open."""
+    return bool(_index.settled)
+
+
+def pin_names_current(group_uuid: str) -> bool:
+    """Whether the stored pin names of the group are known to be up to date: a
+    ``settled`` block is open and has synced them, so a pin that a search by
+    name does not find is not there."""
+    return bool(_index.settled) and group_uuid in _index.pins_synced
+
+
 def pin_names_synced(group_uuid: str) -> bool:
     """Whether the pins of the group need no further sync: True inside a
     ``settled`` block that has asked before. The first ask answers False, and
@@ -1055,7 +1263,14 @@ def pin_names_synced(group_uuid: str) -> bool:
     return False
 
 
-def settle_shared_uuids() -> None:
+def _tell_copies_apart() -> None:
+    """The copy pass alone, without the pins' content hashes."""
+    _split_shared_uuids()
+    _settled_key[0] = _data_key()
+    _finish_duplicates()
+
+
+def settle_shared_uuids(hashes: bool = True) -> None:
     """Run the pass that tells a copy from its original, now.
 
     Scene > Full Copy makes every object of the scene a new one with the
@@ -1064,16 +1279,44 @@ def settle_shared_uuids() -> None:
     to the other scene's objects, in the panel and in every tool. Every MCP
     tool call runs this first, so what a tool reads and writes is the file
     as it is; the settle timer runs it for the panel.
+
+    *hashes* False leaves the pins' content hashes to that timer, which reads
+    the members of an edited mesh a slice at a time.
     """
     if _index.settled:
         return
-    _split_shared_uuids()
-    _settled_key[0] = _data_key()
-    _finish_duplicates()
-    refresh_edited_pin_hashes()
+    _tell_copies_apart()
+    if hashes:
+        refresh_edited_pin_hashes()
 
 
 _SETTLE_INTERVAL_S = 0.5
+# The hash refresh the settle timer is part way through, how long one tick of
+# it works, and how soon the next follows.
+_hash_pass: list = [None]
+_HASH_TICK_S = 0.01
+_HASH_INTERVAL_S = 0.01
+_READ = object()  # the refresh came to its end
+
+
+def _advance_hash_pass() -> bool:
+    """Work on the pin hashes for one tick. True while there is more to do.
+
+    The read is a Python step per vertex: done whole, it held the interface
+    for half a second on 640,000 pinned vertices, after every edit of them."""
+    if _hash_pass[0] is None:
+        if not _edited_members:
+            return False
+        _hash_pass[0] = _refresh_pin_hashes_steps(_MEMBERS_QUIET_S)
+    deadline = time.monotonic() + _HASH_TICK_S
+    try:
+        while _hash_pass[0] is not None and time.monotonic() < deadline:
+            if next(_hash_pass[0], _READ) is _READ:
+                _hash_pass[0] = None
+    except BaseException:
+        _hash_pass[0] = None
+        raise
+    return _hash_pass[0] is not None
 
 
 @bpy.app.handlers.persistent
@@ -1084,17 +1327,18 @@ def _settle_tick():
     A pass that raised is reported and tried again on the next tick: Blender
     never calls a timer that raised again, and the panel would stop telling a
     copy from its original for the rest of the session."""
+    left = False
     try:
         if _data_key() != _settled_key[0]:
-            settle_shared_uuids()
-        refresh_edited_pin_hashes(_MEMBERS_QUIET_S)
+            _tell_copies_apart()
+        left = _advance_hash_pass()
     except Exception as e:
         from .timer_failures import report_timer_failure
         report_timer_failure("copy settle pass", e)
     else:
         from .timer_failures import timer_step_ok
         timer_step_ok("copy settle pass")
-    return _SETTLE_INTERVAL_S
+    return _HASH_INTERVAL_S if left else _SETTLE_INTERVAL_S
 
 
 def _finish_duplicates() -> None:
@@ -1209,6 +1453,7 @@ def _forget_file_on_load(*_):
     _settled_key[0] = None
     _duplicate_detected[0] = False
     _edited_members.clear()
+    _hash_pass[0] = None
 
 
 @bpy.app.handlers.persistent
@@ -1259,6 +1504,7 @@ def unregister():
     _remove_handlers()
     if bpy.app.timers.is_registered(_settle_tick):
         bpy.app.timers.unregister(_settle_tick)
+    _hash_pass[0] = None
     _prev_names.clear()
     _cache.clear()
     _read_watermark[0] = None

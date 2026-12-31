@@ -27,7 +27,7 @@ import numpy
 from ..i18n.text import iface_
 
 from ..models.console import console
-from . import remote_shell
+from . import remote_shell, solved_frames
 from .backends import (
     BUILD_CHECKED_BACKEND_CLASSES, REMOTE_BACKEND_CLASSES, ConnectionBackend,
     create_backend, last_query_closed, last_query_unreachable)
@@ -897,6 +897,14 @@ class EffectRunner:
             if gen is None or gen == self._conn_gen:
                 if response is not None:
                     self._response_cache.record(response)
+                    solved_frames.note(self._project_name, response)
+                elif isinstance(event, ServerLost):
+                    # The last answer of a server that is gone describes
+                    # nothing running: kept, one that died mid-run left the
+                    # panel showing that run, and Bake, Export and Clear Local
+                    # Animation refused for it, until a server answered again.
+                    # Stop Server drops it the same way.
+                    self._response_cache.clear()
                 self._engine.dispatch(event)
                 return
         console.write(
@@ -1404,6 +1412,14 @@ class EffectRunner:
             return
         self._probe_solver_host_gpus(backend, adopted_gen)
         self._probe_solver_host_builds(backend, adopted_gen)
+        # A server already on the port is asked here only when the path holds
+        # no build to judge it by, so Connect itself can warn of it.
+        if (isinstance(backend, REMOTE_BACKEND_CLASSES) and self._project_name
+                and backend.lacks_selected_build()):
+            response, alive = backend.query(
+                {}, self._project_name, self._chunk_size)
+            if alive:
+                self._note_foreign_tree(backend, response, adopted_gen)
         if not self._report_attempt(epoch, Connected(
             remote_root=remote_root,
             session_id=session_id,
@@ -1762,6 +1778,22 @@ class EffectRunner:
                 source="validate_path",
             ))
 
+    def _note_foreign_tree(
+        self, backend, response: dict | None, generation: int
+    ) -> None:
+        """Keep the warning about the server that gave *response* (None for no
+        server), and say it on the console when it is new."""
+        from . import remote_builds
+
+        if not isinstance(backend, REMOTE_BACKEND_CLASSES):
+            return
+        warning = "" if response is None else backend.foreign_tree_warning(response)
+        if warning == remote_builds.server_warning():
+            return
+        self._install_probe(generation, remote_builds.set_server_warning, warning)
+        if warning:
+            console.write(warning)
+
     def _do_query(self, request: dict | None = None, command_id: int = 0) -> None:
         if not self._backend or not self._project_name:
             return
@@ -1785,6 +1817,10 @@ class EffectRunner:
         if alive and self._refuse_other_build_answer(
                 response, request, command_id, query_failed=waited):
             return
+        if alive or not transport_alive or last_query_unreachable():
+            self._note_foreign_tree(
+                self._backend, response if alive else None,
+                self._job_generation())
         if alive:
             # Mirrored into the cache with the event, in one step (see
             # ``_report``).
@@ -2116,7 +2152,7 @@ class EffectRunner:
         # break-on-SERVER_READY path would dispatch ServerLaunched even
         # though no subsequent client query could reach the server — the
         # Start Server button would silently flip from "Server Starting..."
-        # to a greyed-out "Start Server on Remote" (because is_server_running
+        # to a greyed-out "Start Server" (because is_server_running
         # is True) while the connection was actually broken.
         # The server is running from here on. A wait that ends in an error
         # (the port is taken by another, the client cannot reach it, the
@@ -2509,8 +2545,14 @@ class EffectRunner:
             chunk_size=self._chunk_size,
             progress_cb=progress_cb, interrupt_cb=interrupt_cb,
         )
-        with self._data_lock:
-            self._received_data = data
+        # A download a disconnect overtook answers for no command of the
+        # connection that is open now: kept, the next connection's reader took
+        # it for its own file when its own download failed.
+        with self._io_lock:
+            if self._running_job.gen not in (None, self._conn_gen):
+                return
+            with self._data_lock:
+                self._received_data = data
         self._report(ReceiveDataComplete(data=data, command_id=command_id))
 
     def _receive_fetch(self, path: str, interrupt_cb=None, progress_cb=None) -> bytes:

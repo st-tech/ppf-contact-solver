@@ -179,9 +179,9 @@ try:
     view[ops.MARK] = json.dumps(mark)
     view.property_unset("ppf_finished")
     state.finished_thickness, state.finished_smoothness = 0.007, 0
-    g = [ops.take_scene_look(scene), look("Shirt L")]
+    g = [__import__(pkg + ".core.compat.scene_looks", fromlist=["x"]).take_scene_look(scene), look("Shirt L")]
     view.ppf_finished.thickness = 0.003
-    g += [ops.take_scene_look(scene), look("Shirt L")]
+    g += [__import__(pkg + ".core.compat.scene_looks", fromlist=["x"]).take_scene_look(scene), look("Shirt L")]
     mcp_check(result, "G_an_older_file", g == [1, [0, 0.007, ""], 0, [0, 0.003, ""]], g)
 
     # ----- I --------------------------------------------------------

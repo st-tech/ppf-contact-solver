@@ -73,6 +73,8 @@ def test_no_mutable_default_argument():
 
 # (file, function) -> why the handle is not closed by a `with` in that function.
 OPEN_WITHOUT_WITH = {
+    ("core/pc2.py", "StagedCapture.steps"):
+        "written a frame a step; discard() closes it when the capture ends early",
     ("core/unsaved_dir.py", "_lock"):
         "holds the folder's lock, so it stays open as long as the process runs",
     ("core/backends.py", "_open_shared_for_read"):
@@ -140,8 +142,27 @@ def test_open_is_closed_by_with_or_named():
 # "bounded" = its keys come from a fixed set; "log-once" = only decides whether
 # a message is printed again.
 MODULE_STATE = {
+    "core/compat/__init__.py": {
+        "_migrated_scene_uids": "scenes already carried forward; a load, an undo and a redo forget them",
+    },
+    "core/example_catalog.py": {
+        "_parsed": "each script's entry under the digest of its bytes, which "
+                   "are read again on every call",
+    },
+    "core/solved_frames.py": {
+        "_last": "each project's count under the hashes of its upload, so a file "
+                 "load, undo or scene switch reads only its own upload's; a "
+                 "NO_DATA answer drops it and a reload forgets it",
+    },
+    "core/material_presets.py": {
+        "_names": "the property names of a group class, fixed while it is "
+                  "registered; a reload brings a new class and a new module",
+    },
     "ui/dynamics/nozzle_view.py": {
         "_draw_handle": "the viewport draw handler: register sets it and unregister removes it",
+    },
+    "mcp/tool_steps.py": {
+        "_handed": "the work of the press being made: set just before it, taken by it, and empty when the press is over",
     },
     "core/start_check.py": {
         "last_report": "each run of the operator writes it before the tool that pressed it reads it",
@@ -149,8 +170,11 @@ MODULE_STATE = {
     "core/edit_sync.py": {
         "_synced": "answers only while no edit was counted since; an undo, a redo and a file load count one, and a load clears it",
         "_edits": "a count that only grows, of edits, undos, redos and file loads",
+        "_touches": "a count that only grows, of the edits and of every other update of a mesh",
         "_drawing": "depth of the draws running, restored by the context manager that raised it",
         "_own": "true only inside the evaluation of a draw's own sync, reset in a finally",
+        "_done": "the meshes synced inside once(), None outside it: set and dropped by that context manager, "
+                 "within one press",
     },
     "core/client.py": {
         "_heal_logged": "log-once, bounded by object names",
@@ -210,6 +234,7 @@ MODULE_STATE = {
         "_prev_names": "pruned for deleted objects on every tick; cleared on load",
         "_read_watermark": "one slot, set by every load_post",
         "_edited_members": "object uuids waiting for their pin hashes; drained by the settle timer, cleared on load",
+        "_hash_pass": "the pin hash read under way: given up on an edit, undo or redo of what it reads, dropped on load and unregister",
         "_duplicate_detected": "one flag, set by the depsgraph pass and cleared by the redraw it asks for",
         "_settled_key": "one slot compared with the data key; a difference reruns the settle pass",
     },
@@ -259,12 +284,13 @@ MODULE_STATE = {
         "_batch": "depth and ask flag of the batched_overlays blocks open; back to [0, False] when the outermost ends, also on an exception",
     },
     "ui/dynamics/fluid_grid_preview.py": {
-        "_changes": "one counter, bumped by every change of an object, and by undo, redo and file load",
-        "_meshes": "one slot keyed by the scene, simulator, frame, objects and the counter; dropped on undo, redo and file load",
+        "_changed": "the objects changed since the meshes were read, filled by every change of an object while meshes are kept; dropped on undo, redo and file load",
+        "_meshes": "one slot keyed by the scene, frame and objects, each object read again once it is in _changed; dropped on undo, redo and file load",
         "_answer": "one slot keyed by the settings and the key of _meshes; dropped on undo, redo and file load",
     },
     "core/girth.py": {"_ways": "hit: keyed by a digest of the body, the opening, its length and the step, so no load, undo or edit can make it wrong; bounded"},
-    "mesh_ops/finished_ops.py": {"_made": "hit: keyed by object and what is made, and compared with a digest of all it is made of on every read; a few entries per piece"},
+    "mesh_ops/fasten_ops.py": {"_read": "one slot: what one call that lays stitches read of each piece, None outside it"},
+    "mesh_ops/finished_ops.py": {"_built": "what each node group of a view was built from and a digest of it, compared on every use; those of groups that are gone go at the next press", "_settable": "the settings a kind of node has, one short list per kind", "_made": "hit: keyed by object and what is made, and compared with a digest of all it is made of on every read; a few entries per piece"},
     "mesh_ops/wear_ops.py": {"_last_measured": "hit: keyed by a digest of the frame files, the seam points, the cut cloth and the places of the pieces, so no load, undo or edit can make it wrong; bounded"},
     "core/pattern.py": {"_read": "hit: keyed by object and UV map name, compared with a digest of the UVs, the vertex count, the triangles and the scale on every read; bounded"},
     "core/stitch_cache.py": {
@@ -272,22 +298,26 @@ MODULE_STATE = {
     },
     "ui/dynamics/overlay_geometry/pins.py": {
         "_geometry_epochs": "geometry updates Blender reported, by session_uid; forget_memberships() on undo, redo and file load",
+        "_object_dots": "each pinned object's dots with what they were made from; replaced by every build, forget_memberships() on undo, redo and file load",
+        "_object_epochs": "moves and new shapes Blender reported, by session_uid; forget_memberships() on undo, redo and file load",
     },
     "ui/dynamics/overlay_geometry/force_field.py": {
         "_preview_errors": "cleared on every rebuild",
         "_script_memo": "keyed by the script text, its digest and the time",
     },
-    "ui/dynamics/tailor_panel.py": {"_seam_cache": "hit: keyed by pair index and compared with the stored seams string on every read", "_info_cache": "hit: keyed by pair index, compared with the seams string and the stitch length, and dropped after a few seconds so moved pieces show", "_fold_cache": "hit: compared with the piece, its mode and its element counts, and dropped after a few seconds", "_tack_cache": "hit: compared with the tack's places and its pieces' names, modes and element counts, and dropped after a few seconds"},
+    "ui/dynamics/tailor_panel.py": {"_seam_cache": "hit: keyed by pair index and compared with the stored seams string on every read", "_info_cache": "hit: keyed by pair index, compared with the seams string and the stitch length, and dropped after a few seconds so moved pieces show", "_fold_cache": "hit: compared with the piece, its mode and its element counts, and dropped after a few seconds", "_tack_cache": "hit: compared with the tack's places and its pieces' names, modes and element counts, and dropped after a few seconds", "_runs_cache": "hit: compared with the count of mesh updates and with each piece's selection counts, placement, pattern and UV map"},
     "core/sew_first.py": {"_found": "hit: compared with the scene's session uid, the count of object updates, the frames sewn and each body's capture and operations; it holds names and frame numbers only"},
     "mesh_ops/hold_ops.py": {"_found": "hit: compared with the scene's session uid and the count of object updates, which a load and an undo both change; its objects are looked up by name again on every read"},
     "core/edit_record.py": {"_digests": "keyed by object and its edit count; cleared by undo, redo and load"},
     "mesh_ops/arrange_ops.py": {"last": "what the last Arrange came to; emptied by each run and by the tool that presses it"},
+    "mesh_ops/flatten_ops.py": {"last_flattened": "what the last Flatten to Pattern came to; emptied by each run and by the tool that presses it"},
     "mesh_ops/seam_ops.py": {"last_brought": "what the last Bring Together came to; emptied by each run and by the tool that presses it"},
     "mesh_ops/highlight.py": {"_live": "the outlines of the one tool that waits for a click; hidden when it ends, also when a file load or the add-on ends it"},
     "ui/dynamics/tailor_mode.py": {"_live": "one running Tailor mode at a time; its draw handles and session are reset when the mode ends"},
     "ui/dynamics/panels.py": {"_stitch_cache": "hit: keyed by session uid and a data key; cleared on unregister"},
     "ui/dynamics/profile_ops.py": {"_profile_names_memo": "hit: keyed by the file's stat"},
-    "ui/examples.py": {"_CATALOG": "rebuilt by every catalog load", "_ITEMS": "rebuilt with _CATALOG"},
+    "ui/examples.py": {"_CATALOG": "rebuilt by every catalog load", "_ITEMS": "rebuilt with _CATALOG",
+                       "_TO_READ": "filled by the draw that starts a read, emptied by it and by unregister"},
     "ui/perf.py": {
         "_stats": "per panel class",
         "_panel_originals": "per patched class; emptied by unpatch",

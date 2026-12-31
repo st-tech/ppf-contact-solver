@@ -22,12 +22,19 @@ import functools
 
 import numpy as np
 
+from ..core.stepped import drain
+
 
 _TURNS = 1.0        # 2 sin(turn / 2) for a turn of 60 degrees, as ``finished.cut_corners`` has it
 
 
 def surface_nodes(n, uv=""):
-    """Fill the empty group *n* (``finished_ops._Nodes``). Quads are halved
+    """:func:`surface_steps` run to its end."""
+    return drain(surface_steps(n, uv))
+
+
+def surface_steps(n, uv=""):
+    """Steps that fill the empty group *n* (``finished_ops._Nodes``). Quads are halved
     first, all the same way, so that they make a grid of triangles. The node
     "Level" says how often each edge is halved, in the viewport and in a render.
 
@@ -90,6 +97,7 @@ def surface_nodes(n, uv=""):
         across = mean((6.0, on("FACE", position)), (-4.0, position))
         shape, edge = keep(shape, "EDGE", Sharp=("FLOAT", sharp), Across=("VECTOR", across))
 
+        yield
         # Each vertex: its place on the surface.
         beside = n.add("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"]
         ring = mean((2.0, on("EDGE", position)), (-1.0, position))
@@ -98,6 +106,7 @@ def surface_nodes(n, uv=""):
         share = n.math("SUBTRACT", 0.625, n.times(turn, turn))          # count times b
         weight = n.math("DIVIDE", 1.0, n.math("ADD", 1.0, n.math("DIVIDE", 0.375, share)))
         smooth = mix(weight, position, ring)
+        yield
         # Along a crease it is that of the curve. *lines*: the sharpness of all its
         # edges, added up. *through*: without that of the sharpest, so that a crease
         # ends smoothly, and a half sharp one is half sharp at its points too.
@@ -106,23 +115,27 @@ def surface_nodes(n, uv=""):
         through = n.math("SUBTRACT", lines, n.math("DIVIDE", squares, n.math("MAXIMUM", lines, 1e-6)))
         along = n.scaled(on("EDGE", n.scaled(position, edge["Sharp"])),
                          n.math("DIVIDE", n.times(2.0, beside), n.math("MAXIMUM", lines, 1e-6)))
+        yield
         curve = mean((1.0 / 3.0, along), (1.0 / 3.0, position))
         corner = n.math("MAXIMUM", n.named("crease_vert", "FLOAT"), n.math("MAXIMUM", n.ramp(through, 1.0, 2.0), n.number(
             n.compare(beside, 3, "LESS_THAN", "INT"))))
         place = mix(corner, mix(n.math("MINIMUM", through, 1.0), smooth, curve), position)
+        yield
         # What the crease's own curve starts at there, however sharp it is, and the
         # point itself where the crease ends.
-        goes_on = n.math("MINIMUM", n.math("DIVIDE", through, n.math("MAXIMUM", n.math("SUBTRACT", lines, through), 1e-6)), 1.0)
-        start = mix(goes_on, place, mix(corner, curve, position))
+        carries_on = n.math("MINIMUM", n.math("DIVIDE", through, n.math("MAXIMUM", n.math("SUBTRACT", lines, through), 1e-6)), 1.0)
+        start = mix(carries_on, place, mix(corner, curve, position))
         shape, point = keep(shape, "POINT", Place=("VECTOR", place), Start=("VECTOR", start), Round=("VECTOR", smooth),
                             Soft=("FLOAT", n.times(n.math("SUBTRACT", 1.0, n.math("MINIMUM", through, 1.0)), n.math("SUBTRACT", 1.0, corner))))
 
+        yield
         # Each corner stands for the edge from its vertex to the next. *over*: the
         # vertex across that edge. Over a sharp one it is where the cloth would go
         # on to, so that nothing beyond a crease shapes this side.
         def step(value, by):
             return at("CORNER", n.out("GeometryNodeOffsetCornerInFace", [("Corner Index", index), ("Offset", by)]), value)
 
+        yield
         own = on("POINT", position)
         after, before = step(own, 1), step(own, 2)
         line = n.add("GeometryNodeEdgesOfCorner").outputs["Next Edge Index"]
@@ -133,6 +146,7 @@ def surface_nodes(n, uv=""):
                            Over=("VECTOR", over), Sides=("VECTOR", both), Hard=("FLOAT", hard), Place=("VECTOR", on("POINT", point["Place"])),
                            Start=("VECTOR", on("POINT", point["Start"])))
         shape, wide = keep(shape, "CORNER", After=("VECTOR", step(half["Over"], 1)), Before=("VECTOR", step(half["Over"], 2)))
+        yield
         # The same edge in the face beyond runs the other way.
         pair = [n.out("GeometryNodeCornersOfEdge", [("Edge Index", line), ("Sort Index", k)]) for k in (0, 1)]
         beyond = n.out("FunctionNodeIntegerMath", [(0, n.out("FunctionNodeIntegerMath", [(0, pair[0]), (1, pair[1])], operation="ADD")),
@@ -146,12 +160,14 @@ def surface_nodes(n, uv=""):
 
         first = toward(half["Own"], half["Next"], half["Start"], add(wide["Before"], at("CORNER", beyond, wide["After"])))
         third = toward(half["Next"], half["Own"], step(half["Start"], 1), add(wide["After"], at("CORNER", beyond, wide["Before"])))
+        yield
         # Round a vertex with six edges these lie in one plane, and the patches meet without
         # a kink. With four or eight they do not, and on a ridge that is a nick in the light.
         # So they are laid into the plane of them all: the smooth ones, before those of a
         # crease are mixed in.
         shape, soft = keep(shape, "CORNER", First=("VECTOR", first[0]), Third=("VECTOR", third[0]),
                            Edge=("VECTOR", first[1]), Far=("VECTOR", third[1]))
+        yield
         centre, much = on("POINT", point["Round"]), on("POINT", point["Soft"], "FLOAT")
         up = n.vector("CROSS_PRODUCT", n.vector("SUBTRACT", soft["First"], centre), n.vector("SUBTRACT", step(soft["Third"], 2), centre))
         shape, plane = keep(shape, "CORNER", Up=("VECTOR", up))
@@ -164,14 +180,17 @@ def surface_nodes(n, uv=""):
             off = n.add("ShaderNodeVectorMath", [(0, n.vector("SUBTRACT", value, middle)), (1, up)], operation="DOT_PRODUCT").outputs["Value"]
             return n.vector("SUBTRACT", value, n.scaled(up, n.times(off, at("CORNER", follow, much, "FLOAT"))))
 
+        yield
         first = mix(half["Hard"], laid(soft["First"], 0), soft["Edge"])
         third = mix(half["Hard"], laid(soft["Third"], 1), soft["Far"])
         ends = add(half["Own"], half["Next"])
+        yield
         middle = mix(half["Hard"], mean((1.0 / 3.0, ends), (1.0 / 6.0, sides)), n.scaled(ends, 0.5))
         inner = mean((5.0 / 12.0, half["Own"]), (0.25, add(half["Next"], half["Last"])), (1.0 / 24.0, add(half["Over"], wide["Before"])))
         parts = {"Place": half["Place"], "First": first, "Middle": middle, "Third": third, "Inner": inner}
         shape, held = keep(shape, "CORNER", **{name: ("VECTOR", value) for name, value in parts.items()})
 
+        yield
         # All 15 on their face, which the new faces inherit, and at each corner how
         # near it is to each of the three, which they divide evenly.
         start = n.out("GeometryNodeCornersOfFace", [("Face Index", index)])
@@ -181,13 +200,17 @@ def surface_nodes(n, uv=""):
         return shape, patch
 
     names = ("Place", "First", "Middle", "Third", "Inner")
-    shape, patch = patches(whole)
+    shape, patch = yield from patches(whole)
+    yield
     if uv:
-        shape, drawn = keep(shape, "FACE", **_uv_patches(n, whole, uv, patches, index, position))
+        on_map = yield from _uv_patches(n, whole, uv, patches, index, position)
+        yield
+        shape, drawn = keep(shape, "FACE", **on_map)
     turn_of = n.add("GeometryNodeFaceOfCorner").outputs["Index in Face"]
     near = n.out("ShaderNodeCombineXYZ", [(k, n.number(n.compare(turn_of, k, "EQUAL", "INT"))) for k in range(3)])
     shape, spot = keep(shape, "CORNER", Near=("VECTOR", near))
 
+    yield
     level = n.add("GeometryNodeSwitch", [("Switch", n.out("GeometryNodeIsViewport"))], input_type="INT")
     level.name = "Level"            # ``update_look`` sets them
     level = next(s for s in level.outputs if s.enabled)
@@ -204,6 +227,7 @@ def surface_nodes(n, uv=""):
         square = [n.times(x, x) for x in share]
         terms = []
         for k in range(3):
+            yield
             a, b, c = k, (k + 1) % 3, (k + 2) % 3
             factors = (n.times(square[a], square[a]), n.times(4.0, n.times(square[a], n.times(share[a], share[b]))),
                        n.times(6.0, n.times(square[a], square[b])), n.times(4.0, n.times(square[b], n.times(share[a], share[b]))),
@@ -211,10 +235,12 @@ def surface_nodes(n, uv=""):
             terms += [(factor, control(f"{name} {k}")) for name, factor in zip(names, factors)]
         return mean(*terms)
 
-    fine = n.out("GeometryNodeSetPosition", [("Geometry", fine), ("Position", on_patch(
-        seat["Near"], lambda name: at("FACE", seat["Face"], patch[name])))])
+    place = yield from on_patch(seat["Near"], lambda name: at("FACE", seat["Face"], patch[name]))
+    fine = n.out("GeometryNodeSetPosition", [("Geometry", fine), ("Position", place)])
     if uv:
-        fine = n.store(fine, uv, on_patch(spot["Near"], lambda name: drawn[name]), "FLOAT2", "CORNER")
+        place = yield from on_patch(spot["Near"], lambda name: drawn[name])
+        fine = n.store(fine, uv, place, "FLOAT2", "CORNER")
+    yield
     # At a corner of a triangle the new face is a kite. A renderer cuts it along its length,
     # and on a tight ridge that is a nick in the light. It is cut across, which is shorter.
     share = n.add("ShaderNodeSeparateXYZ", [(0, spot["Near"])]).outputs
@@ -229,7 +255,7 @@ def surface_nodes(n, uv=""):
 
 
 def _uv_patches(n, whole, uv, patches, index, position):
-    """The control points of the map *uv* over each face of the mesh *whole*:
+    """Steps that give the control points of the map *uv* over each face of the mesh *whole*:
     those of a mesh that lies where the map puts it, cut open where the map is."""
     at = lambda corner, value, kind: n.out("GeometryNodeFieldAtIndex", [("Value", value), ("Index", corner)], data_type=kind,
                                            domain="CORNER")
@@ -251,6 +277,7 @@ def _uv_patches(n, whole, uv, patches, index, position):
     # one unit long each, add up to nothing on a straight line, and to 2 sin(turn / 2).
     ends = n.add("GeometryNodeInputMeshEdgeVertices").outputs
     here = [ends["Position 1"], ends["Position 2"]]
+    yield
     border = n.compare(n.out("GeometryNodeInputMeshEdgeNeighbors"), 1, "EQUAL", "INT")
     rate = n.math("DIVIDE", n.number(border), n.math("MAXIMUM", n.out(
         "ShaderNodeVectorMath", [(0, here[0]), (1, here[1])], operation="DISTANCE"), 1e-9))
@@ -260,7 +287,8 @@ def _uv_patches(n, whole, uv, patches, index, position):
     ways = n.scaled(ways, n.add("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"])     # the mean, as a sum
     turns = n.compare(n.add("ShaderNodeVectorMath", [(0, ways)], operation="LENGTH").outputs["Value"], _TURNS, "GREATER_THAN")
     flat = n.store(flat, "crease_vert", n.math("MAXIMUM", n.named("crease_vert", "FLOAT"), n.number(turns)), "FLOAT", "POINT")
-    flat, patch = patches(flat)
+    yield
+    flat, patch = yield from patches(flat)
     return {name: ("VECTOR", n.out("GeometryNodeSampleIndex", [("Geometry", flat), ("Value", value), ("Index", index)],
                                    data_type="FLOAT_VECTOR", domain="FACE")) for name, value in patch.items()}
 
@@ -282,6 +310,8 @@ def suits(pieces) -> bool:
 def set_level(group, viewport, render):
     """Halve each edge *viewport* times, and *render* times in a render. 0
     leaves the mesh as it is."""
+    from . import finished_ops
+
     for socket in group.nodes["Level"].inputs:
         if socket.enabled and socket.name in ("True", "False"):
-            socket.default_value = viewport if socket.name == "True" else render
+            finished_ops.put(socket, default_value=viewport if socket.name == "True" else render)

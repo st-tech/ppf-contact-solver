@@ -18,13 +18,15 @@ import bpy  # pyright: ignore
 from ..i18n.text import iface_, tip_
 from bpy.types import Operator  # pyright: ignore
 from ..core.availability import refuse_when_unavailable
+from ..core.op_reports import told
 from ..core.selection import selected_objects, mode as context_mode
+from ..core.stepped_op import SteppedOperator
 
 
 # [node] action.symmetric_triangulate
 # [feature] op:object.symmetric_triangulate
 @refuse_when_unavailable
-class OBJECT_OT_SymmetricTriangulate(Operator):
+class OBJECT_OT_SymmetricTriangulate(SteppedOperator, Operator):
     """Symmetrically triangulate the selected mesh objects by poking each
     face (insert a center vertex and fan it into triangles). Unlike a
     single-diagonal triangulation this is mirror-symmetric, so a symmetric
@@ -45,21 +47,17 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
             o.type == "MESH" for o in selected_objects(context)
         ) and poll_mesh_edit(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         from .cleaning_ops import edit_mode_refusal
 
-        refusal = edit_mode_refusal(
-            [o for o in selected_objects(context) if o.type == "MESH"]
-        )
+        targets = [o for o in selected_objects(context) if o.type == "MESH"]
+        refusal = edit_mode_refusal(targets)
         if refusal:
-            self.report({"ERROR"}, refusal)
+            told(self).report({"ERROR"}, refusal)
             return {"CANCELLED"}
         seen_data = set()
-        n_obj = 0
-        for obj in selected_objects(context):
-            if obj.type != "MESH":
-                continue
-            n_obj += 1
+        for index, obj in enumerate(targets):
+            job.progress = index / len(targets)
             me = obj.data
             # Objects sharing one mesh data-block (linked duplicates) would
             # otherwise be poked once per user; poke the data only once. Keyed
@@ -71,14 +69,19 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
             bm = bmesh.new()
             try:
                 bm.from_mesh(me)
+                yield
                 if bm.faces:
+                    # A canceled run leaves each mesh poked or as it was.
                     bmesh.ops.poke(bm, faces=bm.faces[:])
+                    yield
                     bm.to_mesh(me)
                     me.update()
+                    job.wrote = True
             finally:
                 bm.free()
+            yield
 
-        if n_obj == 0:
+        if not targets:
             # [feature] msg:OBJECT_OT_SymmetricTriangulate.select_one_or_more_mesh_objects
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
@@ -88,7 +91,7 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
             iface_(
                 "Symmetric-triangulated {obj_count} object(s) "
                 "({data_count} mesh data-block(s))"
-            ).format(obj_count=n_obj, data_count=len(seen_data)),
+            ).format(obj_count=len(targets), data_count=len(seen_data)),
         )
         return {"FINISHED"}
 
@@ -102,5 +105,6 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    unregister_classes(classes)

@@ -241,7 +241,7 @@ def flow():
               seen)
 
         # ----- D -----
-        migrate = module("core.migrate")
+        migrate = module("core.compat.scene_identifiers")
         stitch_cache.clear()
         parses.clear()
         note()

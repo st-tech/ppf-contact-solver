@@ -31,6 +31,7 @@ from tqdm.auto import tqdm
 from . import _rust  # type: ignore[attr-defined]
 
 from ._asset_ import AssetManager
+from ._compat_ import kept_as_it_ran
 from ._contact_gap_ import GapParticipant
 from ._contact_gap_limit_ import GapLimit, resolve_gap_limit, validated_fraction
 from ._fluid_sim_ import FluidSimManager
@@ -982,7 +983,50 @@ class FixedScene:
             )
         else:
             tri_body_id = np.zeros(n_tris, dtype=np.int32)
-        result = _rust.scene_fixed_scene_assemble(
+        def object_at(vertex: int) -> str:
+            """The object a refusal names for a combined-namespace vertex."""
+            if vertex >= len(self._vert[0]):
+                return "a static collider"
+            if self._dmap_labels is None:
+                return "an unnamed object"
+            return f"'{self._dmap_labels[self._vert[0][vertex]]}'"
+
+        def assemble(*args, **kwargs):
+            try:
+                return _rust.scene_fixed_scene_assemble(*args, **kwargs)
+            except ValueError as e:
+                if len(e.args) != 3:
+                    raise
+                message, rod, tri = e.args
+                position = lambda v: (
+                    self._vert[1][v] + self._displacement[self._vert[0][v]]
+                ).tolist()
+                ends = [int(v) for v in self._rod[rod]]
+                if tri is None:
+                    raise ValidationError(
+                        f"{message} The rod is {object_at(ends[0])}."
+                    ) from None
+                face = [int(v) for v in self._tri[tri]]
+                raise ValidationError(
+                    f"{message} The rod is {object_at(ends[0])}, the triangle "
+                    f"belongs to {object_at(face[0])}.",
+                    violations=[
+                        {
+                            "type": "contact_offset",
+                            "pairs": [
+                                {
+                                    "ei_type": "edge",
+                                    "ej_type": "triangle",
+                                    "ei_pos": [position(v) for v in ends],
+                                    "ej_pos": [position(v) for v in face],
+                                }
+                            ],
+                            "count": 1,
+                        }
+                    ],
+                ) from None
+
+        result = assemble(
             np.ascontiguousarray(self._vert[0], dtype=np.uint32),
             np.ascontiguousarray(self._vert[1], dtype=np.float64),
             np.ascontiguousarray(self._displacement, dtype=np.float64),
@@ -1076,7 +1120,28 @@ class FixedScene:
 
         all_violations = result["violations"]
         if all_violations:
-            raise ValidationError(result["combined_message"], violations=all_violations)
+            named = []
+            for label, key in (
+                ("First crossing pair", "first_self_pair"),
+                ("First close pair", "first_offset_pair"),
+            ):
+                pair = result[key]
+                if pair is not None:
+                    a, b = (object_at(v) for v in pair)
+                    named.append(f"{label}: {a} and {b}.")
+            for what, key in (
+                ("wall", "first_wall_vertex"),
+                ("sphere", "first_sphere_vertex"),
+            ):
+                if result[key] is not None:
+                    named.append(
+                        f"The first vertex at a {what} belongs to "
+                        f"{object_at(result[key])}."
+                    )
+            raise ValidationError(
+                " ".join([result["combined_message"], *named]),
+                violations=all_violations,
+            )
 
         self._start_links = np.asarray(result["start_links"], dtype=np.uint32).reshape(-1, 2)
         self._n_start_link_pairs = int(result["n_start_link_pairs"])
@@ -4032,6 +4097,46 @@ class Scene:
             )
 
     @staticmethod
+    def _check_material_meaning(name: str, obj: "Object") -> None:
+        """Refuse a material value that means nothing on ``obj``.
+
+        A contact offset below 0 is no thickness, a stitch stiffness or grain
+        friction below 0 pushes the way it should hold, and a grain has a
+        mass above 0. ``shrink`` is the uniform rest-volume factor of a solid:
+        a shell or a static surface never reads it, so any value but 1 would
+        be dropped without a word. All are looked for in the set value, the
+        keyframes and the map.
+        """
+
+        def taken(key):
+            if key not in obj.param.key_list():
+                return []
+            values = [obj.param.get(key), *obj.param_anim.get(key, [])]
+            if key in obj.param_spatial:
+                values.append(obj.param_spatial[key][2])
+            return [float(v) for part in values for v in np.ravel(part)]
+
+        def refuse(key, value, rule):
+            raise ValueError(f"'{Scene._label(name, obj)}': '{key}' is {value}: {rule}")
+
+        for key in ("contact-offset", "stitch-stiffness", "sand-friction"):
+            for value in taken(key):
+                if not 0.0 <= value < np.inf:
+                    refuse(key, value, "it must be 0 or more")
+        for value in taken("sand-particle-mass"):
+            if not 0.0 < value < np.inf:
+                refuse("sand-particle-mass", value, "it must be more than 0")
+        if obj.obj_type != "tri":
+            return
+        for value in taken("shrink"):
+            if value != 1.0:
+                raise ValueError(
+                    f"'{Scene._label(name, obj)}': 'shrink' is {value}: it shrinks "
+                    "a solid only and must stay at 1 here. A shell shrinks by "
+                    "'shrink-x' and 'shrink-y'"
+                )
+
+    @staticmethod
     def _check_rest_shape_tracking(name: str, obj: "Object") -> None:
         """Refuse rest-shape tracking that would move only part of `obj`.
 
@@ -4688,6 +4793,104 @@ class Scene:
             "holds each at a minimum thickness while it does"
         )
 
+    def _check_no_negative_index(self, name: str, obj: "Object") -> None:
+        """Refuse a negative element index of an object in the scene.
+
+        It stored as a huge unsigned one and stopped the build. A static
+        object's tetrahedra are not read, so they are not judged.
+        """
+        for key in ("F", "E") if obj.static else ("F", "E", "T"):
+            elems = obj.get(key) if obj.get("V") is not None else None
+            if elems is None:
+                continue
+            elems = np.asarray(elems)
+            if elems.size and int(elems.min()) < 0:
+                raise ValueError(
+                    f"'{self._label(name, obj)}' contains index "
+                    f"{int(elems.min())}: an index cannot be negative"
+                )
+
+    def _check_no_isolated_vertex(self, map_by_name: dict) -> None:
+        """Refuse a vertex that no element uses and no pin holds.
+
+        Mass and contact parameters come from the triangles, rod edges and
+        tetrahedra on a vertex. One on none of them has no mass, so the solve
+        fails on a singular system before the first frame, and a static one
+        aborts the collision-mesh build. A grain of a ``points`` object is a
+        particle of its own, and a pinned vertex is prescribed. It is judged
+        on the simulated vertices, so a vertex a weld joins to an element
+        counts as used.
+        """
+        used: set[int] = set()
+        # A loose vertex a spring refers to, or one of a rigid body, has run.
+        stitched: set[int] = set()
+        for name, obj in self._object.items():
+            ind = obj.get("Ind")
+            if ind is not None and name in map_by_name and not _welds_its_stitches(obj):
+                local = np.unique(np.asarray(ind, dtype=np.int64))
+                stitched.update(np.asarray(map_by_name[name])[local].tolist())
+        for cs in self._cross_stitch:
+            if cs["weld"]:
+                continue
+            ind = np.asarray(cs["ind"], dtype=np.int64)
+            for side, columns in (("source_name", ind[:, :3]), ("target_name", ind[:, 3:])):
+                index = np.asarray(map_by_name[cs[side]])
+                stitched.update(index[np.unique(columns)].tolist())
+        for name, obj in self._object.items():
+            for key in ("F", "E", "T"):
+                elems = obj.get(key) if obj.get("V") is not None else None
+                if elems is None or obj.static or name not in map_by_name:
+                    continue
+                local = np.unique(np.asarray(elems, dtype=np.int64))
+                used.update(np.asarray(map_by_name[name])[local].tolist())
+        for name, obj in self._object.items():
+            vert = obj.get("V")
+            if vert is None or obj.obj_type == "points":
+                continue
+            if obj.static:
+                faces = obj.get("F")
+                if faces is None:
+                    continue
+                loose = np.setdiff1d(np.arange(len(vert)), np.asarray(faces))
+                remedy = "Remove them from the collider"
+            else:
+                if name not in map_by_name:
+                    continue
+                index = np.asarray(map_by_name[name])
+                held = {int(i) for holder in obj.pin_list for i in holder.index}
+                loose = np.array(
+                    [
+                        i
+                        for i, v in enumerate(index.tolist())
+                        if v not in used and i not in held
+                    ],
+                    dtype=np.int64,
+                )
+                remedy = "Remove them, or pin them"
+            if not len(loose):
+                continue
+            preview = ", ".join(str(int(i)) for i in loose[:8])
+            if len(loose) > 8:
+                preview += ", ..."
+            if not obj.static and (
+                obj.pdrd
+                or all(int(map_by_name[name][i]) in stitched for i in loose)
+            ):
+                kept_as_it_ran(
+                    f"'{self._label(name, obj)}' has a vertex on no face, edge or "
+                    f"tetrahedron, at vertex index {preview}, which carries no "
+                    "mass of its own. It is kept, held by "
+                    f"{'its rigid body' if obj.pdrd else 'its stitch'}."
+                )
+                continue
+            raise ValueError(
+                f"'{self._label(name, obj)}' has {len(loose)} isolated "
+                f"vertex(es), on no face, edge or tetrahedron, at vertex index "
+                f"{preview}. A vertex like that has no mass and the solver "
+                f"cannot simulate it. {remedy} (Blender: Mesh Repair > Scan "
+                "Selected Meshes, then Remove Loose Vertices)."
+            )
+
     # [feature] frontend:Scene.build
     def build(
         self,
@@ -4738,7 +4941,9 @@ class Scene:
         self._check_rigid_stitches()
         for name, obj in self._object.items():
             obj.update_static(stitched=name in stitched)
+            self._check_no_negative_index(name, obj)
             self._check_static_material(name, obj)
+            self._check_material_meaning(name, obj)
             self._check_rigid_model(name, obj)
             self._check_rest_shape_tracking(name, obj)
             self._check_bend_rest_anim(name, obj)
@@ -4830,6 +5035,8 @@ class Scene:
             concat_count = weld.concat_count
             rod_vert_start, rod_vert_end = weld.rod_vert_range
             shell_vert_start, shell_vert_end = weld.shell_vert_range
+
+        self._check_no_isolated_vertex(map_by_name)
 
         def placement(name, obj) -> list[float]:
             """What an object's assembled vertices are relative to."""

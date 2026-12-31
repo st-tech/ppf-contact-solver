@@ -70,6 +70,9 @@ class _FakeLayout:
     def label(self, text="", icon="", **kw):
         self.labels.append((text, icon))
 
+    def column(self, **kw):
+        return self
+
 
 def _touch(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)

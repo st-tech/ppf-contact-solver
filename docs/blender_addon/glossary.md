@@ -398,7 +398,7 @@ alphabetized within each group.
   removes simulated frames and checkpoints already on the solver host. See
   [The Buttons](workflow/sim/simulating.md#the-buttons).
 
-**Update Params on Remote**
+**Update Params**
 : Uploads parameters without geometry and rebuilds. Checkpoints are kept. See
   [Update Params vs Transfer](workflow/sim/simulating.md#update-params-vs-transfer).
 
@@ -470,7 +470,7 @@ alphabetized within each group.
 
 **`ppf-cts-server`**
 : The server program on the solver host that receives the scene and runs the
-  solver, on port 9090 by default. **Start Server on Remote** starts it. See
+  solver, on port 9090 by default. **Start Server** starts it. See
   [Port Usage at a Glance](connections/index.md#port-usage-at-a-glance).
 
 **Project Name**
@@ -496,11 +496,11 @@ alphabetized within each group.
 : On a native type, the folder holding the solver distribution or checkout. See
   [What Happens When You Connect](connections/index.md#what-happens-when-you-connect).
 
-**Start Server on Remote**
+**Start Server**
 : Starts `ppf-cts-server` on the solver host and waits until it is ready. See
   [What Happens When You Connect](connections/index.md#what-happens-when-you-connect).
 
-**Stop Server on Remote**
+**Stop Server**
 : Ends the server on the solver host. See
   [Disconnecting and Stopping the Server](connections/index.md#disconnecting-and-stopping-the-server).
 

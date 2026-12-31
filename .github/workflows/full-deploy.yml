@@ -135,10 +135,21 @@ permissions:
   contents: read
 
 jobs:
+  # THE RELEASE TAGS ARE CREATED HERE, WHILE THIS COMMIT IS THE BRANCH HEAD.
+  # GITHUB_TOKEN is refused a tag, and a release with a target, on a commit the
+  # branch has been pushed past (release.yml, the version job), and Deliver
+  # runs about an hour later. So this job stamps the names, creates the tags of
+  # a delivering run, and hands the stamps to the stages that build under them.
+  # A run that then fails keeps its tags, and re-running its failed jobs uses
+  # them.
   mode:
     name: Decide whether this run delivers
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
+      VERSION: ${{ steps.mode.outputs.VERSION }}
+      ADDON_STAMP: ${{ steps.mode.outputs.ADDON_STAMP }}
       DELIVER: ${{ steps.mode.outputs.DELIVER }}
       DELIVER_IMAGE: ${{ steps.mode.outputs.DELIVER_IMAGE }}
       SOLVER: ${{ steps.mode.outputs.SOLVER }}
@@ -181,6 +192,10 @@ jobs:
             DELIVER_IMAGE=true
             WHY_IMAGE="the repository is public"
           fi
+          # One reading of the clock for both names.
+          read -r VERSION ADDON_STAMP <<< "$(TZ='Asia/Tokyo' date '+%Y-%m-%d-%H-%M %Y_%m_%d_%H%M')"
+          echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ADDON_STAMP=$ADDON_STAMP" >> "$GITHUB_OUTPUT"
           echo "DELIVER=$DELIVER" >> "$GITHUB_OUTPUT"
           echo "DELIVER_IMAGE=$DELIVER_IMAGE" >> "$GITHUB_OUTPUT"
           echo "SOLVER=$SOLVER" >> "$GITHUB_OUTPUT"
@@ -196,6 +211,28 @@ jobs:
             echo "- Deliver the selected releases: **$DELIVER** ($WHY)"
             echo "- Deliver the image: **$DELIVER_IMAGE** ($WHY_IMAGE)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout (for the release scripts)
+        if: steps.mode.outputs.DELIVER == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Create the release tags at the branch head
+        if: steps.mode.outputs.DELIVER == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOLVER: ${{ steps.mode.outputs.SOLVER }}
+          ADDON: ${{ steps.mode.outputs.ADDON }}
+          VERSION: ${{ steps.mode.outputs.VERSION }}
+          ADDON_STAMP: ${{ steps.mode.outputs.ADDON_STAMP }}
+        run: |
+          set -euo pipefail
+          if [ "$SOLVER" = "true" ]; then
+            bash "$RELEASE_SCRIPTS/tag.sh" create "$VERSION"
+          fi
+          if [ "$ADDON" = "true" ]; then
+            # The dated add-on tag, as release-extension.yml names it.
+            bash "$RELEASE_SCRIPTS/tag.sh" create "addon-${ADDON_STAMP//_/-}"
+          fi
 
   capacity:
     name: Reserve EC2 capacity for every stage
@@ -235,7 +272,10 @@ jobs:
     uses: ./.github/workflows/blender.yml
     permissions:
       id-token: write
-      contents: read
+      # For blender.yml's release-addon job. It does not run here (stage 5
+      # releases the add-on), but GitHub refuses a call that grants less than
+      # any job of the called workflow asks for.
+      contents: write
     with:
       capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['blender.yml']) }}
       instance_type: ${{ inputs.instance_type }}
@@ -258,7 +298,7 @@ jobs:
 
   build-release:
     name: 3 Build Release
-    needs: capacity
+    needs: [mode, capacity]
     if: inputs.release_solver
     uses: ./.github/workflows/release.yml
     # Its own publishing steps are off (dry_run: true), but the jobs still
@@ -273,6 +313,7 @@ jobs:
       # Written out although it is the default: delivering here early is the
       # one thing this workflow exists to prevent.
       dry_run: true
+      version: ${{ needs.mode.outputs.VERSION }}
       region: ${{ inputs.region }}
       instance_type: ${{ inputs.instance_type }}
       arm64_region: ${{ inputs.arm64_region }}
@@ -305,6 +346,7 @@ jobs:
     with:
       # Written out, as for stage 3.
       dry_run: true
+      stamp: ${{ needs.mode.outputs.ADDON_STAMP }}
     secrets: inherit
 
   # The add-on state machine's checks (addon-state-machine.yml), which this

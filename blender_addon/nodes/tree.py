@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import textwrap
+from unicodedata import east_asian_width
 
 import bpy  # pyright: ignore
 from bpy.props import (  # pyright: ignore
@@ -28,12 +29,13 @@ from bpy.props import (  # pyright: ignore
     StringProperty,
 )
 
-from ..i18n.text import iface_
+from ..core.utils import redraw_all_windows
+from ..i18n.text import iface_, join
 from ..models.enum_props import EnumProperty, dynamic_enum_items
-from . import formula, pickers
+from . import formula, pickers, tooltips
 from .catalog import ACTION_MENU, CENTER_MODES, KINDS, connection_offers
 from .facts import catalog
-from .graph import GraphError, interface, join_names, normalized, split_end, split_names
+from .graph import GraphError, interface, join_names, normalized, typed_numbers, split_end, split_names
 
 TREE_ID = "PPFSolverNodeTree"
 NODE_PREFIX = "PPFSolverNode_"
@@ -72,6 +74,13 @@ def mark_applied(tree, scene) -> None:
         applied_in[tree.session_uid] = set()
     states[tree.session_uid] = "APPLIED"
     applied_in[tree.session_uid].add(scene.session_uid)
+    redraw_status()
+
+
+def redraw_status() -> None:
+    """Draw the node editors again. Where a graph stands is in their header
+    and sidebar, and an operator that ends at once tags neither for it."""
+    redraw_all_windows("NODE_EDITOR")
 
 
 def forget_reports() -> None:
@@ -136,6 +145,8 @@ def _schedule(tree) -> None:
 
 def _value_changed(self, context):
     node = getattr(self, "node", None)  # A tree's own setting has no node.
+    if node is not None and self.unset:
+        self.unset = False
     if node is not None and node.type_id == "keyframes":
         from .key_rows import read_rows
 
@@ -266,10 +277,10 @@ def _choices(self, context, edit_text):
         return _padlock_choices(edit_text, _material_type(self.node))
     if at == ("material_preset", "preset"):
         return [(name, row.get("object_type", "")) for name, row in _presets().items()]
-    names = pickers.suggestions(self.node, self.identifier)
+    socket = declared(self)
+    names = pickers.suggestions(self.node, self.identifier, socket.picks if socket is not None else "")
     if names is not None:
         return names
-    socket = declared(self)
     return list(socket.choices) if socket is not None else []
 
 
@@ -411,7 +422,9 @@ def _title(socket, spec) -> str:
 def _beside(layout, node, title):
     """A label for *title* that is wide enough for it, and the room beside it
     for its field."""
-    split = layout.split(factor=min(0.5, (len(title) * 7 + 16) / (node.width - 40)))
+    shown = iface_(title)
+    cells = len(shown) + sum(east_asian_width(c) in "WF" for c in shown)  # A wide letter takes two.
+    split = layout.split(factor=min(0.5, (cells * 7 + 16) / (node.width - 40)))
     split.label(text=title)
     return split
 
@@ -424,6 +437,30 @@ class _Socket:
         spec = declared(self) if self.kind == "STRING" and not self.is_output else None
         return spec.picks if spec is not None and not self.is_linked else ""
 
+    def _draw_objects(self, layout, node, title):
+        column = layout.column(align=True)
+        column.label(text=title)
+        rows = self.object_rows
+        for at, (item, missing) in enumerate(zip(rows, pickers.rows_missing(rows))):
+            line = column.row(align=True)
+            line.alert = missing
+            line.prop(item, "object", text="")
+            gone = line.operator("ppf_nodes.remove_object", text="", icon="X")
+            gone.node, gone.socket, gone.index = node.name, self.identifier, at
+            if missing and item.object is None:
+                note = column.row()
+                note.alert = True
+                note.label(text=iface_("Missing: {}").format(item.stored), icon="ERROR", translate=False)
+        if not rows and self.value:
+            column.label(text=self.value, translate=False)
+        line = column.row(align=True)
+        add = line.operator("ppf_nodes.add_objects", text=iface_("Add Selected"), icon="ADD", translate=False)
+        add.node, add.socket = node.name, self.identifier
+        empty = line.operator("ppf_nodes.add_object_row", text="", icon="PLUS")
+        empty.node, empty.socket = node.name, self.identifier
+        picked = line.operator("ppf_nodes.select_objects", text="", icon="RESTRICT_SELECT_OFF")
+        picked.node, picked.socket, picked.index = node.name, self.identifier, -1
+
     def draw(self, context, layout, node, text):
         spec = declared(self)
         title = _title(self, spec) if spec is not None else text
@@ -432,9 +469,17 @@ class _Socket:
         rows = spec is not None and spec.names and node.type_id == "objects"
         if linked or rows or self.kind not in _VALUES:
             layout.label(text=title)
+        elif spec is not None and spec.picks == "objects":
+            self._draw_objects(layout, node, title)
+        elif self.unset and spec is not None:
+            line = layout.row(align=True)
+            line.alert = not spec.optional
+            line.label(text=title)
+            give = line.operator("ppf_nodes.set_value", text=iface_("Set"), translate=False)
+            give.node, give.socket = node.name, self.identifier
         elif spec is not None and (spec.choices or spec.labels):
             layout.prop(self, "choice", text=title)
-        elif spec is not None and spec.picks:
+        elif spec is not None and spec.picks in pickers._TYPES:
             found = getattr(self, pickers.pointer(spec.picks))
             column = _beside(layout, node, title).column(align=True)
             script = spec.picks == "field" and self.value == pickers.SCRIPT
@@ -478,6 +523,9 @@ class _Socket:
 
 def _socket_class(kind):
     fields = {"value": _VALUES[kind]()} if kind in _VALUES else {}
+    if kind in _VALUES:
+        # Holds no value yet: a new input the add-on has no start for.
+        fields["unset"] = BoolProperty(options={"HIDDEN"})
     if kind in _WIDGETS:
         fields.update(_WIDGETS[kind]())
     if kind in ("STRING", "INT"):  # The dropdown of an input with fixed choices.
@@ -485,6 +533,8 @@ def _socket_class(kind):
             name="Value", items=_choice_items, get=_choice_get, set=_choice_set, options=set())
     if kind == "STRING":
         fields.update(pickers.socket_fields())
+        fields["object_rows"] = CollectionProperty(type=pickers.ObjectRow)
+        fields["ref"] = StringProperty(options={"HIDDEN"})
     return type(SOCKET_PREFIX + kind, (_Socket, bpy.types.NodeSocket), {
         "bl_idname": SOCKET_PREFIX + kind, "bl_label": kind.replace("_", " ").title(), "kind": kind,
         "__annotations__": fields})
@@ -492,10 +542,15 @@ def _socket_class(kind):
 
 def socket_value(socket):
     """A socket's own value as the graph holds it."""
+    if not socket.is_output and socket.kind in _VALUES and socket.unset:
+        return None
     if socket.kind == "ANY":
         text = socket.value.strip()
         if not text:
             return None
+        spec = declared(socket)
+        if spec is not None and spec.numbers and (rows := typed_numbers(text, spec.numbers)) is not None:
+            return rows
         try:
             return json.loads(text)
         except json.JSONDecodeError:
@@ -506,18 +561,22 @@ def socket_value(socket):
         return decimal_floats(list(socket.value) if socket.kind == "VECTOR" else float(socket.value))
     if socket.kind == "STRING" and not socket.is_output:
         spec = declared(socket)
+        if spec is not None and spec.picks in pickers._REFERRED and not spec.names:
+            return pickers.current(socket, spec.picks)
         if spec is not None and spec.names:
             if socket.node.type_id == "objects":
                 return pickers.names_of(socket.node)
+            if spec.picks == "objects" and len(socket.object_rows):
+                return pickers.names_of(socket)
             # A list argument with no default is not given while its field is
             # blank; "[]" gives the empty list.
             if spec.default is None and not socket.value.strip():
-                return None
+                return [] if spec.empty_is_list else None
             try:
-                return split_names(socket.value)
+                return pickers.present_names(socket, spec.picks, split_names(socket.value))
             except ValueError:
                 return socket.value  # Check says what is wrong with it.
-        if spec is not None and spec.picks:
+        if spec is not None and spec.picks in pickers._TYPES:
             found = getattr(socket, pickers.pointer(spec.picks))
             return found.name if found is not None else socket.value
     return socket.value
@@ -533,11 +592,14 @@ def set_socket_value(socket, value) -> None:
         if spec is not None and (spec.names or spec.picks):
             with writing():
                 pickers.set_value(socket, spec, value)
+                socket.unset = False
             return
         if isinstance(value, list):
             value = join_names(value)
     if socket_value(socket) != value:
         socket.value = value
+    if socket.unset:
+        socket.unset = False
 
 
 class SolverNodeTree(bpy.types.NodeTree):
@@ -576,16 +638,16 @@ class _Node:
             for name in pickers.names_of(self):  # A linked file's graph holds them as text.
                 column.label(text=name, translate=False)
         shown = len(rows) if self.show_all_rows else min(len(rows), _ROWS_SHOWN)
-        for at in range(shown):
-            item = rows[at]
+        listed_rows = rows[:shown]
+        for at, (item, missing) in enumerate(zip(listed_rows, pickers.rows_missing(listed_rows))):
             line = column.row(align=True)
-            line.alert = item.missing()
+            line.alert = missing
             line.prop(item, "object", text="")
             picked = line.operator("ppf_nodes.select_objects", text="", icon="RESTRICT_SELECT_OFF")
             picked.node, picked.index = self.name, at
             gone = line.operator("ppf_nodes.remove_object", text="", icon="X")
             gone.node, gone.index = self.name, at
-            if item.missing() and item.object is None:
+            if missing and item.object is None:
                 note = column.row()
                 note.alert = True
                 note.label(text=iface_("Missing: {}").format(item.stored), icon="ERROR", translate=False)
@@ -671,14 +733,16 @@ class _Node:
                         made.display_shape = "DIAMOND"  # It takes a value per vertex.
                     if spec.kind in _VALUES and spec.starting is not None:
                         set_socket_value(made, spec.starting)
+                    elif spec.kind in ("FLOAT", "INT", "BOOL", "VECTOR"):
+                        made.unset = True
                     value, sources = retyped.get(spec.name, (None, ()))
                     if isinstance(value, (str, list)) and all(isinstance(v, str) for v in value):
                         set_socket_value(made, value)
                     for source in sources:
                         self.id_data.links.new(source, made)
                     found = len(live) - 1
-                if live[found].description != spec.description:
-                    live[found].description = spec.description
+                if live[found].description != (text := tooltips.held(tooltips.shown(spec))):
+                    live[found].description = text
                 if found != at:
                     live.move(found, at)
 
@@ -692,7 +756,7 @@ class _Node:
                 if len(self.p_expression) > self.width / 6.5:  # The field shows less than this.
                     wrapped(layout, self.p_expression, self.width, "BLANK1")
                 continue
-            layout.prop(self, "p_" + prop.name, text="" if prop.choices else prop.name.replace("_", " ").title())
+            layout.prop(self, "p_" + prop.name, text="" if prop.choices else _prop_label(prop.name))
         if self.type_id == "material_preset":
             _draw_preset(layout, self)
         if self.type_id == "material" and self.p_object_type == "ROD":
@@ -725,6 +789,10 @@ class _Node:
                 wrapped(layout, text, self.width, icon)
             if actions.has_results(self.id_data.name):
                 layout.operator("ppf_nodes.copy_results", icon="COPYDOWN")
+            from ..ui.dynamics.removed_pins import draw_removed_pins
+
+            draw_removed_pins(layout, context, line=lambda box, note: wrapped(
+                box, iface_(note[1]).format(**note[2]), self.width, note[0]))
         uid = self.id_data.session_uid
         rows = [("ERROR", m) for m in reports.get(uid, {}).get(self.name, ())] \
             + [("INFO", m) for m in cautions.get(uid, {}).get(self.name, ())]
@@ -734,11 +802,19 @@ class _Node:
             layout.label(text=iface_("and {count} more").format(count=len(rows) - 3), translate=False)
 
     def insert_link(self, link):
-        # A material takes the type of the group it is first wired to.
-        if (_writing or self.type_id != "material" or link.from_node != self
-                or getattr(link.to_node, "type_id", "") != "group" or link.to_socket.identifier != "material"):
+        # A material takes the type of the group it is first wired to, straight
+        # or through reroutes, whichever of the two links is drawn last.
+        if _writing:
             return
-        self.take_type(link.to_node.p_object_type)
+        if self.type_id == "material" and link.from_node == self:
+            for node, socket in _targets(link.to_node, link.to_socket):
+                if getattr(node, "type_id", "") == "group" and socket.identifier == "material":
+                    self.take_type(node.p_object_type)
+        elif (self.type_id == "group" and link.to_node == self and link.to_socket.identifier == "material"
+                and link.from_node.bl_idname == "NodeReroute"):
+            source = _source(link)
+            if source is not None and getattr(source.node, "type_id", "") == "material":
+                source.node.take_type(self.p_object_type)
 
     def take_type(self, object_type):
         """Retype a material that has nothing of its own and feeds at most one
@@ -799,7 +875,7 @@ def _draw_preset(layout, node):
     for name, value in row.items():
         if name in settings and not isinstance(value, bool):
             text = f"{value:g}" if isinstance(value, (int, float)) else str(value)
-            column.label(text=f"{settings[name].title}: {text}", translate=False)
+            column.label(text=join(": ", [iface_(settings[name].title), text]), translate=False)
 
 
 def _draw_strands(layout, node) -> None:
@@ -857,8 +933,9 @@ def _rebuild(self, context):
             self.start_window(held)
         if self.type_id == "group":
             for link in self.inputs["material"].links:
-                if getattr(link.from_node, "type_id", "") == "material":
-                    link.from_node.take_type(self.p_object_type)
+                source = _source(link)
+                if source is not None and getattr(source.node, "type_id", "") == "material":
+                    source.node.take_type(self.p_object_type)
         if self.type_id == "keyframes":
             from .key_rows import follow_kind, read_rows
 
@@ -867,7 +944,8 @@ def _rebuild(self, context):
         changed(self.id_data)
         if dropped:
             cautions.setdefault(self.id_data.session_uid, {})[self.name] = [
-                f"Removed, not on {self.p_object_type.title()}: {', '.join(dropped)}"]
+                iface_("Removed, not on {type}: {names}").format(
+                    type=iface_(self.p_object_type.title()), names=join(", ", [iface_(t) for t in dropped]))]
 
 
 def _tool_choices(self, context, edit_text):
@@ -880,19 +958,25 @@ def _tool_choices(self, context, edit_text):
 def _action_label(self):
     from .actions import title
 
-    return title(self.p_tool) if self.p_tool else self.bl_label
+    # Blender shows the text a node answers as it is, so it is translated here.
+    return iface_(title(self.p_tool) if self.p_tool else self.bl_label)
 
 
 def _graph_choices(self, context, edit_text):
     return [t.name for t in trees() if t != self.id_data]
 
 
+def _prop_label(name: str) -> str:
+    """The English a node's own setting, or one of its choices, is shown by."""
+    return name.replace("_", " ").title()
+
+
 def _prop(spec):
-    label = spec.name.replace("_", " ").title()
+    label = _prop_label(spec.name)
     if spec.choices:
         return EnumProperty(
             name=label, description=spec.description, default=spec.default, update=_rebuild, options=set(),
-            items=[(c, c.replace("_", " ").title(), "", i) for i, c in enumerate(spec.choices)])
+            items=[(c, _prop_label(c), "", i) for i, c in enumerate(spec.choices)])
     if isinstance(spec.default, bool):
         return BoolProperty(name=label, description=spec.description, default=spec.default, update=_rebuild,
                             options=set())
@@ -989,29 +1073,54 @@ def tree_of(uid):
     return next((t for t in trees() if t.session_uid == uid), None)
 
 
-def _source(link):
-    """The output a link starts from, seen through reroutes."""
+def _targets(node, socket) -> list:
+    """``(node, socket)`` of each input a link into *socket* of *node* reaches,
+    through reroutes."""
+    if node.bl_idname != "NodeReroute":
+        return [(node, socket)]
+    return [end for link in node.outputs[0].links for end in _targets(link.to_node, link.to_socket)]
+
+
+def _incoming(tree) -> dict:
+    """``{(node name, input identifier): links}`` of each linked input, in one
+    walk. ``NodeSocket.links`` walks every link of the tree, so asking it for
+    each socket costs sockets times links."""
+    found: dict = {}
+    for link in tree.links:
+        found.setdefault((link.to_node.name, link.to_socket.identifier), []).append(link)
+    return found
+
+
+def _source(link, incoming=None):
+    """The output a link starts from, seen through reroutes. A caller that
+    follows many links gives the tree's *incoming* (:func:`_incoming`)."""
     seen = set()
     while link is not None and link.from_node.bl_idname == "NodeReroute":
-        if link.from_node.name in seen or not link.from_node.inputs[0].links:
+        reroute = link.from_node
+        if reroute.name in seen:
             return None
-        seen.add(link.from_node.name)
-        link = link.from_node.inputs[0].links[0]
+        seen.add(reroute.name)
+        feeding = reroute.inputs[0].links if incoming is None \
+            else incoming.get((reroute.name, reroute.inputs[0].identifier))
+        link = feeding[0] if feeding else None
     return link.from_socket if link is not None else None
 
 
-def _fed(socket) -> bool:
+def _fed(socket, incoming=None) -> bool:
     """Whether a live link gives the input its value. One through a muted link,
     a loose reroute or a muted node leaves the socket's own to count."""
-    return socket.is_linked and any(
-        not link.is_muted and (source := _source(link)) is not None and not source.node.mute for link in socket.links)
+    if not socket.is_linked:
+        return False
+    links = socket.links if incoming is None else incoming.get((socket.node.name, socket.identifier), ())
+    return any(not link.is_muted and (source := _source(link, incoming)) is not None and not source.node.mute
+               for link in links)
 
 
-def raw_graph(tree) -> dict:
-    """*tree* as a graph, not checked."""
+def _node_rows(tree, incoming, types=None) -> list:
+    """The nodes of *tree* as a graph holds them, or those of *types*."""
     nodes = []
     for node in tree.nodes:
-        if not getattr(node, "type_id", ""):
+        if not getattr(node, "type_id", "") or types is not None and node.type_id not in types:
             continue
         defaults = {p.name: p.default for p in catalog().get(node.type_id).props}
         sockets = node.inputs
@@ -1022,7 +1131,7 @@ def raw_graph(tree) -> dict:
             "id": node.name, "type": node.type_id,
             "props": {k: v for k, v in node.props().items() if v != defaults[k]},
             "values": {s.identifier: v for s in sockets
-                       if s.kind in _VALUES and not _fed(s) and (v := socket_value(s)) is not None},
+                       if s.kind in _VALUES and not _fed(s, incoming) and (v := socket_value(s)) is not None},
             "location": [round(v, 1) for v in node.location_absolute],
         }
         if node.label:
@@ -1030,11 +1139,25 @@ def raw_graph(tree) -> dict:
         if node.mute:
             row["mute"] = True
         nodes.append(row)
+    return nodes
+
+
+def interface_rows(tree) -> list:
+    """The graph inputs and outputs of *tree*, which are all that
+    :func:`~.graph.interface` reads of it. A Subgraph node asks on every
+    redraw, so the rest of the graph is not read."""
+    return _node_rows(tree, _incoming(tree), ("graph_input", "graph_output"))
+
+
+def raw_graph(tree) -> dict:
+    """*tree* as a graph, not checked."""
+    incoming = _incoming(tree)
+    nodes = _node_rows(tree, incoming)
     links = []
     for link in tree.links:
         if link.is_muted or not getattr(link.to_node, "type_id", ""):
             continue
-        source = _source(link)
+        source = _source(link, incoming)
         target = link.to_node
         if target.unreadable() and link.to_socket.identifier not in catalog().inputs(target.type_id, target.props()):
             continue
@@ -1085,6 +1208,9 @@ def write_graph(tree, doc) -> None:
             if node is None:
                 node = tree.nodes.new(NODE_PREFIX + row["type"])
                 node.name = row["id"]
+                # Blender selects a new node, and dragging or deleting one
+                # selected node acts on every selected one.
+                node.select = False
             full = catalog().props(row["type"], row["props"])
             for name, value in full.items():
                 if getattr(node, "p_" + name) != value:
@@ -1099,13 +1225,19 @@ def write_graph(tree, doc) -> None:
                 spec = declared(socket)
                 if socket.identifier in row["values"]:
                     set_socket_value(socket, row["values"][socket.identifier])
-                elif socket.identifier not in named and spec is not None and spec.starting is not None \
-                        and socket.kind in _VALUES:
-                    set_socket_value(socket, spec.starting)
+                elif socket.identifier not in named and spec is not None and socket.kind in _VALUES:
+                    if spec.starting is not None:
+                        set_socket_value(socket, spec.starting)
+                    elif socket.kind in ("STRING", "ANY"):
+                        pickers.clear(socket, spec)  # What it held is no longer given.
+                    else:
+                        socket.unset = True
             if [round(v, 1) for v in node.location_absolute] != row["location"]:
                 node.location_absolute = row["location"]
             node.label = row.get("label", "")
-            node.mute = bool(row.get("mute"))
+            # Set only where it differs: each set of it walks the whole tree.
+            if node.mute != bool(row.get("mute")):
+                node.mute = bool(row.get("mute"))
         _write_links(tree, doc["links"])
     finally:
         _writing -= 1
@@ -1125,12 +1257,13 @@ def _write_links(tree, links) -> None:
     """Relink only the inputs whose sources differ. An input that keeps its
     sources keeps its links as drawn, through the artist's reroutes."""
     held, wanted = _by_input(raw_graph(tree)["links"]), _by_input(links)
+    drawn = _incoming(tree)
     for target in {*held, *wanted}:
         if held.get(target) == wanted.get(target):
             continue
         node, name = split_end(target)
         socket = next(s for s in tree.nodes[node].inputs if s.identifier == name)
-        for link in list(socket.links):
+        for link in drawn.get((node, name), ()):
             tree.links.remove(link)
         for source in wanted.get(target, ()):
             a, out_name = split_end(source)

@@ -16,6 +16,7 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from ..core import dents, stitches
+from ..models.groups import member_index
 from . import fasten_ops, finished_ops
 
 NAME = "Stitch Dents"
@@ -27,6 +28,7 @@ _MAP, PLACE = "ppf_dent_map", "ppf_dent_place"
 _LOOK = {"handmade": "ppf_look_handmade", "stitch_dents": "ppf_look_stitch_dents"}
 
 
+@member_index()
 def maps_of(scene, pieces, joined) -> list:
     """The name on the view of the pattern of each of *pieces*. *joined*: the name
     the view has for the UV map that renders."""
@@ -34,13 +36,10 @@ def maps_of(scene, pieces, joined) -> list:
     return [joined if name == finished_ops._render_uv(piece) else name for name, piece in zip(names, pieces)]
 
 
-def tell_map(n, shape, name, k):
-    """Give the piece *name* of the view its shift and scale, 0 until :func:`paint`
+def tell_map(n, shape, value, k):
+    """Give a piece of the view its shift and scale *value*, 0 until :func:`paint`
     sets them. *k*: which of the UV maps of the view it reads."""
-    value = n.add("FunctionNodeInputVector")
-    value.name = f"Dents {name}"
-    value.vector = (0.0, 0.0, 0.0)
-    return n.store(shape, f"{_MAP}_{k}", value.outputs[0], "FLOAT_VECTOR", "CORNER")
+    return n.store(shape, f"{_MAP}_{k}", value, "FLOAT_VECTOR", "CORNER")
 
 
 def place_nodes(names):
@@ -230,13 +229,15 @@ def paint() -> None:
     for piece, (low, _size, (left, bottom)) in zip(pieces, rectangles):
         shift = (np.array([left, bottom]) - low / pixel) / side
         places[piece] = shift, 1.0 / (pixel * side)
-    for scene, view in views:
-        nodes = view.modifiers["Sew"].node_group.nodes
-        for k, piece in enumerate(obj for obj, *_counts in finished_ops._viewed(view)):
-            value = (0.0, 0.0, 0.0)
-            if piece in places:
-                (x, y), scale = places[piece]
-                value = float(x), float(y), scale / fasten_ops.pattern_per_meter(scene, piece)
-            node = nodes[f"Dents Piece {k}"]
-            if tuple(node.vector) != tuple(np.float32(value).tolist()):
-                node.vector = value
+    with member_index():
+        for scene, view in views:
+            nodes = {node.name: node for node in view.modifiers["Sew"].node_group.nodes}
+            for k, piece in enumerate(obj for obj, *_counts in finished_ops._viewed(view)):
+                value = (0.0, 0.0, 0.0)
+                if piece in places:
+                    (x, y), scale = places[piece]
+                    value = float(x), float(y), scale / fasten_ops.pattern_per_meter(scene, piece)
+                old = nodes.get(f"Dents Piece {k}")         # of a view of an older version
+                held, name = (old, "vector") if old is not None else (nodes[f"Piece {k}"].inputs[finished_ops.DENTS], "default_value")
+                if tuple(getattr(held, name)) != tuple(np.float32(value).tolist()):
+                    setattr(held, name, value)

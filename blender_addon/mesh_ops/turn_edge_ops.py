@@ -16,7 +16,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
-from ..core import finished, fold_lines, selection
+from ..core import edit_sync, finished, fold_lines, selection
 from ..core.availability import refuse_when_unavailable
 from ..core.linked_data import linked_data_refusal
 from ..core.numpy_mesh_utils import edge_vertex_indices
@@ -46,22 +46,11 @@ def read(obj) -> tuple:
     turned over, and *stiff* is 1 where they count in the solve. Reads what Edit
     Mode shows."""
     seam_ops._sync_edit(obj)
-    mesh = obj.data
-    held = _held(mesh)
-    if None in held[:2]:
+    if None in _held(obj.data)[:2]:
         return np.empty((0, 2), dtype=np.int64), np.empty(0), np.empty(0), np.empty(0)
-    if obj.mode == "EDIT":
-        import bmesh  # pyright: ignore
-
-        bm = bmesh.from_edit_mesh(mesh)
-        kinds = [bm.edges.layers.float.get(name) for name in (WIDTH, LAYERS, STIFF)]
-        bm.verts.index_update()
-        ends = np.array([[v.index for v in e.verts] for e in bm.edges], dtype=np.int64).reshape(-1, 2)
-        wide, layers, stiff = np.array([[0.0 if kind is None else e[kind] for kind in kinds]
-                                        for e in bm.edges]).reshape(-1, 3).T
-    else:
+    with edit_sync.edited_mesh(obj) as mesh:
         wide, layers, stiff = (np.zeros(len(mesh.edges), dtype=np.float32) for _ in range(3))
-        for a, value in zip(held, (wide, layers, stiff)):
+        for a, value in zip(_held(mesh), (wide, layers, stiff)):
             if a is not None:
                 a.data.foreach_get("value", value)
         ends = edge_vertex_indices(mesh)
@@ -74,6 +63,8 @@ def solve_strips(obj) -> list:
     layers, held)`` of ``core/seam_layers``: the cloth is folded at the edge."""
     edges, wide, layers, stiff = read(obj)
     on = stiff > 0.5
+    if not on.any():
+        return []
     kinds = np.stack([wide, np.abs(layers)], axis=1)
     return [(edges[on & (kinds == kind).all(axis=1)], float(kind[0]), float(kind[1]), "FOLD")
             for kind in np.unique(kinds[on], axis=0)]
@@ -134,17 +125,18 @@ def turn(scene, obj, runs, width=WIDE, layers=THICK, turned_over=False, stiffen=
             if kinds.get(name) is None:
                 kinds.new(name)
         bm.verts.index_update()
-        bm.edges.ensure_lookup_table()
-        for e in bm.edges:
-            if tuple(sorted(v.index for v in e.verts)) in wanted:
+        bm.verts.ensure_lookup_table()
+        for i, j in wanted:             # the lower first
+            e = bm.edges.get((bm.verts[i], bm.verts[j])) if 0 <= i and j < len(bm.verts) else None
+            if e is not None:
                 for name, value in values.items():
                     e[kinds[name]] = value
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
         seam_ops._sync_edit(obj)
     elif width or None not in held[:2]:
-        ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-        mesh.edges.foreach_get("vertices", ends)
-        on = [k for k, e in enumerate(ends.reshape(-1, 2).tolist()) if (min(e), max(e)) in wanted]
+        count = len(mesh.vertices)
+        on = np.flatnonzero(np.isin(fold_lines.edge_keys(edge_vertex_indices(mesh), count),
+                                    fold_lines.edge_keys(sorted(wanted), count))).tolist()
         for name, value in values.items():
             data = (mesh.attributes.get(name) or mesh.attributes.new(name, "FLOAT", "EDGE")).data
             for k in on:

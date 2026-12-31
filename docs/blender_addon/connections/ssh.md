@@ -48,7 +48,7 @@ For the **SSH** type:
 
 1. Set **Type** to **SSH**.
 2. Fill in the fields below.
-3. Click **Connect**, then **Start Server on Remote**.
+3. Click **Connect**, then **Start Server**.
 
 ```{figure} ../images/connections/ssh.png
 :alt: Backend Communicator panel with Type set to SSH, showing the Host, Port, User, SSH Key, Proxy Jump, Remote Path, and Project Name fields, a collapsed Advanced box, and the Connect button highlighted
@@ -82,7 +82,7 @@ For the **SSH Command** type, such as a line copied from a cloud provider:
    ```
 
 3. Set **Remote Path** (see the [table](#setup---custom-mode)) and **Project
-   Name**. Click **Connect**, then **Start Server on Remote**. See
+   Name**. Click **Connect**, then **Start Server**. See
    [The Server Port](#the-server-port) and
    [When Connect Is Unavailable](#when-connect-is-unavailable).
 
@@ -128,13 +128,13 @@ The Connection box adds:
 - **GPU Backend**, with more than one GPU build
 - the **GPU** dropdown and refresh button
 
-Builds and GPUs are read at **Connect** and applied at **Start Server on
-Remote**. To switch, **Stop Server on Remote**, pick, then start. See
+Builds and GPUs are read at **Connect** and applied at **Start Server
+**. To switch, **Stop Server**, pick, then start. See
 {ref}`Choosing the build <choosing-the-build>` and
 {ref}`Picking a GPU <gpu-picker>`.
 
 **Disconnect** leaves the server running until its
-[idle stop](index.md#idle-server-stop). **Stop Server on Remote** ends only the
+[idle stop](index.md#idle-server-stop). **Stop Server** ends only the
 server on this connection's port.
 
 ## The Server Port
@@ -276,10 +276,17 @@ setup.
 - **`ppf-cts-server not found under <root> on the solver host, in any
   layout`**: point **Remote Path** at a built solver root. Or build there with
   `cargo build --release`, which puts the Python extension next to the server.
+- **`The solver path <path> does not exist on the solver host. The server
+  running on port <port> takes its runs from <folder>.`**, or **`The solver
+  path <path> holds no <device> build. ...`**: a server left running on the
+  port from another folder is being used, and runs use its build. Shown at
+  **Connect**, in the Connection box, and as `connection_status.warning` of the
+  `get_connection_info` MCP tool. Correct **Remote Path**, or press **Stop
+  Server** and start the server you mean.
 - **`The solver host holds the CPU build of the solver under <root> and no
   GPU build`** (or the reverse), and **`The solver host holds these GPU
-  builds under <root>: cuda, and no rocm build`**: at **Start Server on
-  Remote**. Fix the **GPU** / **CPU** toggle, or set **GPU Backend** to a
+  builds under <root>: cuda, and no rocm build`**: at **Start Server
+  **. Fix the **GPU** / **CPU** toggle, or set **GPU Backend** to a
   listed build or **Automatic**.
 
 ### Server Start

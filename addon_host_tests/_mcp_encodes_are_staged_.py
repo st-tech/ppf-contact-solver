@@ -15,7 +15,9 @@ from pathlib import Path
 
 ADDON = Path(__file__).resolve().parent.parent / "blender_addon"
 
-ENCODING = {"transfer", "run", "resume", "resume_from", "update_params"}
+# Fetch All encodes nothing, but its topology check reads every pinned vertex.
+ENCODING = {"transfer", "run", "resume", "resume_from", "update_params",
+            "fetch_remote_data"}
 
 
 def _is_solver_op(node) -> bool:
@@ -41,3 +43,16 @@ def test_no_handler_calls_an_encoding_operator_itself():
     called, staged = _called_and_staged()
     assert called == []
     assert staged == ENCODING
+
+
+def test_no_handler_checks_the_topology_beside_its_operator():
+    """The operator pressed runs the check in its stages, and the reply carries
+    what it said (``ui.solver.topology_said``). A handler that asked as well
+    read every pinned vertex a second time, inside one call."""
+    asking = [
+        path.name for path in sorted((ADDON / "mcp").rglob("*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, (ast.Name, ast.Attribute, ast.alias))
+        and {getattr(node, key, "") for key in ("id", "attr", "name")}
+        & {"mesh_topology_stale_message", "validate_mesh_hash", "compute_mesh_hash"}]
+    assert asking == []

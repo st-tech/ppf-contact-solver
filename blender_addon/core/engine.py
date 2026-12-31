@@ -131,6 +131,10 @@ class Engine:
     def __init__(self) -> None:
         self._state = AppState()
         self._queue: queue.Queue[Event] = queue.Queue()
+        # How often a failed operation has put a text on the error line. A
+        # retry that fails in the same words leaves the line as an earlier
+        # failure did, and this tells the two apart.
+        self.failures = 0
         self._lock = _NonReentrantLock()
         # Bounded ring buffer of recently-dispatched events for
         # post-mortem debugging. deque.append is thread-safe; the
@@ -201,6 +205,9 @@ class Engine:
             new_state, effects = transition(self._state, event)
 
             with self._lock:
+                if (new_state.error and new_state.error != self._state.error
+                        and new_state.error != new_state.poll_error):
+                    self.failures += 1
                 self._state = new_state
             if event is watch:
                 watched = effects

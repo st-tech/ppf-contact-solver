@@ -19,6 +19,7 @@ import fnmatch
 import json
 import keyword
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -52,6 +53,8 @@ class Setup:
     warnings: list = field(default_factory=list)
     # (starting frame, object) once a read needed the timeline moved there.
     parked: tuple = ()
+    # Names of the vertex groups and attributes the graph reads off meshes.
+    read: set = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,12 @@ def parse_frames(text: str) -> list:
 
 def parse_keys(text: str) -> list:
     """The ``(frame, value)`` pairs of "1: 0, 60: 1"."""
+    return list(_read_keys(text))
+
+
+# A schedule is evaluated once for each of its keys, and read whole each time.
+@lru_cache(maxsize=32)
+def _read_keys(text: str) -> tuple:
     keys = {}
     for part in text.replace("\n", ",").split(","):
         if not part.strip():
@@ -124,11 +133,16 @@ def parse_keys(text: str) -> list:
         keys[at] = number
     if not keys or not np.isfinite([*keys, *keys.values()]).all():
         raise ValueError("name at least one key, such as 1: 0, with finite numbers")
-    return sorted(keys.items())
+    return tuple(sorted(keys.items()))
 
 
 def parse_vector_keys(text: str) -> list:
     """The ``(frame, (x, y, z))`` pairs of "1: 0 0 1, 60: 0 0 2"."""
+    return list(_read_vector_keys(text))
+
+
+@lru_cache(maxsize=32)
+def _read_vector_keys(text: str) -> tuple:
     axes: list = [[], [], []]
     for part in text.replace("\n", ",").split(","):
         if not part.strip():
@@ -140,7 +154,7 @@ def parse_vector_keys(text: str) -> list:
         for axis, number in zip(axes, numbers):
             axis.append(f"{frame}:{number}")
     tracks = [parse_keys(",".join(axis)) for axis in axes]
-    return [(f, tuple(track[at][1] for track in tracks)) for at, (f, _) in enumerate(tracks[0])]
+    return tuple((f, tuple(track[at][1] for track in tracks)) for at, (f, _) in enumerate(tracks[0]))
 
 
 def parse_each(parser, text: str) -> list:
@@ -215,6 +229,7 @@ class Evaluator:
         self._cache: dict = {}
         self._formulas: dict = {}
         self._structures: dict = {}
+        self._members: dict = {}  # In Objects node -> the objects it names
         self.frame_start, self.frame_count, self.fps = world.frame_range({})
 
     # -- What a value varies over --------------------------------------------
@@ -297,24 +312,44 @@ class Evaluator:
             value = self.view.nodes[node_id]["values"].get(name, socket.default)
             return np.asarray(value, float) if socket.kind == "VECTOR" and value is not None else value
         source, output = sources[0]
+        if socket.picks == "objects" and self.view.outputs(source)[output].kind == "OBJECTS":
+            return self.objects(node_id, name, ctx)
+        if not ctx.vertex and VERTEX in self.varies(source, output):
+            # Said of this input, the one the value was wired into by mistake.
+            raise GraphError(f"{node_id}.{name} takes one value per object, and the value wired into it differs "
+                             "per vertex" + self._per_vertex_hint(node_id, name), node_id, name)
         kind = self.view.outputs(source)[output].kind if self.view.nodes[source]["type"] != "graph_output" \
             else self.view.props(source)["kind"]
-        return convert(self.value(source, output, ctx), kind, socket.kind)
+        return convert(self.value(source, output, ctx, f"{node_id}.{name}"), kind, socket.kind)
 
-    def value(self, node_id: str, output: str, ctx: Context):
+    def _per_vertex_hint(self, node_id: str, name: str) -> str:
+        """Where a per-vertex value like *name*'s goes instead."""
+        sockets = self.view.inputs(node_id)
+        others = [s.name for s in sockets.values() if s.mappable and s.kind == sockets[name].kind]
+        if others:
+            return (f"; a per-vertex value goes into {', '.join(repr(n) for n in others)} "
+                    "(an input get_node_type marks per_vertex)")
+        if self.view.nodes[node_id]["type"] == "pin" and name == "where":
+            return ("; to pin vertices by it, set source to SELECTION and wire it into 'selection' "
+                    "(an input get_node_type marks per_vertex)")
+        return "; a value per vertex goes into an input get_node_type marks per_vertex"
+
+    def value(self, node_id: str, output: str, ctx: Context, into: str = "what it drives"):
+        """An output's value. *into* is the input it is read by, which a refusal names."""
         varies = self.varies(node_id, output)
         # The context less what this value does not read, so it is computed once.
         ctx = Context(
             *((ctx.object, ctx.index, ctx.count) if OBJECT in varies else ("", 0, 1)),
             ctx.frame if FRAME in varies else None, ctx.vertex if VERTEX in varies else False)
         if FIELD in varies:
-            raise GraphError("this value exists only inside a force: it goes into a Force Script node", node_id)
+            raise GraphError(f"this value exists only inside a force: it goes into a Force Script node, not {into}", node_id)
         if OBJECT in varies and not ctx.object:
-            raise GraphError("this value differs per object, and nothing here says which object", node_id)
+            raise GraphError(f"this value differs per object, and nothing says which object {into} reads it for", node_id)
         if VERTEX in varies and not ctx.vertex:
-            raise GraphError("this value differs per vertex, and what it drives takes one value per object", node_id)
+            raise GraphError(f"this value differs per vertex, and {into} takes one value per object; "
+                             "a value per vertex goes into an input get_node_type marks per_vertex", node_id)
         if FRAME in varies and ctx.frame is None:
-            raise GraphError("this value changes with time, and what it drives does not", node_id)
+            raise GraphError(f"this value changes with time, and {into} takes one that does not", node_id)
         key = (node_id, ctx)
         if key not in self._cache:
             try:
@@ -370,7 +405,9 @@ class Evaluator:
                 raise GraphError(str(exc), node_id, "pattern") from None
             return {"result": any(fnmatch.fnmatchcase(read("text"), p) for p in patterns)}
         if kind == "in_objects":
-            return {"result": ctx.object in self.objects(node_id, "objects")}
+            if node_id not in self._members:
+                self._members[node_id] = frozenset(self.objects(node_id, "objects"))
+            return {"result": ctx.object in self._members[node_id]}
         if kind == "boolean_math":
             a = np.asarray(read("a")) != 0
             return {"result": ~a if props["operation"] == "NOT"
@@ -438,6 +475,7 @@ class Evaluator:
                     "count": len(points), "bounds": _in_bounds(points)}
         if kind == "vertex_attribute":
             count = self.world.vertex_count(ctx.object)
+            self.setup.read.add(read("name"))
             values = self.world.attribute(ctx.object, read("name"))
             if values is None:
                 missing = float(read("missing"))
@@ -508,7 +546,11 @@ class Evaluator:
     def setting(self, node_id, name, ctx):
         """The value an input holds for *ctx*, within its limits, as plain data."""
         socket = self.view.inputs(node_id)[name]
-        return plain(socket, self.input(node_id, name, ctx), node_id)
+        value = plain(socket, self.input(node_id, name, ctx), node_id)
+        if (value is None and not socket.optional and socket.default is None
+                and socket.kind in ("FLOAT", "INT", "BOOL", "VECTOR") and self.view.nodes[node_id]["type"] != "action"):
+            raise GraphError(f"give it its {name}", node_id, name)
+        return value
 
     def settings(self, node_id, ctx, skip=()) -> dict:
         """Every value input of a node that is set or always present."""
@@ -571,6 +613,10 @@ class Evaluator:
                 f"a graph needs exactly one Solver Output node, and this has {len(outputs)}").report())
             return setup
         output = outputs[0]
+        if self.view.nodes[output].get("mute"):
+            setup.errors.append(GraphError(
+                "the Solver Output node is muted, so nothing is applied; unmute it", output).report())
+            return setup
         # The scene first: its frame range is what a value over time is sampled on.
         # Force field targets name groups, whose values are sampled on it too.
         scene = self.view.sources.get((output, "scene"), ())
@@ -677,8 +723,11 @@ class Evaluator:
                 if missing:
                     raise GraphError(f"{props['tool']} needs {', '.join(missing)}", node_id, missing[0])
                 for name, spec in self.view.inputs(node_id).items():
-                    if spec.picks == "object" and args.get(name) and not self.world.has_object(args[name]):
-                        raise GraphError(f"the scene has no object '{args[name]}'", node_id, name)
+                    named = [args.get(name)] if spec.picks == "object" else \
+                        args.get(name) if spec.picks == "objects" else ()
+                    for obj in named if isinstance(named, (list, tuple)) else split_names(named or ""):
+                        if obj and not self.world.has_object(obj):
+                            raise GraphError(f"the scene has no object '{obj}'", node_id, name)
                 # What the tool would refuse when its step runs, refused before the first.
                 for name, value in args.items():
                     if value is not None:
@@ -769,6 +818,7 @@ def _combine_objects(ev, node_id, ctx):
     op = ev.view.props(node_id)["operation"]
     if op == "UNION":
         return list(dict.fromkeys(a + b))
+    b = set(b)
     return [n for n in a if (n in b) == (op == "INTERSECT")]
 
 
@@ -779,15 +829,16 @@ def _material(ev, node_id, ctx):
             raise GraphError(f"the base material is for {base['type']}", node_id, "base")
         values = dict(base["values"])
         locks = base["locks"]
+        painted = base.get("painted", ())
         break
     else:
-        locks = ()
+        locks = painted = ()
     for name, socket in ev.view.inputs(node_id).items():
         if name != "base" and ev.view.is_set(node_id, name):
             values[name] = Ref(node_id, name)
     props = ev.view.props(node_id)
     return [{"type": props["object_type"], "values": values, "locks": tuple(locks),
-             "samples": props["map_samples"]}]
+             "painted": painted, "samples": props["map_samples"]}]
 
 
 def _material_preset(ev, node_id, ctx):
@@ -798,6 +849,56 @@ def _material_preset(ev, node_id, ctx):
     object_type, values = found
     return [{"type": object_type, "locks": (), "samples": 16,
              "values": {k: Ref(node_id, k, v, True) for k, v in values.items()}}]
+
+
+def _weight_map(ev, node_id, ctx):
+    """A material map read from weights the meshes hold, as the panel's Add
+    Map makes one, with its later samples."""
+    rows = ev.linked(node_id, "material", ctx)
+    if not rows:
+        raise GraphError("wire a material in", node_id, "material")
+    values = ev.settings(node_id, ctx)
+    for name in ("parameter", "source_name"):
+        if not values.get(name):
+            raise GraphError(f"give the map its {name}", node_id, name)
+    if values.get("target_value") is None:
+        raise GraphError("give the map its target_value", node_id, "target_value")
+    painted = rows[0].get("painted", ())
+    if any(m["parameter"] == values["parameter"] for m in painted):
+        raise GraphError(f"the material already has a map of {values['parameter']}", node_id, "parameter")
+    item = {"parameter": values["parameter"], "source_type": values["source_type"],
+            "source_name": values["source_name"], "target": values["target_value"],
+            "samples": map_sample_rows(values.get("samples"), values["source_type"], node_id), "node": node_id}
+    return [{**rows[0], "painted": (*painted, item)}]
+
+
+def map_sample_rows(given, source_type, node_id) -> list:
+    """``[[frame, name, source type], ...]`` by frame, from the list or JSON
+    text of a Weight Map node's samples."""
+    wrong = GraphError('samples are [frame, name] or [frame, name, source type] rows, such as '
+                       '[[24, "Wet"], [48, "Dry", "ATTRIBUTE"]]', node_id, "samples")
+    if given in (None, "", []):
+        return []
+    if isinstance(given, str):
+        try:
+            given = json.loads(given)
+        except ValueError:
+            raise wrong from None
+    rows = []
+    if not isinstance(given, (list, tuple)):
+        raise wrong
+    for row in given:
+        if not (isinstance(row, (list, tuple)) and len(row) in (2, 3) and type(row[0]) is int
+                and isinstance(row[1], str) and row[1]):
+            raise wrong
+        kind = row[2] if len(row) == 3 else source_type
+        if kind not in ("VERTEX_GROUP", "ATTRIBUTE"):
+            raise wrong
+        rows.append([row[0], row[1], kind])
+    rows.sort()
+    if len({r[0] for r in rows}) != len(rows):
+        raise GraphError("two samples are at the same frame", node_id, "samples")
+    return rows
 
 
 def _lock_material(ev, node_id, ctx):
@@ -860,7 +961,14 @@ def _pin(ev, node_id, ctx):
     if not ev.setting(node_id, "where", ctx):
         return []
     indices = None
+    curve = ev.world.is_curve(ctx.object)
+    # A node makes no pin on a curve, so the refusals name the tool that does.
+    make = (f"add_pin_vertex_group makes one from control point indices, once Apply has put "
+            f"{ctx.object} in its group")
     if ev.view.props(node_id)["source"] == "SELECTION":
+        if curve:
+            raise GraphError(f"{ctx.object} is a curve, which has no value per vertex to select by; set source "
+                             f"to VERTEX_GROUP and name its pin. {make}", node_id, "selection")
         chosen = np.asarray(ev.input(node_id, "selection", replace(ctx, vertex=True)))
         count = ev.world.vertex_count(ctx.object)
         indices = np.flatnonzero(np.broadcast_to(chosen != 0, (count,)))
@@ -872,6 +980,9 @@ def _pin(ev, node_id, ctx):
     else:
         group = ev.setting(node_id, "vertex_group", ctx)
         if not ev.world.has_vertex_group(ctx.object, group):
+            if curve:
+                raise GraphError(f"{ctx.object} has no pin '{group}'; {make}. Use Where to skip an object",
+                                 node_id, "vertex_group")
             raise GraphError(f"{ctx.object} has no vertex group '{group}'; use Where to skip an object", node_id, "vertex_group")
     operations = ev.linked(node_id, "operations", ctx)
     if len({o["op_type"] == "TORQUE" for o in operations}) > 1:
@@ -944,7 +1055,8 @@ def _group(ev, node_id, ctx):
     for i, name in enumerate(names):
         at = Context(name, i, len(names))
         materials = ev.linked(node_id, "material", at)
-        material = materials[0] if materials else {"type": object_type, "values": {}, "locks": (), "samples": 16}
+        material = materials[0] if materials else {
+            "type": object_type, "values": {}, "locks": (), "painted": (), "samples": 16}
         if material["type"] not in (None, object_type):
             raise GraphError(f"the material is for {material['type']} and the group is {object_type}", node_id, "material")
         look = ev.settings(node_id, at)
@@ -972,10 +1084,12 @@ def _group(ev, node_id, ctx):
             del values[prop]
         row = {"name": name, "settings": ev.linked(node_id, "settings", at)}
         pins = ev.linked(node_id, "pins", at)
-        mark = json.dumps([look, values, keys, sorted(mapped), material["locks"], material["samples"]], sort_keys=True)
+        painted = list(material.get("painted", ()))
+        mark = json.dumps([look, values, keys, sorted(mapped), painted, material["locks"], material["samples"]],
+                          sort_keys=True)
         bucket = buckets.setdefault(mark, {
             "node": node_id, "type": object_type, "look": look, "material": values, "keys": keys,
-            "mapped": mapped, "samples": material["samples"], "locks": list(material["locks"]),
+            "mapped": mapped, "painted": painted, "samples": material["samples"], "locks": list(material["locks"]),
             "objects": [], "pins": [], "contexts": []})
         bucket["objects"].append(row)
         bucket["pins"] += pins
@@ -990,6 +1104,7 @@ def _group(ev, node_id, ctx):
         group["name"] = name if used[name] == 1 else f"{name} {used[name]}"
         group["look"] = look
         group["maps"] = _weight_maps(ev, group)
+        group["painted"] = _painted_maps(ev, group)
         for key in ("mapped", "samples", "contexts"):
             del group[key]
         _check_switches(ev, group)
@@ -1038,6 +1153,38 @@ def _weight_maps(ev, group) -> list:
     return maps
 
 
+def painted_map_property(catalog, kind: str, item: dict, frame_start: int) -> str:
+    """The material property the Weight Map *item* drives in a *kind* group.
+    Raises GraphError where the map is no map such a group takes."""
+    node, parameter = item["node"], item["parameter"]
+    facts = catalog.facts.material(kind)
+    prop = next((name for name, row in facts.items() if row["map"] == parameter), None)
+    if prop is None:
+        raise GraphError(f"'{parameter}' is not available as a map on a {kind} group", node, "parameter")
+    check_value(catalog.inputs("material", {"object_type": kind})[prop], item["target"], node)
+    if item["samples"]:
+        if kind != "SHELL":
+            raise GraphError(f"a {kind} group's map takes no samples", node, "samples")
+        if item["samples"][0][0] <= frame_start:
+            raise GraphError(f"a sample comes after the starting frame {frame_start}", node, "samples")
+    return prop
+
+
+def _painted_maps(ev, group) -> list:
+    """The maps of a group's Weight Map nodes, refused as their tools would."""
+    facts = ev.catalog.facts.material(group["type"])
+    computed = {m["parameter"] for m in group["maps"]}
+    out = []
+    for item in group["painted"]:
+        node, parameter = item["node"], item["parameter"]
+        if parameter in computed and any(row["map"] == parameter for row in facts.values()):
+            raise GraphError(f"the material already makes a map of {parameter} from a value that differs "
+                             "per vertex", node, "parameter")
+        prop = painted_map_property(ev.catalog, group["type"], item, ev.frame_start)
+        out.append({**item, "property": prop})
+    return out
+
+
 def _check_idle(ev, group):
     """Values the group panel would not offer as things stand do nothing."""
     values, kind = group["material"], group["type"]
@@ -1070,7 +1217,7 @@ def _check_switches(ev, group):
         if idle and switch in ev.catalog.facts.material(group["type"]) and not group["material"].get(switch):
             ev.setup.warnings.append(GraphError(
                 f"{', '.join(idle)} has no effect while {switch} is off"
-                + (", and Transfer refuses a map of it" if {m["property"] for m in group["maps"]} & set(idle) else ""),
+                + (", and Transfer refuses a map of it" if {m["property"] for m in (*group["maps"], *group["painted"])} & set(idle) else ""),
                 group["node"], "material").report())
 
 
@@ -1101,7 +1248,7 @@ def _joined_keys(ev, node_id, names, ctx) -> list:
 
 
 def _dynamic_parameter(ev, node_id, ctx):
-    names = list(ev.view.inputs(node_id))
+    names = [n for n, s in ev.view.inputs(node_id).items() if not s.optional or ev.view.is_set(node_id, n)]
     keys = _joined_keys(ev, node_id, names, ctx)
     if not keys:
         raise GraphError("nothing here changes with time; wire a Keyframes node in, "
@@ -1277,6 +1424,7 @@ _STRUCTURES = {
     "objects": _objects, "collection_objects": _collection_objects, "find_objects": _find_objects,
     "filter_objects": _filter_objects, "combine_objects": _combine_objects,
     "material": _material, "material_preset": _material_preset, "lock_material": _lock_material,
+    "weight_map": _weight_map,
     "group": _group, "pin": _pin, "pin_operation": _pin_operation,
     "scene_settings": _scene_settings, "dynamic_parameter": _dynamic_parameter,
     "wall": _collider, "sphere": _collider, "merge": _merge, "seam": _seam, "tack": _tack, "trim": _trim,

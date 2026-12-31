@@ -37,6 +37,7 @@
 //! a solve that is asked for whatever it left out. Only a truncated one pays: the
 //! matrix is read back once and the rest is host arithmetic in double precision.
 
+use crate::union_find;
 use super::dump_linsys::Assembled;
 use crate::data::VertexProp;
 use nalgebra::{DMatrix, Matrix6, SymmetricEigen, Vector3, Vector6};
@@ -89,22 +90,14 @@ fn product(block: &[f32], transposed: bool, x: &Vec3) -> (Vec3, Vec3) {
 /// Each vertex's connected piece: joined by the matrix's own couplings, contact
 /// aside, within one object. The label is the piece's smallest vertex.
 fn pieces(matrix: &Assembled, props: &[VertexProp]) -> Vec<usize> {
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while parent[i] != i {
-            parent[i] = parent[parent[i]];
-            i = parent[i];
-        }
-        i
-    }
-    let mut parent: Vec<usize> = (0..props.len()).collect();
+    let mut parent = union_find::new(props.len());
     for k in matrix.contact_records..matrix.rows.len() {
         let (i, j) = (matrix.rows[k] as usize, matrix.columns[k] as usize);
         if props[i].object_index == props[j].object_index {
-            let (a, b) = (root(&mut parent, i), root(&mut parent, j));
-            parent[a.max(b)] = a.min(b);
+            union_find::union(&mut parent, i as u32, j as u32);
         }
     }
-    (0..props.len()).map(|i| root(&mut parent, i)).collect()
+    (0..props.len() as u32).map(|i| union_find::root(&mut parent, i) as usize).collect()
 }
 
 /// A rigid motion this many fp32 units of the piece's radius, or less, is

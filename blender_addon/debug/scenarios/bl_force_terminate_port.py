@@ -125,6 +125,9 @@ class _FakeLayout:
     def label(self, text="", icon="", **kw):
         self.labels.append((text, icon))
 
+    def prop_enum(self, *a, **kw):
+        pass
+
     def operator(self, idname, *a, **kw):
         self.operators.append(idname)
         return self

@@ -386,7 +386,7 @@ def held_note(scene, state) -> str:
     if shown is None or shown == wanted:
         return ""
     offset = scene.frame_current - wanted
-    return iface_("Frame {frame} is not fetched. Showing frame {shown}.").format(
+    return iface_("No air for frame {frame}. Showing frame {shown}.").format(
         frame=scene.frame_current, shown=shown + offset)
 
 

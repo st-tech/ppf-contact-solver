@@ -19,6 +19,7 @@ groups = load_addon_module("models.groups")
 
 def _scene(project, fetched):
     state = SimpleNamespace(project_name=project, fetched_frame=[],
+                            sent_upload=lambda: {},
                             convert_fetched_frames_to_list=lambda: list(fetched))
     return SimpleNamespace(state=state)
 

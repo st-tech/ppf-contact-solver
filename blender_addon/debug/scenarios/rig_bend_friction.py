@@ -35,10 +35,11 @@
 #         the same strips with little friction stop within it of 40 degrees.
 #   same_when_resumed
 #         a resumed run goes on as the whole run did: exactly, where a second
-#         whole run repeats the first. Where it does not (CUDA), two runs
-#         differ by up to 2% of what the strips still move after the resume
-#         point, and a resume that lost the friction's state differs by 11%, so
-#         the bound is 4% of that motion.
+#         whole run repeats the first. Where it does not (CUDA), they are
+#         compared for the first two seconds, to 1% of what the strips still
+#         move after the resume point: two runs differ by up to 0.2% of it.
+#         Later the panel that hangs on the seam's soft stitches swings either
+#         of two ways by rounding alone, 4% apart.
 
 from __future__ import annotations
 
@@ -327,9 +328,11 @@ for name, angle in angles(whole, fixed).items():
     record(f"slides_{name}", abs(end - ASKED) < (3.0 if name == "until_a_key" else allowed), end=end, allowed=allowed)
 second.resume(frame=RESUME_AT, blocking=True)
 again = poses(second, FRAMES)
-noise, apart = float(np.abs(control - whole).max()), float(np.abs(again - whole).max())
+noise = float(np.abs(control - whole).max())
+compared = slice(0, 61) if noise else slice(None)
+apart = float(np.abs(again - whole)[compared].max())
 moved = float(np.abs(whole[-1] - whole[RESUME_AT]).max())
-bound = 0.04 * moved if noise else 0.0
+bound = 0.01 * moved if noise else 0.0
 record("same_when_resumed", apart <= bound and moved > 1e-3,
        apart=apart, two_whole_runs_apart=noise, moved=moved)
 print("PPFRESULT" + json.dumps(cases))

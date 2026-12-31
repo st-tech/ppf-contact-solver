@@ -12,8 +12,8 @@
 #   <stem>: the graph describes the whole setup and plans no change; what the
 #      solver is sent (mesh and parameters) is what the panels' scene sends; and
 #      after Clear All, Apply sets the same scene up from the graph alone. A pin's
-#      captured motion is data of the scene, so that last part leaves it out: all
-#      of it for character-anim, the pin alone for the scripts in MOVING_PINS.
+#      recorded motion is data of the scene, so that last part leaves out that
+#      one pin, for the scripts in MOVING_PINS.
 #   A. an_edit_of_the_graph_reaches_the_group: friction changed on the node.
 #   B. the_panel_offers_it: the Setup choice, passed on by Populate.
 #   C. a_failed_graph_leaves_nothing: no scene and no graph are left behind.
@@ -93,8 +93,9 @@ ARGS = {
     "tailor-shirt": {"n": 36}, "tailor-side-seam": {"n": 4}, "tailor-skirt": {"n": 12}, "tailor-pencil-skirt": {"n": 18}, "tailor-circle-skirt": {"n": 12}, "tailor-sleeve-cap": {"n": 4},
     "tailor-tote": {"n": 16}, "tailor-bucket-bag": {"n": 16}, "tailor-trousers": {"n": 18}, "tailor-vest": {"n": 18},
 }
-# A pinned waistband that takes the motion of the figure; all else is compared.
-MOVING_PINS = ("tailor-skirt", "tailor-circle-skirt")
+# The object whose pin takes a motion kept by the scene, which Clear All drops:
+# its pin settings alone may differ after the second Apply.
+MOVING_PINS = {"tailor-skirt": "Waistband", "tailor-circle-skirt": "Waistband", "character-anim": "RumbaDancer"}
 try:
     dh = DriverHelpers(pkg, result)
     examples = mod("ui.examples")
@@ -171,14 +172,12 @@ try:
             graph_name = must("list_node_graphs")["scene_graph"]
             planned = changes(graph_name)
             first = differs(want, sent())
-            captured = stem == "character-anim"
-            again = []
-            if not captured:
-                must("clear_solver")
-                emptied = not groups()
-                must("apply_node_graph", name=graph_name)
-                other = [d for d in differs(want, sent()) if stem not in MOVING_PINS or "/pin_config/" not in d]
-                again = other + changes(graph_name) + ([] if emptied else ["not cleared"])
+            must("clear_solver")
+            emptied = not groups()
+            must("apply_node_graph", name=graph_name)
+            dropped = "/1/pin_config/object %s on one side" % MOVING_PINS.get(stem)
+            other = [d for d in differs(want, sent()) if d != dropped]
+            again = other + changes(graph_name) + ([] if emptied else ["not cleared"])
             record(stem, not planned and not first and not again,
                    {"planned": planned[:4], "differs": first[:6], "rebuilt": again[:6],
                     "seconds": round(time.monotonic() - started, 2)})

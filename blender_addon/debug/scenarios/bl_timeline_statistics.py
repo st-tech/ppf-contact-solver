@@ -277,7 +277,7 @@ try:
     # E: current-frame lookup reads the matching solver-produced cache row.
     root.state.statistics_object_uuid = object_uuid
     scene = bpy.context.scene
-    scene.frame_set(scene.frame_end)
+    scene.frame_set(FRAME_COUNT)  # the last solved frame
     solver_frame = scene.frame_current - 1
     record = stats_cache.read_record(object_uuid, solver_frame)
     current_speed = stats_cache.scalar_value(record, "ANGULAR_SPEED")
@@ -305,6 +305,82 @@ try:
         and "]" in velocity_text
         and velocity_text.count(",") == 2,
         {"velocity_text": velocity_text},
+    )
+
+    # E4: the panel reads in Blender's axes. The records are in the solver's,
+    # where Blender's (x, y, z) is (x, z, -y).
+    def shown(channel_stem):
+        return stats_ui._format_vector(
+            record, tuple(f"{channel_stem}_{axis}" for axis in "XYZ"))
+
+    panel_values, expected_values = {}, {}
+    for stem in ("LOCATION", "VELOCITY"):
+        raw = [stats_cache.scalar_value(record, f"{stem}_{axis}") for axis in "XYZ"]
+        panel_values[stem] = [float(v) for v in shown(stem).strip("[]").split(",")]
+        expected_values[stem] = [raw[0], -raw[2], raw[1]]
+    dh.record(
+        "E4_panel_is_z_up",
+        all(abs(a - b) <= 0.01 * max(abs(b), 1e-3)
+            for stem in panel_values
+            for a, b in zip(panel_values[stem], expected_values[stem])),
+        {"panel": panel_values, "blender_axes": expected_values},
+    )
+
+    # E5: only the panel converts. The CSV file and the MCP tool keep the
+    # solver's numbers, which scripts already read.
+    raw_location = [
+        float(stats_cache.scalar_value(record, f"LOCATION_{axis}")) for axis in "XYZ"]
+    location_csv = os.path.join(os.path.dirname(PROBE_DIR), "statistics_location.csv")
+    bpy.ops.solver.export_statistics_csv(
+        "EXEC_DEFAULT", filepath=location_csv, object_uuid=object_uuid,
+        channel="LOCATION")
+    with open(location_csv, newline="", encoding="utf-8") as file:
+        cells = {int(row[0]): row[2] for row in list(csv.reader(file))[1:]}
+    start_frame = scene.frame_current - solver_frame
+    in_csv = [float(v) for v in cells[start_frame + solver_frame].strip("[]").split(",")]
+    tools = __import__(pkg + ".mcp.decorators", fromlist=["x"]).get_handler_registry()
+    reply = tools["get_object_statistics"]["func"]({
+        "object_name": sheet.name, "frame": scene.frame_current})
+    by_id = {row["id"]: row["value"] for row in reply.get("channels", [])}
+    in_mcp = [by_id.get(f"LOCATION_{axis}") for axis in "XYZ"]
+    dh.record(
+        "E5_csv_and_mcp_stay_solver_axes",
+        all(abs(a - b) < 1e-6 for a, b in zip(in_csv, raw_location))
+        and in_mcp == raw_location,
+        {"raw": raw_location, "csv": in_csv, "mcp": in_mcp},
+    )
+
+    # E3: the panel gives a vector a line of its own. Sharing a row with its
+    # name cut it to "[0.133, 1, -1.14e-...", losing the third component.
+    class _Recorder:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def row(self, **_kwargs):
+            child = _Recorder(self.rows)
+            self.rows.append([])
+            return child
+
+        def label(self, text="", **kwargs):
+            if "icon" in kwargs:
+                self.rows.append([])
+            self.rows[-1].append(text)
+
+        column = box = lambda self, **_kwargs: self
+
+        def operator_menu_enum(self, *_args, **_kwargs):
+            return type("Op", (), {})()
+
+    drawn = []
+    panel = type("Panel", (), {"layout": _Recorder(drawn)})()
+    drawn.append([])
+    stats_ui.STATISTICS_PT_Statistics.draw(panel, bpy.context)
+    shared = [r for r in drawn if len(r) > 1 and r[-1].startswith("[")]
+    vectors = [r for r in drawn if any(c.startswith("[") for c in r)]
+    dh.record(
+        "E3_vector_has_its_own_line",
+        bool(vectors) and not shared,
+        {"vector_rows": vectors[:5], "shared": shared[:5]},
     )
 
     # F: one selected channel exports exactly frame,time_s,value.

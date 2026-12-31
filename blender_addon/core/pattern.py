@@ -179,17 +179,11 @@ def missing_layer(obj, name):
 
 
 def corner_uvs(obj, name) -> np.ndarray:
-    """The UV map *name* of the mesh *obj* at each face corner, ``(L, 2)``. In
-    Edit Mode the mesh itself holds no UV value, so they are read from the edit."""
-    mesh = obj.data
-    if obj.mode == "EDIT":
-        import bmesh  # pyright: ignore
-
-        edited = bmesh.from_edit_mesh(mesh)
-        held = edited.loops.layers.uv[name]
-        return np.array([loop[held].uv[:] for face in edited.faces for loop in face.loops], dtype=np.float32).reshape(-1, 2)
-    uv = np.empty(2 * len(mesh.loops), dtype=np.float32)
-    mesh.uv_layers[name].uv.foreach_get("vector", uv)
+    """The UV map *name* of the mesh *obj* at each face corner, ``(L, 2)``, as
+    the last ``edit_sync.sync`` wrote it."""
+    with edit_sync.edited_mesh(obj) as mesh:
+        uv = np.empty(2 * len(mesh.loops), dtype=np.float32)
+        mesh.uv_layers[name].uv.foreach_get("vector", uv)
     return uv.reshape(-1, 2)
 
 
@@ -492,11 +486,17 @@ def touches(uv, middle, half) -> np.ndarray:
     *middle* that reaches *half* to each side. Two such shapes are apart only if they are
     along x, y or square to a side of the triangle."""
     at = np.asarray(uv, dtype=np.float64) - middle
-    met = (np.abs(at.max(axis=1) + at.min(axis=1)) <= 2.0 * np.asarray(half) + np.ptp(at, axis=1)).all(axis=1)
+    # A corner each: ``max`` over an axis of three takes ten times as long.
+    a, b, c = (at[:, k] for k in range(3))
+    low, high = np.minimum(np.minimum(a, b), c), np.maximum(np.maximum(a, b), c)
+    met = (np.abs(high + low) <= 2.0 * np.asarray(half) + (high - low)).all(axis=1)
+    # What lies under something small is a small part of a piece.
+    some = np.flatnonzero(met)
+    at = at[some]
     for k in range(3):
         side = at[:, (k + 1) % 3] - at[:, k]
         square = np.stack([-side[:, 1], side[:, 0]], axis=1)
         far = np.einsum("nij,nj->ni", at, square)
         reach = np.abs(square) @ half
-        met &= (far.min(axis=1) <= reach) & (far.max(axis=1) >= -reach)
+        met[some] &= (far.min(axis=1) <= reach) & (far.max(axis=1) >= -reach)
     return met

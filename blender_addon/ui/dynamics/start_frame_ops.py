@@ -39,6 +39,7 @@ from ...core.numpy_mesh_utils import (
 from ...core.uuid_registry import get_object_by_uuid, get_object_uuid
 from ...i18n.text import iface_
 from ...mesh_ops import seam_ops, trim_ops
+from ...mesh_ops.cleaning_ops import mesh_jobs_refusal
 from ...models.groups import get_addon_data, iterate_active_object_groups
 from .job_outcomes import START_FRAME, clear_outcome, record_canceled, report_outcome
 
@@ -81,7 +82,7 @@ def chosen(context) -> list:
     objects = [o for o in selected_objects(context) if o != active]
     if active is not None:
         objects.insert(0, active)
-    return [o for o in objects if o.type == "MESH" and seam_ops._is_shell(context.scene, o)]
+    return seam_ops.shells_among(context.scene, objects)
 
 
 def sewn_together(scene, pieces) -> list:
@@ -398,11 +399,19 @@ def read_start(context, pieces, n):
 # --------------------------------------------------------------------------
 
 
-def prepare(context, pieces, frame=None):
+def prepare(context, pieces, frame=None, finishing=False):
     """``(pieces, solver frame)`` for :func:`read_start`: *pieces* and all that
-    is sewn to them. ValueError, naming what is in the way."""
+    is sewn to them. ValueError, naming what is in the way. *finishing*: the
+    frame was read and is about to be written, by work already under way."""
     scene = context.scene
-    seam_ops._require_writable(scene)
+    if finishing:
+        # The passes or a graph's actions that started this work wait for it,
+        # so what refuses a new press between their steps does not refuse it.
+        reason = seam_ops.linked_scene_reason(scene) or mesh_jobs_refusal()
+        if reason:
+            raise ValueError(reason)
+    else:
+        seam_ops._require_writable(scene)
     if not pieces:
         raise ValueError(iface_("Select the pieces of cloth first"))
     n = solved_frame(scene, frame)
@@ -540,11 +549,12 @@ class OBJECT_OT_StartFromFrame(AsyncOperator):
             cls.poll_message_set(refusal)
         return not refusal
 
-    def _plan(self, context):
+    def _plan(self, context, finishing=False):
         named = [get_object_by_uuid(uid) for uid in self.pieces.split(",") if uid]
         if None in named:
             raise ValueError(iface_("A piece was deleted meanwhile"))
-        return prepare(context, named or chosen(context), None if self.frame == _NOWHERE else self.frame)
+        frame = None if self.frame == _NOWHERE else self.frame
+        return prepare(context, named or chosen(context), frame, finishing)
 
     def execute(self, context):
         self._points = self._folds = None
@@ -602,7 +612,7 @@ class OBJECT_OT_StartFromFrame(AsyncOperator):
             # The interface ran while the frame was read.
             if context.scene.session_uid != self._scene:
                 raise ValueError(iface_("The scene was switched meanwhile; press again"))
-            pieces, n = self._plan(context)
+            pieces, n = self._plan(context, finishing=True)
             if n != self._n or [get_object_uuid(o) for o in pieces] != self._uids or any(
                     len(self._points[get_object_uuid(o)]) != len(o.data.vertices)
                     or trim_ops.KEY not in o and len(self._folds[get_object_uuid(o)]) != len(interior_edges(loop_triangle_indices(o.data))[0])

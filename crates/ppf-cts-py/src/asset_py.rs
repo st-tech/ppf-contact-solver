@@ -33,7 +33,13 @@ use pyo3::types::{PyAny, PyDict};
 #[pyfunction]
 #[pyo3(signature = (e, n_verts))]
 pub fn check_bounds(e: &Bound<'_, PyAny>, n_verts: usize) -> PyResult<()> {
-    let max_idx = max_index_of_array(e)?;
+    let (min_idx, max_idx) = index_range_of_array(e)?;
+    // A negative index would wrap to a huge one when it is stored unsigned.
+    if min_idx < 0 {
+        return Err(PyValueError::new_err(format!(
+            "E contains index {min_idx}: an index into the {n_verts} vertices cannot be negative"
+        )));
+    }
     if max_idx >= n_verts as i128 {
         return Err(PyValueError::new_err(format!(
             "E contains index {max_idx} out of bounds ({n_verts})"
@@ -42,60 +48,32 @@ pub fn check_bounds(e: &Bound<'_, PyAny>, n_verts: usize) -> PyResult<()> {
     Ok(())
 }
 
-fn max_index_of_array(e: &Bound<'_, PyAny>) -> PyResult<i128> {
-    if let Ok(a) = e.extract::<PyReadonlyArray2<u32>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
+fn index_range_of_array(e: &Bound<'_, PyAny>) -> PyResult<(i128, i128)> {
+    // Contiguous extraction, tried per integer type: 2-D first, then 1-D
+    // (Python's `np.max` doesn't care about ndim).
+    macro_rules! range_of {
+        ($($t:ty),*) => {$(
+            if let Ok(a) = e.extract::<PyReadonlyArray2<$t>>() {
+                return Ok(range_of_indices(a.as_array().iter().map(|&v| v as i128)));
+            }
+            if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<$t>>() {
+                return Ok(range_of_indices(a.as_array().iter().map(|&v| v as i128)));
+            }
+        )*};
     }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<i32>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<i64>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<u64>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<i16>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<u16>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<i8>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<PyReadonlyArray2<u8>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    // Fallback: 1D arrays in any of the above types (Python `np.max`
-    // doesn't care about ndim).
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<u32>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<i32>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<i64>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<u64>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<i16>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<u16>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<i8>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
-    if let Ok(a) = e.extract::<numpy::PyReadonlyArray1<u8>>() {
-        return Ok(a.as_array().iter().copied().max().unwrap_or(0) as i128);
-    }
+    range_of!(u32, i32, i64, u64, i16, u16, i8, u8);
     Err(PyTypeError::new_err(
         "check_bounds: unsupported array dtype (expected integer)",
     ))
+}
+
+/// The smallest and largest of `indices`, `(0, 0)` when there is none.
+fn range_of_indices(indices: impl Iterator<Item = i128>) -> (i128, i128) {
+    indices
+        .fold(None, |range: Option<(i128, i128)>, v| {
+            Some(range.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))))
+        })
+        .unwrap_or((0, 0))
 }
 
 /// Validate the column shape of a 2D numpy array. Used by

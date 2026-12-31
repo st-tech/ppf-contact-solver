@@ -123,7 +123,7 @@ A **WALL** is an infinite plane (position, normal). A **SPHERE** has position, r
 3. **Transfer** the geometry and parameters (`encode_obj` and `encode_param`) and build the scene
 4. **Run** (the mesh hash is checked first)
 5. **Fetch** the animation back into Blender
-6. Optionally **Resume** from a checkpoint, or **Update Params on Remote** and run again
+6. Optionally **Resume** from a checkpoint, or **Update Params** and run again
 
 ### Coordinate System
 
@@ -320,7 +320,7 @@ One file per panel area. Parameters, units and refusals are in `tools/list` or t
 
 **fluid_sim.py** (10 handlers): `list_fluid_sims`, `get_fluid_grid`, `add_fluid_sim`, `set_fluid_sim`, `remove_fluid_sim`, `set_fluid_emitter`, `add_air_nozzle`, `aim_air_nozzle`, `resize_air_nozzle`, `remove_fluid_emitter`.
 
-**group.py** (33 handlers): Groups: `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group`, `get_group`, `get_active_groups`, `set_group_type`, `set_group_overlay_color`. Objects and bake: `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_object_included`, `set_object_refine_in_passes`, `rename_group_object`, `bake_group_animation`, `bake_group_single_frame`, `set_intersection_allowance_objects`. Pins and vertices: `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`. Material: `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`, `make_cloth`, `make_body`.
+**group.py** (34 handlers): Groups: `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group`, `get_group`, `get_active_groups`, `set_group_type`, `set_group_overlay_color`. Objects and bake: `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_object_included`, `set_object_refine_in_passes`, `rename_group_object`, `bake_group_animation`, `bake_group_single_frame`, `set_intersection_allowance_objects`. Pins and vertices: `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`. Material: `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`, `make_cloth`, `make_body`, `dismiss_removed_pins_note`.
 
 **jupyter.py** (2 handlers): `export_jupyter_notebook`, `delete_jupyter_notebook`.
 

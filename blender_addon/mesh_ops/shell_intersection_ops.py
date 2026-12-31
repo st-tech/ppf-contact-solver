@@ -72,7 +72,7 @@ from ..core.intersection_correction import resolvable_clearance
 from ..core.linked_data import linked_data_refusal
 from ..core import shell_untangle as su
 from ..core.shell_untangle import Report, Run, Settings, Surface, untangle
-from ..core.uuid_registry import resolve_assigned, resolve_pin
+from ..core.uuid_registry import object_index, resolve_assigned, resolve_pin
 from ..models.groups import (
     decode_vertex_group_identifier,
     get_addon_data,
@@ -181,9 +181,12 @@ class Scene:
             units.
         movable: True when some vertex may move.
         scene_uid: `session_uid` of the Blender scene that was read.
-        basis: `_collision_basis` of that scene as it was read.
+        basis: `_collision_basis` of that scene as it was read, with the
+            contact lengths the run solved for.
         frame: the frame it was read on.
         colliders_at: `_collider_matrices` of that scene on that frame.
+        held_at: ``{name: (object, world matrix, stored coordinates)}`` of the
+            SHELL objects held as a whole, which the run works around.
     """
 
     surfaces: list
@@ -198,6 +201,7 @@ class Scene:
     basis: tuple
     frame: int
     colliders_at: dict
+    held_at: dict
 
 
 @dataclass
@@ -316,13 +320,23 @@ def _pinned_vertices(scene) -> dict:
     return pinned
 
 
+@object_index()
 def _collision_basis(scene) -> tuple:
     """Which meshes the shell pass reads, as what (a collider with its stored
-    coordinates), and what the pins hold."""
+    coordinates) and with which contact lengths, and what the pins hold."""
+    from ..core.encoder.params import contact_lengths_follow_object_size
+
     members = []
     for group in iterate_active_object_groups(scene):
         if not (group.object_type == SHELL_TYPE or group.object_type in COLLIDER_TYPES):
             continue
+        # The authored values `object_contact_lengths` reads, which do not
+        # move with the timeline. The solve takes every surface's offset and
+        # the SHELL objects' gap (the clearance), and no collider's gap.
+        relative = contact_lengths_follow_object_size(group)
+        offset = group.contact_offset_rat if relative else group.contact_offset
+        gap = group.contact_gap_rat if relative else group.contact_gap
+        lengths = (relative, offset, gap if group.object_type == SHELL_TYPE else 0.0)
         for assigned in group.assigned_objects:
             if not assigned.included:
                 continue
@@ -333,10 +347,11 @@ def _collision_basis(scene) -> tuple:
                     co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
                     obj.data.vertices.foreach_get("co", co)
                     shape = co.tobytes()
-                members.append((obj.name_full, group.object_type, shape))
+                members.append((obj.name_full, group.object_type, lengths, shape))
     return sorted(members), _pinned_vertices(scene)
 
 
+@object_index()
 def _collider_matrices(scene) -> dict:
     """The world matrix of each collider as the scene is now."""
     return {
@@ -384,6 +399,45 @@ def _hold_reason(obj, mesh, rest, shipped, world, selected_only):
     return None
 
 
+def _start_pose(obj, context, state, group):
+    """``(rest, shipped, world, vert)`` of *obj* for the frame the timeline is
+    on: its stored coordinates, the local pose Transfer ships, its world matrix
+    and that pose in world space."""
+    from ..core.encoder.mesh import _shipped_local_verts
+
+    mesh = obj.data
+    rest = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", rest)
+    rest = rest.reshape(-1, 3)
+    shipped = np.asarray(
+        _shipped_local_verts(obj, context, state, group, rest),
+        dtype=np.float64,
+    )
+    world = np.array(obj.matrix_world, dtype=np.float64)
+    return rest, shipped, world, shipped @ world[:3, :3].T + world[:3, 3]
+
+
+def _changed_pose(context, scene: Scene) -> str | None:
+    """The name of a mesh whose pose at the starting frame is no longer the one
+    the run was given, or None. A modifier, a shape or the Starting Frame can
+    change it with every stored coordinate and matrix left as they were. Raises
+    ValueError when a pose cannot be shipped any more (`_shipped_local_verts`)."""
+    from ..core.encoder.mesh import evaluate_at_start_frame
+
+    state = get_addon_data(context.scene).state
+    read = {surface.name: surface.vert for surface in scene.surfaces}
+    with evaluate_at_start_frame(context, state):
+        for group in iterate_active_object_groups(context.scene):
+            for assigned in group.assigned_objects:
+                obj = resolve_assigned(assigned) if assigned.included else None
+                if obj is None or obj.name_full not in read:
+                    continue
+                vert = _start_pose(obj, context, state, group)[3]
+                if not np.array_equal(vert, read[obj.name_full]):
+                    return obj.name_full
+    return None
+
+
 def collect_scene(context, *, selected_only: bool, clearance: float) -> Scene:
     """:func:`collect_scene_steps`, run to its end."""
     return drain(collect_scene_steps(
@@ -401,7 +455,7 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
     it, as in the rigid pass, and the run opens them to that distance. Raises
     ValueError when a pose cannot be shipped (`_shipped_local_verts`).
     """
-    from ..core.encoder.mesh import _shipped_local_verts, evaluate_at_start_frame
+    from ..core.encoder.mesh import evaluate_at_start_frame
     from ..core.encoder.params import object_contact_lengths
 
     blender_scene = context.scene
@@ -411,9 +465,15 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
     colliders_at = _collider_matrices(blender_scene)
     pinned = basis[1]
     surfaces, targets, held, partial, skipped, gaps = [], {}, {}, {}, [], []
+    obstacles = {}
     colliders = 0
     seen = set()
     with evaluate_at_start_frame(context, state):
+        with object_index():
+            found = {a.uuid: resolve_assigned(a)
+                     for group in iterate_active_object_groups(blender_scene)
+                     if group.object_type == SHELL_TYPE or group.object_type in COLLIDER_TYPES
+                     for a in group.assigned_objects if a.included}
         for group in iterate_active_object_groups(blender_scene):
             is_shell = group.object_type == SHELL_TYPE
             if not (is_shell or group.object_type in COLLIDER_TYPES):
@@ -421,7 +481,7 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
             for assigned in group.assigned_objects:
                 if not assigned.included:
                     continue
-                obj = resolve_assigned(assigned)
+                obj = found[assigned.uuid]
                 if obj is None or obj.type != "MESH" or obj.data is None:
                     continue
                 if obj.name_full in seen:
@@ -434,15 +494,7 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
                     if is_shell:
                         skipped.append(obj.name_full)
                     continue
-                rest = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-                mesh.vertices.foreach_get("co", rest)
-                rest = rest.reshape(-1, 3)
-                shipped = np.asarray(
-                    _shipped_local_verts(obj, context, state, group, rest),
-                    dtype=np.float64,
-                )
-                world = np.array(obj.matrix_world, dtype=np.float64)
-                vert = shipped @ world[:3, :3].T + world[:3, 3]
+                rest, shipped, world, vert = _start_pose(obj, context, state, group)
                 gap, offset = object_contact_lengths(group, assigned, 1.0)
                 name = obj.name_full
                 if not is_shell:
@@ -459,6 +511,7 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
                         partial[name] = int((~free).sum())
                 if reason is not None:
                     held[name] = reason
+                    obstacles[name] = (obj, rest.tobytes())
                     surfaces.append(Surface(name, vert, tri, False, offset))
                     continue
                 surfaces.append(
@@ -473,6 +526,10 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
     view_layer.update()
     for target in targets.values():
         target.matrix = np.array(target.obj.matrix_world, dtype=np.float64)
+    held_at = {
+        name: (obj, np.array(obj.matrix_world, dtype=np.float64), co)
+        for name, (obj, co) in obstacles.items()
+    }
 
     movable = bool(targets)
     base = 0.5 * clearance * min(gaps) if gaps else 0.0
@@ -483,7 +540,7 @@ def collect_scene_steps(context, *, selected_only: bool, clearance: float):
         base = resolvable_clearance(base, extent)
     return Scene(
         surfaces, targets, held, partial, colliders, skipped, base, movable,
-        blender_scene.session_uid, basis, frame, colliders_at,
+        blender_scene.session_uid, basis, frame, colliders_at, held_at,
     )
 
 
@@ -550,6 +607,25 @@ def _changed_target(scene: Scene) -> str | None:
     return None
 
 
+def _moved_obstacle(context, scene: Scene) -> str | None:
+    """The name of a held SHELL mesh that was moved or edited since it was
+    read, or None. The run kept the cloth clear of it where it was. Its matrix
+    is compared on the frame it was read on, as an animated one moves with the
+    timeline."""
+    on_frame = context.scene.frame_current == scene.frame
+    for name, (obj, matrix, stored) in scene.held_at.items():
+        try:
+            mesh = obj.data
+            co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("co", co)
+            now = np.array(obj.matrix_world, dtype=np.float64)
+        except (ReferenceError, RuntimeError):
+            return name
+        if co.tobytes() != stored or (on_frame and not np.array_equal(now, matrix)):
+            return name
+    return None
+
+
 def _changed_setup(context, scene: Scene) -> str:
     """Why the result no longer belongs to the scene shown, or "".
 
@@ -568,9 +644,15 @@ def _changed_setup(context, scene: Scene) -> str:
         and _collider_matrices(context.scene) != scene.colliders_at
     ):
         return iface_(
-            "The pins, the groups or a collider were changed while the run was "
-            "going, so the result was not written. Run again"
+            "The pins, the groups, a contact distance or a collider were changed "
+            "while the run was going, so the result was not written. Run again"
         )
+    obstacle = _moved_obstacle(context, scene)
+    if obstacle is not None:
+        return iface_(
+            "{name} was edited while the run was going, so the result was "
+            "not written. Run again"
+        ).format(name=obstacle)
     return ""
 
 
@@ -815,6 +897,15 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 "{name} was edited while the run was going, so the result was "
                 "not written. Run again"
             ).format(name=edited)
+            return False
+        # Last, since it reads every pose again: what the checks above do not
+        # see.
+        posed = _changed_pose(context, plan.scene)
+        if posed is not None:
+            plan.refused = iface_(
+                "{name} was edited while the run was going, so the result was "
+                "not written. Run again"
+            ).format(name=posed)
             return False
         global _wrote_geometry
         moved = write_back(plan.scene, positions)
@@ -1252,6 +1343,7 @@ def _redraw(context):
 
 def _draw_progress(box, busy):
     """The live state of the run, below the button."""
+    from ..ui.dynamics.force_field_status import draw_wrapped
     stage = busy["stage"]
     if busy["canceling"]:
         title = iface_("Aborting...")
@@ -1261,20 +1353,18 @@ def _draw_progress(box, busy):
         title = iface_("Step 1 of 2: untangling")
     else:
         title = iface_("Setting up")
-    box.label(text=title, icon="TIME")
+    draw_wrapped(box, bpy.context, title, icon="TIME")
     if busy.get("passes", 1) > 1:
-        box.label(
-            text=iface_(
+        draw_wrapped(
+            box, bpy.context, iface_(
                 "Solve {number}: Blender triangulated the cloth differently after the move"
-            ).format(number=busy["passes"])
-        )
+            ).format(number=busy["passes"]))
     place = busy.get("place") or {}
     if place.get("groups"):
-        box.label(
-            text=iface_("Round {round}, place {group} of {groups}").format(
+        draw_wrapped(
+            box, bpy.context, iface_("Round {round}, place {group} of {groups}").format(
                 round=place["round"], group=place["group"], groups=place["groups"]
-            )
-        )
+            ))
     # The share of the pairs that were inside their margin and are not now. It is
     # whole once the second step begins: that step has no length known in advance.
     if stage == "recover":
@@ -1291,18 +1381,17 @@ def _draw_progress(box, busy):
         type="BAR",
     )
     if stage == "recover":
-        box.label(text=iface_("Iteration {iteration}").format(iteration=busy["iteration"]))
+        draw_wrapped(
+            box, bpy.context, iface_("Iteration {iteration}").format(iteration=busy["iteration"]))
     elif stage == "untangle":
-        box.label(
-            text=iface_("Iteration {iteration}, {pairs} pair(s) inside their margin").format(
+        draw_wrapped(
+            box, bpy.context, iface_("Iteration {iteration}, {pairs} pair(s) inside their margin").format(
                 iteration=busy["iteration"], pairs=busy["pairs"]
-            )
-        )
-    box.label(
-        text=iface_("{seconds} s elapsed").format(
+            ))
+    draw_wrapped(
+        box, bpy.context, iface_("{seconds} s elapsed").format(
             seconds=int(time.monotonic() - busy["started"])
-        )
-    )
+        ))
     row = box.row()
     row.enabled = not busy["canceling"]
     row.operator("object.resolve_all_intersections_abort", text="Abort", icon="CANCEL")
@@ -1315,14 +1404,17 @@ def draw_shell_intersection_correction(layout, context):
     fails, with a status label saying why. Nothing here reads geometry: the
     counts are of group entries, and the outcome shown is the last run's.
     """
+    from ..ui.dynamics.force_field_status import draw_hint, draw_wrapped
     scene = context.scene
     state = get_addon_data(scene).state
     box = layout.box()
-    box.label(text="Resolve All Intersections")
+    draw_hint(box, bpy.context, iface_("Resolve All Intersections"))
     # [feature] hint:draw_shell_intersection_correction.push_apart_solid_and_pdrd_objects
-    box.label(text="Push apart SOLID and PDRD objects, then deform SHELL meshes.")
+    draw_hint(
+        box, bpy.context, iface_("Push apart SOLID and PDRD objects, then deform SHELL meshes."))
     # [feature] hint:draw_shell_intersection_correction.the_cloth_s_vertex_coordinates_change
-    box.label(text="The cloth's vertex coordinates change. Ctrl+Z undoes it.")
+    draw_hint(
+        box, bpy.context, iface_("The cloth's vertex coordinates change. Ctrl+Z undoes it."))
 
     col = box.column(align=True)
     col.prop(state, "intersection_fix_iterations")
@@ -1350,17 +1442,13 @@ def draw_shell_intersection_correction(layout, context):
         box.label(text="Switch to Object Mode", icon="INFO")
     elif shells == 0 and volumetric < 2:
         # [feature] hint:draw_shell_intersection_correction.needs_a_shell_object_or_two
-        box.label(
-            text="Needs a SHELL object, or two or more SOLID or PDRD objects",
-            icon="INFO",
-        )
+        draw_hint(
+            box, bpy.context, iface_("Needs a SHELL object, or two or more SOLID or PDRD objects"), icon="INFO")
     else:
-        box.label(
-            text=iface_("{shells} SHELL and {solids} SOLID or PDRD object(s)").format(
+        draw_wrapped(
+            box, bpy.context, iface_("{shells} SHELL and {solids} SOLID or PDRD object(s)").format(
                 shells=shells, solids=volumetric
-            ),
-            icon="CHECKMARK",
-        )
+            ), icon="CHECKMARK")
 
     report = get_last_report()
     if report is None:
@@ -1368,56 +1456,47 @@ def draw_shell_intersection_correction(layout, context):
     result = box.box()
     rigid, shell = report["rigid"], report["shell"]
     if rigid is not None and rigid["initial_pairs"]:
-        result.label(
-            text=iface_("Rigid: {count} object(s) moved, {left} pair(s) still overlap").format(
+        draw_wrapped(
+            result, bpy.context, iface_("Rigid: {count} object(s) moved, {left} pair(s) still overlap").format(
                 count=len(rigid["moved"]), left=len(rigid["remaining_pairs"])
-            ),
-            icon="ERROR" if rigid["remaining_pairs"] else "CHECKMARK",
-        )
+            ), icon="ERROR" if rigid["remaining_pairs"] else "CHECKMARK", depth=2)
         note = clearance_note(rigid)
         if note:
-            result.label(text=note, icon="INFO")
+            draw_wrapped(result, bpy.context, note, icon="INFO", depth=2)
     if shell is None:
         return
     if shell["canceled"]:
         result.label(text="Last run: aborted", icon="INFO")
     elif not shell["initial"]:
         # [feature] hint:draw_shell_intersection_correction.last_run_no_overlapping_surfaces_found
-        result.label(text="Last run: no overlapping surfaces found", icon="CHECKMARK")
+        draw_hint(
+            result, bpy.context, iface_("Last run: no overlapping surfaces found"), icon="CHECKMARK", depth=2)
     elif shell["remaining"] or not shell["converged"]:
-        result.label(
-            text=iface_("Last run: {left} of {total} pair(s) still inside their margin").format(
+        draw_wrapped(
+            result, bpy.context, iface_("Last run: {left} of {total} pair(s) still inside their margin").format(
                 left=shell["remaining"], total=shell["initial"]
-            ),
-            icon="ERROR",
-        )
+            ), icon="ERROR", depth=2)
     else:
-        result.label(
-            text=iface_("Last run: {total} overlapping pair(s) opened in {seconds:.1f} s").format(
+        draw_wrapped(
+            result, bpy.context, iface_("Last run: {total} overlapping pair(s) opened in {seconds:.1f} s").format(
                 total=shell["initial"], seconds=shell["seconds"]
-            ),
-            icon="CHECKMARK",
-        )
+            ), icon="CHECKMARK", depth=2)
     if shell["moved"]:
-        result.label(
-            text=iface_("{count} shell object(s) moved, by at most {distance}").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} shell object(s) moved, by at most {distance}").format(
                 count=len(shell["moved"]),
                 distance=f"{max(shell['moved'].values()):.4g}",
-            )
-        )
+            ), depth=2)
     if shell["held"]:
-        result.label(
-            text=iface_("{count} shell object(s) held in place").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} shell object(s) held in place").format(
                 count=len(shell["held"])
-            )
-        )
+            ), depth=2)
     if shell["held_pairs"]:
-        result.label(
-            text=iface_("{count} pair(s) of held triangles overlap and cannot be moved").format(
+        draw_wrapped(
+            result, bpy.context, iface_("{count} pair(s) of held triangles overlap and cannot be moved").format(
                 count=shell["held_pairs"]
-            ),
-            icon="ERROR",
-        )
+            ), icon="ERROR", depth=2)
 
 
 # [node] action.abort_resolve_intersections

@@ -300,7 +300,7 @@ When two objects touch, the solver combines their **Friction** values. The scene
 | **Mean** (`MEAN`) | `0.5 * (friction_A + friction_B)` | The average. |
 
 ## Spatial Material Maps
-<!-- [feature] list:OBJECT_UL_MaterialMapsList -->
+<!-- [feature] list:OBJECT_UL_MaterialMapsList --> <!-- [feature] prop:ObjectGroup.material_maps_index -->
 
 A **Spatial Material Maps** box lists maps. Each map varies one material parameter across a surface or along a strand. Examples are a stiffer collar, a creasing region or hair with a stiff root. The list is empty by default, giving one value over the whole group.
 
@@ -377,7 +377,7 @@ Weights outside `0`–`1` are clamped. A non-finite weight is refused, naming th
 A map row takes no keyframe: one on its fields stops **Transfer**, which points you to map samples. Copy/Paste and material profiles do not carry map rows.
 
 ### Map Samples
-<!-- [feature] list:OBJECT_UL_MaterialMapSamplesList -->
+<!-- [feature] list:OBJECT_UL_MaterialMapSamplesList --> <!-- [feature] prop:MaterialMapItem.samples_index -->
 
 A map can change over the solve. The row's source applies at the start frame. Each *map sample* names another source that applies at its own frame. Weights interpolate linearly between consecutive entries, and the last one holds. To hold one source over an interval, name it in both bounding entries.
 
@@ -429,7 +429,7 @@ The value on an element is `base + (target - base) * w`. `w` is the element's av
 
 The per-element values replace the uniform value in the solver's triangle, tetrahedron and segment tables. Rod bending at a vertex takes the mean of its two segments.
 
-Inflation Pressure is refused because non-uniform pressure would push differently depending on the object's position.
+Inflation Pressure cannot be mapped: a group has one value of it.
 
 On a Solid, surface vertices of the tetrahedral mesh take the weights of the closest Blender triangle. Interior vertices take the Laplace extension. So weights stay inside `0`–`1`.
 :::
@@ -755,7 +755,7 @@ An object without a UV map takes no **Grain**: **Transfer** refuses an angle oth
 Over MCP, `set_grain_angle(group_uuid, object_name, angle)` takes degrees, -180 to 180. `get_group_objects` reports `grain_angle`.
 
 ### Velocity Overwrite
-<!-- [feature] list:OBJECT_UL_VelocityKeyframesList -->
+<!-- [feature] list:OBJECT_UL_VelocityKeyframesList --> <!-- [feature] prop:AssignedObject.velocity_keyframes_index -->
 
 **Velocity Overwrite** sets an object's velocity at chosen frames, to launch or push it. An empty list leaves the object passive.
 
@@ -909,6 +909,10 @@ Turn the other setting off, or remove the shrink keyframes.
 **Inflate** pushes the shell outward along face normals, for pillows, airbags and balloons. **Pressure (Pa)** appears while it is on. The minimum is `0`, so there is no suction.
 
 Pressure does not depend on **Density**, so a heavier shell accelerates less. It cannot be painted with a [spatial material map](#spatial-material-maps).
+
+A closed surface puffs up and stays where it is. A shell with an open edge, a single sheet or one sewn piece, is also pushed along its normals as a whole.
+
+Sewn pieces puff up as one garment when their normals agree across each seam, all pointing out. Where they disagree, **Transfer**, **Run** and the node editor's **Check** and **Apply** warn *Inflation will not puff these sewn pieces*. Flip the normals of one piece of each pair.
 
 ## Solid-Specific
 
@@ -1418,7 +1422,7 @@ A ticked checkbox, except **Allow Rest Proximity**, opens an **Apply to All Obje
 Then only listed objects get the setting. Entries with **Include** off, for example, do not reach the solver:
 
 - If some do, the box counts them: *2 of 3 entries reach the solver*.
-- If the list is empty, it shows *No objects listed; this allowance covers none*. <!-- [feature] list:OBJECT_UL_IntersectionAllowanceObjectsList -->
+- If the list is empty, it shows *No objects listed; this allowance covers none*. <!-- [feature] list:OBJECT_UL_IntersectionAllowanceObjectsList --> <!-- [feature] prop:ObjectGroup.allow_existing_intersection_objects_index --> <!-- [feature] prop:ObjectGroup.allow_inter_group_intersection_objects_index --> <!-- [feature] prop:ObjectGroup.allow_inter_object_intersection_objects_index --> <!-- [feature] prop:ObjectGroup.allow_self_intersection_objects_index -->
 - If every listed object has **Include** off, it shows *Listed objects have Include off; this allowance covers none*.
 - If none reach the solver for another reason, it shows *No listed entry reaches the solver; this allowance covers none*.
 

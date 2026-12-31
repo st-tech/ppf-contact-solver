@@ -15,9 +15,15 @@ from ...i18n.text import iface_, join
 from ...core import stepped
 from ...core.op_reports import told
 from ...core.client import communicator as com
+from ...core.client import upload_mismatch
 from ...core.stepped_op import NAVIGATION, SteppedOperator, history_moves
 from ...core.derived import is_server_busy_from_response as is_running
-from ...core.curve_rod import get_curve_cv_count
+from ...core.curve_rod import (
+    free_handles,
+    get_curve_cv_count,
+    set_handle_types,
+    write_points,
+)
 from ...core.linked_data import (
     linked_action_refusal,
     linked_data_refusal,
@@ -170,7 +176,7 @@ def _hair_curves_left_on_cache(context, group_index: int | None = None) -> list:
     The scope is the one ``_build_queue`` takes: the selected object of one
     group, or every object of every active group.
     """
-    from ...core.uuid_registry import resolve_assigned
+    from ...core.uuid_registry import object_index, resolve_assigned
 
     def carries_solve(assigned):
         obj = resolve_assigned(assigned)
@@ -185,12 +191,13 @@ def _hair_curves_left_on_cache(context, group_index: int | None = None) -> list:
             return []
         assigned = group.assigned_objects[idx]
         return [assigned.name] if carries_solve(assigned) else []
-    return [
-        assigned.name
-        for group in iterate_active_object_groups(context.scene)
-        for assigned in group.assigned_objects
-        if carries_solve(assigned)
-    ]
+    with object_index():
+        return [
+            assigned.name
+            for group in iterate_active_object_groups(context.scene)
+            for assigned in group.assigned_objects
+            if carries_solve(assigned)
+        ]
 
 
 def _report_hair_curves_left_on_cache(operator, names) -> None:
@@ -233,13 +240,19 @@ def _has_animated_objects(context) -> bool:
 
 def unfetched_frame_count(scene) -> int:
     """How many of the finished run's frames are not fetched yet, the count
-    the Solver panel warns about; 0 while a run is going, and on a scene of
-    another project (``core.pc2.answer_counts_for_record``)."""
+    the Solver panel warns about; 0 while a run is going, on a scene of another
+    project (``core.pc2.answer_counts_for_record``), and on one with no object
+    in any group, which Fetch All has nothing to write to."""
+    from ...core.client import no_object_in_a_group
     from ...core.pc2 import answer_counts_for_record
     from ...models.groups import get_addon_data
 
     state = get_addon_data(scene).state
-    if not answer_counts_for_record(state):
+    # Frames of another upload than this file's are not this scene's to
+    # fetch, so none of them is missing from it.
+    if not answer_counts_for_record(state) or upload_mismatch(state):
+        return 0
+    if no_object_in_a_group(scene):
         return 0
     response = com.info.response
     remote_frames = int(response.get("frame", 0)) if response else 0
@@ -249,16 +262,50 @@ def unfetched_frame_count(scene) -> int:
     return max(0, remote_frames - len(fetched))
 
 
+def offline_unfetched_frame_count(scene) -> int:
+    """How many frames the server had solved of this file's upload that were
+    never fetched, while no server answers to say; 0 with one up, whose answer
+    :func:`unfetched_frame_count` reads."""
+    from ...core import solved_frames
+    from ...core.client import no_object_in_a_group
+    from ...models.groups import get_addon_data
+
+    if com.is_connected() and com.is_server_running():
+        return 0
+    if no_object_in_a_group(scene):
+        return 0
+    state = get_addon_data(scene).state
+    record = state.sent_upload()
+    if not record:
+        return 0
+    solved = solved_frames.last(
+        record["project"], record["data"], record["param"])
+    return max(0, solved - len(state.convert_fetched_frames_to_list()))
+
+
+def warn_offline_unfetched_frames(op, context) -> None:
+    """Say on *op* that it goes on without frames that were never fetched.
+    Not a refusal: with no server there is nothing to fetch them with."""
+    count = offline_unfetched_frame_count(context.scene)
+    if count:
+        # [feature] msg:warn_offline_unfetched_frames.solved_frames_never_fetched_they_are
+        told(op).report({"WARNING"}, iface_(
+            "Solved frames never fetched: {count}. They are not in this "
+            "animation. Start the server and press \"Fetch All Animation\"."
+        ).format(count=count))
+
+
 def bake_removed_modifiers(context) -> dict:
     """``{object name: [modifier names]}`` that baking every group would
     delete, the list the bake dialog shows before it runs."""
-    from ...core.uuid_registry import resolve_assigned
+    from ...core.uuid_registry import object_index, resolve_assigned
 
-    objects = [
-        resolve_assigned(assigned)
-        for group in iterate_active_object_groups(context.scene)
-        for assigned in group.assigned_objects
-    ]
+    with object_index():
+        objects = [
+            resolve_assigned(assigned)
+            for group in iterate_active_object_groups(context.scene)
+            for assigned in group.assigned_objects
+        ]
     return dict(_removable_modifiers_for_objs(
         [obj for obj in objects if obj is not None and obj.type == "MESH"]))
 
@@ -286,6 +333,7 @@ def _refuse_unfetched_frames(op, context) -> bool:
             ),
         )
         return True
+    warn_offline_unfetched_frames(op, context)
     return False
 
 
@@ -318,12 +366,10 @@ def _apply_curve_pose(curve_data, snapshot):
     """Write a :func:`_capture_curve_pose` result back onto *curve_data*."""
     for spline, (kind, points) in zip(curve_data.splines, snapshot):
         if kind == "BEZIER" and spline.type == "BEZIER":
-            for bp, (co, hl, hr) in zip(spline.bezier_points, points):
-                bp.handle_left_type = "FREE"
-                bp.handle_right_type = "FREE"
-                bp.co = co
-                bp.handle_left = hl
-                bp.handle_right = hr
+            set_handle_types(spline, [("FREE", "FREE")] * len(points))
+            for column, prop in enumerate(("co", "handle_left", "handle_right")):
+                write_points(spline.bezier_points, prop, [p[column] for p in points])
+            curve_data.update_tag()
         elif kind == "POLY" and spline.type != "BEZIER":
             for pt, co in zip(spline.points, points):
                 pt.co[0] = co[0]
@@ -435,9 +481,7 @@ def _restore_bezier_handles(obj, snapshot) -> None:
         # during the bake would have them put on other points.
         if len(spline.bezier_points) != len(per_spline):
             continue
-        for bp, (left, right) in zip(spline.bezier_points, per_spline):
-            bp.handle_left_type = left
-            bp.handle_right_type = right
+        set_handle_types(spline, per_spline)
 
 
 def _force_bezier_free(obj) -> None:
@@ -447,9 +491,7 @@ def _force_bezier_free(obj) -> None:
         return
     for spline in obj.data.splines:
         if spline.type == "BEZIER":
-            for bp in spline.bezier_points:
-                bp.handle_left_type = "FREE"
-                bp.handle_right_type = "FREE"
+            free_handles(spline)
 
 
 # ---------------------------------------------------------------------------
@@ -649,7 +691,7 @@ def _queue_members(scene, group_index: int | None) -> list:
     """``(group index, object, uuid, name)`` of every assigned MESH/CURVE in
     scope: the selected object of one group, or every object of every active
     group."""
-    from ...core.uuid_registry import resolve_assigned
+    from ...core.uuid_registry import object_index, resolve_assigned
 
     if group_index is not None:
         group = get_group_from_index(scene, group_index)
@@ -670,10 +712,11 @@ def _queue_members(scene, group_index: int | None) -> list:
             rows.extend((gi, assigned) for assigned in group.assigned_objects)
 
     members = []
-    for gi, assigned in rows:
-        obj = resolve_assigned(assigned)
-        if obj is not None and obj.type in ("MESH", "CURVE"):
-            members.append((gi, obj, assigned.uuid, assigned.name))
+    with object_index():
+        for gi, assigned in rows:
+            obj = resolve_assigned(assigned)
+            if obj is not None and obj.type in ("MESH", "CURVE"):
+                members.append((gi, obj, assigned.uuid, assigned.name))
     return members
 
 
@@ -685,7 +728,7 @@ def _queue_steps(scene, group_index: int | None):
     cache get ``n_frames == 0`` and skip keyframing but still reach finalize
     for modifier + group cleanup."""
     from ...core.encoder import resolve_start_frame
-    from ...core.uuid_registry import get_object_by_uuid
+    from ...core.uuid_registry import get_object_by_uuid, object_index
     from ...models.groups import get_addon_data
 
     start_frame = resolve_start_frame(get_addon_data(scene).state)
@@ -693,11 +736,16 @@ def _queue_steps(scene, group_index: int | None):
     members = [(gi, uid, name)
                for gi, _obj, uid, name in _queue_members(scene, group_index)]
     queue: list = []
-    for gi, uid, name in members:
-        yield
-        obj = get_object_by_uuid(uid)
-        if obj is not None and obj.type in ("MESH", "CURVE"):
-            queue.append(_make_entry(obj, gi, uid, name, start_frame))
+
+    def entries():
+        for gi, uid, name in members:
+            yield
+            obj = get_object_by_uuid(uid)
+            if obj is not None and obj.type in ("MESH", "CURVE"):
+                queue.append(_make_entry(obj, gi, uid, name, start_frame))
+
+    # One walk of the file a slice for its lookups, none held over a redraw.
+    yield from stepped.sliced(entries(), object_index)
     return queue
 
 
@@ -848,9 +896,11 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
     shape keys. Baking absolute poses into additional shape keys would
     double-blend with the user's existing keys, so refuse and ask them
     to remove extras manually."""
-    from ...core.uuid_registry import get_object_by_uuid
+    from ...core.uuid_registry import get_object_by_uuid, object_index
     blockers: list[str] = []
-    for entry in queue:
+    with object_index():
+        objects = [get_object_by_uuid(entry["obj_uuid"]) for entry in queue]
+    for entry, obj in zip(queue, objects):
         if entry["obj_type"] != "MESH":
             continue
         # Entries with n_frames == 0 only need a modifier sweep — we
@@ -858,7 +908,6 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
         # can't double-blend against anything.
         if entry.get("n_frames", 0) <= 0:
             continue
-        obj = get_object_by_uuid(entry["obj_uuid"])
         if obj is None:
             continue
         sk_block = obj.data.shape_keys
@@ -1587,6 +1636,17 @@ def _removable_modifiers_for_objs(objs) -> list:
     return result
 
 
+def _draw_offline_unfetched(layout, scene) -> None:
+    """The line a Bake Animation dialog shows where no server answers and
+    solved frames were never fetched."""
+    count = offline_unfetched_frame_count(scene)
+    if count:
+        layout.label(
+            text=iface_("Solved frames never fetched: {count}").format(count=count),
+            icon="ERROR",
+        )
+
+
 def _draw_bake_dialog(layout, prompt: str, removable: list) -> None:
     """Render the shared bake-confirm dialog body."""
     layout.label(text=prompt, icon="QUESTION")
@@ -1663,13 +1723,14 @@ class _ModalBakeBase:
             return None
         # Before anything is baked: an entry with frames writes into the
         # object's data, and finishing it deletes the solve cache.
-        from ...core.uuid_registry import get_object_by_uuid
-        written = [
-            obj for obj in (
-                get_object_by_uuid(entry["obj_uuid"])
-                for entry in queue if entry.get("n_frames", 0) > 0
-            ) if obj is not None
-        ]
+        from ...core.uuid_registry import get_object_by_uuid, object_index
+        with object_index():
+            written = [
+                obj for obj in (
+                    get_object_by_uuid(entry["obj_uuid"])
+                    for entry in queue if entry.get("n_frames", 0) > 0
+                ) if obj is not None
+            ]
         linked = (_edit_mode_refusal(written) or linked_data_refusal(written)
                   or shared_data_refusal(written) or linked_action_refusal(written))
         if linked:
@@ -1974,6 +2035,7 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
             "Bake animation for the selected object?",
             getattr(self, "_removable", []),
         )
+        _draw_offline_unfetched(self.layout, context.scene)
 
 
 # ---------------------------------------------------------------------------
@@ -2163,6 +2225,7 @@ class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
             "Bake animation for all objects in active groups?",
             getattr(self, "_removable", []),
         )
+        _draw_offline_unfetched(self.layout, context.scene)
 
 
 # ---------------------------------------------------------------------------
@@ -2187,13 +2250,14 @@ class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
         return _has_animated_objects(context)
 
     def invoke(self, context, event):
-        from ...core.uuid_registry import resolve_assigned
+        from ...core.uuid_registry import object_index, resolve_assigned
         objs = []
-        for group in iterate_active_object_groups(context.scene):
-            for assigned in group.assigned_objects:
-                obj = resolve_assigned(assigned)
-                if obj is not None and _is_bakeable(obj):
-                    objs.append(obj)
+        with object_index():
+            for group in iterate_active_object_groups(context.scene):
+                for assigned in group.assigned_objects:
+                    obj = resolve_assigned(assigned)
+                    if obj is not None and _is_bakeable(obj):
+                        objs.append(obj)
         self._removable = _removable_modifiers_for_objs(objs)
         self._from_ui = True
         return context.window_manager.invoke_props_dialog(

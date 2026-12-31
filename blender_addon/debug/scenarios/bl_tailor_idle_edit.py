@@ -24,6 +24,11 @@
 #      once, and are those of one tack at a time.
 #   G. undo_and_redo_are_seen: the next draw reads the mesh an undo or a redo
 #      brought back.
+#   H. overlay_built_after_an_edit_only: the lines and the pin dots are built
+#      by the first draw after an edit, where the edit left them, and idle
+#      redraws of a piece in Edit Mode build nothing.
+#   I. selection_read_once: the step strip reads what is selected once after each
+#      change of it or of a piece, and shows what a fresh read finds.
 
 from __future__ import annotations
 
@@ -199,8 +204,108 @@ try:
             before != silent and held_x(0) == silent,
             {"before": before, "after": held_x(0), "edit": silent},
         )
+        # What the overlay draws on the cloth is built anew after an edit, not
+        # on each redraw: a fold line and a pinned vertex, moved in the ways an
+        # artist moves them.
+        overlay = imp("ui.dynamics.overlay")
+        imp("mesh_ops.fold_ops")._write_folds(a, {n * n * k + k + n: 90.0 for k in range(0, n * 3, n)}, False)
+        bpy.ops.mesh.select_all(action="DESELECT")
+        bm = bmesh.from_edit_mesh(a.data)
+        bm.verts.ensure_lookup_table()
+        bm.verts[0].select = True
+        bmesh.update_edit_mesh(a.data)
+        a.vertex_groups.new(name="Held")
+        bpy.ops.object.vertex_group_assign()
+        cloth.create_pin(a.name, "Held")
+        built, real_build = [], overlay._build_snap_batches
+
+        def counting_build(*args):
+            built.append(1)
+            return real_build(*args)
+
+        def dot():
+            return np.array(next(iter(overlay._overlay_cache["pin_data"]))[0])
+
+        def pinned_at():
+            bm = bmesh.from_edit_mesh(a.data)
+            bm.verts.ensure_lookup_table()
+            return np.array(a.matrix_world @ bm.verts[0].co)
+
+        overlay._build_snap_batches = counting_build
+        try:
+            redraw(3)
+            built.clear()
+            redraw(6)
+            idle, follows = len(built), {}
+            for name, step in {
+                "bmesh": lambda: move(0, 0.1),
+                "translate": lambda: bpy.ops.transform.translate(value=(0.0, 0.0, 0.2)),
+                "undo": lambda: bpy.ops.ed.undo(),
+            }.items():
+                bpy.ops.ed.undo_push(message="before " + name)
+                if name == "undo":
+                    move(0, 0.3)
+                    bpy.ops.ed.undo_push(message="to undo")
+                    redraw()
+                built.clear()
+                step()
+                a = bpy.data.objects["PieceA"]
+                bpy.context.view_layer.update()
+                redraw(3)
+                follows[name] = (len(built), float(np.abs(dot() - pinned_at()).max()))
+        finally:
+            overlay._build_snap_batches = real_build
+        dh.record(
+            "H_overlay_built_after_an_edit_only",
+            idle == 0 and all(1 <= count < 3 and off < 1e-5 for count, off in follows.values()),
+            {"idle": idle, "follows": follows},
+        )
     finally:
         bpy.app.handlers.depsgraph_update_post.remove(note)
+
+    walks, real_chains = [], seam_math.chains_from_edges
+
+    def counting_chains(edges):
+        walks.append(1)
+        return real_chains(edges)
+
+    def same_runs(one, two):
+        return one[1] == two[1] and len(one[0]) == len(two[0]) and all(
+            x[:4] == y[:4] and np.array_equal(x[4], y[4]) for x, y in zip(one[0], two[0]))
+
+    def select_edge(number):
+        bm = bmesh.from_edit_mesh(a.data)
+        bm.edges.ensure_lookup_table()
+        for edge in bm.edges:
+            edge.select = False
+        bm.edges[number].select = True
+        bmesh.update_edit_mesh(a.data, loop_triangles=False, destructive=False)
+
+    seam_math.chains_from_edges = counting_chains
+    reads = {}
+    try:
+        for name, change in {
+            "all": lambda: bpy.ops.mesh.select_all(action="SELECT"),
+            "one": lambda: select_edge(3),
+            "another": lambda: select_edge(40),
+            "more": lambda: bpy.ops.mesh.select_more(),
+            "invert": lambda: bpy.ops.mesh.select_all(action="INVERT"),
+            "edited": lambda: bpy.ops.transform.translate(value=(0.1, 0.0, 0.0)),
+            "scaled": lambda: setattr(a, "scale", (2.0, 1.0, 1.0)),
+            "undo": lambda: (bpy.ops.ed.undo_push(message="one"), select_edge(5),
+                             bpy.ops.ed.undo_push(message="two"), bpy.ops.ed.undo()),
+        }.items():
+            change()
+            a = bpy.data.objects["PieceA"]
+            walks.clear()
+            shown = [panel.selection_runs(bpy.context) for _ in range(4)]
+            times = len(walks)
+            getattr(panel, "_runs_cache", {}).clear()
+            fresh = panel.selection_runs(bpy.context)
+            reads[name] = (times, len(fresh[0]), all(same_runs(s, fresh) for s in shown))
+    finally:
+        seam_math.chains_from_edges = real_chains
+    dh.record("I_selection_read_once", all(t == 1 and n and same for t, n, same in reads.values()), reads)
 
     bpy.ops.mesh.select_all(action="SELECT")
     measured = []

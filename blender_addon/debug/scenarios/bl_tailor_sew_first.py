@@ -241,9 +241,13 @@ try:
     # ----- E, F -----------------------------------------------------
     sewn = solved()
     last = {k: v[-1] for k, v in sewn.items()}
+    # By hand the flap passes the mark that Sew First keeps it under, and the
+    # seam goes well past its own. How far depends on the Newton steps: over 1
+    # to 12 of them the flap stands out 0.61 to 0.95 and the seam is 6.8 to
+    # 12.4 mm off, where Sew First gives 0.43 and 0.2 at most.
     record("E_the_flap_lies_down",
-           max(by_hand["out"]) > 0.7 and max(sewn["out"]) < 0.5 and abs(last["out"]) < 0.15
-           and by_hand["off"][-1] > 8.0 and last["off"] < 2.0,
+           max(by_hand["out"]) > 0.5 > max(sewn["out"]) and abs(last["out"]) < 0.15
+           and by_hand["off"][-1] > 5.0 and last["off"] < 2.0,
            {"by hand": by_hand, "sew first": sewn})
     gaps = [sewn[k] for k in ("shoulder", "flap")]
     even = [[round(g[0] * (1 - k / SEW), 1) for k in range(SEW + 1)] for g in gaps]

@@ -105,9 +105,6 @@ $(error no 'cubin' lines in $(CURDIR)/$(CUDA_ARCH_FILE))
 endif
 # One -gencode per cubin, every one lowered from the single floor IR.
 CUDA_GENCODE := $(foreach arch,$(CUDA_ARCH_CUBINS),-gencode arch=compute_$(CUDA_ARCH_FLOOR),code=sm_$(arch))
-# Rendered "sm_86, sm_89, ..." for the text main.cu prints when it rejects a
-# device, so that message cannot name a different set from the one linked.
-CUDA_ARCH_LIST_STR := $(shell awk '$$1=="cubin"{printf "%ssm_%s", (n++?", ":""), $$2}' $(CUDA_ARCH_FILE))
 
 # Warning suppressions
 SUPPRESS_WARNINGS=1222 2527 2529 2651 2653 2668 2669 2670 2671 2735 2737 2739 20012 20011 20014 177 940 1394
@@ -162,10 +159,6 @@ NVCC_FLAGS += -gencode arch=compute_$(CUDA_ARCH_FLOOR),code=lto_$(CUDA_ARCH_FLOO
 # keeps a tree walk's visitor and query box in local memory and loads them again
 # at every node: the penetration scans take about 3 times as long.
 NVCC_FLAGS += -gen-opt-lto
-# The architectures this image ships, as text, for the run-time rejection
-# message. Single-quoted so the embedded ", " survives the shell and reaches
-# nvcc as one argument holding a C string literal.
-NVCC_FLAGS += -DSHIPPED_ARCH_STR='"$(CUDA_ARCH_LIST_STR)"'
 
 # ---------------------------------------------------------------------------
 # Neutral kernel sources.
@@ -186,7 +179,7 @@ NVCC_FLAGS += -DSHIPPED_ARCH_STR='"$(CUDA_ARCH_LIST_STR)"'
 # The generated tree MIRRORS the neutral one, so a kernel that includes another
 # kernel keeps its relative spelling and it resolves. A translation unit names
 # a rendered kernel from the generated root, which -I below puts on the search
-# path: contact/contact.cu says #include "contact/grain_pair.kernel.cu".
+# path.
 #
 # The find needs no prune: $(OUT_DIR) is the caller's build directory and is
 # never inside $(KERNEL_ROOT), so the host rendering of a kernel, itself named
@@ -277,7 +270,7 @@ KERNEL_TABLE_RUST := $(KERNELGEN_DIR)/kernel_table.rs
 #                     translation unit names them the same way, for the same
 #                     reason applied to the other crate boundary.
 #   $(KERNEL_ROOT)    the neutral tree, which a translation unit names from its
-#                     root: `contact/contact.hpp`, `data.hpp`. A `..`-relative
+#                     root: `contact/distance.hpp`, `data.hpp`. A `..`-relative
 #                     spelling would hardcode the distance between two crates
 #                     into every file that crosses it.
 NVCC_FLAGS += -I$(KERNELGEN_DIR) -I. -I$(KERNEL_ROOT)
@@ -435,9 +428,8 @@ all: abi
 # Objects depend on the Makefile so a flags change forces a recompile (nvcc's
 # mtime view only tracks sources; without this a flag-only edit relinks stale .o).
 # They depend on the architecture manifest for the same reason and it is not the
-# same file: editing it changes both the LTO floor these are compiled to and the
-# SHIPPED_ARCH_STR baked into main.cu, neither of which make can see through
-# the flags alone. Without this an arch edit leaves every .o stale, and the
+# same file: editing it changes the LTO floor these are compiled to, which make
+# cannot see through the flags alone. Without this an arch edit leaves every .o stale, and the
 # result is caught only later, by arch_guard, as a build failure telling the
 # reader to delete the build directory.
 $(OUT_DIR)/cuda/%.o: %.cu Makefile $(CUDA_ARCH_FILE)
@@ -536,7 +528,7 @@ $(ABI_OBJS): $(KERNEL_TABLE)
 #
 # -t belongs on this link ONLY, never on the compile rule above. That rule
 # builds a single arch, where -t has nothing to overlap and measured no
-# gain (solver.cu: 5.3 s with -t 16 vs 5.4 s without), and make already runs the
+# gain (one unit: 5.3 s with -t 16 vs 5.4 s without), and make already runs the
 # compiles -j wide, so each of the 17 would stack its own thread pool on top.
 # The manifest is a prerequisite because the -gencode list is derived from it:
 # an arch added or removed there changes this link and nothing else, so without

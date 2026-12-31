@@ -18,6 +18,7 @@ from ...core.utils import get_category_name
 from ...i18n.text import iface_
 from ...mesh_ops import stitch_line_ops, stitch_ops
 from . import status_notes
+from .force_field_status import draw_wrapped
 
 
 # [feature] list:OBJECT_UL_StitchLines
@@ -71,7 +72,8 @@ class VIEW3D_PT_StitchLines(Panel):
         layout = self.layout
         obj = stitch_line_ops.piece(context)
         if obj is None:
-            layout.label(text=iface_("Select the cloth to stitch"), icon="INFO")
+            draw_wrapped(
+                layout, bpy.context, iface_("Select the cloth to stitch"), icon="INFO")
             return
         layout.label(text=obj.name, icon="MESH_DATA")
         note = status_notes.stitch_line_note(context.scene, obj)
@@ -87,8 +89,9 @@ class VIEW3D_PT_StitchLines(Panel):
             row.operator("object.stitch_line_from_curve", icon="CURVE_DATA")
         if not obj.ppf_stitch_lines:
             hint = layout.column(align=True)
-            hint.label(text=iface_("Draw a line to add thread to the cloth."))
-            hint.label(text=iface_("Or select edges in Edit Mode, or a curve."))
+            draw_wrapped(hint, bpy.context, iface_("Draw a line to add thread to the cloth."))
+            draw_wrapped(
+                hint, bpy.context, iface_("Or select edges in Edit Mode, or a curve."))
             return
         _draw_lines_list(context, layout, obj)
 

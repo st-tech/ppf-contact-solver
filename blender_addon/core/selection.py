@@ -49,8 +49,11 @@ def selected_objects(context) -> list:
     """The window's own answer when it has one (an operator run under
     ``temp_override(selected_objects=...)`` is read through it), else the
     view layer's."""
-    if hasattr(context, "selected_objects"):
-        return list(context.selected_objects)
+    # Asked once: Blender makes the list anew each time, and a poll of every
+    # button of the panel comes here.
+    selected = getattr(context, "selected_objects", None)
+    if selected is not None:
+        return list(selected)
     view_layer = context.view_layer
     return [o for o in view_layer.objects
             if o.select_get(view_layer=view_layer) and o.visible_get(view_layer=view_layer)]

@@ -34,18 +34,22 @@ import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty  # pyright: ignore
 
+from ..core.compat import seam_runs
 from ..core import seam as seam_math
 from ..core import seam_fold
 from ..core import seam_layers
 from ..core import seam_pick
 from ..core import edit_sync
+from ..core import fold_lines
 from ..core import selection
 from ..core.selection import selected_objects
 from ..core import stitch_cache
 from ..core import stitch_lines
 from ..core.availability import linked_scene_reason, refuse_when_unavailable
+from ..core.numpy_mesh_utils import edge_vertex_indices, loop_edge_indices, loop_vertex_indices
 from ..core.pattern import read_pattern
 from ..core.op_reports import told
+from ..core import stepped
 from ..core.stepped import drain
 from ..core.stepped_op import SteppedOperator
 from ..core.uuid_registry import (
@@ -55,7 +59,7 @@ from ..core.uuid_registry import (
 from ..i18n.text import iface_, tip_
 from ..models.collection_utils import find_merge_pair_index
 from ..models.enum_props import EnumProperty
-from ..models.groups import get_addon_data, invalidate_overlays, iterate_active_object_groups
+from ..models.groups import get_addon_data, invalidate_overlays, member_index, member_row, member_rows
 from . import snap_ops
 
 
@@ -137,8 +141,8 @@ def seam_chain(vertices, closed=False) -> list:
     return vertices
 
 
-def chains_from_selection(obj) -> list:
-    """The runs of selected edges of mesh *obj* as ``[(vertices, closed), ...]``.
+def selected_edges(obj) -> list:
+    """The selected edges of mesh *obj* as vertex pairs.
 
     Reads the edit-mesh in edit mode (the selection the artist sees) and the
     stored mesh otherwise."""
@@ -154,13 +158,17 @@ def chains_from_selection(obj) -> list:
         bm.from_mesh(obj.data)
         owned = True
     try:
-        edges = [
+        return [
             (e.verts[0].index, e.verts[1].index) for e in bm.edges if e.select
         ]
     finally:
         if owned:
             bm.free()
-    return seam_math.chains_from_edges(edges)
+
+
+def chains_from_selection(obj) -> list:
+    """The runs of :func:`selected_edges` as ``[(vertices, closed), ...]``."""
+    return seam_math.chains_from_edges(selected_edges(obj))
 
 
 # --------------------------------------------------------------------------
@@ -189,25 +197,35 @@ def _is_shell(scene, obj) -> bool:
     return snap_ops._get_group_type_by_obj(scene, obj) == "SHELL"
 
 
+def shells_among(scene, objects) -> list:
+    """The meshes of *objects* that are in a Shell group, in order, from one
+    walk of the groups: :func:`_is_shell` walks them for each object."""
+    from ..core.uuid_registry import get_object_uuid
+
+    kind: dict = {}
+    for group in snap_ops.iterate_active_object_groups(scene):
+        group_type = group.object_type
+        for assigned in group.assigned_objects:
+            kind.setdefault(assigned.uuid, group_type)
+    return [obj for obj in objects if obj.type == "MESH"
+            and (uid := get_object_uuid(obj)) and kind.get(uid) == "SHELL"]
+
+
 def _sync_edit(obj):
     edit_sync.sync(obj)
 
 
 def _world_array(scene, obj) -> np.ndarray:
     _sync_edit(obj)
-    return snap_ops._shipped_world_array(scene, obj)
+    return snap_ops._shipped_world_array(scene, obj, synced=True)
 
 
 def _assigned_of(scene, obj):
     """The entry of *obj* in the active Shell group holding it, or None."""
     from ..core.uuid_registry import get_object_uuid
 
-    uid = get_object_uuid(obj)
-    for group in iterate_active_object_groups(scene):
-        for assigned in group.assigned_objects:
-            if uid and assigned.uuid == uid:
-                return assigned if group.object_type == "SHELL" else None
-    return None
+    group, row = member_row(scene, get_object_uuid(obj))
+    return row if group is not None and group.object_type == "SHELL" else None
 
 
 def pattern_settings(scene, obj):
@@ -258,6 +276,31 @@ def _check_range(chain, count, obj):
             "The seam names a vertex that '{name}' does not have; select the "
             "edges again"
         ).format(name=obj.name))
+
+
+_NAMED_GAPS = 5  # as many as a message stays readable with
+
+
+def _refuse_unjoined(chain, obj) -> None:
+    """Refuse a run that steps between vertices no edge joins. Such a seam ties
+    points along a path that is not on the cloth."""
+    with edit_sync.edited_mesh(obj) as mesh:
+        ends, count = edge_vertex_indices(mesh), len(mesh.vertices)
+    steps = np.array([chain[:-1], chain[1:]], dtype=np.int64).T
+    on = np.zeros(count, dtype=bool)
+    on[steps] = True
+    near = ends[on[ends[:, 0]] & on[ends[:, 1]]]        # few of a mesh
+    joined = np.isin(fold_lines.edge_keys(steps, count), fold_lines.edge_keys(near, count))
+    gaps = [(a, b) for a, b in steps[~joined].tolist() if a != b]
+    if not gaps:
+        return
+    named = ", ".join(f"{a} and {b}" for a, b in gaps[:_NAMED_GAPS])
+    if len(gaps) > _NAMED_GAPS:
+        named += f" (+{len(gaps) - _NAMED_GAPS})"
+    raise ValueError(iface_(
+        "A seam runs along edges, and '{name}' has no edge between vertices {pairs}. "
+        "List every vertex of the run in order"
+    ).format(name=obj.name, pairs=named))
 
 
 def _built(seam, pts_a, pts_b):
@@ -323,9 +366,9 @@ def seam_problem(scene, pair):
 
 def _corners(obj):
     """``(loop_points, following, face)`` of the face corners of mesh *obj*."""
+    with edit_sync.edited_mesh(obj) as mesh:
+        points = loop_vertex_indices(mesh)
     mesh = obj.data
-    points = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("vertex_index", points)
     start = np.empty(len(mesh.polygons), dtype=np.int32)
     mesh.polygons.foreach_get("loop_start", start)
     total = np.empty(len(mesh.polygons), dtype=np.int32)
@@ -949,6 +992,10 @@ def add_seam(scene, obj_a, chain_a, obj_b, chain_b, *, name="", reverse=None,
     if any(not (0 <= i < len(at_a) and 0 <= j < len(at_b)) for i, j in notches):
         raise ValueError("a notch names a vertex outside its side")
     notches = [(at_a[i], at_b[j]) for i, j in notches]
+    stored = [] if created else read_seams(pair)
+    for chain, obj in ((chain_a, source), (chain_b, target)):
+        if not seam_runs.is_held(chain, stored):
+            _refuse_unjoined(chain, obj)
     pts_a = _world_array(scene, source)
     pts_b = _world_array(scene, target)
     if reverse is None:
@@ -1176,14 +1223,12 @@ def ease_taken_up(scene, seam, *pieces) -> bool:
     one of its *pieces*. Without any of them the longer run is spread over the
     whole seam and pulls."""
     from ..core.uuid_registry import get_object_uuid
-    from ..models.groups import iterate_active_object_groups
     from ..models.material_maps import eases_in
 
     if "at" in seam or seam["ease"] != "uniform":
         return True
     uuids = {get_object_uuid(obj) for obj in pieces} - {""}
-    return any(eases_in(group) and any(row.uuid in uuids for row in group.assigned_objects)
-               for group in iterate_active_object_groups(scene))
+    return any(eases_in(group) for uid in uuids for group, _row in member_rows(scene, uid))
 
 
 def seam_stats(scene, pair, index, arrays=None) -> dict:
@@ -1362,18 +1407,13 @@ def _shell_pieces(scene) -> list:
 
 def _boundary_edges(obj) -> list:
     """The edges of *obj* with at most one face, as vertex pairs."""
-    mesh = obj.data
-    count = np.zeros(len(mesh.edges), dtype=np.int64)
-    if len(mesh.loops):
-        loop_edges = np.empty(len(mesh.loops), dtype=np.int64)
-        mesh.loops.foreach_get("edge_index", loop_edges)
-        count = np.bincount(loop_edges, minlength=len(mesh.edges))
-    edge_vertices = np.empty(len(mesh.edges) * 2, dtype=np.int64)
-    mesh.edges.foreach_get("vertices", edge_vertices)
-    pairs = edge_vertices.reshape(-1, 2)
-    return [(int(a), int(b)) for a, b in pairs[count <= 1]]
+    with edit_sync.edited_mesh(obj) as mesh:
+        loop_edges, pairs = loop_edge_indices(mesh), edge_vertex_indices(mesh)
+    count = np.bincount(loop_edges, minlength=len(pairs))
+    return [tuple(pair) for pair in pairs[count <= 1].tolist()]
 
 
+@member_index()
 def _sewn_edges(scene) -> dict:
     """Per object name, the edges some seam already uses."""
     out: dict = {}
@@ -1393,6 +1433,13 @@ def _sewn_edges(scene) -> dict:
 
 def suggest_seams(scene, objects=None, *, min_score=0.6, max_ease_percent=10.0,
                   corner_deg=35.0) -> list:
+    """:func:`suggest_seams_steps` run to its end."""
+    return stepped.drain(suggest_seams_steps(
+        scene, objects, min_score=min_score, max_ease_percent=max_ease_percent, corner_deg=corner_deg))
+
+
+def suggest_seams_steps(scene, objects=None, *, min_score=0.6, max_ease_percent=10.0,
+                        corner_deg=35.0, job=None):
     """Find seams: matching boundary runs among *objects* (Shell meshes; every
     Shell piece when None or fewer than two), best first, as
     ``core.seam_suggest.suggest`` returns them. Runs a seam already uses are
@@ -1401,7 +1448,34 @@ def suggest_seams(scene, objects=None, *, min_score=0.6, max_ease_percent=10.0,
     opening for the body, not a seam."""
     from ..core import seam_suggest
 
-    pieces = [o for o in (objects or []) if o.type == "MESH" and _is_shell(scene, o)]
+    rows, placed = yield from stepped.sliced(_runs_of_pieces(scene, objects, corner_deg), member_index)
+
+    def shown(done):
+        if job is not None:
+            job.progress = done
+
+    found = seam_suggest.suggest_steps(
+        rows, min_score=min_score, max_ease_percent=max_ease_percent, corner_deg=corner_deg)
+    if job is None:
+        found = yield from found
+    else:
+        found = yield from stepped.steps_in_thread(found, shown)
+    yield
+    bodies = _body_trees(scene) if found else []
+    for item in found:
+        yield
+        side_a, side_b = (
+            placed[item[f"object_{side}"]][item[f"vertices_{side}"]]
+            for side in "ab")
+        item["through_body"] = _through_body(bodies, side_a, side_b[::-1] if item["reverse"] else side_b)
+    return found
+
+
+def _runs_of_pieces(scene, objects, corner_deg):
+    """Steps that give what :func:`suggest_seams` compares, and where the vertices of each piece are."""
+    from ..core import seam_suggest
+
+    pieces = shells_among(scene, objects or [])
     if len(pieces) < 2:
         pieces = _shell_pieces(scene)
     if len(pieces) < 2:
@@ -1409,9 +1483,10 @@ def suggest_seams(scene, objects=None, *, min_score=0.6, max_ease_percent=10.0,
             "Find Seams needs two or more cloth pieces: put the meshes in a "
             "Shell group"))
     sewn = _sewn_edges(scene)
-    rows = []
+    rows, placed = [], {}
     for obj in pieces:
         world, cut = _piece_arrays(scene, obj)
+        placed[obj.name] = world
         taken = sewn.get(obj.name, set())
         runs = []
         for run in seam_suggest.boundary_runs(_boundary_edges(obj), cut, corner_deg):
@@ -1421,16 +1496,8 @@ def suggest_seams(scene, objects=None, *, min_score=0.6, max_ease_percent=10.0,
             run["cut"] = cut[run["vertices"]]
             runs.append(run)
         rows.append({"name": obj.name, "runs": runs})
-    found = seam_suggest.suggest(
-        rows, min_score=min_score, max_ease_percent=max_ease_percent,
-        corner_deg=corner_deg)
-    bodies = _body_trees(scene) if found else []
-    for item in found:
-        side_a, side_b = (
-            _world_array(scene, scene.objects[item[f"object_{side}"]])[item[f"vertices_{side}"]]
-            for side in "ab")
-        item["through_body"] = _through_body(bodies, side_a, side_b[::-1] if item["reverse"] else side_b)
-    return found
+        yield
+    return rows, placed
 
 
 # A tie runs through a body when it passes this far below the skin, as a part
@@ -1483,7 +1550,9 @@ def _through_body(bodies, side_a, side_b, ties=48) -> bool:
     through = 0
     for p, q in zip(*ends):
         through += any(_tie_is_deep(p, q, *body) for body in bodies)
-    return through >= _OPENING * ties
+        if through >= _OPENING * ties:
+            return True
+    return False
 
 
 def _tie_is_deep(p, q, tree, side, size) -> bool:
@@ -1494,27 +1563,36 @@ def _tie_is_deep(p, q, tree, side, size) -> bool:
 
     need = _DEEP * size
 
-    def deep(s):
-        point = Vector(p + (q - p) * s)
+    def deep(place):
+        point = Vector(place)
         near, normal, _, distance = tree.find_nearest(point)
         return near is not None and distance > need and side * (point - near).dot(normal) < 0.0
 
     steps = min(200, int(np.linalg.norm(q - p) / need) + 1)
-    return (any(deep(s) for s in np.linspace(0.0, 1.0, steps + 2)[1:-1])
-            and not deep(0.0) and not deep(1.0))
+    first, *between, last = (p + (q - p) * np.linspace(0.0, 1.0, steps + 2)[:, None]).tolist()
+    return any(map(deep, between)) and not deep(first) and not deep(last)
 
 
 def sew_found(scene, found) -> tuple:
-    """Sew the seams *found* by :func:`suggest_seams`. Returns the
+    """:func:`sew_found_steps` run to its end."""
+    return stepped.drain(sew_found_steps(scene, found, stepped.Job("")))
+
+
+def sew_found_steps(scene, found, job):
+    """Steps that sew the seams *found* by :func:`suggest_seams`, one in each. Returns the
     ``(pair, index)`` of each one sewn and why the others were refused."""
     sewn, refused = [], []
-    for item in found:
+    for k, item in enumerate(found):
+        job.progress = k / len(found)
         try:
-            sewn.append(add_seam(
-                scene, scene.objects.get(item["object_a"]), item["vertices_a"],
-                scene.objects.get(item["object_b"]), item["vertices_b"]))
+            with stepped.lent():                # it refuses to write under a run, this one too
+                sewn.append(add_seam(
+                    scene, scene.objects.get(item["object_a"]), item["vertices_a"],
+                    scene.objects.get(item["object_b"]), item["vertices_b"]))
+            job.wrote = True
         except ValueError as exc:
             refused.append(str(exc))
+        yield
     return sewn, refused
 
 
@@ -1549,31 +1627,55 @@ def _select_chain(obj, chain) -> None:
 
 def select_edges(obj, edges, vertices=()) -> None:
     """Select only *edges* ``(i, j)`` of mesh *obj*, and *vertices*."""
+    if obj.mode != "EDIT":
+        _select_stored(obj.data, edges, vertices)
+        return
     import bmesh  # pyright: ignore
 
-    edit = obj.mode == "EDIT"
-    if edit:
-        bm = bmesh.from_edit_mesh(obj.data)
-    else:
-        bm = bmesh.new()
-        bm.from_mesh(obj.data)
+    bm = bmesh.from_edit_mesh(obj.data)
     for elems in (bm.verts, bm.edges, bm.faces):
         for e in elems:
-            e.select_set(False)
+            if e.select:
+                e.select_set(False)
     bm.verts.ensure_lookup_table()
     chain_edges = {frozenset(e) for e in edges}
     for v in vertices:
         if v < len(bm.verts):
             bm.verts[v].select_set(True)
-    for e in bm.edges:
-        if frozenset((e.verts[0].index, e.verts[1].index)) in chain_edges:
-            e.select_set(True)
-    if edit:
-        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
-    else:
-        bm.to_mesh(obj.data)
-        bm.free()
-        obj.data.update()
+    # Only the edges at the ends of those asked for are looked at.
+    bm.verts.index_update()
+    for i in {i for e in chain_edges for i in e}:
+        if i < len(bm.verts):
+            for e in bm.verts[i].link_edges:
+                if frozenset((e.verts[0].index, e.verts[1].index)) in chain_edges:
+                    e.select_set(True)
+    bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+
+
+def _select_stored(mesh, edges, vertices) -> None:
+    """:func:`select_edges` of the stored *mesh*. What is hidden stays out of the selection."""
+    count = len(mesh.vertices)
+    ends = edge_vertex_indices(mesh)
+    keys = fold_lines.edge_keys([e for e in edges if max(e) < count], count)
+
+    def select(domain, name, chosen):
+        # As layers: the elements take a thousand times as long.
+        hide = mesh.attributes.get(f".hide_{name}")
+        if hide is not None:
+            hidden = np.empty(len(chosen), dtype=bool)
+            hide.data.foreach_get("value", hidden)
+            chosen &= ~hidden
+        layer = f".select_{name}"
+        (mesh.attributes.get(layer) or mesh.attributes.new(layer, "BOOLEAN", domain)).data.foreach_set("value", chosen)
+
+    points = np.zeros(count, dtype=bool)
+    points[[v for v in vertices if v < count]] = True
+    along = np.isin(fold_lines.edge_keys(ends, count), keys)
+    select("EDGE", "edge", along)
+    points[ends[along]] = True
+    select("POINT", "vert", points)
+    select("FACE", "poly", np.zeros(len(mesh.polygons), dtype=bool))
+    mesh.update()
 
 
 # --------------------------------------------------------------------------
@@ -1714,14 +1816,15 @@ class OBJECT_OT_TailorSewSelected(Operator):
             ))
             return {"CANCELLED"}
         try:
-            pair, index = add_seam(
-                context.scene, objs[0], seam_chain(verts_a, closed_a),
-                objs[1], seam_chain(verts_b, closed_b),
-                reverse=None if self.pleated or self.auto_direction else self.reverse,
-                stride=self.stride, ease=self.ease, auto_notches=self.auto_notches,
-                pleated=self.pleated,
-            )
-            stats = seam_stats(context.scene, pair, index)
+            with edit_sync.once():
+                pair, index = add_seam(
+                    context.scene, objs[0], seam_chain(verts_a, closed_a),
+                    objs[1], seam_chain(verts_b, closed_b),
+                    reverse=None if self.pleated or self.auto_direction else self.reverse,
+                    stride=self.stride, ease=self.ease, auto_notches=self.auto_notches,
+                    pleated=self.pleated,
+                )
+                stats = seam_stats(context.scene, pair, index)
         except ValueError as exc:
             return _fail(self, exc)
         # [feature] msg:OBJECT_OT_TailorSewSelected.sewed_to_ties_ease
@@ -2172,7 +2275,7 @@ class OBJECT_OT_TailorBringTogether(SteppedOperator, _SeamOperator):
 # [node] action.suggest_seams
 # [feature] op:object.tailor_find_seams
 @refuse_when_unavailable
-class OBJECT_OT_TailorFindSeams(Operator):
+class OBJECT_OT_TailorFindSeams(SteppedOperator, Operator):
     """Find the boundary runs of the cloth pieces that belong together, and sew them when asked"""
 
     bl_idname = "object.tailor_find_seams"
@@ -2199,30 +2302,30 @@ class OBJECT_OT_TailorFindSeams(Operator):
     def poll(cls, context):
         return _poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         try:
-            found = suggest_seams(
+            found = yield from suggest_seams_steps(
                 context.scene, _selection_objects(context),
-                min_score=self.min_score, max_ease_percent=self.max_ease_percent)
+                min_score=self.min_score, max_ease_percent=self.max_ease_percent, job=job)
         except ValueError as exc:
-            return _fail(self, exc)
+            return _fail(told(self), exc)
         if not found:
             # [feature] msg:OBJECT_OT_TailorFindSeams.no_matching_runs_found_lower_min
-            self.report({"INFO"}, iface_("No matching runs found; lower Min Score or raise Max Ease %"))
+            told(self).report({"INFO"}, iface_("No matching runs found; lower Min Score or raise Max Ease %"))
             return {"FINISHED"}
         if not self.sew:
             # [feature] msg:OBJECT_OT_TailorFindSeams.found_seams_best_to_with_ease
-            self.report({"INFO"}, iface_(
+            told(self).report({"INFO"}, iface_(
                 "Found {count} seams, best '{a}' to '{b}' with ease {ease}; turn on Sew to sew them"
             ).format(count=len(found), a=found[0]["object_a"], b=found[0]["object_b"],
                      ease=_ease_text(found[0]["ease_percent"])))
             return {"FINISHED"}
         found = [item for item in found if not item["through_body"]]
-        sewn, refused = sew_found(context.scene, found)
+        sewn, refused = yield from sew_found_steps(context.scene, found, job)
         for reason in refused:
-            self.report({"WARNING"}, reason)
+            told(self).report({"WARNING"}, reason)
         # [feature] msg:OBJECT_OT_TailorFindSeams.sewed_of_found_seams
-        self.report({"INFO"}, iface_("Sewed {sewn} of {count} found seams").format(
+        told(self).report({"INFO"}, iface_("Sewed {sewn} of {count} found seams").format(
             sewn=len(sewn), count=len(found)))
         return {"FINISHED" if sewn else "CANCELLED"}
 
@@ -2271,7 +2374,7 @@ class OBJECT_OT_TailorRebuildSeams(Operator):
 # [node] action.flatten_to_pattern
 # [feature] op:object.tailor_flatten
 @refuse_when_unavailable
-class OBJECT_OT_TailorFlatten(Operator):
+class OBJECT_OT_TailorFlatten(SteppedOperator, Operator):
     """Lay the active piece flat with as little stretch as possible and write it to a UV map, for a flat pattern. The map is overwritten"""
 
     bl_idname = "object.tailor_flatten"
@@ -2286,19 +2389,27 @@ class OBJECT_OT_TailorFlatten(Operator):
 
     @classmethod
     def poll(cls, context):
-        active = selection.active_object(context)
-        return _poll(cls) and active is not None
+        from .flatten_ops import last_flattened
 
-    def execute(self, context):
-        from .flatten_ops import flatten_to_pattern
+        return _poll(cls) and ("asked" in last_flattened or selection.active_object(context) is not None)
 
-        obj = selection.active_object(context)
+    def steps(self, context, job):
+        from .flatten_ops import flatten_steps, last_flattened
+
+        asked = last_flattened.get("asked")
+        last_flattened.clear()
+        obj = selection.active_object(context) if asked is None else bpy.data.objects.get(asked)
         try:
-            worst = flatten_to_pattern(context.scene, obj, self.uv_map)
+            worst = yield from flatten_steps(context.scene, obj, self.uv_map)
         except ValueError as exc:
-            return _fail(self, exc)
+            last_flattened["refused"] = exc.args[0]
+            return _fail(told(self), exc)
+        except Exception as exc:
+            last_flattened["error"] = exc
+            raise
+        last_flattened["worst"] = worst
         # [feature] msg:OBJECT_OT_TailorFlatten.laid_flat_in_worst_stretch
-        self.report({"INFO"}, iface_("Laid '{name}' flat in '{map}': worst stretch {worst}").format(
+        told(self).report({"INFO"}, iface_("Laid '{name}' flat in '{map}': worst stretch {worst}").format(
             name=obj.name, map=self.uv_map, worst=f"{worst:.1f}%"))
         return {"FINISHED"}
 

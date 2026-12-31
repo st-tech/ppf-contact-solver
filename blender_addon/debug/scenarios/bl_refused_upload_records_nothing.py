@@ -91,6 +91,19 @@ class _Stub:
 
 
 stub = _Stub()
+# The errors reported. A status answer clears the one shown, so it can be gone
+# before the driver looks.
+reported = []
+dispatch = engine.dispatch
+
+
+def watched_dispatch(event):
+    if type(event).__name__ == "ErrorOccurred":
+        reported.append(str(event.error))
+    return dispatch(event)
+
+
+engine.dispatch = watched_dispatch
 saved = {"name": runner.project_name, "backend": runner._backend}
 state = groups.get_addon_data(bpy.context.scene).state
 saved["field"] = state.project_name
@@ -100,6 +113,7 @@ st = {"step": 0, "t": 0.0, "invoked": None}
 def stage(fail):
     stub.fail = fail
     stub.uploads = 0
+    reported.clear()
     state.mesh_hash_json = ""
     state.pending_mesh_hash_json = ""
     engine.reset()
@@ -124,10 +138,11 @@ def snapshot():
     return {"invoked": st["invoked"], "uploads": stub.uploads,
             "stamp": bool(state.mesh_hash_json),
             "pending": bool(state.pending_mesh_hash_json),
-            "animation_kept": kept(), "error": bool(engine.state.error)}
+            "animation_kept": kept(), "error": any("refused the upload" in e for e in reported)}
 
 
 def restore():
+    engine.dispatch = dispatch
     stub.fail = True
     engine.reset()
     runner._backend = saved["backend"]
@@ -155,7 +170,7 @@ def DEFERRED():
             return 0.2
         if st["step"] == 1:
             # The upload ran and failed, and the failure was taken.
-            if not (stub.uploads and engine.state.error) \
+            if not (stub.uploads and reported and engine.state.activity == stm.Activity.IDLE) \
                     and time.monotonic() - st["t"] < 20.0:
                 return 0.2
             facade.tick()

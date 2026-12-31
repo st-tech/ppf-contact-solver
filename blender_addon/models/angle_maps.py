@@ -103,7 +103,10 @@ class RestAngleMapItem(bpy.types.PropertyGroup):
 def register():
     bpy.utils.register_class(RestAngleMapItem)
     bpy.types.Object.ppf_angle_maps = CollectionProperty(type=RestAngleMapItem)
-    bpy.types.Object.ppf_angle_maps_index = IntProperty(default=0, options=set())
+    bpy.types.Object.ppf_angle_maps_index = IntProperty(
+        name="Selected Angle Map",
+        description="The row picked in the list. Click a row to pick it",
+        default=0, options=set())
 
 
 def unregister():

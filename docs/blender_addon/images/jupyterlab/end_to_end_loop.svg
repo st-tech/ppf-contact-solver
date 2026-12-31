@@ -71,7 +71,7 @@
 
   <!-- Start Server arrow -->
   <line x1="140" y1="115" x2="420" y2="115" class="arr-b" marker-end="url(#arrow-blue)" />
-  <text x="280" y="108" text-anchor="middle" class="lbl">Start Server on Remote</text>
+  <text x="280" y="108" text-anchor="middle" class="lbl">Start Server</text>
   <text x="280" y="131" text-anchor="middle" class="note">(if not already running)</text>
 
   <!-- Transfer arrow -->

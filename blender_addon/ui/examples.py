@@ -80,6 +80,35 @@ def _load_catalog(force: bool = False) -> list[catalog.Example]:
     return _CATALOG
 
 
+# The scripts a draw left to be read, one a timer tick.
+_TO_READ: list[str] = []
+
+
+def _read_scripts_tick():
+    """Read the next example script; then list them all, and redraw.
+
+    Parsing the scripts takes a second or more in all, which the first draw of
+    the panel held Blender for. The catalog keeps what it parsed, so the list
+    made at the end reads the files and parses none again."""
+    from ..core.timer_failures import report_timer_failure, timer_step_ok
+
+    try:
+        if _TO_READ and not _LOADED:
+            catalog.read_example(_TO_READ.pop(0))
+            return 0.0
+        _TO_READ.clear()
+        _load_catalog()
+        from ..core.utils import redraw_all_windows
+
+        redraw_all_windows("VIEW_3D")
+    except Exception as e:
+        # The next draw of the panel starts the read again.
+        report_timer_failure("example scripts read", e)
+    else:
+        timer_step_ok("example scripts read")
+    return None
+
+
 def find_example(key: str) -> catalog.Example | None:
     return next((e for e in _load_catalog() if e.key == key), None)
 
@@ -282,7 +311,8 @@ def example_graph(title: str):
     if made is not None:
         return made  # The script sets its scene up with a graph of its own.
     # Which solver and project run it is the panels' to say, as for any example.
-    tree, left = graph_from_scene(title, backend=False)
+    # Motion and captures the script recorded stay on the scene.
+    tree, left = graph_from_scene(title, backend=False, recorded=False)
     if left:
         bpy.data.node_groups.remove(tree)
         raise RuntimeError(iface_("Not in the graph: {items}").format(items="; ".join(left)))
@@ -540,6 +570,14 @@ class EXAMPLES_PT_Examples(Panel):
     def draw(self, context):
         global _SYNC_PENDING
         layout = self.layout
+        if not _LOADED:
+            if not bpy.app.timers.is_registered(_read_scripts_tick):
+                _TO_READ[:] = catalog.script_paths()
+                bpy.app.timers.register(
+                    _read_scripts_tick, first_interval=0.0, persistent=True)
+            # [feature] hint:EXAMPLES_PT_Examples.reading_the_example_scripts
+            layout.label(text="Reading the example scripts...", icon="INFO")
+            return
         state = get_state(context)
         examples = _load_catalog()
 
@@ -610,6 +648,9 @@ def unregister():
     global _LOADED, _SYNC_PENDING
     if bpy.app.timers.is_registered(_sync_params):
         bpy.app.timers.unregister(_sync_params)
+    if bpy.app.timers.is_registered(_read_scripts_tick):
+        bpy.app.timers.unregister(_read_scripts_tick)
+    _TO_READ.clear()
     # The timer that would have cleared it is gone: left set, a re-enabled
     # add-on's draw never schedules the sync again.
     _SYNC_PENDING = False

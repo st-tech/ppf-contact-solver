@@ -351,7 +351,8 @@ try:
                   fetch["ok"] and (status.get("last_fetch") or {}).get("level") == "INFO"
                   and status.get("fetched_count") == FRAMES - 1
                   and status.get("fetched_frames") == list(range(START + 1, START + FRAMES))
-                  and timeline[1] == max(status.get("fetched_frames") or [0])
+                  # Blender's default End, past the run, is left alone.
+                  and timeline[1] == 250
                   and status.get("unfetched_count") == 0
                   and all((movement[n] or 0.0) > 1e-3 for n in DYNAMIC)
                   and movement["Floor"] == 0.0,

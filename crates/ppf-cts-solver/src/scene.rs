@@ -827,6 +827,72 @@ fn check_clock_settings(clock: &ClockSettings, dyn_args: &DynParamTable) -> Resu
     Ok(())
 }
 
+/// Session numbers that switch something off at 0 and mean nothing below it.
+const NOT_NEGATIVE: &[&str] = &[
+    "air-density",
+    "air-friction",
+    "isotropic-air-friction",
+    "air-drag-coefficient",
+    "air-drag-low-speed",
+];
+
+/// Session numbers that mean nothing at 0 either: a barrier or tolerance of no
+/// width, a search direction of no length, a divisor of zero.
+const POSITIVE: &[&str] = &[
+    "constraint-ghat",
+    "constraint-tol",
+    "ccd-eps",
+    "max-dx",
+    "friction-eps",
+    "eiganalysis-eps",
+    "target-toi",
+];
+
+/// Refuse a session value that has no meaning, as `frontend/_session_values_.py`
+/// does when a session is built, for a session directory that did not come
+/// through it.
+fn check_value_settings(settings: &[(&str, f32)], dyn_args: &DynParamTable) -> Result<(), String> {
+    let refused = |key: &str, value: f64| -> Result<(), String> {
+        let rule = if NOT_NEGATIVE.contains(&key) && !(value.is_finite() && value >= 0.0) {
+            "it must be 0 or more"
+        } else if POSITIVE.contains(&key) && !(value.is_finite() && value > 0.0) {
+            "it must be more than 0"
+        } else {
+            return Ok(());
+        };
+        Err(format!("'{key}' is {value}: {rule}"))
+    };
+    for (key, value) in settings {
+        refused(key, f64::from(*value))?;
+    }
+    for (title, entries) in dyn_args {
+        for (_, value) in entries {
+            if let DynParamValue::Scalar(v) = value {
+                refused(title, *v)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The values of `args` that `check_value_settings` rules on.
+fn value_settings(args: &SimArgs) -> [(&'static str, f32); 12] {
+    [
+        ("air-density", args.air_density),
+        ("air-friction", args.air_friction),
+        ("isotropic-air-friction", args.isotropic_air_friction),
+        ("air-drag-coefficient", args.air_drag_coefficient),
+        ("air-drag-low-speed", args.air_drag_low_speed),
+        ("constraint-ghat", args.constraint_ghat),
+        ("constraint-tol", args.constraint_tol),
+        ("ccd-eps", args.ccd_eps),
+        ("max-dx", args.max_dx),
+        ("friction-eps", args.friction_eps),
+        ("eiganalysis-eps", args.eiganalysis_eps),
+        ("target-toi", args.target_toi),
+    ]
+}
+
 /// Reject a world-space coordinate that cannot be represented as a position.
 ///
 /// Every externally supplied position reaches the solver through `scale_mat` or
@@ -2334,6 +2400,9 @@ impl Scene {
         assert_eq!(stitch_ind_mat.ncols(), n_stitch);
         assert_eq!(stitch_w_mat.ncols(), n_stitch);
         assert_eq!(stitch_stiffness_vec.len(), n_stitch);
+        if let Some(value) = stitch_stiffness_vec.iter().find(|v| !(v.is_finite() && **v >= 0.0)) {
+            panic!("Stitch stiffness must be 0 or more: 'stitch-stiffness' is {value}");
+        }
         assert_eq!(stitch_rest_length_vec.len(), n_stitch);
         assert_eq!(stitch_has_rest_length_vec.len(), n_stitch);
 
@@ -2450,6 +2519,9 @@ impl Scene {
         // THE CLOCK AND THE FRAME COUNTER MUST BE ABLE TO MOVE, refused here
         // rather than looped on (`check_clock_settings` says which and why).
         if let Err(refusal) = check_clock_settings(&ClockSettings::of(&config.param), &dyn_args) {
+            panic!("{refusal}");
+        }
+        if let Err(refusal) = check_value_settings(&value_settings(&config.param), &dyn_args) {
             panic!("{refusal}");
         }
 
@@ -2912,10 +2984,10 @@ impl Scene {
             get("grain-radius").expect("SAND object missing 'sand-grain-radius' param");
         let contact_gap = get("contact-gap").expect("SAND object missing 'sand-contact-gap' param");
         let friction = get("friction").expect("SAND object missing 'sand-friction' param");
-        assert_gt!(particle_mass, 0.0, "Sand particle mass must be positive");
+        assert_gt!(particle_mass, 0.0, "Sand particle mass must be more than 0: 'sand-particle-mass' is {particle_mass}");
         assert_ge!(grain_radius, 0.0, "Sand grain radius must be non-negative");
         assert_gt!(contact_gap, 0.0, "Sand contact gap must be positive");
-        assert_ge!(friction, 0.0, "Sand friction must be non-negative");
+        assert_ge!(friction, 0.0, "Sand friction must be non-negative: 'friction' is {friction}");
         Some(SandParams {
             particle_mass,
             grain_radius,
@@ -3182,7 +3254,7 @@ impl Scene {
                 let bend_plasticity = bend_plasticity.unwrap_or(0.0);
                 let bend_plasticity_threshold = bend_plasticity_threshold.unwrap_or(0.0);
                 let bend_recovery = bend_recovery.unwrap_or(0.0);
-                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative");
+                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative: 'bend-recovery' is {bend_recovery}");
                 let bend_creep_slowness = creep_slowness(bend_creep_max_speed.unwrap_or(0.0));
                 let bend_rest_from_geometry = bend_rest_from_geometry.unwrap_or(false);
                 let deform_damping = deform_damping.unwrap_or(0.0);
@@ -3196,28 +3268,29 @@ impl Scene {
                 let cosserat_fix_ends = cosserat_fix_ends.unwrap_or(0.0);
                 let cosserat_end_twist_rate = cosserat_end_twist_rate.unwrap_or(0.0);
                 let cosserat_straight_rest = cosserat_straight_rest.unwrap_or(0.0);
-                assert_ge!(cosserat_shear, 0.0, "Cosserat shear stiffness must be non-negative");
-                assert_ge!(cosserat_bend, 0.0, "Cosserat bend stiffness must be non-negative");
-                assert_ge!(cosserat_twist, 0.0, "Cosserat twist stiffness must be non-negative");
+                assert_ge!(cosserat_shear, 0.0, "Cosserat shear stiffness must be non-negative: 'cosserat-shear' is {cosserat_shear}");
+                assert_ge!(cosserat_bend, 0.0, "Cosserat bend stiffness must be non-negative: 'cosserat-bend' is {cosserat_bend}");
+                assert_ge!(cosserat_twist, 0.0, "Cosserat twist stiffness must be non-negative: 'cosserat-twist' is {cosserat_twist}");
                 assert_ge!(
                     deform_damping,
                     0.0,
-                    "Deformation damping must be non-negative"
+                    "Deformation damping must be non-negative: 'deformation-damping' is {deform_damping}"
                 );
-                assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative");
-                assert_gt!(density, 0.0, "Density must be positive");
-                assert_gt!(stiffness, 0.0, "Stiffness must be positive");
+                assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative: 'bending-damping' is {bend_damping}");
+                assert_gt!(density, 0.0, "Density must be positive: 'density' is {density}");
+                assert_gt!(stiffness, 0.0, "Stiffness must be positive: 'young-mod' is {stiffness}");
                 assert_gt!(length, 0.0, "Length must be positive");
-                assert_ge!(friction, 0.0, "Friction must be non-negative");
-                assert_ge!(bend, 0.0, "Bend modulus must be non-negative");
-                assert_ge!(strainlimit, 0.0, "Strain limit must be non-negative");
-                assert_ge!(bend_plasticity, 0.0, "Bend plasticity must be non-negative");
+                assert_ge!(friction, 0.0, "Friction must be non-negative: 'friction' is {friction}");
+                assert_ge!(bend, 0.0, "Bend modulus must be non-negative: 'bend' is {bend}");
+                assert_ge!(strainlimit, 0.0, "Strain limit must be non-negative: 'strain-limit' is {strainlimit}");
+                assert_ge!(bend_plasticity, 0.0, "Bend plasticity must be non-negative: 'bend-plasticity' is {bend_plasticity}");
                 assert_ge!(
                     bend_plasticity_threshold,
                     0.0,
-                    "Bend plasticity threshold must be non-negative"
+                    "Bend plasticity threshold must be non-negative: 'bend-plasticity-threshold' is {bend_plasticity_threshold}"
                 );
-                assert_gt!(ghat, 0.0, "Contact gap must be positive");
+                assert_gt!(ghat, 0.0, "Contact gap must be positive: 'contact-gap' is {ghat}");
+                assert_ge!(offset, 0.0, "Contact offset must be 0 or more: 'contact-offset' is {offset}");
                 let mass = density * length;
                 length *= length_factor;
 
@@ -3386,7 +3459,7 @@ impl Scene {
                 let bend_plasticity = bend_plasticity.unwrap_or(0.0);
                 let bend_plasticity_threshold = bend_plasticity_threshold.unwrap_or(0.0);
                 let bend_recovery = bend_recovery.unwrap_or(0.0);
-                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative");
+                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative: 'bend-recovery' is {bend_recovery}");
                 let bend_creep_slowness = creep_slowness(bend_creep_max_speed.unwrap_or(0.0));
                 let bend_rest_from_geometry = bend_rest_from_geometry.unwrap_or(false);
                 let deform_damping = deform_damping.unwrap_or(0.0);
@@ -3429,13 +3502,14 @@ impl Scene {
                     bend_plasticity_curvature >= 0.0 && bend_plasticity_curvature.is_finite(),
                     "'bend-plasticity-curvature' must be non-negative and finite, got {bend_plasticity_curvature}"
                 );
-                assert_ge!(deform_damping, 0.0, "Deformation damping must be non-negative");
-                assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative");
-                assert_gt!(density, 0.0, "Density must be positive");
+                assert_ge!(deform_damping, 0.0, "Deformation damping must be non-negative: 'deformation-damping' is {deform_damping}");
+                assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative: 'bending-damping' is {bend_damping}");
+                assert_gt!(density, 0.0, "Density must be positive: 'density' is {density}");
                 assert_gt!(area, 0.0, "Area must be positive");
-                assert_ge!(pressure, 0.0, "Pressure must be non-negative");
-                assert_ge!(friction, 0.0, "Friction must be non-negative");
-                assert_gt!(ghat, 0.0, "Contact gap must be positive");
+                assert_ge!(pressure, 0.0, "Pressure must be non-negative: 'pressure' is {pressure}");
+                assert_ge!(friction, 0.0, "Friction must be non-negative: 'friction' is {friction}");
+                assert_gt!(ghat, 0.0, "Contact gap must be positive: 'contact-gap' is {ghat}");
+                assert_ge!(offset, 0.0, "Contact offset must be 0 or more: 'contact-offset' is {offset}");
                 // PDRD faces carry zero placeholders for elastic terms
                 // (young_mod, poiss_rat, bend, shrink) so the per-face
                 // expansion remains key-compatible with shells; their
@@ -3443,8 +3517,8 @@ impl Scene {
                 // Model::Pdrd). Only validate the elastic terms on
                 // non-PDRD faces.
                 if model != Model::Pdrd {
-                    assert_gt!(young_mod, 0.0, "Young's modulus must be positive");
-                    assert_ge!(bend, 0.0, "Bend modulus must be non-negative");
+                    assert_gt!(young_mod, 0.0, "Young's modulus must be positive: 'young-mod' is {young_mod}");
+                    assert_ge!(bend, 0.0, "Bend modulus must be non-negative: 'bend' is {bend}");
                     // The hinge stiffness is bend + warp*sin^2 + weft*cos^2
                     // with sin^2 and cos^2 both non-negative, so keeping the
                     // three terms non-negative is the whole condition: it
@@ -3452,22 +3526,22 @@ impl Scene {
                     // block stays PSD as SPD-by-assembly requires. A negative
                     // input would flip the sign at some orientation and hand
                     // the solver an indefinite block.
-                    assert_ge!(bend_warp, 0.0, "Warp bending stiffness must be non-negative");
-                    assert_ge!(bend_weft, 0.0, "Weft bending stiffness must be non-negative");
-                    assert_gt!(poiss_rat, 0.0, "Poisson's ratio must be positive");
-                    assert_lt!(poiss_rat, 0.5, "Poisson's ratio must be less than 0.5");
+                    assert_ge!(bend_warp, 0.0, "Warp bending stiffness must be non-negative: 'bend-warp' is {bend_warp}");
+                    assert_ge!(bend_weft, 0.0, "Weft bending stiffness must be non-negative: 'bend-weft' is {bend_weft}");
+                    assert_gt!(poiss_rat, 0.0, "Poisson's ratio must be positive: 'poiss-rat' is {poiss_rat}");
+                    assert_lt!(poiss_rat, 0.5, "Poisson's ratio must be less than 0.5: 'poiss-rat' is {poiss_rat}");
                 }
                 // The shrink factors scale the rest tangent matrix that
                 // `invert_rest_or_panic2` inverts, so a non-positive one makes
                 // that matrix singular and is reported as collinear geometry.
                 // Refuse it here, where the parameter can be named.
-                assert_gt!(shrink_x, 0.0, "Shrink factor along U must be positive");
-                assert_gt!(shrink_y, 0.0, "Shrink factor along V must be positive");
+                assert_gt!(shrink_x, 0.0, "Shrink factor along U must be positive: 'shrink-x' is {shrink_x}");
+                assert_gt!(shrink_y, 0.0, "Shrink factor along V must be positive: 'shrink-y' is {shrink_y}");
                 // The strain limiter's own gate is `strainlimit > 0`, so a
                 // negative value switches it off rather than tightening it.
                 // The rod loop already refuses one; the face loop is where a
                 // spatial map can deliver it per element.
-                assert_ge!(strainlimit, 0.0, "Strain limit must be non-negative");
+                assert_ge!(strainlimit, 0.0, "Strain limit must be non-negative: 'strain-limit' is {strainlimit}");
                 // A SOLID's surface triangle follows the shell prefix. Its
                 // own membrane is its SKIN: none unless `skin-young-mod` is
                 // positive, and then the membrane energy a Shell of that
@@ -3481,7 +3555,7 @@ impl Scene {
                 let solid_face = i >= mesh.mesh.mesh.shell_face_count;
                 let skin_young_mod = skin_young_mod.unwrap_or(0.0);
                 let skin_poiss_rat = skin_poiss_rat.unwrap_or(0.35);
-                assert_ge!(skin_young_mod, 0.0, "Skin Young's modulus must be non-negative");
+                assert_ge!(skin_young_mod, 0.0, "Skin Young's modulus must be non-negative: 'skin-young-mod' is {skin_young_mod}");
                 let (mu, lambda) = if model == Model::Pdrd {
                     // PDRD faces contribute no elastic energy; the
                     // face elastic body (`energy/face_force.kernel.cpp`)
@@ -3490,11 +3564,11 @@ impl Scene {
                     (0.0f32, 0.0f32)
                 } else if solid_face {
                     if skin_young_mod > 0.0 {
-                        assert_gt!(skin_poiss_rat, 0.0, "Skin Poisson's ratio must be positive");
+                        assert_gt!(skin_poiss_rat, 0.0, "Skin Poisson's ratio must be positive: 'skin-poiss-rat' is {skin_poiss_rat}");
                         assert_lt!(
                             skin_poiss_rat,
                             0.5,
-                            "Skin Poisson's ratio must be less than 0.5"
+                            "Skin Poisson's ratio must be less than 0.5: 'skin-poiss-rat' is {skin_poiss_rat}"
                         );
                         let (mu, lambda) = convert_prop(skin_young_mod / density, skin_poiss_rat);
                         (mu, membrane_lambda(model, mu, lambda))
@@ -3627,14 +3701,14 @@ impl Scene {
                 assert_ge!(
                     deform_damping,
                     0.0,
-                    "Deformation damping must be non-negative"
+                    "Deformation damping must be non-negative: 'deformation-damping' is {deform_damping}"
                 );
                 let volume = tet_volume[i];
-                assert_gt!(density, 0.0, "Density must be positive");
-                assert_gt!(young_mod, 0.0, "Young's modulus must be positive");
-                assert_gt!(poiss_rat, 0.0, "Poisson's ratio must be positive");
-                assert_lt!(poiss_rat, 0.5, "Poisson's ratio must be less than 0.5");
-                assert_gt!(shrink, 0.0, "Shrink factor must be positive");
+                assert_gt!(density, 0.0, "Density must be positive: 'density' is {density}");
+                assert_gt!(young_mod, 0.0, "Young's modulus must be positive: 'young-mod' is {young_mod}");
+                assert_gt!(poiss_rat, 0.0, "Poisson's ratio must be positive: 'poiss-rat' is {poiss_rat}");
+                assert_lt!(poiss_rat, 0.5, "Poisson's ratio must be less than 0.5: 'poiss-rat' is {poiss_rat}");
+                assert_gt!(shrink, 0.0, "Shrink factor must be positive: 'shrink' is {shrink}");
                 assert_gt!(volume, 0.0, "Volume must be positive");
                 let (mu, lambda) = convert_prop(young_mod, poiss_rat);
                 let mass = density * volume;
@@ -3707,7 +3781,8 @@ impl Scene {
                     let offset = contact_offset.unwrap();
                     let friction = friction.unwrap();
                     assert_gt!(area, 0.0, "Area of static triangle {} is zero", i);
-                    assert_gt!(ghat, 0.0, "Contact gap must be positive");
+                    assert_gt!(ghat, 0.0, "Contact gap must be positive: 'contact-gap' is {ghat}");
+                    assert_ge!(offset, 0.0, "Contact offset must be 0 or more: 'contact-offset' is {offset}");
 
                     // Create param and deduplicate
                     let param = FaceParam {
@@ -4343,6 +4418,9 @@ impl Scene {
              changed mid-run"
         );
         if let Err(refusal) = check_clock_settings(&ClockSettings::of(&self.args), &fresh) {
+            panic!("a held run's updated dyn_param.txt: {refusal}");
+        }
+        if let Err(refusal) = check_value_settings(&value_settings(&self.args), &fresh) {
             panic!("a held run's updated dyn_param.txt: {refusal}");
         }
         self.dyn_args = fresh;
@@ -5597,6 +5675,22 @@ mod clock_settings_tests {
 
     fn refusal(clock: ClockSettings, dyn_args: &DynParamTable) -> String {
         check_clock_settings(&clock, dyn_args).expect_err("the settings were accepted")
+    }
+
+    #[test]
+    fn a_value_with_no_meaning_is_refused_by_name() {
+        for key in NOT_NEGATIVE {
+            check_value_settings(&[(key, 0.0)], &Vec::new()).unwrap();
+            let said = check_value_settings(&[(key, -1.0)], &Vec::new()).unwrap_err();
+            assert_eq!(said, format!("'{key}' is -1: it must be 0 or more"));
+        }
+        for key in POSITIVE {
+            check_value_settings(&[(key, 0.5)], &Vec::new()).unwrap();
+            let said = check_value_settings(&[(key, 0.0)], &Vec::new()).unwrap_err();
+            assert_eq!(said, format!("'{key}' is 0: it must be more than 0"));
+        }
+        let scheduled = vec![("air-density".to_string(), vec![(1.0, DynParamValue::Scalar(-2.0))])];
+        check_value_settings(&[], &scheduled).unwrap_err();
     }
 
     #[test]

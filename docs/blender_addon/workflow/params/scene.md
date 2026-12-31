@@ -216,7 +216,8 @@ frame = 1
 Editing **Frame Count**, **Starting Frame**, or **Take Starting Frame from
 Scene** can raise the scene's **End**. It rises to the last solve frame (start +
 **Frame Count** - 1). **End** is never lowered and **Start** never moves, so
-shorten the timeline yourself.
+shorten the timeline yourself. A run and **Fetch All Animation** follow the
+same rule (see [Fetch](../sim/simulating.md#fetch)).
 Python and [MCP](../../integrations/mcp.md) edits of `frame_count`,
 `frame_start`, or `use_scene_frame_start` do the same.
 
@@ -272,6 +273,12 @@ Drag scales with vertex area and **Air Drag**:
   density, though scripts and files call it `air_density`.
 - **Step Size** and slow motion do not change it.
 - At `0` there is no drag, so scene **Wind** has no effect.
+- A vertex in no face has no area, so **Wind** and drag do not move rods or
+  sand grains. **Gravity** and [force fields](force_fields.md) other than
+  **Wind** push them.
+- With the wind on and a rod or sand group in the scene, you get a warning.
+  Transfer, Update Params, Run and Resume give it. So do the node editor's
+  Check, Apply and Run Actions.
 
 **Vertex Air Damping** (**Advanced Params**) is separate. It damps every vertex,
 without area, **Air Drag**, or sideways weighting: 100 × its value × speed (m/s),
@@ -299,7 +306,7 @@ scaling). At `1.0` that is 1 cm in Blender. See
 [Material Parameters](material.md).
 
 ## Save and Checkpoints
-<!-- [feature] list:SOLVER_UL_CheckpointFrames --> <!-- [feature] list:SCENE_UL_SaveCheckpointFrames -->
+<!-- [feature] list:SOLVER_UL_CheckpointFrames --> <!-- [feature] prop:State.checkpoint_frames_index --> <!-- [feature] list:SCENE_UL_SaveCheckpointFrames --> <!-- [feature] prop:State.save_checkpoint_frames_index -->
 
 Save states to resume long simulations.
 
@@ -437,9 +444,9 @@ or rods hanging without a pin.
 Default `0` is off. MCP refuses negatives; Python clamps them to `0`. It has no
 keyframes; `get_scene_parameters` reports it.
 
-## Update Params on Remote
+## Update Params
 
-**Update Params on Remote** (**Solver** panel) re-sends parameters without
+**Update Params** (**Solver** panel) re-sends parameters without
 geometry and rebuilds, faster than **Transfer**. Use it after changing scene or
 material settings, keyframes, force fields, or colliders. Topology changes need
 **Transfer**. See
@@ -546,5 +553,5 @@ line-search-max-t, auto-save, ...
 ```
 
 `frames` is **Frame Count** minus one. `fps` is the solver **FPS** × **Time
-Scale**. **Update Params on Remote** re-sends this payload.
+Scale**. **Update Params** re-sends this payload.
 :::

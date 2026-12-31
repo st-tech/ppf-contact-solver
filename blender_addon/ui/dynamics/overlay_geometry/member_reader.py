@@ -106,6 +106,16 @@ class MemberReader:
             return last[1]
         return None
 
+    def has_read(self, name) -> bool:
+        """Whether the read *name* is whole."""
+        return name in self.results
+
+    def renew(self, name) -> None:
+        """Hold on to the read *name* for a build that shows what an earlier
+        one made of it and asks for nothing."""
+        if name in self.results:
+            self._used.add(name)
+
     def _advance(self, job, read, budget) -> int:
         """Read the next slice of *job*, at most *budget* vertices (None: all
         that is left), and return what it counted for."""

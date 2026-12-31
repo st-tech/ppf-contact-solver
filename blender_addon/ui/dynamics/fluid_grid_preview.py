@@ -8,8 +8,8 @@
 # grid out, this module reads the scene for it and keeps the last answer, which
 # the viewport, the panel and the MCP tool share.
 #
-# The meshes are read again only after an object changed, and the grid is built
-# again only when their triangles or a setting it depends on did.
+# The mesh of an object is read again only after that object changed, and the grid
+# is built again only when the triangles or a setting it depends on did.
 
 from __future__ import annotations
 
@@ -19,13 +19,17 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from ...core import fluid_grid
-from ...core.fluid_sim import cell_choice, surface_objects, surfaces
+from ...core.fluid_sim import cell_choice, surface_objects, triangles_of
 from ...models import fluid_sims as model
 from ...models.groups import get_addon_data
+from ...i18n.text import iface_
 
-# Counts the changes of any object's place or shape.
-_changes = [0]
-_meshes: dict = {}      # {"key", "value"} of the last `surfaces`
+# The session_uid of each object whose place or shape changed since the meshes
+# were read.
+_changed: set = set()
+# {"at", "objects", "read", "value"} of the last read: the scene and frame, the
+# objects of each part, the triangles of each object, and those of each part.
+_meshes: dict = {}
 _answer: dict = {}      # {"settings", "meshes", "value"} of the last Preview
 
 
@@ -40,19 +44,17 @@ class Preview:
 
 @bpy.app.handlers.persistent
 def _on_change(scene, depsgraph=None):
-    if depsgraph is None:
+    if depsgraph is None or not _meshes:
         return
     for update in depsgraph.updates:
         if isinstance(update.id, bpy.types.Object) and (
                 update.is_updated_geometry or update.is_updated_transform):
-            _changes[0] += 1
-            return
+            _changed.add(update.id.original.session_uid)
 
 
 @bpy.app.handlers.persistent
 def _forget(*_):
-    _changes[0] += 1
-    _meshes.clear()
+    _forget_meshes()
     _answer.clear()
 
 
@@ -60,21 +62,31 @@ _HANDLERS = (("depsgraph_update_post", _on_change), ("frame_change_post", _on_ch
              ("load_post", _forget), ("undo_post", _forget), ("redo_post", _forget))
 
 
-def _kept(store: dict, key, make):
-    if store.get("key") != key:
-        store.clear()
-        store.update(key=key, value=make())
-    return store["value"]
-
-
 def _surfaces(context, sim, groups):
-    """The triangles *sim* sees, read again when they may have changed."""
+    """The triangles *sim* sees, those of an object read again when it may have
+    changed."""
+    # Changes not evaluated yet are told now, before the kept ones are picked.
+    context.evaluated_depsgraph_get()
     # Which objects are read, in which part: it follows the group types, the
-    # visibility and the starting frame, none of which counts in `_changes`.
-    key = (context.scene.name, sim.uuid, _changes[0], context.scene.frame_current,
-           tuple(tuple(obj.session_uid for obj in part)
-                 for part in surface_objects(context, sim, groups)))
-    return _kept(_meshes, key, lambda: surfaces(context, sim, groups))
+    # visibility and the starting frame, none of which is a change of an object.
+    parts = surface_objects(context, sim, groups)
+    objects = tuple(tuple(obj.session_uid for obj in part) for part in parts)
+    at = context.scene.name, context.scene.frame_current
+    read = _meshes["read"] if _meshes.get("at") == at else {}
+    # An object no longer looked at is dropped: it changes unseen while hidden.
+    read = {uid: read[uid] for part in objects for uid in part
+            if uid in read and uid not in _changed}
+    if _meshes.get("objects") == objects and all(uid in read for part in objects for uid in part):
+        return _meshes["value"]
+    _forget_meshes()
+    value = triangles_of(context, parts, read)
+    _meshes.update(at=at, objects=objects, read=read, value=value)
+    return value
+
+
+def _forget_meshes() -> None:
+    _changed.clear()
+    _meshes.clear()
 
 
 def preview(context, sim) -> Preview:
@@ -102,7 +114,7 @@ def _build(sim, influenced, emitters, walls) -> Preview:
     within = everything if len(everything) else walls
     if not len(within):
         return Preview()
-    lower, upper = within.min(axis=(0, 1)), within.max(axis=(0, 1))
+    lower, upper = fluid_grid.box_of(within)
     room = 0.1 * float((upper - lower).max())
     box = (lower - room, upper + room)
     choice = cell_choice(sim, influenced, emitters, walls)
@@ -113,6 +125,27 @@ def _build(sim, influenced, emitters, walls) -> Preview:
     cell = sim.cell_size if choice is None else choice.cell
     return Preview(fluid_grid.build(everything, cell, sim.max_cells, sim.surface_cells,
                                     sim.levels, walls=walls), choice, box)
+
+
+def surface_cell(context, sim) -> float:
+    """The cell size the objects of *sim* get: Cell Size, or a coarser one
+    where Max Cells does not hold it."""
+    grid = preview(context, sim).grid
+    return sim.cell_size if grid is None else grid.cell * 2 ** grid.rough
+
+
+def shortfall(found: Preview) -> str:
+    """What gives way where the starting grid does not fit Max Cells, or ""."""
+    grid = found.grid
+    if grid is None:
+        return ""
+    if not grid.fits:
+        return iface_("The objects do not fit in Max Cells at any cell size. Raise Max Cells")
+    if grid.rough:
+        return iface_(
+            "Max Cells does not hold cells of {size} m around the objects. They would get cells of "
+            "{larger} m").format(size=f"{grid.cell:.3g}", larger=f"{grid.cell * 2 ** grid.rough:.3g}")
+    return ""
 
 
 def shown(context) -> Preview | None:
@@ -135,5 +168,4 @@ def unregister():
         handlers = getattr(bpy.app.handlers, name)
         if handler in handlers:
             handlers.remove(handler)
-    _meshes.clear()
-    _answer.clear()
+    _forget()

@@ -37,6 +37,7 @@ mod signal_sidecar;
 mod statistics;
 mod status_writer;
 mod triutils;
+mod union_find;
 
 use ppf_cts_disk::PathExt as _;
 use args::{ProgramArgs, SimArgs};

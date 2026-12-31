@@ -37,6 +37,9 @@
 #         time-varying, and its per-frame points match the source mesh's
 #         evaluated vertices; the scene frame range / current frame / selection
 #         are restored afterward.
+#   F. flags_written_where_they_differ
+#         An object shown already has no visibility flag written, and one that
+#         is hidden is exported with its flags as they were afterward.
 #   D. abc_content_roundtrips
 #         solver.export_alembic -> <>.abc returns FINISHED; re-importing the
 #         .abc yields a mesh with the source vertex count that animates, and
@@ -321,6 +324,60 @@ try:
             except Exception:
                 pass
     dh.record("D_abc_content_roundtrips", abc_ok, abc_detail)
+
+    # ---- F: flags are written where they differ, and put back ---------
+    # Blender walks the whole file for each visibility flag written, so an
+    # export that wrote those of every object grew with their square.
+    export_ops = __import__(pkg + ".ui.dynamics.export_ops",
+                            fromlist=["_set_shown"])
+
+    class _Flags:
+        def __init__(self, hidden):
+            self.__dict__.update(
+                hide_viewport=hidden, hide_select=hidden, _hide=hidden, wrote=[])
+            self.__dict__["modifiers"] = {
+                export_ops.MODIFIER_NAME: type("Cache", (), {"show_viewport": True})()}
+
+        def __setattr__(self, name, value):
+            self.wrote.append(name)
+            self.__dict__[name] = value
+
+        def hide_get(self):
+            return self._hide
+
+        def hide_set(self, value):
+            self.wrote.append("hide")
+            self.__dict__["_hide"] = value
+
+    shown, hidden = _Flags(False), _Flags(True)
+    for flags in (shown, hidden):
+        export_ops._set_shown(flags, False, False, True, False)
+    plane_now = bpy.data.objects[plane.name]
+    cache = plane_now.modifiers[export_ops.MODIFIER_NAME]
+
+    def flags_of():
+        return [plane_now.hide_viewport, plane_now.hide_get(),
+                plane_now.hide_select, cache.show_viewport]
+
+    plane_now.hide_set(True)
+    plane_now.hide_select = True
+    cache.show_viewport = False
+    before = flags_of()
+    hidden_abc = os.path.join(out_dir, "export_hidden.abc")
+    with bpy.context.temp_override(**_v3d_override()):
+        answer = bpy.ops.solver.export_alembic("EXEC_DEFAULT", filepath=hidden_abc)
+    after = flags_of()
+    took = (export_ops.last_export or {}).get("exported")
+    dh.record(
+        "F_flags_written_where_they_differ",
+        shown.wrote == [] and sorted(hidden.wrote) == ["hide", "hide_select", "hide_viewport"]
+        and answer == {"FINISHED"} and took == [plane_now.name]
+        and before == after == [False, True, True, False],
+        {"wrote_shown": shown.wrote, "wrote_hidden": hidden.wrote,
+         "exported": took, "before": before, "after": after})
+    plane_now.hide_set(False)
+    plane_now.hide_select = False
+    cache.show_viewport = True
 
     # ---- E: refuses to export when frames are unfetched --------------
     # Clear the fetched-frame record: remote still reports frames but the addon

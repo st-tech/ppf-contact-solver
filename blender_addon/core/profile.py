@@ -5,6 +5,7 @@
 #
 # Connection profile loading from TOML files.
 
+import copy
 import io
 import os
 import sys
@@ -26,31 +27,6 @@ PROFILE_TYPE_MAP = {
     "Linux Native": "LINUX_NATIVE",
 }
 
-# Types a profile file may still name that the add-on no longer offers, mapped
-# to what they became. A profile is a file the USER wrote and keeps, so a name
-# that was documented has to keep working: `apply_profile` answers False for an
-# unknown type and the caller reports the profile as invalid, which for a
-# retired name would tell the artist their own file is wrong rather than that
-# the type moved. "Local" became the platform's native connection, the same
-# place `core.migrate_renames.migrate_retired_connection` sends a saved .blend.
-_RETIRED_PROFILE_TYPES = {
-    "Local": {
-        "win32": "WIN_NATIVE",
-        "darwin": "MAC_NATIVE",
-    },
-}
-_RETIRED_PROFILE_DEFAULT = {"Local": "LINUX_NATIVE"}
-
-# TOML keys a profile file may still carry for a field that no longer exists,
-# mapped to the field that replaced it, per platform.
-_RETIRED_PROFILE_KEYS = {
-    "local_path": {
-        "win32": "win_native_path",
-        "darwin": "mac_native_path",
-    },
-}
-_RETIRED_PROFILE_KEY_DEFAULT = {"local_path": "linux_native_path"}
-
 # TOML key → SSHState property name (keys not listed here are ignored)
 _SSH_STATE_FIELDS = {
     "host": "host",
@@ -70,9 +46,31 @@ _SSH_STATE_FIELDS = {
     "docker_port": "docker_port",
 }
 
+from .compat.profiles import (
+    apply_retired_connection_keys,
+    before_connection_fields,
+    current_scene_profile,
+    pin_entry_by_name,
+    retired_type,
+)
+
 
 class ProfileFileError(RuntimeError):
     """A profile file that exists but cannot be read or parsed."""
+
+
+# The profile file parsed last: (its text, the profiles in it). Open, save and
+# reload each read their file two or three times (the names for the dropdown,
+# the entry the choice is judged by, the entries a save keeps).
+_last_parsed: "tuple[bytes, dict] | None" = None
+
+
+def _parsed(text: bytes) -> dict:
+    """The profiles in *text*, the caller's own to change."""
+    global _last_parsed
+    if _last_parsed is None or _last_parsed[0] != text:
+        _last_parsed = (text, tomllib.loads(text.decode("utf-8")))
+    return copy.deepcopy(_last_parsed[1])
 
 
 def load_profiles(path: str) -> dict[str, dict]:
@@ -89,7 +87,7 @@ def load_profiles(path: str) -> dict[str, dict]:
     path = os.path.expanduser(path)
     try:
         with open(path, "rb") as f:
-            return tomllib.load(f)
+            return _parsed(f.read())
     except FileNotFoundError:
         return {}
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
@@ -116,45 +114,21 @@ def apply_profile(profile: dict, ssh_state) -> bool:
     """
     # Set server_type from "type" key
     type_str = profile.get("type", "")
-    server_type = PROFILE_TYPE_MAP.get(type_str) or _retired_type(type_str)
+    server_type = PROFILE_TYPE_MAP.get(type_str) or retired_type(type_str)
     if server_type is None:
         return False
     ssh_state.server_type = server_type
 
-    if "solver_gpu" in profile and "solver_gpu_uuid" not in profile:
-        ssh_state.solver_gpu_uuid = ""
+    before_connection_fields(profile, ssh_state)
 
     # Set SSHState fields
     for toml_key, prop_name in _SSH_STATE_FIELDS.items():
         if toml_key in profile:
             setattr(ssh_state, prop_name, profile[toml_key])
 
-    # A key for a field that no longer exists, landed on the field that
-    # replaced it.
-    #
-    # APPLIED WHENEVER THE PROFILE CARRIES IT, and skipped only when the same
-    # profile also carries the CURRENT key, which the loop above has already
-    # applied. Gating it on the field being empty instead would make applying
-    # one profile after another keep the first one's directory: a profile is an
-    # explicit choice the artist just made, so every key in it is authoritative
-    # over whatever the panel held a moment ago.
-    for toml_key, platforms in _RETIRED_PROFILE_KEYS.items():
-        if toml_key not in profile:
-            continue
-        prop_name = platforms.get(sys.platform, _RETIRED_PROFILE_KEY_DEFAULT[toml_key])
-        if prop_name in profile:
-            continue
-        setattr(ssh_state, prop_name, profile[toml_key])
+    apply_retired_connection_keys(profile, ssh_state)
 
     return True
-
-
-def _retired_type(type_str: str):
-    """The current type a retired profile type became, or ``None``."""
-    platforms = _RETIRED_PROFILE_TYPES.get(type_str)
-    if platforms is None:
-        return None
-    return platforms.get(sys.platform, _RETIRED_PROFILE_DEFAULT[type_str])
 
 
 # Reverse map: server_type enum → TOML type string
@@ -315,16 +289,9 @@ _MATERIAL_PARAM_FIELDS = {
 
 _VECTOR_PROPERTIES = {"gravity_3d", "wind_direction", "color"}
 
-# Retired TOML key -> its replacement. A profile written by an older build still
-# carries the old key; without this the value is dropped and the profile quietly
-# loads with a different simulation time base than it was saved with.
-_LEGACY_SCENE_PARAM_KEYS = {
-    "use_frame_rate_in_output": "use_scene_fps",
-}
-
-
 def _clear_scene_schedules(state) -> None:
     """Delete the keys of every setting a profile's keyframe lists schedule."""
+    from ..models.groups import owner_data_path
     from .encoder.scene_anim import keyed_scene_settings
     from .scene_schedule import PARAM_FIELDS, param_props
 
@@ -333,19 +300,17 @@ def _clear_scene_schedules(state) -> None:
         for prop in param_props(param_type):
             times = {p.co[0] for c in keyed.get(prop, []) for p in c.keyframe_points}
             for time_ in sorted(times):
-                state.keyframe_delete(data_path=prop, frame=time_)
+                state.id_data.keyframe_delete(
+                    data_path=owner_data_path(state, prop), frame=time_)
 
 
 def apply_scene_profile(profile: dict, state) -> bool:
     """Apply a scene param profile dict to State properties."""
-    profile = dict(profile)
+    profile = current_scene_profile(profile)
     # The profile's keyframe lists replace the timeline schedules, whose
     # curves go first so that the profile's own values are what is written.
     if "dyn_params" in profile:
         _clear_scene_schedules(state)
-    for old_key, new_key in _LEGACY_SCENE_PARAM_KEYS.items():
-        if old_key in profile and new_key not in profile:
-            profile[new_key] = profile.pop(old_key)
     for toml_key, prop_name in _SCENE_PARAM_FIELDS.items():
         if toml_key in profile:
             value = profile[toml_key]
@@ -378,7 +343,7 @@ def apply_scene_profile(profile: dict, state) -> bool:
         state.dyn_params_index = 0 if len(state.dyn_params) > 0 else -1
         # Onto the sliders' curves, which the panel shows, as opening a file
         # does with a list.
-        from .migrate_dyn_params import convert_legacy_dyn_params
+        from .compat.scene_dyn_params import convert_legacy_dyn_params
 
         convert_legacy_dyn_params(state.id_data, least=1)
     # Restore invisible colliders
@@ -820,9 +785,8 @@ def apply_pin_profiles(profile: dict, object_group) -> list[str]:
         vg_name = pin_data.get("vg_name", "") if isinstance(pin_data, dict) else ""
         if obj_uuid and vg_name:
             target = uuid_index.get((obj_uuid, vg_name))
-        # Legacy fallback: profile without embedded UUID
         if target is None:
-            target = name_index.get(pin_key)
+            target = pin_entry_by_name(pin_key, name_index)
         if target is None:
             continue
         try:
@@ -884,8 +848,7 @@ def save_profile_entry(path: str, entry_name: str, data: dict):
         )
     text = _render_profiles(profiles)
     try:
-        text.encode("utf-8")
-        written = tomllib.loads(text)
+        written = _parsed(text.encode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeEncodeError) as e:
         raise ProfileFileError(
             f"profile '{entry_name}' cannot be written to {path} as TOML "

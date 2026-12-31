@@ -8,6 +8,7 @@ import bpy  # pyright: ignore
 
 from bpy.types import Panel  # pyright: ignore
 from ...i18n.text import iface_
+from .force_field_status import draw_hint, draw_wrapped
 
 from ...core.utils import get_category_name
 from ...core.selection import selected_objects, active_object, mode as context_mode, edit_object as context_edit_object
@@ -22,6 +23,7 @@ from ...models.groups import (
 from ..profile_selection import draw_refusal
 from ..state import iterate_active_object_groups
 from . import status_notes
+from .removed_pins import draw_removed_pins
 from .list_buttons import can_move, can_remove
 from ...core.uuid_registry import with_object_index
 from .utils import assigned_resolver, get_assigned_by_selection_uuid
@@ -221,9 +223,11 @@ def _draw_intersection_allowance(box, group, spec, actual_index):
         row.label(text=spec.label, icon="CHECKBOX_HLT")
         col = box.column(align=True)
         # [feature] hint:_draw_intersection_allowance.always_allowed_self_intersections_and
-        col.label(text="Always allowed: self-intersections and", icon="INFO")
+        draw_hint(
+            col, bpy.context, iface_("Always allowed: self-intersections and"), icon="INFO", depth=2)
         # [feature] hint:_draw_intersection_allowance.intersections_with_other_static_objects
-        col.label(text="intersections with other static objects", icon="BLANK1")
+        draw_hint(
+            col, bpy.context, iface_("intersections with other static objects"), icon="BLANK1", depth=2)
         return
 
     box.prop(group, spec.enable_prop)
@@ -317,17 +321,14 @@ def _draw_intersection_allowances(param_box, group, actual_index):
            for spec in INTERSECTION_ALLOWANCES
            if spec is not EXISTING_ALLOWANCE):
         # [feature] hint:_draw_intersection_allowances.allowed_pairs_pass_through_with_no
-        box.label(
-            text="Allowed pairs pass through, with no contact",
-            icon="INFO",
-        )
+        draw_hint(
+            box, bpy.context, iface_("Allowed pairs pass through, with no contact"), icon="INFO", depth=2)
     if allowance_offered(group, EXISTING_ALLOWANCE) and getattr(
             group, EXISTING_ALLOWANCE.enable_prop):
         # [feature] hint:_draw_intersection_allowances.only_pairs_tangled_at_the_start
-        box.label(
-            text="Only pairs tangled at the start pass through",
-            icon="INFO",
-        )
+        draw_hint(
+            box, bpy.context, iface_("Only pairs tangled at the start pass through"),
+            icon="INFO", depth=2)
     # Allow Rest Proximity, offered wherever Allow Existing Intersections is
     # (every type but SAND) and reaching every object of the group: a
     # checkbox, and its distance only while it is checked.
@@ -336,10 +337,8 @@ def _draw_intersection_allowances(param_box, group, actual_index):
         if group.allow_rest_proximity:
             box.prop(group, "rest_proximity_distance")
             # [feature] hint:_draw_intersection_allowances.pairs_this_close_at_the_start
-            box.label(
-                text="Pairs this close at the start pass through",
-                icon="INFO",
-            )
+            draw_hint(
+                box, bpy.context, iface_("Pairs this close at the start pass through"), icon="INFO", depth=2)
     # A SAND group is never offered either switch, and the build refuses one
     # that carries it on, so a switch left on (the group was switched to SAND
     # while it was on, or a paste or an older file brought it) is drawn, in
@@ -565,10 +564,9 @@ def _draw_force_fields(layout, context, params):
     if params.force_field_visualize:
         viz_box.row().prop(params, "force_field_preview_resolution")
         pw, ph, pd = params.force_field_preview_resolution
-        viz_box.label(
-            text=iface_("{count} arrows at the current frame, drawing only").format(
-                count=pw * ph * pd),
-            translate=False, icon="INFO")
+        draw_wrapped(
+            viz_box, context, iface_("{count} arrows at the current frame, drawing only").format(
+                count=pw * ph * pd), icon="INFO", depth=2)
         # A field the overlay could not read is left out of the drawing and
         # named here (each message names its field); the others still draw.
         for error in preview_errors():
@@ -611,6 +609,19 @@ def _material_prop(layout, group, prop_name, text=None):
     row.prop_decorator(group, prop_name)
 
 
+def _draw_warp_weft(layout, group, heading, warp_name, weft_name):
+    """A warp and weft pair under one heading.
+
+    The properties' own names, "... (Warp)" and "... (Weft)", are cut to the
+    same text at the default sidebar width, so the fields say only which
+    direction they are.
+    """
+    col = layout.column(align=True)
+    col.label(text=heading, translate=False)
+    _material_prop(col, group, warp_name, text=iface_("Warp"))
+    _material_prop(col, group, weft_name, text=iface_("Weft"))
+
+
 def _draw_material_maps(param_box, group, actual_index):
     """Draw the group's spatial material maps.
 
@@ -647,10 +658,8 @@ def _draw_material_maps(param_box, group, actual_index):
     ).slot = actual_index
     if group.object_type == "SOLID":
         # [feature] hint:_draw_material_maps.interior_values_are_extended_from_the
-        box.label(
-            text="Interior values are extended from the painted surface",
-            icon="INFO",
-        )
+        draw_hint(
+            box, bpy.context, iface_("Interior values are extended from the painted surface"), icon="INFO", depth=2)
     if 0 <= group.material_maps_index < len(group.material_maps):
         selected = group.material_maps[group.material_maps_index]
         detail = box.column(align=True)
@@ -659,7 +668,8 @@ def _draw_material_maps(param_box, group, actual_index):
         detail.prop(selected, "target_value")
         box.separator()
         # [feature] hint:_draw_material_maps.the_source_above_is_the_map
-        box.label(text="The source above is the map at the start frame")
+        draw_hint(
+            box, bpy.context, iface_("The source above is the map at the start frame"), depth=2)
         sample_row = box.row()
         sample_row.template_list(
             "OBJECT_UL_MaterialMapSamplesList",
@@ -779,16 +789,12 @@ def _draw_static_ops(pin_box, group, actual_index):
         pin_box.label(text="Object unresolved", icon="ERROR")
     elif has_static_deform_animation(obj):
         # [feature] hint:_draw_static_ops.object_has_a_deformation_cache_these
-        pin_box.label(
-            text="Object has a deformation cache — these ops will be ignored",
-            icon="ERROR",
-        )
+        draw_hint(
+            pin_box, bpy.context, iface_("Object has a deformation cache — these ops will be ignored"), icon="ERROR", depth=2)
     elif has_transform_fcurves(obj):
         # [feature] hint:_draw_static_ops.object_has_blender_keyframes_these_ops
-        pin_box.label(
-            text="Object has Blender keyframes — these ops will be ignored",
-            icon="ERROR",
-        )
+        draw_hint(
+            pin_box, bpy.context, iface_("Object has Blender keyframes — these ops will be ignored"), icon="ERROR", depth=2)
 
     row = pin_box.row()
     row.template_list(
@@ -921,10 +927,8 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     sub.enabled = pin_item.use_pin_duration
     sub.prop(pin_item, "pin_duration", text="After (frames)")
     # [feature] hint:_draw_pdrd_pins.1_vertex_pivot_edge_2_axis
-    col.label(
-        text="1 vertex = pivot, edge (2) = axis, 3+ = fully locked",
-        icon="INFO",
-    )
+    draw_hint(
+        col, context, iface_("1 vertex = pivot, edge (2) = axis, 3+ = fully locked"), icon="INFO", depth=2)
 
     # A rigid pin follows nothing. One that did before its group became rigid
     # is refused at Transfer, so the way to clear it stays here.
@@ -940,11 +944,9 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     row.prop(pin_item, "allow_intersection")
     if pin_item.allow_intersection:
         # [feature] hint:_draw_pdrd_pins.fully_pinned_faces_pass_through_partly
-        col.label(
-            text="Fully pinned faces pass through; "
-                 "partly pinned ones still collide",
-            icon="INFO",
-        )
+        draw_hint(
+            col, context, iface_("Fully pinned faces pass through; "
+                 "partly pinned ones still collide"), icon="INFO", depth=2)
 
     # Optional motion steps. No steps -> the pin just holds.
     col.separator()
@@ -1105,6 +1107,9 @@ def _mesh_has_loose_edge(mesh) -> bool:
     counts change or the mesh's geometry is updated.
     """
     import numpy as np
+
+    from ...core.numpy_mesh_utils import loop_edge_indices
+
     n_verts = len(mesh.vertices)
     n_edges = len(mesh.edges)
     n_polys = len(mesh.polygons)
@@ -1120,10 +1125,8 @@ def _mesh_has_loose_edge(mesh) -> bool:
     elif n_loops == 0:
         has = True
     else:
-        loop_edges = np.empty(n_loops, dtype=np.int32)
-        mesh.loops.foreach_get("edge_index", loop_edges)
         hits = np.zeros(n_edges, dtype=np.uint8)
-        hits[loop_edges] = 1
+        hits[loop_edge_indices(mesh)] = 1
         has = bool(int(hits.sum()) < n_edges)
 
     _stitch_cache[uid] = (key, has)
@@ -1167,7 +1170,8 @@ def _draw_stitch_stiffness(layout, group):
     _material_prop(row, group, "stitch_stiffness")
     if not has:
         # [feature] hint:_draw_stitch_stiffness.no_loose_edge_stitches_in_this
-        layout.label(text="No loose-edge stitches in this group", icon="INFO")
+        draw_hint(
+            layout, bpy.context, iface_("No loose-edge stitches in this group"), icon="INFO", depth=2)
 
 
 def _draw_shell_bend_rest(layout, group, actual_index):
@@ -1580,7 +1584,7 @@ class MAIN_PT_SceneConfiguration(Panel):
         # a material parameter, so the curves live on the timeline with every
         # other keyframe instead of in a list only this panel could show. A
         # saved scene's legacy entries are converted on load
-        # (core/migrate_dyn_params.py); the PropertyGroups stay registered so
+        # (core/compat/scene_dyn_params.py); the PropertyGroups stay registered so
         # that conversion has something to read.
         # Invisible Colliders (enclosed box)
         ic_box = layout.box()
@@ -1726,6 +1730,7 @@ class DYNAMICS_PT_Groups(Panel):
             row.label(text=group_label, icon=group_icon)
             op = row.operator("object.duplicate_group", text="", icon="DUPLICATE")
             op.group_index = actual_index
+            draw_removed_pins(box, context, group.uuid)
 
             if group.show_group:
                 # Group name field and type selection on same row
@@ -1833,10 +1838,8 @@ class DYNAMICS_PT_Groups(Panel):
                         # record, but only a mesh that changes SHAPE needs one
                         # to encode; say which case this object is, or a
                         # greyed-out or optional button reads as broken.
-                        box.label(
-                            text=_hint,
-                            icon="INFO",
-                        )
+                        draw_wrapped(
+                            box, context, iface_(_hint), icon="INFO", depth=2)
                     elif not has_selection:
                         # No object selected — scan the group for any
                         # assigned mesh that has a deforming modifier
@@ -1852,11 +1855,9 @@ class DYNAMICS_PT_Groups(Panel):
                         )
                         if any_deforms:
                             # [feature] hint:DYNAMICS_PT_Groups.deformable_object_s_detected_select_one
-                            box.label(
-                                text="Deformable object(s) detected; "
-                                     "select one from the list above to enable capture",
-                                icon="INFO",
-                            )
+                            draw_hint(
+                                box, context, iface_("Deformable object(s) detected; "
+                                     "select one from the list above to enable capture"), icon="INFO", depth=2)
 
                 # SAND: "Convert To Solid Particle Mesh" at the group level,
                 # directly above Delete Group, so it is discoverable without
@@ -1881,12 +1882,12 @@ class DYNAMICS_PT_Groups(Panel):
                             conv_box.label(text="Select a solid mesh to convert", icon="INFO")
                         elif _sand_obj.get("particle_mesh"):
                             # [feature] hint:DYNAMICS_PT_Groups.active_object_is_already_a_particle
-                            conv_box.label(
-                                text="Active object is already a particle mesh", icon="INFO"
-                            )
+                            draw_hint(
+                                conv_box, context, iface_("Active object is already a particle mesh"), icon="INFO", depth=2)
                         else:
                             # [feature] hint:DYNAMICS_PT_Groups.active_mesh_has_no_faces_to
-                            conv_box.label(text="Active mesh has no faces to convert", icon="INFO")
+                            draw_hint(
+                                conv_box, context, iface_("Active mesh has no faces to convert"), icon="INFO", depth=2)
 
                 # Third row: Delete Group button
                 row = box.row()
@@ -2161,11 +2162,9 @@ class DYNAMICS_PT_Groups(Panel):
                         row.prop(pin_item, "allow_intersection")
                         if pin_item.allow_intersection:
                             # [feature] hint:DYNAMICS_PT_Groups.fully_pinned_faces_pass_through_partly
-                            col.label(
-                                text="Fully pinned faces pass through; "
-                                     "partly pinned ones still collide",
-                                icon="INFO",
-                            )
+                            draw_hint(
+                                col, context, iface_("Fully pinned faces pass through; "
+                                     "partly pinned ones still collide"), icon="INFO", depth=2)
 
                         # Operations list
                         col.separator()
@@ -2300,6 +2299,9 @@ class DYNAMICS_PT_Groups(Panel):
                 if group.show_stats:
                     from ...core.uuid_registry import get_object_by_uuid
                     col = info_box.column()
+                    # Translated once, not for each object: the rows of 2000
+                    # objects took 20 ms of a redraw.
+                    verts, faces = str.__str__(iface_("#Vert: {count}")), str.__str__(iface_("#Face: {count}"))
                     for obj in group.assigned_objects:
                         if not obj.included:
                             continue
@@ -2307,8 +2309,8 @@ class DYNAMICS_PT_Groups(Panel):
                         if obj_data and obj_data.type == "MESH":
                             row = col.row()
                             row.label(text=obj_data.name)
-                            row.label(text=iface_("#Vert: {count}").format(count=len(obj_data.data.vertices)))
-                            row.label(text=iface_("#Face: {count}").format(count=len(obj_data.data.polygons)))
+                            row.label(text=verts.format(count=len(obj_data.data.vertices)))
+                            row.label(text=faces.format(count=len(obj_data.data.polygons)))
 
                 param_box = box.box()
                 row = param_box.row()
@@ -2396,12 +2398,12 @@ class DYNAMICS_PT_Groups(Panel):
                         _draw_contact_distances(param_box, group)
                         _draw_collision_windows(param_box, group, actual_index)
                         _material_prop(param_box, group, "bend")
-                        aniso_col = param_box.column(align=True)
-                        _material_prop(aniso_col, group, "bend_warp")
-                        _material_prop(aniso_col, group, "bend_weft")
-                        woven_col = param_box.column(align=True)
-                        _material_prop(woven_col, group, "warp_scale")
-                        _material_prop(woven_col, group, "weft_scale")
+                        _draw_warp_weft(
+                            param_box, group, iface_("Bending Stiffness by Direction"),
+                            "bend_warp", "bend_weft")
+                        _draw_warp_weft(
+                            param_box, group, iface_("Stretch Scale by Direction"),
+                            "warp_scale", "weft_scale")
                         param_box.prop(group, "enable_shear_ratio")
                         if group.enable_shear_ratio:
                             _material_prop(param_box, group, "shear_ratio")
@@ -2411,9 +2413,9 @@ class DYNAMICS_PT_Groups(Panel):
                         note = status_notes.missing_uv_note(group)
                         if note is not None:
                             status_notes.draw_note(param_box, note)
-                        row = param_box.row(align=True)
-                        _material_prop(row, group, "shrink_x")
-                        _material_prop(row, group, "shrink_y")
+                        shrink_col = param_box.column(align=True)
+                        _material_prop(shrink_col, group, "shrink_x")
+                        _material_prop(shrink_col, group, "shrink_y")
                         sl_box = param_box.box()
                         sl_box.prop(group, "enable_strain_limit")
                         if group.enable_strain_limit:
@@ -2673,11 +2675,13 @@ class SNAPMERGE_PT_SnapAndMerge(Panel):
             if 0 <= idx < len(state.merge_pairs):
                 pair = state.merge_pairs[idx]
                 type_a = type_b = ""
+                uuid_a, uuid_b = pair.object_a_uuid, pair.object_b_uuid
                 for group in iterate_active_object_groups(context.scene):
                     for assigned in group.assigned_objects:
-                        if pair.object_a_uuid and assigned.uuid == pair.object_a_uuid:
+                        uuid = assigned.uuid
+                        if uuid_a and uuid == uuid_a:
                             type_a = group.object_type
-                        elif pair.object_b_uuid and assigned.uuid == pair.object_b_uuid:
+                        elif uuid_b and uuid == uuid_b:
                             type_b = group.object_type
                 welds = False
                 if pair_supports_weld(type_a, type_b):
@@ -2733,9 +2737,8 @@ class UTILITY_PT_UtilityTools(Panel):
         tri_box = layout.box()
         tri_box.label(text="Symmetric Triangulate")
         # [feature] hint:UTILITY_PT_UtilityTools.poke_each_quad_into_a_4
-        tri_box.label(
-            text="Poke each quad into a 4-triangle fan (mirror-symmetric)."
-        )
+        draw_hint(
+            tri_box, bpy.context, iface_("Poke each quad into a 4-triangle fan (mirror-symmetric)."))
         n_mesh = sum(1 for o in selected_objects(context) if o.type == "MESH")
         from ...mesh_ops.cleaning_ops import mesh_edit_refusal
 

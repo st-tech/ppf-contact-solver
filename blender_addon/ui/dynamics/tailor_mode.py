@@ -28,6 +28,9 @@
 # committed seams and the suggestions in line with it: on every timer tick and
 # before every action.
 #
+# The first read, Find and the sewing of found seams run in slices (``_work``), and the
+# mode lets every event through to them meanwhile.
+#
 # Cost: per object the world pose, edge kinds and a BVH are built once when
 # the mode starts and again only when the vertex count or the object matrix
 # changes. Committed seams are one line batch each, rebuilt when the stored
@@ -51,10 +54,13 @@ from mathutils import Vector  # pyright: ignore
 
 from ...core import seam as seam_math
 from ...core import seam_fold, seam_pick, selection
+from ...core.numpy_mesh_utils import edge_vertex_indices, loop_edge_indices, loop_vertex_indices
 from ...core.pattern import PatternError
+from ...core.stepped import Job, drain, running_label, sliced
 from ...core.utils import attach_modal
+from ...core.uuid_registry import object_index, object_named
 from ...i18n.text import iface_, join, tip_
-from ...models.groups import get_addon_data, has_addon_data
+from ...models.groups import get_addon_data, has_addon_data, member_index
 from ..icons import icon_texture
 
 # The palette of the Tailor panel: A orange #F28C28, B blue #2BA8E0.
@@ -111,6 +117,16 @@ class _Piece:
     """World pose, edge kinds and BVH of one shell mesh."""
 
     def __init__(self, scene, obj):
+        drain(self._read_steps(scene, obj))
+
+    @classmethod
+    def steps(cls, scene, obj):
+        """Steps that give the piece of *obj*."""
+        piece = cls.__new__(cls)
+        yield from piece._read_steps(scene, obj)
+        return piece
+
+    def _read_steps(self, scene, obj):
         from mathutils.bvhtree import BVHTree  # pyright: ignore
 
         from ...mesh_ops import seam_ops
@@ -120,13 +136,9 @@ class _Piece:
         self.stamp = self.stamp_of(scene, obj)
         pos, cut = seam_ops._piece_arrays(scene, obj)
         n_v, n_e = len(mesh.vertices), len(mesh.edges)
-        edges = np.zeros(n_e * 2, dtype=np.int32)
-        mesh.edges.foreach_get("vertices", edges)
-        self.edges = edges.reshape(-1, 2)
-        loops_v = np.zeros(len(mesh.loops), dtype=np.int32)
-        loops_e = np.zeros(len(mesh.loops), dtype=np.int32)
-        mesh.loops.foreach_get("vertex_index", loops_v)
-        mesh.loops.foreach_get("edge_index", loops_e)
+        yield
+        self.edges = edge_vertex_indices(mesh)
+        loops_v, loops_e = loop_vertex_indices(mesh), loop_edge_indices(mesh)
         start = np.zeros(len(mesh.polygons), dtype=np.int32)
         total = np.zeros(len(mesh.polygons), dtype=np.int32)
         mesh.polygons.foreach_get("loop_start", start)
@@ -142,13 +154,18 @@ class _Piece:
             np.bincount(loops_e, minlength=n_e), seam_flag, sharp_flag
         )
         self.outline = np.flatnonzero(self.kinds != seam_pick.INTERIOR)
-        # A face's vertices and, beside them, its edges: loop k of a face is
-        # the edge from its k-th vertex to the next.
-        corners, edge_ids = loops_v.tolist(), loops_e.tolist()
-        spans = list(zip(start.tolist(), (start + total).tolist()))
-        self.polys = [corners[s:e] for s, e in spans]
-        self.poly_edges = [edge_ids[s:e] for s, e in spans]
-        self.bvh = BVHTree.FromPolygons(pos.tolist(), self.polys, all_triangles=False)
+        # Loop k of a face is the edge from its k-th vertex to the next.
+        self._loop_start, self._loop_edges = start, loops_e
+        yield
+        if len(total) and (total == total[0]).all():
+            self.polys = loops_v.reshape(-1, int(total[0])).tolist()
+        else:
+            corners = loops_v.tolist()
+            self.polys = [corners[s:e] for s, e in zip(start.tolist(), (start + total).tolist())]
+        yield
+        places = pos.tolist()
+        yield
+        self.bvh = BVHTree.FromPolygons(places, self.polys, all_triangles=False)
         self._edges_at_vertex = {}
         assert n_v == len(pos)
 
@@ -169,7 +186,7 @@ class _Piece:
         n = len(verts)
         pairs = [(k, (k + 1) % n) for k in range(n)]
         k = seam_pick.nearest_edge_on_face(location, self.pos[verts], pairs)
-        return self.poly_edges[face_index][k]
+        return int(self._loop_edges[self._loop_start[face_index] + k])
 
     def edge_between(self, i, j):
         """Index of the edge joining vertices *i* and *j*."""
@@ -263,16 +280,32 @@ class _View:
         direction = view3d_utils.region_2d_to_vector_3d(self.region, self.rv3d, xy)
         return origin, direction.normalized()
 
+    def _away(self, segs, mouse):
+        """``(pixels, place along it, w of its ends)`` of each of *segs* (N, 2, 3)."""
+        xy, w = self.project(segs)
+        xy, w = xy.reshape(-1, 2, 2), w.reshape(-1, 2)
+        dist, s = seam_pick.screen_distances(xy[:, 0], xy[:, 1], mouse)
+        dist[(w <= 1e-6).any(axis=1)] = np.inf
+        return dist, s, w
+
+    def in_reach(self, items, mouse):
+        """The numbers of the *items* that have one of their ``segments`` within
+        reach of *mouse*. Asked for all at once: a view shows hundreds of seams, and
+        the pointer is over one or two of them."""
+        if not items:
+            return []
+        dist = self._away(np.concatenate([item["segments"] for item in items]), mouse)[0]
+        owner = np.repeat(np.arange(len(items)), [len(item["segments"]) for item in items])
+        # A pixel more than ``near`` takes, which decides.
+        return np.unique(owner[dist <= self.reach + 1.0]).tolist()
+
     def near(self, segments, mouse):
         """``(index, pixels, point)`` of the *segments* (N, 2, 3) within reach
         of *mouse*, nearest first; *point* is the place nearest to it."""
         segs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
         if not len(segs):
             return
-        xy, w = self.project(segs)
-        xy, w = xy.reshape(-1, 2, 2), w.reshape(-1, 2)
-        dist, s = seam_pick.screen_distances(xy[:, 0], xy[:, 1], mouse)
-        dist[(w <= 1e-6).any(axis=1)] = np.inf
+        dist, s, w = self._away(segs, mouse)
         for k in np.argsort(dist, kind="stable")[:_PICK_TRIES]:
             if dist[k] > self.reach:
                 return
@@ -328,10 +361,15 @@ def _seam_key(pair, seam):
 
 
 class TailorSession:
-    def __init__(self, scene):
+    def __init__(self, scene, load=True):
+        """Without *load* it has no pieces before :meth:`first_read_steps` ran."""
         self.scene_uid = scene.session_uid
+        self.working = False    # a sliced run of the mode goes on (``_work``)
+        self.find_later = False  # :meth:`sync` leaves its search to the caller
+        self.to_find = None     # ``(what the picks held of the search,)`` left so
         self.stale = False  # an undo or redo replaced the scene's data
         self.pieces: dict[str, _Piece] = {}
+        self._outlined = None  # the pieces and what ``_outlines`` made of them
         self.side_a = None
         self.side_b = None
         self.hover = None  # (object name, edge, _Side)
@@ -367,7 +405,8 @@ class TailorSession:
         # earlier run finds none.
         self.run = f"{time.time():.6f}"
         self.blockers: list = []  # names of the objects that cover the pieces
-        self.load()
+        if load:
+            self.load()
 
     # -- pieces ------------------------------------------------------------
 
@@ -381,22 +420,45 @@ class TailorSession:
         raise ReferenceError("the scene of Tailor mode is gone")
 
     def load(self):
-        self.pieces.clear()
-        self.sync()
+        drain(self.first_read_steps())
 
-    def reconcile_pieces(self):
-        """Make the pieces the shell meshes that are visible now, each as it
-        stands now. True when one was added, dropped or rebuilt."""
-        from ...core.uuid_registry import object_index
+    def first_read_steps(self, job=None):
+        """Steps of the first read: a large piece takes long, and many do."""
+        self.pieces.clear()
+        names = self._wanted()
+
+        def read():
+            for k, name in enumerate(names):
+                if job is not None:
+                    job.progress = k / len(names)
+                yield from self._refresh_steps(name)
+                yield
+
+            yield from self._sync_steps()
+
+        yield from sliced(read(), member_index)
+
+    @object_index()
+    def _wanted(self) -> dict:
+        """The names of the shell meshes that are visible now, in order."""
         from ...mesh_ops import seam_ops
 
         scene = self.scene
-        with object_index():
-            wanted = [
-                obj.name for obj in seam_ops._shell_pieces(scene)
-                if scene.objects.get(obj.name) == obj and obj.visible_get()
-                and len(obj.data.vertices) <= _MAX_VERTS
-            ]
+        # One walk of the scene: a lookup by name walks its objects.
+        shown = {}
+        for obj in scene.objects:
+            shown.setdefault(obj.name, obj)
+        # In order, each once.
+        return dict.fromkeys(
+            obj.name for obj in seam_ops._shell_pieces(scene)
+            if shown.get(obj.name) == obj and obj.visible_get()
+            and len(obj.data.vertices) <= _MAX_VERTS)
+
+    @object_index()
+    def reconcile_pieces(self):
+        """Make the pieces the shell meshes that are visible now, each as it
+        stands now. True when one was added, dropped or rebuilt."""
+        wanted = self._wanted()
         changed = False
         for name in [n for n in self.pieces if n not in wanted]:
             del self.pieces[name]
@@ -408,7 +470,7 @@ class TailorSession:
         return changed
 
     def object(self, name):
-        obj = bpy.data.objects.get(name)
+        obj = object_named(name)
         if obj is None or obj.type != "MESH":
             return None
         return obj
@@ -416,6 +478,10 @@ class TailorSession:
     def refresh_piece(self, name):
         """The piece for *name*, rebuilt when the mesh or matrix changed;
         None when the object is gone (and the picks on it are dropped)."""
+        return drain(self._refresh_steps(name))
+
+    def _refresh_steps(self, name):
+        """Steps of :meth:`refresh_piece`."""
         obj = self.object(name)
         piece = self.pieces.get(name)
         if obj is None:
@@ -424,7 +490,7 @@ class TailorSession:
             return None
         if piece is None or piece.stamp != _Piece.stamp_of(self.scene, obj):
             try:
-                piece = _Piece(self.scene, obj)
+                piece = yield from _Piece.steps(self.scene, obj)
             except Exception as exc:
                 if isinstance(exc, PatternError):
                     self.say(str(exc), error=True)
@@ -499,9 +565,7 @@ class TailorSession:
             a, b, chain_a, chain_b = held["editing"]
             self.editing = (a, b, tuple(chain_a), tuple(chain_b))  # sync loads its runs
         if held["find"] is not None:
-            self.find_suggestions(quiet=True)
-            for ghost in self.suggestions:
-                ghost["keep"] = self._ghost(ghost) not in held["find"]
+            self._find_again(held["find"])
 
     @staticmethod
     def _ghost(item):
@@ -567,16 +631,24 @@ class TailorSession:
             if hit is None or view.covered(hit[2], self.cast):
                 return None
             return hit[0], self.pieces[hit[0]].edge_at(hit[1], hit[2])
-        found = []
-        for name, piece in self.pieces.items():
-            segments = piece.pos[piece.edges[piece.outline]]
-            for k, dist, point in view.near(segments, mouse):
-                found.append((dist, name, int(piece.outline[k]), point))
-        found.sort(key=lambda f: f[0])
-        for _dist, name, edge, point in found[:_PICK_TRIES]:
+        segments, starts = self._outlines()
+        for k, _dist, point in view.near(segments, mouse):
             if not view.covered(point, self.cast):
-                return name, edge
+                at = int(np.searchsorted(starts, k, side="right")) - 1
+                name, piece = list(self.pieces.items())[at]
+                return name, int(piece.outline[k - starts[at]])
         return None
+
+    def _outlines(self):
+        """The pattern edges of all pieces as segments (N, 2, 3), and where those of
+        each piece begin. Kept while the pieces are the same: every move of the
+        pointer asks."""
+        pieces = list(self.pieces.values())
+        if self._outlined is None or self._outlined[0] != pieces:
+            segments = [piece.pos[piece.edges[piece.outline]] for piece in pieces]
+            self._outlined = (pieces, np.concatenate(segments) if segments else np.zeros((0, 2, 3)),
+                              np.cumsum([0] + [len(s) for s in segments[:-1]]))
+        return self._outlined[1:]
 
     def pick_notch(self, view, mouse):
         """``(piece name, vertex)`` of the picked runs nearest *mouse*, or
@@ -948,21 +1020,41 @@ class TailorSession:
     # -- suggested seams ---------------------------------------------------
 
     def find_suggestions(self, quiet=False):
-        """Look for seams to sew (Find Seams) and show them as dashed ghosts,
+        """:meth:`find_steps` run to its end."""
+        return drain(self.find_steps(quiet=quiet))
+
+    def _find_again(self, dropped):
+        """Search again after a change. *dropped*: the ghosts that are not kept, None for
+        those that are not now. With ``find_later`` it is left to :meth:`find_again_steps`."""
+        self.to_find = (dropped,)
+        if not self.find_later:
+            drain(self.find_again_steps())
+
+    def find_again_steps(self, job=None):
+        """Steps of the search that is left."""
+        (dropped,), self.to_find = self.to_find, None
+        yield from self.find_steps(job, quiet=True)
+        for ghost in self.suggestions if dropped is not None else ():
+            ghost["keep"] = self._ghost(ghost) not in dropped
+
+    def find_steps(self, job=None, quiet=False):
+        """Steps that look for seams to sew (Find Seams) and show them as dashed ghosts,
         kept unless their ties run through the body, as at a waist or a hem.
-        Returns how many were found."""
+        They give how many were found. Those shown before stay until then."""
         from ...mesh_ops import seam_ops
 
+        self.to_find = None
         dropped = [self._ghost(g) for g in self.suggestions if not g["keep"]] if quiet else []
-        self.suggestions = []
-        self.hover_suggestion = None
         try:
-            found = seam_ops.suggest_seams(self.scene, None)
+            found = yield from seam_ops.suggest_seams_steps(self.scene, None, job=job)
         except ValueError as exc:
+            self.suggestions, self.hover_suggestion = [], None
             if not quiet:
                 self.say(str(exc), error=True)
             return 0
+        shown = []
         for item in found:
+            yield
             pa = self.pieces.get(item["object_a"])
             pb = self.pieces.get(item["object_b"])
             if pa is None or pb is None:
@@ -972,12 +1064,13 @@ class TailorSession:
                 stride=max(1, len(item["vertices_a"]) // _GHOST_TIES),
                 cut_a=pa.cut[item["vertices_a"]], cut_b=pb.cut[item["vertices_b"]])
             segs = ties["segments"]
-            self.suggestions.append({
+            shown.append({
                 **item, "segments": segs, "keep": self._ghost(item) not in dropped and not item["through_body"],
                 "lines": _Lines(dashes(segs).reshape(-1, 3)),
                 "runs": (_Lines(pa.pos[item["vertices_a"]], strip=True),
                          _Lines(pb.pos[item["vertices_b"]], strip=True)),
             })
+        self.suggestions, self.hover_suggestion = shown, None
         if not quiet:
             self.clear()
             if not self.suggestions:
@@ -991,20 +1084,24 @@ class TailorSession:
         self.say("")
 
     def sew_kept(self):
-        """Sew the found seams that are kept. Returns what was sewn, in words;
-        raises ValueError when nothing was."""
+        """:meth:`sew_kept_steps` run to its end."""
+        return drain(self.sew_kept_steps(Job("")))
+
+    def sew_kept_steps(self, job):
+        """Steps that sew the found seams that are kept. They give what was sewn, in words;
+        they raise ValueError when nothing was."""
         from ...mesh_ops import seam_ops
 
         kept = [g for g in self.suggestions if g["keep"]]
         if not kept:
             raise ValueError(iface_("Keep a found seam first"))
-        sewn, refused = seam_ops.sew_found(self.scene, kept)
+        sewn, refused = yield from seam_ops.sew_found_steps(self.scene, kept, job)
         if not sewn:
             raise ValueError(refused[0])
         self.suggestions, self.hover_suggestion = [], None
         self._activate(*sewn[-1])
         self.clear()
-        self.sync()
+        yield from sliced(self._sync_steps(), member_index)
         text = (iface_("Sewn {n} seams") if len(sewn) != 1 else iface_("Sewn {n} seam")).format(n=len(sewn))
         self.say(" ".join([text, *refused]), error=bool(refused))
         return text
@@ -1016,7 +1113,7 @@ class TailorSession:
             (k, item["segments"][len(item["segments"]) // 2][0]) for k, item in enumerate(self.suggestions))]
         if marks and min(marks)[0] < np.inf:
             return min(marks)[1]
-        near = [(view.distance(item["segments"], mouse), k) for k, item in enumerate(self.suggestions)]
+        near = [(view.distance(self.suggestions[k]["segments"], mouse), k) for k in view.in_reach(self.suggestions, mouse)]
         # Within a few pixels of each other, the better score wins.
         near = [(round(d / 4.0), -self.suggestions[k]["score"], k) for d, k in near if d < np.inf]
         return min(near)[2] if near else None
@@ -1038,9 +1135,15 @@ class TailorSession:
         self.say(iface_("Removed {name}").format(name=item["name"]))
         return item["name"]
 
+    @object_index()             # and for its object
+    @member_index()             # every piece, and both of each seam, is asked for its group
     def sync(self):
         """Bring the pieces, the committed seam lines and the suggestions in
         line with the scene. A seam keeps its hover only while it stays."""
+        drain(self._sync_steps())
+
+    def _sync_steps(self):
+        """Steps of :meth:`sync`, one for each pair whose seams are laid out anew."""
         from ...mesh_ops import seam_ops
 
         stale = self.stale
@@ -1064,7 +1167,13 @@ class TailorSession:
             pairs = get_addon_data(self.scene).state.merge_pairs
         # A Weld turned off elsewhere is no longer the one Fold turned on.
         self.fold_welded &= {(p.object_a_uuid, p.object_b_uuid) for p in pairs if p.weld}
-        for pi, pair in enumerate(pairs):
+        drawn = {}
+        for c in self.committed:
+            drawn.setdefault(c["pair"], []).append(c)
+        # By number, and none held over a yield: a pair may be removed there.
+        pi = -1
+        while (pi := pi + 1) < len(pairs):
+            pair = pairs[pi]
             raw = pair.seams_json
             if not raw:
                 continue
@@ -1077,7 +1186,7 @@ class TailorSession:
                 continue
             key = (pair.object_a_uuid, pair.object_b_uuid, raw, pair.weld, pa.stamp, pb.stamp)
             keys[pi] = key
-            old = [c for c in self.committed if c["pair"] == pi]
+            old = drawn.get(pi)
             if self._committed_keys.get(pi) == key and old:
                 out.extend(old)
                 continue
@@ -1107,6 +1216,7 @@ class TailorSession:
                               for obj, run in ((source, seam["a"]), (target, seam["b"]))
                               for e in zip(run, run[1:])},
                 })
+            yield
         changed |= keys != self._committed_keys
         self.committed = out
         self._committed_keys = keys
@@ -1124,7 +1234,9 @@ class TailorSession:
         if self.editing and (changed or stale or self.loaded != self.editing or self.side_a is None):
             self._load_selected()
         if changed and self.suggestions:
-            self.find_suggestions(quiet=True)
+            self._find_again(None)
+        elif self.to_find is not None and not self.find_later:
+            drain(self.find_again_steps())  # one that waited: what follows acts on the seams shown
 
     def _panel_seam(self):
         """The key of the seam the panel edits, or None."""
@@ -1143,10 +1255,13 @@ class TailorSession:
         """The committed seam whose tie is nearest the mouse in pixels, of
         those that nothing covers there."""
         near = []
+        reached = set(view.in_reach(self.committed, mouse))
         for k, item in enumerate(self.committed):
             if self.shows_fold(item):
                 dist = view.distance(self.fold_arc(item, view)[0], mouse)
                 near += [(dist, k)] if dist < np.inf else []
+            if k not in reached:
+                continue
             for _k, dist, point in view.near(item["segments"], mouse):
                 if not view.covered(point, self.cast):
                     near.append((dist, k))
@@ -1332,7 +1447,7 @@ class TailorSession:
 # Drawing
 # --------------------------------------------------------------------------
 
-_live: dict = {"session": None, "area": None, "view": None, "pixel": None,
+_live: dict = {"session": None, "mode": None, "area": None, "view": None, "pixel": None,
                "modal": None,  # (window manager, timer, window, workspace)
                "buttons": [], "button_hover": None}
 
@@ -1844,9 +1959,11 @@ def _draw_pixel(session, area):
         picked = {side.name for side in (session.side_a, session.side_b) if side is not None}
         for name, piece in session.pieces.items():
             p = None if name in picked else _project(region, rv3d, piece.center)
-            if p:
+            # A name that lies outside the view is not worth its draw call.
+            if p and -12 * sc < p[1] < region.height + 12 * sc:
                 w = _width(name, 12 * sc)
-                _text(p[0] - w / 2, p[1], name, (1, 1, 1, 0.35), 12 * sc)
+                if -w < p[0] - w / 2 < region.width:
+                    _text(p[0] - w / 2, p[1], name, (1, 1, 1, 0.35), 12 * sc)
         # Direction arrows and the stops at the run ends.
         sides = ((session.side_a, COLOR_A, "A"), (session.side_b, COLOR_B, "B"))
         if session.preview is not None:
@@ -2023,7 +2140,7 @@ def _release():
     the status text and the cursor. Also run by unregister, since Blender drops
     a modal handler of a disabled add-on without calling its ``cancel``."""
     _remove_draw()
-    modal, _live["modal"] = _live["modal"], None
+    modal, _live["modal"], _live["mode"] = _live["modal"], None, None
     if modal is not None:
         wm, timer, window, workspace = modal
         wm.event_timer_remove(timer)
@@ -2059,6 +2176,7 @@ class OBJECT_OT_TailorMode(Operator):
         "see the tie lines, press Enter to sew"
     )
     bl_options = {"REGISTER"}
+    _installed = _over = False      # it takes events; its first read left nothing to do
 
     # [feature] prop:OBJECT_OT_TailorMode.find
     find: BoolProperty(  # pyright: ignore
@@ -2075,10 +2193,10 @@ class OBJECT_OT_TailorMode(Operator):
         # A second window can show another scene, which the mode's search
         # would pass over for its own.
         if session is not None and self.find and session.scene_uid == context.scene.session_uid:
-            session.sync()
-            session.find_suggestions()
-            self._step(session, "find")
-            _live["area"].tag_redraw()
+            if not session.working:
+                session.sync()
+                # The report of a search that goes on is the running mode's.
+                _live["mode"]._find(session)
             return {"FINISHED"}
         if _live["session"] is not None:
             # [feature] msg:OBJECT_OT_TailorMode.tailor_mode_is_already_running
@@ -2088,30 +2206,117 @@ class OBJECT_OT_TailorMode(Operator):
             # [feature] msg:OBJECT_OT_TailorMode.tailor_mode_works_in_object_mode
             self.report({"ERROR"}, iface_("Tailor mode works in Object Mode"))
             return {"CANCELLED"}
-        try:
-            self._session = TailorSession(context.scene)
-        except Exception as exc:
-            self.report({"ERROR"}, str(exc))
-            return {"CANCELLED"}
-        if not self._session.pieces:
-            # [feature] msg:OBJECT_OT_TailorMode.no_shell_pieces_to_sew_put
-            self.report({"ERROR"}, iface_("No Shell pieces to sew: put the cloth meshes in a Shell group"))
-            return {"CANCELLED"}
         self._area = context.area
         self._region = _window_region(context.area)
         self._rv3d = context.area.spaces.active.region_3d
+        self._session = TailorSession(context.scene, load=False)
+        try:
+            loading = self._work(self._session, "Tailor Mode",
+                                 self._session.first_read_steps, self._loaded)
+        except RuntimeError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        if self._over:
+            return {"CANCELLED"}
+        # Before the run's own handler, which it hands every event to until that ends.
+        self._install(context)
+        if not loading:
+            self._begin()
+        return {"RUNNING_MODAL"}
+
+    def _install(self, context):
         _install_draw(self._session, self._area)
         timer = attach_modal(self, context, 0.5)
         _live["modal"] = (
             context.window_manager, timer, context.window, context.workspace)
+        _live["mode"] = self
+        self._installed = True
+
+    def _loaded(self, _result, error, outcome):
+        """The first read has ended. Without pieces to sew, or stopped, the mode ends."""
+        if self._installed and _live["session"] is not self._session:
+            return                          # the mode was left meanwhile
+        if error is not None:
+            self.report({"ERROR"}, str(error))
+        elif not outcome.canceled and not self._session.pieces:
+            # [feature] msg:OBJECT_OT_TailorMode.no_shell_pieces_to_sew_put
+            self.report({"ERROR"}, iface_("No Shell pieces to sew: put the cloth meshes in a Shell group"))
+        self._over = error is not None or outcome.canceled or not self._session.pieces
+        if self._installed and not self._over:
+            self._begin()
+
+    def _begin(self):
         self._header()
         # The step undo comes back to: the mode with nothing picked.
         self._step(self._session, "start")
         if self.find:
-            self._session.find_suggestions()
-            self._step(self._session, "find")
+            self._find(self._session)
         self._area.tag_redraw()
-        return {"RUNNING_MODAL"}
+
+    @staticmethod
+    def _work(session, label, steps, done) -> bool:
+        """Run ``steps(job)`` in slices, its progress in the status bar and Esc to stop it.
+        The session takes nothing else meanwhile. ``done(result, error, outcome)`` ends it."""
+        from ...mcp.tool_steps import start_steps
+
+        def ended(result, error, outcome):
+            session.working = False
+            done(result, error, outcome)
+
+        session.working = True
+        try:
+            return start_steps(label, lambda job, _seconds: steps(job), ended)
+        except BaseException:
+            session.working = False
+            raise
+
+    def _long(self, session, label, name, steps, wrote=False):
+        """A long action of the mode, one undo step called *name* at its end, "" for none. A
+        refusal is said in the view, and with *wrote* reported too."""
+        def done(result, error, outcome):
+            if outcome.stale:
+                return
+            written = wrote and (outcome.wrote or not outcome.canceled and error is None)
+            if _live["session"] is not session:
+                if written:
+                    bpy.ops.ed.undo_push(message=f"Tailor: {name}")
+                return
+            if (error is not None or outcome.canceled) and (written or not name):
+                # Those shown are of the scene before.
+                session.suggestions, session.hover_suggestion = [], None
+            if isinstance(error, ValueError):
+                session.say(str(error), error=True)
+                self.report({"ERROR"}, str(error))
+            elif error is not None:
+                self.report({"ERROR"}, iface_("Tailor mode: {reason}").format(reason=error))
+            elif outcome.canceled:
+                if written:                 # what it had sewn stays
+                    session.sync()
+                session.say(iface_("{operation} canceled.").format(operation=iface_(label)))
+            elif wrote:
+                self.report({"INFO"}, session.message)
+            if name:
+                self._step(session, name, wrote=written)
+            self._header()
+            self._area.tag_redraw()
+
+        try:
+            self._work(session, label, steps, done)
+        except RuntimeError as exc:         # another run goes on
+            session.say(str(exc), error=True)
+
+    def _find(self, session):
+        self._long(session, "Find Seams", "find", session.find_steps)
+
+    def _sync(self, session):
+        """``session.sync``, with the search it asks for in slices."""
+        session.find_later = True
+        try:
+            session.sync()
+        finally:
+            session.find_later = False
+        if session.to_find is not None and not running_label():
+            self._long(session, "Find Seams", "", session.find_again_steps)
 
     @staticmethod
     def _step(session, name, wrote=False):
@@ -2247,6 +2452,9 @@ class OBJECT_OT_TailorMode(Operator):
         if action == "sew":
             if s.editing:
                 s.clear()  # Enter ends the work on a seam.
+            elif s.suggestions:
+                self._long(s, "Sew", "sew", s.sew_kept_steps, wrote=True)
+                return False
             elif self._write_step("sew", s.sew):
                 self.report({"INFO"}, s.message)
         elif action not in s.tools() and action != "find":  # F always looks.
@@ -2275,7 +2483,8 @@ class OBJECT_OT_TailorMode(Operator):
         elif action == "auto":
             s.auto_notch()
         elif action == "find":
-            s.find_suggestions()
+            self._find(s)
+            return False
         elif action == "clear":
             s.suggestions, s.hover_suggestion = [], None
             s.clear()
@@ -2306,6 +2515,9 @@ class OBJECT_OT_TailorMode(Operator):
 
     def _modal(self, context, event):
         s = self._session
+        if self._over:
+            self._finish(context)
+            return {"CANCELLED", "PASS_THROUGH"}
         left = self._left_behind(context)
         if left is not None:
             area_shown, message = left
@@ -2313,15 +2525,19 @@ class OBJECT_OT_TailorMode(Operator):
             self._finish(context, area_alive=area_shown)
             # The event is the user's: it was not meant for the mode.
             return {"CANCELLED", "PASS_THROUGH"}
+        if s.working:
+            return {"PASS_THROUGH"}  # to the run, which ends at Esc, an undo or its end
         if s.stale:
             # An undo or redo: the picks and seams are those of its step.
-            s.sync()
+            self._sync(s)
             self._area.tag_redraw()
+            if s.working:
+                return {"PASS_THROUGH"}
         # A sidebar that opens, or a resize, moves the regions.
         self._region = _window_region(self._area)
         self._rv3d = self._area.spaces.active.region_3d
         if event.type == "TIMER":
-            s.sync()
+            self._sync(s)
             self._area.tag_redraw()
             return {"PASS_THROUGH"}
         if event.type in _PASS_TYPES or event.type.startswith("NUMPAD_") and event.type != "NUMPAD_ENTER":

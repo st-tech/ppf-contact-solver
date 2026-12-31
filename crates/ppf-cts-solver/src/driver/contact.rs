@@ -62,8 +62,6 @@ use crate::data::{DataSet, ParamSet};
 
 use super::ccd::{self, Filter};
 use ppf_cts_compute::{AllocLabel, Device, EncoderExt, Fault, ReadbackBuffer, StagedBuffer};
-#[cfg(test)]
-use ppf_cts_compute::Pod;
 use super::kernels::OverlapFirstFlaggedLeafArgs;
 use super::dyncsr::{DeviceStaging, DynCsrMat, BLOCKS_PER_PAIR};
 use super::fixedcsr::FixedCsr;
@@ -502,27 +500,6 @@ struct PairSpan {
     count: usize,
     /// Every pair the kind listed.
     found: usize,
-}
-
-/// The mirror sibling of [`staged`], for an array the KERNEL writes and a test
-/// reads back.
-///
-/// No PRODUCTION caller: `Contact::allocate` sizes each of its own readback
-/// buffers in place. What reads this is the fixture `assemble_against_collider`
-/// in this file's test module, which gives the collider assembly a force buffer
-/// to read back; the two tests it serves are
-/// `a_vertex_over_a_collider_triangle_is_pushed_off_it`, which checks the push
-/// barrier's magnitude at a 1 mm gap, and
-/// `a_vertex_clear_of_the_collider_contributes_nothing`.
-#[cfg(test)]
-fn readback<T: Pod + Default>(
-    device: &mut impl Device,
-    count: usize,
-    label: &'static str,
-) -> Result<ReadbackBuffer<T>, Fault> {
-    let mut buffer = ReadbackBuffer::default();
-    buffer.size(device, count, AllocLabel(label))?;
-    Ok(buffer)
 }
 
 /// The scene's contact-vertex count, refused when that prefix is longer than
@@ -3395,6 +3372,7 @@ impl Contact {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::collider::readback;
     // The four element records the fixtures build by hand. Production code here
     // names them only through a handle, so they are a test-only import.
     use crate::data::{FaceParam, FaceProp, VertexParam, VertexProp};

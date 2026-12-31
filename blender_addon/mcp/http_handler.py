@@ -44,6 +44,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+from ..core.compat.api import current_tool
 from . import prompts as prompt_registry
 from .integration import get_integrated_handlers
 from .listener import STOPPED_MESSAGE, stopped_error
@@ -1312,6 +1313,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             raise ProtocolError(
                 INVALID_PARAMS, "Invalid params: 'name' must be a non-empty string"
             )
+        tool_name = current_tool(tool_name)
         if tool_name not in get_integrated_handlers():
             # An unknown tool is a malformed request, not a tool that ran and
             # failed, so it is a protocol error rather than an isError result.

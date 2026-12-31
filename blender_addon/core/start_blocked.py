@@ -16,15 +16,18 @@
 
 from __future__ import annotations
 
-import heapq
 import json
 
 import numpy as np
+
+from .numpy_mesh_utils import unique_pairs
 
 # The end of a way that is left out where neither layer has a Contact Offset,
 # in meters.
 _END = 1e-6
 _CHUNK = 100_000
+# Distances kept at once, one of each vertex for each stitch looked at.
+_CELLS = 4_000_000
 # How far along the mesh the stitched cloth reaches, in lengths of the way.
 _FAR = 2.0
 
@@ -34,14 +37,15 @@ def stitch_rows(context, pieces, base):
     ``(n, 6)``: three vertices of the one end and three of the other, numbered
     over all the pieces."""
     from ..mesh_ops import tack_ops, trim_ops
-    from ..mesh_ops.merge_ops import pair_welds
+    from ..mesh_ops.merge_ops import _member_types, pair_welds
     from ..models.groups import get_addon_data
     from .encoder.mesh import detect_stitch_edges
 
     at = {p.uuid: k for k, p in enumerate(pieces)}
     entries = []
+    member_types = _member_types(context.scene)
     for pair in get_addon_data(context.scene).state.merge_pairs:
-        if not pair.cross_stitch_json or pair_welds(context.scene, pair):
+        if not pair.cross_stitch_json or pair_welds(context.scene, pair, member_types):
             continue
         data = json.loads(pair.cross_stitch_json)
         welded = set(data.get("welded_rows", ()))
@@ -149,31 +153,44 @@ def blocked(points, tri, owner, offset, vertex, weight, label, stopped=None):
         return none, none
     s, t = np.concatenate(found_s), np.concatenate(found_t)
     keep = _far_along_the_mesh(points, welded, s, t, vertex, weight, label,
-                               _FAR * np.linalg.norm(c - a, axis=1))
+                               _FAR * np.linalg.norm(c - a, axis=1), stopped)
     return s[keep], t[keep]
 
 
-def _far_along_the_mesh(points, welded, stitch, triangle, vertex, weight, label, radius):
+def _far_along_the_mesh(points, welded, stitch, triangle, vertex, weight, label, radius, stopped=None):
     """Per pair, whether no corner of the triangle is within *radius* of an end
     of the stitch along the edges of the mesh."""
     edges = np.concatenate([welded[:, [0, 1]], welded[:, [1, 2]], welded[:, [2, 0]]])
-    edges = np.concatenate([edges, edges[:, ::-1]])
-    edges = edges[np.argsort(edges[:, 0], kind="stable")]
+    edges = unique_pairs(np.concatenate([edges, edges[:, ::-1]]))
     start = np.searchsorted(edges[:, 0], np.arange(len(points) + 1))
     lengths = np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
     keep = np.ones(len(stitch), dtype=bool)
-    for s in np.unique(stitch).tolist():
-        reached = {int(v): 0.0 for v in label[vertex[s]][np.abs(weight[s]) > 1e-6]}
-        queue = [(0.0, v) for v in reached]
-        while queue:
-            gone, v = heapq.heappop(queue)
-            if gone > reached[v]:
-                continue
-            for k in range(start[v], start[v + 1]):
-                w, further = int(edges[k, 1]), gone + float(lengths[k])
-                if further <= radius[s] and further < reached.get(w, np.inf):
-                    reached[w] = further
-                    heapq.heappush(queue, (further, w))
-        rows = np.flatnonzero(stitch == s)
-        keep[rows] = [not any(v in reached for v in welded[t].tolist()) for t in triangle[rows]]
+    order = np.argsort(stitch, kind="stable")
+    stitches, first = np.unique(stitch[order], return_index=True)
+    first = np.append(first, len(order))
+    # Some stitches at a time, each with a row of distances of its own.
+    many = max(_CELLS // len(points), 1)
+    for at in range(0, len(stitches), many):
+        some = stitches[at:at + many]
+        gone = np.full((len(some), len(points)), np.inf)
+        row, column = np.nonzero(np.abs(weight[some]) > 1e-6)
+        gone[row, label[vertex[some[row], column]]] = 0.0
+        gone = gone.ravel()
+        front = np.flatnonzero(gone == 0.0)
+        limit = np.repeat(radius[some], len(points))
+        # Each round takes every way of the last one a further edge.
+        while len(front) and not (stopped is not None and stopped.is_set()):
+            row, v = np.divmod(front, len(points))
+            count = start[v + 1] - start[v]
+            edge = np.repeat(start[v] - (np.cumsum(count) - count), count) + np.arange(count.sum())
+            to = np.repeat(row, count) * len(points) + edges[edge, 1]
+            further = np.repeat(gone[front], count) + lengths[edge]
+            shorter = (further <= limit[to]) & (further < gone[to])
+            to, further = to[shorter], further[shorter]
+            np.minimum.at(gone, to, further)
+            front = np.unique(to)
+        gone = gone.reshape(len(some), len(points))
+        pairs = order[first[at]:first[min(at + many, len(stitches))]]
+        near = np.isfinite(gone[np.searchsorted(some, stitch[pairs])[:, None], welded[triangle[pairs]]])
+        keep[pairs] = ~near.any(axis=1)
     return keep

@@ -45,6 +45,7 @@
 //! operator holds at most [`BLOCK_RATIO`] of the blocks of the one above it,
 //! which bounds what a cycle costs whatever the topology.
 
+use crate::union_find;
 use rayon::prelude::*;
 
 /// Nodes a row is interpolated from, at most: the corners of one grid cell.
@@ -203,24 +204,6 @@ struct NodeGrid {
     nodes: Vec<[f64; 3]>,
 }
 
-fn find(parent: &mut [u32], mut v: u32) -> u32 {
-    while parent[v as usize] != v {
-        let up = parent[parent[v as usize] as usize];
-        parent[v as usize] = up;
-        v = up;
-    }
-    v
-}
-
-fn union(parent: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    if ra != rb {
-        // the smaller index roots, so a piece is named by its first vertex
-        let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-        parent[hi as usize] = lo;
-    }
-}
-
 /// The principal axes of a point set, widest first, as rows.
 fn principal_axes(points: &[[f64; 3]], mean: [f64; 3]) -> [[f64; 3]; 3] {
     let mut cov = nalgebra::Matrix3::<f64>::zeros();
@@ -364,7 +347,7 @@ fn galerkin_pattern(
 pub fn build(mesh: &Mesh, fine: &Pattern) -> Hierarchy {
     let vertices = mesh.positions.len();
     assert_eq!(fine.rows(), vertices, "the pattern has one row per vertex");
-    let mut parent: Vec<u32> = (0..vertices as u32).collect();
+    let mut parent = union_find::new(vertices);
     let mut in_element = vec![false; vertices];
     let mut length_sum = vec![0.0f64; vertices];
     let mut length_count = vec![0u64; vertices];
@@ -378,7 +361,7 @@ pub fn build(mesh: &Mesh, fine: &Pattern) -> Hierarchy {
                 assert!((a as usize) < vertices, "an element names vertex {a} of {vertices}");
                 in_element[a as usize] = true;
                 for &b in &element[k + 1..] {
-                    union(&mut parent, a, b);
+                    union_find::union(&mut parent, a, b);
                     // charged to the lower vertex, and moved to the piece's root below
                     length_sum[a.min(b) as usize] += distance(a, b);
                     length_count[a.min(b) as usize] += 1;
@@ -403,7 +386,7 @@ pub fn build(mesh: &Mesh, fine: &Pattern) -> Hierarchy {
             loose += 1;
             continue;
         }
-        members.entry(find(&mut parent, v)).or_default().push(v);
+        members.entry(union_find::root(&mut parent, v)).or_default().push(v);
     }
     let mut pieces: Vec<Piece> = Vec::with_capacity(members.len());
     for rows in members.into_values() {

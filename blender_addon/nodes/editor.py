@@ -66,7 +66,9 @@ def _addable_settings(self, context):
     node = tree.nodes.get(self.node) if tree is not None else None
     if node is None:
         return []
-    return [(s.name, f"{s.section}: {s.title}" if s.section else s.title, s.description) for s in node.addable()]
+    # A heading and a title joined are no catalog entry, so each is translated here.
+    return [(s.name, join(": ", [iface_(s.section), iface_(s.title)]) if s.section else s.title, s.description)
+            for s in node.addable()]
 
 
 def add_setting(node, name) -> None:
@@ -183,6 +185,9 @@ class NODES_OT_AddObjects(_RowOperator, bpy.types.Operator):
 
     # [feature] prop:NODES_OT_AddObjects.node
     node: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # The input that holds the rows, or "" for the node's own.
+    # [feature] prop:NODES_OT_AddObjects.socket
+    socket: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def execute(self, context):
         from ..core.selection import selected_objects
@@ -194,7 +199,7 @@ class NODES_OT_AddObjects(_RowOperator, bpy.types.Operator):
             # [feature] msg:NODES_OT_AddObjects.select_a_mesh_or_curve_object
             self.report({"ERROR"}, iface_("Select a mesh or curve object first"))
             return {"CANCELLED"}
-        if not pickers.add_objects(self._node(context), found):
+        if not pickers.add_objects(pickers.holder_of(self._node(context), self.socket), found):
             # [feature] msg:NODES_OT_AddObjects.the_node_names_them_already
             self.report({"INFO"}, iface_("The node names them already"))
             return {"CANCELLED"}
@@ -213,12 +218,16 @@ class NODES_OT_AddObjectRow(_RowOperator, bpy.types.Operator):
 
     # [feature] prop:NODES_OT_AddObjectRow.node
     node: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # The input that holds the rows, or "" for the node's own.
+    # [feature] prop:NODES_OT_AddObjectRow.socket
+    socket: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     def execute(self, context):
         node = self._node(context)
+        holder = pickers.holder_of(node, self.socket)
         with writing():
-            pickers.adopt(node)
-            node.object_rows.add()
+            pickers.adopt(holder)
+            holder.object_rows.add()
         node.show_all_rows = True
         return {"FINISHED"}
 
@@ -234,14 +243,38 @@ class NODES_OT_RemoveObject(_RowOperator, bpy.types.Operator):
 
     # [feature] prop:NODES_OT_RemoveObject.node
     node: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # The input that holds the rows, or "" for the node's own.
+    # [feature] prop:NODES_OT_RemoveObject.socket
+    socket: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # [feature] prop:NODES_OT_RemoveObject.index
     index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        node = self._node(context)
-        if not 0 <= self.index < len(node.object_rows):
+        holder = pickers.holder_of(self._node(context), self.socket)
+        if not 0 <= self.index < len(holder.object_rows):
             return {"CANCELLED"}
-        node.object_rows.remove(self.index)
+        holder.object_rows.remove(self.index)
+        changed(_tree(context))
+        return {"FINISHED"}
+
+
+# [feature] op:ppf_nodes.set_value
+# [panel] none: an input with no start of its own is given one here
+@refuse_when_unavailable
+class NODES_OT_SetValue(_RowOperator, bpy.types.Operator):
+    """Give this input a value. Left alone it gives nothing"""
+
+    bl_idname = "ppf_nodes.set_value"
+    bl_label = "Set Value"
+    bl_options = {"REGISTER", "UNDO"}
+
+    # [feature] prop:NODES_OT_SetValue.node
+    node: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:NODES_OT_SetValue.socket
+    socket: StringProperty(options={"HIDDEN"})  # pyright: ignore
+
+    def execute(self, context):
+        pickers.holder_of(self._node(context), self.socket).unset = False
         changed(_tree(context))
         return {"FINISHED"}
 
@@ -257,14 +290,17 @@ class NODES_OT_SelectObjects(_RowOperator, bpy.types.Operator):
 
     # [feature] prop:NODES_OT_SelectObjects.node
     node: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # The input that holds the rows, or "" for the node's own.
+    # [feature] prop:NODES_OT_SelectObjects.socket
+    socket: StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
     # The row, or -1 for every object the node gives.
     # [feature] prop:NODES_OT_SelectObjects.index
     index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        return self.select(context, _tree(context), self._node(context), self.index)
+        return self.select(context, _tree(context), self._node(context), self.index, self.socket)
 
-    def select(self, context, tree, node, index):
+    def select(self, context, tree, node, index, socket=""):
         """Select the objects *node* gives, or those of row *index* of an
         Objects node. Reports through ``self.report``, which is all of *self*
         it uses: the MCP tool runs it with no node editor."""
@@ -272,7 +308,9 @@ class NODES_OT_SelectObjects(_RowOperator, bpy.types.Operator):
         from .tree import library, read_graph
         from .world import World
 
-        if node.type_id == "objects" and not node.inputs["names"].is_linked:
+        if socket:
+            names = pickers.names_of(pickers.holder_of(node, socket))
+        elif node.type_id == "objects" and not node.inputs["names"].is_linked:
             names = pickers.names_of(node)
             if index >= 0:
                 names = [node.object_rows[index].shown]
@@ -703,6 +741,15 @@ class NODES_OT_Apply(SteppedOperator, _TreeOperator, bpy.types.Operator):
     #: A confirmation that check found is wanted and not yet open.
     _confirm = False
 
+    @classmethod
+    def poll(cls, context):
+        from .passes import step_refusal
+
+        if refusal := step_refusal():
+            cls.poll_message_set(refusal)
+            return False
+        return super().poll(context)
+
     def invoke(self, context, event):
         self._from_ui = True
         # A check that did not end in its first slice opens its confirmation
@@ -782,6 +829,9 @@ class NODES_OT_Apply(SteppedOperator, _TreeOperator, bpy.types.Operator):
             # What came before the refusal stays, so it needs its undo step.
             return {"FINISHED"} if job.wrote else {"CANCELLED"}
         told(self).report({"INFO"}, iface_("{count} changes applied").format(count=result["change_count"]))
+        # A warning that is no node's is drawn nowhere else.
+        if said := [w["message"] for w in result["warnings"] if not w["node"]]:
+            told(self).report({"WARNING"}, join("; ", said))
         return {"FINISHED"}
 
 
@@ -1177,9 +1227,11 @@ def _refresh_map() -> None:
 
 def _auto_apply_now():
     from ..mcp.undo_steps import user_operator_running
+    from . import actions, passes
     from .service import apply, check
 
-    if user_operator_running() is not None:
+    # An Apply between a run's steps or passes is refused; wait the run out.
+    if user_operator_running() is not None or actions.running() or passes.running():
         return _AUTO_DELAY_S
     _refresh_map()
     tree = scene_nodes().tree
@@ -1206,7 +1258,7 @@ def _auto_apply_now():
 _classes = (
     NODES_OT_AddSetting, NODES_OT_RemoveSetting, NODES_OT_ShowMap, NODES_OT_AddRecipe, NODES_OT_AddForce, NODE_MT_ppf_map_recipes,
     NODE_MT_ppf_force_recipes,
-    NODES_OT_UseSelected, NODES_OT_AddObjects, NODES_OT_AddObjectRow, NODES_OT_RemoveObject,
+    NODES_OT_UseSelected, NODES_OT_AddObjects, NODES_OT_AddObjectRow, NODES_OT_RemoveObject, NODES_OT_SetValue,
     NODES_OT_SelectObjects, NODES_OT_Check, NODES_OT_Apply,
     NODES_OT_FromScene, NODES_OT_AddStarter, NODES_OT_ShowNode, NODES_OT_Detach,
     NODES_OT_RunActions, NODES_OT_StopActions, NODES_OT_CancelActions, NODES_OT_CopyResults, NODES_OT_AddActions,

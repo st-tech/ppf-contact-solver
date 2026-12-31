@@ -13,9 +13,11 @@ from typing import Literal
 import bpy  # pyright: ignore
 
 from ...core import edit_sync, seam_joins
-from ._press import activate, press
+from ...core.uuid_registry import object_named
+from ._press import press, press_on
 from ..decorators import MCPError, group_handler, mcp_handler
 from ..deferred import Press
+from ..tool_steps import run_steps_over_redraws
 
 
 def _named(names) -> list:
@@ -31,7 +33,7 @@ def _joined(names) -> str:
 
 
 def _object(name: str):
-    obj = bpy.data.objects.get(name)
+    obj = object_named(name)
     if obj is None:
         raise MCPError(f"Object '{name}' not found in scene")
     if obj.type != "MESH":
@@ -120,6 +122,17 @@ def _call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except ValueError as exc:
         raise MCPError(str(exc)) from None
+
+
+def _on_cloth(label, piece, ready_steps, work):
+    """Steps that give ``_call(work)`` for *work*, which fastens something to the mesh
+    *piece*. What takes long of that goes ahead of it in slices, those of *ready_steps*."""
+    def steps(_run, _seconds):
+        ready = yield from ready_steps(bpy.context.scene, piece)
+        with ready:
+            return _call(work)
+
+    return (yield from run_steps_over_redraws(label, steps))
 
 
 def _stitch_stiffness(value) -> float:
@@ -273,7 +286,7 @@ def sew_seam(
     A longer side is eased in; ``ease_percent`` reports how much. Notches pin vertex i of A to vertex j of B.
     The pair is made when the two objects have none, and the seam is added to it. A stitch a snap stored on the pair is replaced by the seams'.
     Both are SHELL. The same object twice sews a seam within it, such as a dart. Nothing moves. Sewing the same two runs again changes that seam.
-    A run may go round corners; join runs end to end into one list of vertices.
+    A run may go round corners; join runs end to end into one list of vertices. Each step of a run follows an edge of the mesh, or it is refused.
     ``ease_level`` grades the ease (matched, ease, heavy, mismatch). ``ease_taken_up`` says whether pleats, an ease gathered at one place or Ease In takes it up. ``gap_status`` says whether the pieces start too close for the solver (too_close; use bring_pieces_together).
     Use get_edge_run to find the vertices of a run, or suggest_seams to find the runs.
     Also refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
@@ -350,7 +363,7 @@ def list_seams(object_a: str = "", object_b: str = ""):
         object_a: Name of one object in the pair. Empty lists every pair.
         object_b: Name of the other, in either order.
     """
-    from ...models.groups import get_addon_data
+    from ...models.groups import get_addon_data, member_index
 
     from ...mesh_ops.merge_ops import pair_object_names
 
@@ -361,20 +374,21 @@ def list_seams(object_a: str = "", object_b: str = ""):
     pairs = [_pair(object_a, object_b)] if object_a else list(get_addon_data(scene).state.merge_pairs)
     out = []
     arrays = {}  # each piece is read once for every seam of the list
-    for pair in pairs:
-        seams = ops.read_seams(pair)
-        if not seams:
-            continue
-        side_a, side_b = ops.pair_roles(scene, pair)
-        # The names the objects have now; the pair stores those they had.
-        name_a, name_b, _missing = pair_object_names(pair)
-        out.append({
-            "object_a": name_a,
-            "object_b": name_b,
-            "side_a": side_a.name if side_a else name_a,
-            "side_b": side_b.name if side_b else name_b,
-            "seams": [_row(ops, scene, pair, i, s, arrays) for i, s in enumerate(seams)],
-        })
+    with member_index():        # both pieces of every seam are asked for their group
+        for pair in pairs:
+            seams = ops.read_seams(pair)
+            if not seams:
+                continue
+            side_a, side_b = ops.pair_roles(scene, pair)
+            # The names the objects have now; the pair stores those they had.
+            name_a, name_b, _missing = pair_object_names(pair)
+            out.append({
+                "object_a": name_a,
+                "object_b": name_b,
+                "side_a": side_a.name if side_a else name_a,
+                "side_b": side_b.name if side_b else name_b,
+                "seams": [_row(ops, scene, pair, i, s, arrays) for i, s in enumerate(seams)],
+            })
     return {"pairs": out}
 
 
@@ -665,8 +679,11 @@ def suggest_seams(
             raise MCPError(f"'{piece.name}' is not in a Shell group")
     if pieces and len(set(objects)) < 2:
         raise MCPError("objects must name two or more pieces, or be empty for every Shell piece")
-    found = _call(ops.suggest_seams, scene, pieces, min_score=float(min_score),
-                  max_ease_percent=float(max_ease_percent))
+    try:
+        found = yield from run_steps_over_redraws("Find Seams", lambda job, _seconds: ops.suggest_seams_steps(
+            scene, pieces, min_score=float(min_score), max_ease_percent=float(max_ease_percent), job=job))
+    except ValueError as exc:
+        raise MCPError(str(exc)) from None
     for k, item in enumerate(found):
         item["index"] = k
     sewn, failed = [], []
@@ -791,10 +808,23 @@ def flatten_to_pattern(object_name: str, uv_map: str = "UVMap"):
         uv_map: UV map to write; made when the mesh has none of that name.
     """
     _refuse_during_job()
-    from ...mesh_ops.flatten_ops import flatten_to_pattern as lay_flat
+    from ...mesh_ops.flatten_ops import last_flattened
 
     obj = _object(object_name)
-    worst = _call(lay_flat, bpy.context.scene, obj, uv_map)
+    last_flattened.clear()
+    last_flattened["asked"] = obj.name
+    try:
+        yield Press(bpy.ops.object.tailor_flatten, uv_map=uv_map)
+    except RuntimeError:
+        # The operator's own words, not those ``bpy.ops`` puts around them.
+        if "error" in last_flattened:
+            raise last_flattened.pop("error") from None
+        if "refused" not in last_flattened:
+            raise
+        raise MCPError(last_flattened["refused"]) from None
+    finally:
+        last_flattened.pop("asked", None)
+    worst = last_flattened["worst"]
     return {
         "message": f"Laid {obj.name} flat in UV map {uv_map}: worst stretch {worst:.1f}%",
         "object": obj.name,
@@ -878,8 +908,12 @@ def add_finished_view(
         if other is not None and other not in ours:
             raise MCPError(f"Another object is called '{view_name.strip()}'")
     cloth, paint = (bpy.data.materials[one] if one else one for one in (lining, edge))
-    done = _call(finished_ops.add_finished_view, scene, pieces or None, smoothness, thickness, held, seam_lines, cloth, facing,
-                 paint, counts, handmade, stitch_dents, wear, fuzz)
+    try:
+        done = yield from run_steps_over_redraws("Finished View", lambda job, _seconds: finished_ops.add_finished_view_steps(
+            scene, pieces or None, smoothness, thickness, held, seam_lines, cloth, facing, paint, counts, handmade, stitch_dents,
+            wear, fuzz, job=job))
+    except ValueError as exc:
+        raise MCPError(str(exc)) from None
     if view_name is not None:
         view = scene.objects[done["object"]]
         view.name = view_name.strip()
@@ -1017,20 +1051,25 @@ def fasten(
         if done["off"] > 2e-4:
             message += f"; it hangs as it was drawn, up to {done['off'] * 1000.0:.1f} mm from where it lay bent"
         return {"message": message, **done}
-    # What carries it now moves its points, so it is hidden while the object is
-    # placed and taken off once nothing was refused.
-    carried = carry_ops.modifier(obj)
-    if carried is not None:
-        carried.show_viewport = False
-    try:
-        out = _place(obj, piece, vertex, at, lift, turn, inside, bend, simulate, grams, material, tacks, points,
-                     also, stiffness, gap, keep_place, thread, thread_as_placed)
-    except BaseException:
+    def place():
+        # What carries it now moves its points, so it is hidden while the object is
+        # placed and taken off once nothing was refused.
+        carried = carry_ops.modifier(obj)
         if carried is not None:
-            carried.show_viewport = True
-        raise
-    carry_ops.release(obj)
-    return out
+            carried.show_viewport = False
+        try:
+            out = _place(obj, piece, vertex, at, lift, turn, inside, bend, simulate, grams, material, tacks, points,
+                         also, stiffness, gap, keep_place, thread, thread_as_placed)
+        except BaseException:
+            if carried is not None:
+                carried.show_viewport = True
+            raise
+        carry_ops.release(obj)
+        return out
+
+    if carrier is None or carrier.type != "MESH" or keep_place:
+        return place()
+    return (yield from _on_cloth("Fasten", carrier, fasten_ops.ready_steps, place))
 
 
 def _place(obj, piece, vertex, at, lift, turn, inside, bend, simulate, grams, material, tacks, points, also,
@@ -1168,8 +1207,9 @@ def topstitch(
         along = {"seam": seam}
     else:
         along = {"runs": _runs(runs)}
-    done = _call(stitch_ops.topstitch, scene, obj, **along, offset=offset, length=length, gap=gap, thread=thread, name=name,
-                 material=None if material is None else bpy.data.materials[material], inside=inside, lift=lift)
+    done = yield from _on_cloth("Topstitch", obj, stitch_ops.ready_steps, lambda: stitch_ops.topstitch(
+        scene, obj, **along, offset=offset, length=length, gap=gap, thread=thread, name=name,
+        material=None if material is None else bpy.data.materials[material], inside=inside, lift=lift))
     return {"message": f"{done['stitches']} stitches on '{done['piece']}'", **done}
 
 
@@ -1243,8 +1283,9 @@ def bar_tack(
     _refuse_during_job()
     obj = _object(piece)
     _check_thread_material(material)
-    done = _call(stitch_ops.bar_tack, bpy.context.scene, obj, *_ends(obj, a, b, vertices), width, thread, name,
-                 None if material is None else bpy.data.materials[material], inside, lift)
+    done = yield from _on_cloth("Bar Tack", obj, stitch_ops.ready_steps, lambda: stitch_ops.bar_tack(
+        bpy.context.scene, obj, *_ends(obj, a, b, vertices), width, thread, name,
+        None if material is None else bpy.data.materials[material], inside, lift))
     return {"message": f"Bar tack of {done['stitches']} stitches on '{done['piece']}'", **done}
 
 
@@ -1287,8 +1328,9 @@ def buttonhole(
     _refuse_during_job()
     obj = _object(piece)
     _check_thread_material(material)
-    done = _call(stitch_ops.buttonhole, bpy.context.scene, obj, *_ends(obj, a, b, vertices), eye, width, thread, name,
-                 None if material is None else bpy.data.materials[material], inside, lift)
+    done = yield from _on_cloth("Buttonhole", obj, stitch_ops.ready_steps, lambda: stitch_ops.buttonhole(
+        bpy.context.scene, obj, *_ends(obj, a, b, vertices), eye, width, thread, name,
+        None if material is None else bpy.data.materials[material], inside, lift))
     return {"message": f"Buttonhole of {1e3 * done['length']:.1f} mm on '{done['piece']}'", **done}
 
 
@@ -1602,7 +1644,7 @@ def sew_trimming(
         thread: Length of each stitch in meters. Left out, it is as long as the point is from the cloth at the start.
         grams: Its weight, for a group that is made for it.
         material: "plastic", "horn", "corozo" or "brass", for the weight by its volume.
-        fastened: How it was fastened before, {"At": [u, v], "Lift", "Turn", "Inside"}, for turning the simulation off.
+        fastened: How it was fastened before, {At: [u, v], Lift, Turn, Inside}, for turning the simulation off.
     """
     from ...mesh_ops import trim_ops
 
@@ -1749,7 +1791,7 @@ def list_fold_lines(group_uuid: str, object_name: str):
     from .object_ops import _resolve_assigned
 
     _resolve_assigned(group_uuid, object_name)
-    obj = bpy.data.objects.get(object_name)
+    obj = object_named(object_name)
     problem = fold_ops.fold_issue(obj)
     return {
         "group_uuid": group_uuid,
@@ -1768,7 +1810,7 @@ def select_fold_lines(group_uuid: str, object_name: str, angle: float):
     The Fold button takes that angle.
 
     The piece becomes the active object and enters Edit Mode.
-    Refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
+    SHELL only. Also refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
 
     Args:
         group_uuid: UUID of the group.
@@ -1779,12 +1821,13 @@ def select_fold_lines(group_uuid: str, object_name: str, angle: float):
     from .object_ops import _resolve_assigned
 
     _refuse_during_job()
-    _resolve_assigned(group_uuid, object_name)
+    group, _, _ = _resolve_assigned(group_uuid, object_name)
+    if group.object_type != "SHELL":
+        raise MCPError(f"Fold lines are cloth's: '{object_name}' is not in a SHELL group")
     obj = _object(object_name)
     at = next((line["angle"] for line in _fold_lines_of(obj) if abs(line["angle"] - angle) < 1e-3), None)
     if at is None:
         raise MCPError(f"'{object_name}' has no fold line at {angle:g} degrees; see list_fold_lines")
-    activate(obj)
     with hearing() as said:
-        press(bpy.ops.object.tailor_select_fold_lines, said, "The fold lines could not be selected", angle=at)
+        press_on(obj, bpy.ops.object.tailor_select_fold_lines, said, "The fold lines could not be selected", angle=at)
     return {"message": f"Selected the fold lines of '{object_name}' at {at:g} degrees"}

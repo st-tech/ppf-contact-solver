@@ -3,15 +3,17 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# The pin dots of an object are carried to world space in one product for all
-# its pins, not one product per pin. Every redraw on a new frame rebuilds the
+# The pin dots of a group are carried to world space in one product for all
+# its objects and pins, not one product per pin or object. Every redraw on a new frame rebuilds the
 # dots, and a pin of a few vertices cost more in setting its product up than
 # in making it, so a scene of hundreds of pins spent half its rebuild there.
 #
-# Counted, not timed: the calls made to ``pins._world_positions``.
+# Counted, not timed: the calls made to ``pins._world_positions_of``, and to
+# ``pins._world_positions`` for the positions of a deformed object.
 #
-#   A. one_product_per_object: 4 pins and 16 pins on one object make one
-#      call each, and 16 pins on each of 3 objects make three.
+#   A. one_product_per_object: 4 pins and 16 pins on one object, and 16 pins
+#      on each of 3 objects, make one call each, and the call gives bit for
+#      bit what a product per object gives.
 #   D. deformed_object_is_read_once: on an object with a deforming modifier
 #      the evaluated mesh is read once for all its pins, at 4 and at 16.
 #   B. dots_are_where_they_were: the dots, pin by pin in order, sit at the
@@ -52,6 +54,8 @@ try:
     pins = imp(".ui.dynamics.overlay_geometry.pins")
     scene = bpy.context.scene
     real_product = pins._world_positions
+    real_group_product = pins._world_positions_of
+    unequal = []
     real_local = pins._local_positions
     calls = []
     reads = []
@@ -63,6 +67,16 @@ try:
     def counting(matrix, local):
         calls.append(len(local))
         return real_product(matrix, local)
+
+    def counting_group(matrices, counts, local):
+        calls.append(len(local))
+        got = real_group_product(matrices, counts, local)
+        one_by_one = numpy.concatenate([
+            real_product(m, part) for m, part in
+            zip(matrices, numpy.split(local, numpy.cumsum(counts)[:-1]))])
+        if got.tobytes() != one_by_one.tobytes():
+            unequal.append(len(local))
+        return got
 
     def make_object(name, npins, at, deform=False):
         mesh = bpy.data.meshes.new(name)
@@ -95,11 +109,13 @@ try:
         calls.clear()
         reads.clear()
         pins._world_positions = counting
+        pins._world_positions_of = counting_group
         pins._local_positions = counting_local
         try:
             return pins._build_pin_data(scene, depsgraph)
         finally:
             pins._world_positions = real_product
+            pins._world_positions_of = real_group_product
             pins._local_positions = real_local
 
     # ----- A, B -----
@@ -135,11 +151,11 @@ try:
                 wrong.append((label, "color", tuple(color)))
             if not deform and not numpy.allclose(pos, numpy.array(cos), atol=1e-5):
                 wrong.append((label, "position"))
-    expected = {"4 pins": 1, "16 pins": 1, "16 pins x3": 3}
+    expected = {"4 pins": 1, "16 pins": 1, "16 pins x3": 1}
     dh.record("A_one_product_per_object",
               all(row["products"] == expected[row["case"]]
-                  for row in rows if row["case"] in expected),
-              {"rows": rows})
+                  for row in rows if row["case"] in expected) and not unequal,
+              {"rows": rows, "unequal": unequal})
     dh.record("D_deformed_object_is_read_once",
               mesh_reads["4 pins, deformed"] == mesh_reads["16 pins, deformed"] == 2,
               {"mesh_reads": mesh_reads})

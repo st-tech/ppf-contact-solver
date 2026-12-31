@@ -325,7 +325,7 @@ class SOLVER_UL_RefineObjects(bpy.types.UIList):
     ):
         from ...mesh_ops import refine_ops
 
-        found = next(((g, a) for g, a, obj in refine_ops.shells(context.scene) if obj == item), None)
+        found = refine_ops.drawn_shell_row(context.scene, item)
         if found is None:
             return
         group, assigned = found
@@ -341,9 +341,10 @@ class SOLVER_UL_RefineObjects(bpy.types.UIList):
     def filter_items(self, context, data, propname):
         from ...mesh_ops import refine_ops
 
-        objects = getattr(data, propname)
+        # As a list: a place in the collection is found by walking to it.
+        objects = list(getattr(data, propname))
         # In the order of the groups, as Dynamics Groups lists them.
-        place = {obj: k for k, (_, _, obj) in enumerate(refine_ops.shells(context.scene))}
+        place = {obj: k for k, (_, _, obj) in enumerate(refine_ops.drawn_shells(context.scene))}
         shown = [self.bitflag_filter_item if obj in place else 0 for obj in objects]
         if self.filter_name:
             named = bpy.types.UI_UL_list.filter_items_by_name(self.filter_name, self.bitflag_filter_item, objects, "name")

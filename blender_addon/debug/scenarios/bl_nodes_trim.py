@@ -104,8 +104,10 @@ try:
     trims = __import__(pkg + ".mesh_ops.trim_ops", fromlist=["x"])
     handlers = __import__(pkg + ".mcp.handlers.nodes", fromlist=["x"])
 
+    run_inline = __import__(pkg + ".mcp.deferred", fromlist=["x"]).run_inline
+
     def call(f, *a, **k):
-        return getattr(f, "__wrapped__", f)(*a, **k)
+        return run_inline(getattr(f, "__wrapped__", f)(*a, **k))
 
     def sewing():
         return sorted((e["source_uuid"], e["target_uuid"], str(e.get("rest_length")), e["stitch_stiffness"],

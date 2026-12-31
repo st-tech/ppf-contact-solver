@@ -12,6 +12,7 @@ from bpy.types import Panel, UIList  # pyright: ignore
 
 from ...core.utils import get_category_name
 from ...i18n.text import iface_, join
+from ...core.uuid_registry import with_object_index
 from ...models import fluid_sims as model
 from ...models import nozzle
 from ...models.groups import get_addon_data, has_addon_data
@@ -96,8 +97,10 @@ def _draw_emitters(layout, context, sim) -> None:
 
 def _draw_opening(layout, context, sim, item) -> None:
     """Say where the opening is too few cells wide for a clean jet."""
+    from .fluid_grid_preview import surface_cell
+
     obj = model.emitter_object(item)
-    across = None if obj is None else nozzle.cells_across(sim, obj)
+    across = None if obj is None else nozzle.cells_across(sim, obj, surface_cell(context, sim))
     if across is not None and across < nozzle.CELLS_ACROSS:
         draw_wrapped(layout, context, iface_(
             "The opening is {cells} cells wide, so the jet may come out in stripes. Widen it or "
@@ -115,6 +118,7 @@ def _expander(layout, state, prop: str) -> bool:
 def _draw_grid_numbers(layout, context, sim, found) -> None:
     """What the starting grid takes, and what gives way when it does not fit."""
     from ...core.fluid_sim import describe_choice
+    from .fluid_grid_preview import shortfall
     from .overlay_geometry.flow_view import memory_text
 
     if found.error:
@@ -132,14 +136,8 @@ def _draw_grid_numbers(layout, context, sim, found) -> None:
         "Starts with {cells} cells ({memory}), up to {most} at Max Cells").format(
             cells=f"{grid.cells:,}", memory=memory_text(grid.bytes),
             most=memory_text(grid.bytes_with(sim.max_cells))), icon="MESH_GRID")
-    if not grid.fits:
-        draw_wrapped(layout, context, iface_(
-            "The objects do not fit in Max Cells at any cell size. Raise Max Cells"), icon="ERROR")
-    elif grid.rough:
-        draw_wrapped(layout, context, iface_(
-            "Max Cells does not hold cells of {size} m around the objects. They would get cells of "
-            "{larger} m").format(size=f"{grid.cell:.3g}", larger=f"{grid.cell * 2 ** grid.rough:.3g}"),
-            icon="ERROR")
+    if why := shortfall(found):
+        draw_wrapped(layout, context, why, icon="ERROR")
     elif found.choice is None and grid.cells > 0.5 * sim.max_cells:
         draw_wrapped(layout, context, iface_(
             "The objects take more than half of Max Cells, which leaves little for the moving air"),
@@ -190,6 +188,7 @@ def _draw_work(layout, context, state) -> None:
     """What the fetched frames took, one part for each simulator of the run."""
     from ...core import fluid_cache, fluid_frame
     from ...core.fluid_grid import BYTES_PER_CELL
+    from .fluid_grid_preview import shortfall
     from .overlay_geometry.flow_view import memory_text
 
     try:
@@ -273,6 +272,7 @@ class FLUIDSIM_PT_FluidSimulator(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         from ...nodes.editor import draw_graph_notice
 

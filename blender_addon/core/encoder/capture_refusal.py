@@ -26,11 +26,13 @@
 # Called inside the starting-frame block (``evaluate_at_start_frame``), where
 # the evaluated transform is the one a capture records for its row 0.
 
+import time
 from contextlib import contextmanager
 
 import bpy  # pyright: ignore
 import numpy as np
 
+from .. import stepped
 from ..pc2 import CAPTURE_SAMPLED, CaptureRecord
 from ...i18n.text import iface_
 
@@ -227,30 +229,50 @@ def _shape_now(obj, context, cut=None):
     return _frame_to_world_solver(obj.evaluated_get(context.evaluated_depsgraph_get()), local)
 
 
-def _changed_frame(obj, scene, cache, start_frame: int, cut):
+@contextmanager
+def _at_frames_of(scene, start_frame: int):
+    """*scene* itself to walk, back at *start_frame* afterwards."""
+    try:
+        yield scene
+    finally:
+        scene.frame_set(start_frame)
+
+
+@contextmanager
+def _at_frames_alone(obj, scene, cut):
+    """The scene of :func:`_alone` to walk, as the one the context shows."""
+    with _alone(obj, scene, cut) as small, bpy.context.temp_override(scene=small, view_layer=small.view_layers[0]):
+        yield small
+
+
+def _changed_frame_steps(obj, scene, cache, start_frame: int, cut):
     """The first frame after *start_frame* where *obj* is no longer as the
-    rows of *cache* have it, or None. *cut* as in :func:`_alone`. A body Blender simulates is not asked."""
+    rows of *cache* have it, or None. *cut* as in :func:`_alone`. A body Blender simulates is not asked.
+
+    In steps: 100 frames of 200,000 vertices took 1.2 s. The scene walked and
+    the hidden modifiers are there only while a step runs, so what the
+    interface shows, saves or undoes in between is the artist's scene."""
     ids = _influences(obj)
     if len(cache) < 2 or _is_simulated(ids):
         return None
 
-    def walk(where):
-        for k in range(1, len(cache)):
-            where.frame_set(start_frame + k)
-            if _differs(_shape_now(obj, bpy.context), cache[k]):
-                return start_frame + k
-        return None
+    on_scene, k = _asks_the_scene(ids), 1
+    while True:
+        until = time.monotonic() + stepped.BUDGET
+        with _at_frames_of(scene, start_frame) if on_scene else _at_frames_alone(obj, scene, cut) as where:
+            while k < len(cache):
+                where.frame_set(start_frame + k)
+                if _differs(_shape_now(obj, bpy.context), cache[k]):
+                    return start_frame + k
+                k += 1
+                if time.monotonic() >= until:
+                    break
+        if k >= len(cache):
+            return None
+        yield
 
-    if _asks_the_scene(ids):
-        try:
-            return walk(scene)
-        finally:
-            scene.frame_set(start_frame)
-    with _alone(obj, scene, cut) as small, bpy.context.temp_override(scene=small, view_layer=small.view_layers[0]):
-        return walk(small)
 
-
-def static_capture_refusal(obj, scene, depsgraph, start_frame: int) -> str:
+def static_capture_refusal_steps(obj, scene, depsgraph, start_frame: int):
     """:func:`capture_refusal` of the capture of the collider *obj*, and the
     refusal of one whose rows are no longer the shape *obj* has at their
     frames, or "". The caller stands at the starting frame."""
@@ -263,7 +285,7 @@ def static_capture_refusal(obj, scene, depsgraph, start_frame: int) -> str:
         return why
     cut: list = []
     frame = start_frame if _differs(_shape_now(obj, bpy.context, cut), cache[0]) \
-        else _changed_frame(obj, scene, cache, start_frame, cut)
+        else (yield from _changed_frame_steps(obj, scene, cache, start_frame, cut))
     mark_static_capture(obj, frame is not None)
     if frame is None:
         return ""
@@ -282,8 +304,8 @@ def pin_capture_label(obj, vg_name: str) -> str:
     return iface_("The captured deformation of pin '{vg_name}' on '{object}'").format(vg_name=vg_name, object=obj.name)
 
 
-def static_captures_refusal(context, groups, start_frame: int) -> str:
-    """:func:`static_capture_refusal` over the capture of every collider in the
+def static_captures_refusal_steps(context, groups, start_frame: int):
+    """:func:`static_capture_refusal_steps` over the capture of every collider in the
     active STATIC *groups*, the first reason found or "".
 
     Update Params ships no geometry, yet the solve it changes replays the
@@ -291,10 +313,10 @@ def static_captures_refusal(context, groups, start_frame: int) -> str:
     frame, so the parameter encode asks this too.
     """
     from ..pc2 import get_static_deform_cache
-    from ..uuid_registry import resolve_assigned
+    from ..uuid_registry import get_object_by_uuid, resolve_assigned
 
-    scene = context.scene
-    depsgraph = context.evaluated_depsgraph_get()
+    # Listed first: a group's rows are not walked while the interface turns.
+    captured = []
     for group in groups:
         if group.object_type != "STATIC":
             continue
@@ -304,10 +326,15 @@ def static_captures_refusal(context, groups, start_frame: int) -> str:
             obj = resolve_assigned(assigned)
             if obj is None or obj.type != "MESH":
                 continue
-            cache = get_static_deform_cache(obj)
-            if cache is None:
-                continue
-            why = static_capture_refusal(obj, scene, depsgraph, start_frame)
-            if why:
-                return why
+            if get_static_deform_cache(obj) is not None:
+                captured.append(assigned.uuid)
+    for uuid in captured:
+        obj = get_object_by_uuid(uuid)
+        if obj is None or get_static_deform_cache(obj) is None:
+            continue
+        why = yield from static_capture_refusal_steps(
+            obj, context.scene, context.evaluated_depsgraph_get(), start_frame)
+        if why:
+            return why
+        yield
     return ""

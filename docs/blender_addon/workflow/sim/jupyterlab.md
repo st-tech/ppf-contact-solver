@@ -54,7 +54,7 @@ set **Port** to the local port.
 
 ### A Connection and a Running Server
 
-Press **Connect**, then **Start Server on Remote** (see
+Press **Connect**, then **Start Server** (see
 [Connections](../../connections/index.md)). The notebook starts the solver
 itself.
 
@@ -203,8 +203,8 @@ Animation**.
 To change the scene or parameters:
 
 1. Fetch any frames you want first. **Transfer** removes host frames and states;
-   after **Update Params on Remote**, the attach cell does.
-2. In Blender, edit, then press **Transfer** or **Update Params on Remote** (see
+   after **Update Params**, the attach cell does.
+2. In Blender, edit, then press **Transfer** or **Update Params** (see
    [Update Params vs Transfer](simulating.md#update-params-vs-transfer)).
 3. Re-run the attach cell.
 
@@ -212,7 +212,7 @@ To change the scene or parameters:
 
 1. Open the `.blend` you transferred from.
 2. Press **Connect** with the same solver host and **Project Name**, then **Start
-   Server on Remote** if needed. A `Reconcile: previous session ... differs` line
+   Server** if needed. A `Reconcile: previous session ... differs` line
    is harmless (see [Sessions and Recovery](simulating.md#sessions-and-recovery)).
 3. Press **Fetch All Animation**, grayed out while the solver runs.
 4. Scrub to check. Optionally **Bake Animation**
@@ -236,7 +236,7 @@ stepping a run frame by frame there).
 
 ## Tips
 
-- **Transfer again after scene changes**, or **Update Params on Remote** for
+- **Transfer again after scene changes**, or **Update Params** for
   parameters only. Re-export only for a new **Project Name**.
 - **Delete to tidy up** `blender-export/`.
 - **If Open URL goes to the wrong port**, change **Port**.

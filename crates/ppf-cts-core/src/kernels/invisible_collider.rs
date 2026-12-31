@@ -18,14 +18,29 @@
 
 use rayon::prelude::*;
 
+/// True when a gap of `gap` is zero to the solver.
+///
+/// The barrier of a static wall or sphere divides by the squared gap in single
+/// precision, so a gap whose square is not a normal `f32` leaves the first
+/// assembly not a number. No margin is added: any gap the solver can resolve
+/// solves, and refusing it would refuse a scene that runs.
+fn is_no_gap(gap: f32) -> bool {
+    !(gap * gap).is_normal()
+}
+
+/// `point - origin` as the solver holds it, in single precision.
+fn single_offset(point: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|k| point[k] as f32 - origin[k] as f32)
+}
+
 /// Scan vertices against a wall plane.
 ///
 /// `vertices_flat` is the row-major (N, 3) buffer; `is_pinned` is a
 /// length-N bool slice. `wall_normal_unit` must already be unit-length;
 /// the caller normalizes.
 ///
-/// Returns `(vertex_index, signed_distance)` for every vertex on the
-/// wrong side of the plane (signed dist < 0), in vertex-index order.
+/// Returns `(vertex_index, signed_distance)` for every vertex on the plane or
+/// on the wrong side of it (see [`is_no_gap`]), in vertex-index order.
 pub fn check_wall_violations(
     vertices_flat: &[f64],
     is_pinned: &[bool],
@@ -48,7 +63,16 @@ pub fn check_wall_violations(
             let signed = dx * wall_normal_unit[0]
                 + dy * wall_normal_unit[1]
                 + dz * wall_normal_unit[2];
-            if signed < 0.0 {
+            let e = single_offset(
+                [
+                    vertices_flat[3 * i],
+                    vertices_flat[3 * i + 1],
+                    vertices_flat[3 * i + 2],
+                ],
+                wall_pos,
+            );
+            let gap: f32 = (0..3).map(|k| e[k] * wall_normal_unit[k] as f32).sum();
+            if signed < 0.0 || is_no_gap(gap) {
                 Some((i, signed))
             } else {
                 None
@@ -82,8 +106,6 @@ pub fn check_sphere_violations(
     debug_assert_eq!(vertices_flat.len(), n_verts * 3, "vertices_flat must be (N, 3)");
     debug_assert_eq!(is_pinned.len(), n_verts, "is_pinned must be length N");
 
-    let radius_sq = sphere_radius * sphere_radius;
-
     (0..n_verts)
         .into_par_iter()
         .filter_map(|i| {
@@ -106,11 +128,15 @@ pub fn check_sphere_violations(
             let dz = vz - sphere_center[2];
             let dist_sq = dx * dx + dy * dy + dz * dz;
 
-            let violates = if is_inverted {
-                dist_sq > radius_sq
-            } else {
-                dist_sq < radius_sq
-            };
+            let e = single_offset([vx, vy, vz], [sphere_center[0], cy, sphere_center[2]]);
+            let dist = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+            let no_gap = is_no_gap(dist - sphere_radius as f32);
+            let violates = no_gap
+                || if is_inverted {
+                    dist_sq > sphere_radius * sphere_radius
+                } else {
+                    dist_sq < sphere_radius * sphere_radius
+                };
             if !violates {
                 return None;
             }
@@ -230,6 +256,36 @@ mod tests {
     }
 
     #[test]
+    fn touching_a_static_collider_is_a_violation() {
+        let pinned = vec![false];
+        let wall = |y: f64, ground: f64| {
+            check_wall_violations(
+                &flat(&[[0.0, y, 0.0]]),
+                &pinned,
+                [0.0, ground, 0.0],
+                [0.0, 1.0, 0.0],
+            )
+            .len()
+        };
+        assert_eq!(wall(0.0, 0.0), 1, "on the plane");
+        assert_eq!(wall(1.0 + 1e-9, 1.0), 1, "on it once rounded to f32");
+        assert_eq!(wall(1e-9, 0.0), 0, "a gap f32 resolves");
+        assert_eq!(wall(100.0 + 2e-5, 100.0), 0, "a gap f32 resolves far out");
+        assert_eq!(wall(1e-25, 0.0), 1, "its square is zero in f32");
+        for inverted in [false, true] {
+            let sphere = |y: f64| {
+                let v = flat(&[[0.0, y, 0.0]]);
+                check_sphere_violations(&v, &pinned, [0.0; 3], 0.5, inverted, false).len()
+            };
+            let side = if inverted { -1.0 } else { 1.0 };
+            assert_eq!(sphere(0.5), 1, "on the sphere");
+            assert_eq!(sphere(0.5 + side * 1e-9), 1, "on it once rounded to f32");
+            assert_eq!(sphere(0.5 + side * 1e-7), 0, "a gap f32 resolves");
+            assert_eq!(sphere(0.5 + side * 1e-5), 0);
+        }
+    }
+
+    #[test]
     fn wall_skips_pinned() {
         let v = flat(&[[0.0, -1.0, 0.0]]);
         let pinned = vec![true];
@@ -297,7 +353,8 @@ mod tests {
 
     #[test]
     fn walls_batch_emits_per_wall_grouped_rows() {
-        let v = flat(&[[0.0, -1.0, 0.0], [0.0, 0.5, 0.0]]);
+        // Both clear of the second wall, whose normal is +X.
+        let v = flat(&[[1.0, -1.0, 0.0], [1.0, 0.5, 0.0]]);
         let pinned = vec![false; 2];
         let walls = vec![
             WallDesc {
@@ -340,17 +397,6 @@ mod tests {
             format_sphere_mode_tag(true, true),
             " (inverted, hemisphere)"
         );
-    }
-
-    #[test]
-    fn wall_on_plane_is_not_violation() {
-        // Vertex exactly on the wall plane has signed distance 0.
-        // The kernel reports violations strictly below (signed < 0).
-        let v = flat(&[[0.0, 0.0, 0.0]]);
-        let pinned = vec![false];
-        let out =
-            check_wall_violations(&v, &pinned, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        assert!(out.is_empty(), "vertex on the plane is not a violation");
     }
 
     #[test]

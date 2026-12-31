@@ -663,25 +663,33 @@ def win_native_gpu_builds(root):
     return gpu_builds(root, _WIN_DEVICE_SUBDIRS, "ppf-cts-server.exe")
 
 
-def native_device_choice_open(have, selected) -> bool:
-    """Whether a local native root's GPU/CPU selector accepts a change.
+def native_device_button_open(have, selected, device) -> bool:
+    """Whether *device*'s button of the GPU/CPU selector accepts a click.
 
     *have* maps DEVICE_GPU and DEVICE_CPU to whether the root holds that build,
     and *selected* is the current Compute Device.
 
-    OPEN when the root holds both builds, the one case with a choice to make.
-    Also OPEN while the selection names a build the root does not hold. The
-    property defaults to GPU, so a folder with only the CPU build (the Windows
-    ARM64 distribution, or a tree built only with ``--features cpu``) would
-    otherwise lock the selector on a device Connect can only refuse. CLOSED
-    when the selection is the one build present, so it cannot be moved onto
-    something that is not there.
+    A device the root holds is OPEN, so a selection naming the absent build can
+    always be moved onto the present one: the property defaults to GPU, and a
+    folder with only the CPU build (the Windows ARM64 distribution, or a tree
+    built only with ``--features cpu``) would otherwise be stuck on a device
+    Connect can only refuse. A device the root lacks is CLOSED, unless the root
+    holds neither, where the path is what is wrong.
+
+    THE SELECTED BUTTON IS ALWAYS OPEN. Blender holds the button just clicked as
+    the region's active one, and a draw that disables it leaves every button of
+    the sidebar deaf to hover and clicks until the sidebar is closed. So the
+    selector never closes under the click that chose the only build.
 
     It never changes the selection. Which build runs is the artist's choice,
     and Connect refuses a device the root does not hold by name
     (``_absent_device_message``), never by running the other build.
     """
-    return all(have.values()) or not have.get(selected, False)
+    return (
+        device == selected
+        or have[device]
+        or not any(have.values())
+    )
 
 
 def _absent_device_message(root, device, resolver):
@@ -1116,7 +1124,7 @@ def native_gpu_backend_choice_open(builds, selected) -> bool:
     not hold, so a `.blend` carrying ROCm cannot lock the selector on a folder
     that has only CUDA. CLOSED otherwise, so it cannot be moved onto something
     that is not there. It never changes the selection, exactly as
-    `native_device_choice_open` does not.
+    `native_device_button_open` does not.
     """
     named = [name for name in builds if name]
     if len(named) > 1:

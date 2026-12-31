@@ -91,6 +91,7 @@ MATERIAL_CLIPBOARD_EXCLUDE = frozenset({
 # PinOperation ``show_*`` flags are viewport-only preview toggles; the
 # remaining fields are the operation's semantic payload.
 PIN_OP_CLIPBOARD_EXCLUDE = frozenset({
+    "from_graph",
     "show_overlay",
     "show_vertex_spin",
     "show_max_towards_spin",

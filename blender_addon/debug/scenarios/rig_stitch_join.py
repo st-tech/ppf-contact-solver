@@ -14,7 +14,7 @@
 #   joins, joins_in_one_object
 #         the frames up to the join are those of the run that only sews; after it
 #         the seam's two vertices are one, and every frame keeps its vertices.
-#   goes_on
+#   moves_on
 #         the cloth moves on at the join as before it: no frame jumps.
 #   open_stitch_stays
 #         a stitch held open joins nothing, and the ones beside it do.
@@ -159,7 +159,7 @@ record("joins", same < 1e-5 and g[23] > 5e-4 and max(g[25:]) == 0.0 and {len(p) 
        and report(x) == (M, M, []),
        before=g[23], after=max(g[25:]), apart=float(same))
 # Half the seam's gap is what closing it moves a vertex by.
-record("goes_on", step(P, 25) < step(sewn, 25) + 0.75 * g[23], moved=step(P, 25), sewn=step(sewn, 25))
+record("moves_on", step(P, 25) < step(sewn, 25) + 0.75 * g[23], moved=step(P, 25), sewn=step(sewn, 25))
 
 x, P, m = solve("own", "join", one=True)
 g = gap(P, m["both"][last], m["both"][len(A) + np.array(first)])

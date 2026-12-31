@@ -148,6 +148,9 @@ _DAMPING = float(np.sqrt(np.finfo(np.float32).eps))
 # crossing behind.
 _MAX_STEP = 0.5
 
+# Rays cast through an object between two yields: about 20 ms.
+_RAYS = 4096
+
 
 @dataclass
 class Body:
@@ -176,7 +179,7 @@ class Body:
     movable: bool = True
     offset: float = 0.0
     clearance: float = 0.0
-    # Derived by `_prepare`.
+    # Derived by `_prepare_steps`.
     centroid: np.ndarray = field(default=None, repr=False)
     spread: float = 0.0
     reach: float = 0.0
@@ -234,7 +237,7 @@ def signed_volume(vert: np.ndarray, tri: np.ndarray) -> float:
     return float(np.einsum("ij,ij->i", a, np.cross(e1, e2)).sum() / 6.0)
 
 
-def _prepare(body: Body) -> None:
+def _prepare_steps(body: Body):
     body.vert = np.ascontiguousarray(body.vert, dtype=np.float64)
     body.tri = np.ascontiguousarray(body.tri, dtype=np.int64)
     body.centroid = body.vert.mean(axis=0)
@@ -298,16 +301,20 @@ def _prepare(body: Body) -> None:
     ends = np.concatenate(
         [body.tri[:, [0, 1]], body.tri[:, [1, 2]], body.tri[:, [2, 0]]]
     )
-    body.edges = np.unique(np.sort(ends, axis=1), axis=0)
-    body.thickness = _thickness(body, normal)
+    from .numpy_mesh_utils import unique_pairs
+
+    body.edges = unique_pairs(np.sort(ends, axis=1))
+    yield
+    body.thickness = yield from _thickness_steps(body, normal)
     body.rotation = np.eye(3)
     body.translation = np.zeros(3)
     body.stale = True
     body.displaced = False
 
 
-def _thickness(body: Body, normal: np.ndarray) -> float:
-    """The shortest way through ``body``, along any vertex's inward normal.
+def _thickness_steps(body: Body, normal: np.ndarray):
+    """The shortest way through ``body``, along any vertex's inward normal,
+    a generator that yields after each `_RAYS` vertices.
 
     The ray starts a little inside, so it does not stop on the triangles
     around its own vertex: as far in as the tree resolves positions there.
@@ -320,7 +327,9 @@ def _thickness(body: Body, normal: np.ndarray) -> float:
     start = _CLEARANCE_FLOOR * _TREE_EPS * max(float(np.abs(body.vert).max()), 1.0)
     inward = -body.outward * normal
     thinnest = float("inf")
-    for v, d in zip(body.vert, inward, strict=True):
+    for k, (v, d) in enumerate(zip(body.vert, inward, strict=True)):
+        if k % _RAYS == 0:
+            yield
         if not np.any(d):
             continue
         location, _n, _index, distance = tree.ray_cast(
@@ -331,8 +340,9 @@ def _thickness(body: Body, normal: np.ndarray) -> float:
     return thinnest
 
 
-def _refresh(body: Body) -> None:
-    """Rebuild a moved object's world positions, box and tree."""
+def _refresh_steps(body: Body):
+    """Rebuild a moved object's world positions, box and tree. Yields between
+    its two trees."""
     from mathutils.bvhtree import BVHTree  # pyright: ignore
 
     body.current = (
@@ -345,6 +355,7 @@ def _refresh(body: Body) -> None:
     body.tree = BVHTree.FromPolygons(
         body.current.tolist(), body.tri.tolist(), all_triangles=True
     )
+    yield
     body.true_tree, body.true_lower, body.true_upper = _true_surface(
         body, body.rotation, body.translation
     )
@@ -986,7 +997,7 @@ def resolve_steps(bodies: list[Body], *, max_iterations: int, progress=None):
         left = sum(
             1 for a, b in outcome["remaining_pairs"] if a in movable or b in movable
         )
-        # `_prepare` raised every margin to what the tree resolves; below
+        # `_prepare_steps` raised every margin to what the tree resolves; below
         # that a halving asks for nothing new.
         floor = all(body.margin > body.clearance for body in bodies)
         return outcome, left, floor
@@ -1025,7 +1036,7 @@ def _relax_steps(bodies: list[Body], *, max_iterations: int, progress=None):
     """One run of `resolve` at the clearances the bodies carry, a generator
     that yields between units of work (see `resolve_steps`)."""
     for body in bodies:
-        _prepare(body)
+        yield from _prepare_steps(body)
         yield
     crossing: dict[tuple[int, int], tuple] = {}
     checked: set[tuple[int, int]] = set()
@@ -1034,7 +1045,7 @@ def _relax_steps(bodies: list[Body], *, max_iterations: int, progress=None):
     while True:
         moved_now = {k for k, b in enumerate(bodies) if b.stale}
         for k in moved_now:
-            _refresh(bodies[k])
+            yield from _refresh_steps(bodies[k])
             yield
         candidates = _box_pairs(bodies)
         candidate_set = set(candidates)
@@ -1078,7 +1089,7 @@ def _relax_steps(bodies: list[Body], *, max_iterations: int, progress=None):
             if not (bodies[i].movable or bodies[j].movable):
                 continue
             # Half the pair's clearance, on top of what separates the swollen
-            # surfaces: see `_prepare`.
+            # surfaces: see `_prepare_steps`.
             clearance = 0.25 * (bodies[i].margin + bodies[j].margin)
             # A contact opened to within half of that is opened: the swollen
             # surfaces then clear each other.

@@ -258,7 +258,7 @@ const HEAVY: f32 = 1.0e6;
 fn felt(cell: f32, thick: f32, wind: f32, slant: f32) -> [f64; 2] {
     let half = 0.15;
     let way = [slant.cos(), slant.sin(), 0.0];
-    let line = 1300.0 * 0.785398 * thick * thick;
+    let line = 1300.0 * std::f32::consts::FRAC_PI_4 * thick * thick;
     let scene = Scene {
         cell, wind: [wind, 0.0, 0.0], thick, line, half: 0.64, finest: true, ..Default::default()
     };
@@ -744,7 +744,7 @@ fn fur_on_a_sloped_plate_drags_as_on_a_straight_one() {
     };
     for line in [LINE, 20.0 * LINE] {
         let straight = run(0.0, line);
-        for angle in [0.2, 0.4636, 0.7854] {
+        for angle in [0.2, 0.4636, std::f32::consts::FRAC_PI_4] {
             let sloped = run(angle, line);
             println!(
                 "  measured fur of {} hairs at slope {angle}: {:.3} m/s along, {:.3} off the plate; straight {:.3}, {:.3}",

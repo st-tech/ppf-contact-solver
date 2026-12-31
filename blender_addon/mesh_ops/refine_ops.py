@@ -8,7 +8,7 @@
 # the run, gives the object a new mesh with all that the first, coarse one held,
 # and puts that one back. Every refined mesh is made from the coarse one, so
 # triangles a later run has no need of are not kept. The buttons, the MCP tools and the Python API all
-# end in ``refine_steps`` and ``restore_coarse``.
+# end in ``refine_steps`` and ``restore_steps``.
 #
 # Everything is worked out and refused before anything is written.
 
@@ -35,7 +35,7 @@ from ..core.pin_keys import keyed_vertex_indices
 from ..core.selection import selected_objects
 from ..core.stepped import drain, in_thread
 from ..core.stepped_op import SteppedOperator
-from ..core.uuid_registry import get_object_by_uuid, get_object_uuid
+from ..core.uuid_registry import get_object_by_uuid, get_object_uuid, index_memo, object_index
 from ..i18n.text import iface_
 from ..models import refined_mesh
 from ..models.groups import (
@@ -90,19 +90,48 @@ _PER_VERTEX = frozenset({"MULTIRES", "MESH_SEQUENCE_CACHE", "SKIN"})
 def shells(scene) -> list:
     """``(group, assigned, object)`` of every mesh the active Shell groups send."""
     out = []
-    for group in iterate_active_object_groups(scene):
-        if group.object_type != "SHELL":
-            continue
-        for assigned in group.assigned_objects:
-            obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
-            if obj is not None and obj.type == "MESH":
-                out.append((group, assigned, obj))
+    # One walk of the file for all of them: the Solver panel asks on every
+    # redraw, and a lookup by name each took 80 ms for 2000 shells.
+    with object_index():
+        for group in iterate_active_object_groups(scene):
+            if group.object_type != "SHELL":
+                continue
+            for assigned in group.assigned_objects:
+                obj = get_object_by_uuid(assigned.uuid) if assigned.included else None
+                if obj is not None and obj.type == "MESH":
+                    out.append((group, assigned, obj))
     return out
+
+
+def drawn_shells(scene) -> list:
+    """:func:`shells`, read once in a panel draw."""
+    return index_memo(("drawn shells", scene.session_uid), lambda: shells(scene))
+
+
+def drawn_shell_row(scene, obj):
+    """``(group, assigned)`` of *obj*'s first place in :func:`shells`, or None.
+    The list of the passes asks for every row it draws."""
+    def build():
+        found = {}
+        for group, assigned, shell in drawn_shells(scene):
+            found.setdefault(shell, (group, assigned))
+        return found
+
+    return index_memo(("drawn shell rows", scene.session_uid), build).get(obj)
 
 
 def wanted(scene) -> list:
     """The shells the passes refine: those with Refine in Passes on."""
-    return [obj for _, assigned, obj in shells(scene) if assigned.refine_in_passes]
+    return _refine_in_passes(shells(scene))
+
+
+def drawn_wanted(scene) -> list:
+    """:func:`wanted`, from what a panel draw has read already."""
+    return _refine_in_passes(drawn_shells(scene))
+
+
+def _refine_in_passes(found) -> list:
+    return [obj for _, assigned, obj in found if assigned.refine_in_passes]
 
 
 def chosen(context) -> list:
@@ -637,13 +666,20 @@ def _plain_mesh(points, tri, loose):
     return made
 
 
-def _weights(piece, mesh, pinned):
-    """``[{group: weight}]`` of every vertex. A pin holds every member of its
-    group, so an added vertex joins one only between members."""
-    own = [{g.group: g.weight for g in v.groups} for v in piece.mesh.vertices]
+def _weights_steps(piece, mesh, pinned):
+    """``[{group: weight}]`` of every vertex, as steps. A pin holds every member
+    of its group, so an added vertex joins one only between members."""
+    own = []
+    for first in range(0, len(piece.mesh.vertices), _VERTICES):
+        yield
+        # Taken anew each step: a script may replace the array in between.
+        own += [{g.group: g.weight for g in v.groups}
+                for v in piece.mesh.vertices[first:first + _VERTICES]]
     out = list(own)
     start = mesh.source_count
     for parents, weights in zip(mesh.parent[start:].tolist(), mesh.weight[start:].tolist()):
+        if not len(out) % _VERTICES:
+            yield
         among = [(own[p], w) for p, w in zip(parents, weights) if w != 0.0]
         row: dict = {}
         for groups, w in among:
@@ -665,9 +701,19 @@ def _write_attribute(mesh, name, kind, domain, values):
     held.data.foreach_set(field, np.ascontiguousarray(values, dtype=dtype).ravel())
 
 
-def _refined_datablock(scene, piece, mesh, sewing):
+#: Vertices whose weights are read or written in one step.
+_VERTICES = 2048
+
+
+def _undone(job) -> bool:
+    """Whether an undo or a file load ended the run: the meshes it was making
+    went with it, and to touch them raises."""
+    return job is not None and job.stale
+
+
+def _refined_datablock_steps(scene, piece, mesh, sewing, job=None):
     """A new mesh datablock for *piece*, refined as *mesh* says, with all the
-    old one holds. *sewing*: the sewing edges to add."""
+    old one holds, as steps. *sewing*: the sewing edges to add."""
     old = piece.mesh
     points = np.empty(3 * piece.count, dtype=np.float32)
     old.vertices.foreach_get("co", points)
@@ -680,25 +726,34 @@ def _refined_datablock(scene, piece, mesh, sewing):
     try:
         bm = bmesh.new()
         try:
+            yield
             bm.from_mesh(plain)
             if piece.group:
                 layer = bm.verts.layers.deform.verify()
-                for vertex, row in zip(bm.verts, _weights(piece, mesh, pinned)):
+                rows = yield from _weights_steps(piece, mesh, pinned)
+                for k, (vertex, row) in enumerate(zip(bm.verts, rows)):
+                    if not k % _VERTICES:
+                        yield
                     if row:
                         held = vertex[layer]
                         for group, value in row.items():
                             held[group] = value
+            yield
             bm.to_mesh(new)
         finally:
             bm.free()
-            bpy.data.meshes.remove(plain)
+            if not _undone(job):
+                bpy.data.meshes.remove(plain)
+        yield
         _carry_attributes(piece, mesh, new)
+        yield
         _carry_shape_keys(piece, mesh, new)
         _carry_normals(piece, mesh, new)
         new.update()
         return new
     except BaseException:
-        bpy.data.meshes.remove(new)
+        if not _undone(job):
+            bpy.data.meshes.remove(new)
         raise
 
 
@@ -842,11 +897,13 @@ def refine_steps(context, objects, max_increase=MAX_INCREASE, job=None):
                 job.progress = 0.7 + 0.25 * k / len(pieces)
             yield
             part = parts[piece]
-            made.append(_refined_datablock(
-                scene, piece, part, sewing.get(piece, np.empty((0, 2), dtype=np.int64))))
+            made.append((yield from _refined_datablock_steps(
+                scene, piece, part, sewing.get(piece, np.empty((0, 2), dtype=np.int64)), job)))
+            yield
             made[-1][refined_mesh.HISTORY] = carry.packed(
                 part.face_source, part.corner_weight.mean(axis=1),
                 carry.runs_on_piece(runs, (piece.first, piece.first + len(piece.tri))))
+            yield
             made[-1][refined_mesh.UNRESOLVED] = unresolved
             made[-1][refined_mesh.SHAPE] = shape_of(made[-1])
         yield
@@ -854,24 +911,29 @@ def refine_steps(context, objects, max_increase=MAX_INCREASE, job=None):
         swap = [(piece.obj, new, piece.mesh) for piece, new in zip(pieces, made)]
         if any(len(piece.now.vertices) != piece.ran or piece.obj.data != piece.now for piece in pieces):
             raise ValueError(iface_("A mesh changed while it was being refined"))
-        _give_meshes(context, swap, stored, job)
+        # In one step: Esc before it leaves the animation whole.
+        drain(_give_meshes(context, swap, stored, job))
     except BaseException:
+        if _undone(job):
+            raise
         used = {obj.data for obj in objects}
         for new in made:
             if new not in used:
                 bpy.data.meshes.remove(new)
         raise
-    return done, finished_ops.follow_meshes(scene, objects)
+    return done, (yield from finished_ops.follow_meshes_steps(scene, objects, job))
 
 
 def _give_meshes(context, swap, stored, job=None):
     """Give each object of *swap* ``(object, mesh, coarse mesh or None)`` its
     mesh and each pair of *stored* its record, and clear the animation, which
-    fits the old meshes. What fails on the way is put back."""
-    from ..core.animation import clear_animation_data
+    fits the old meshes, an object a step. What fails on the way is put back.
+    The meshes change in the last step, together."""
+    from ..core.animation import clear_animation_steps
 
     # First, as this is what the file system can refuse.
-    clear_animation_data(context)
+    yield from clear_animation_steps(context, job=job)
+    yield
     scene = context.scene
     if job is not None:
         job.wrote = True
@@ -905,10 +967,10 @@ def _give_meshes(context, swap, stored, job=None):
 # --------------------------------------------------------------------------
 
 
-def restore_coarse(context, objects) -> list:
-    """Put the coarse meshes of *objects* back. What was changed on the refined
-    ones is lost with them. Returns the objects, and what is wrong with their
-    finished views. Raises ValueError, writing nothing."""
+def restore_steps(context, objects, job=None):
+    """Put the coarse meshes of *objects* back, as steps. What was changed on
+    the refined ones is lost with them. Returns the objects, and what is wrong
+    with their finished views. Raises ValueError, writing nothing."""
     scene = context.scene
     objects = refined(objects)
     if not objects:
@@ -935,8 +997,16 @@ def restore_coarse(context, objects) -> list:
     # must not end with one mesh.
     swap = [(obj, coarse.copy() if coarse.users - coarse.use_fake_user > 1 else coarse, None)
             for obj, coarse in ((obj, obj.ppf_refined.coarse) for obj in objects)]
-    _give_meshes(context, swap, stored)
-    return objects, finished_ops.follow_meshes(scene, objects)
+    copies = [mesh for obj, mesh, _none in swap if mesh != obj.ppf_refined.coarse]
+    try:
+        yield from _give_meshes(context, swap, stored, job)
+    except BaseException:
+        if not _undone(job):
+            for mesh in copies:
+                if not mesh.users:
+                    bpy.data.meshes.remove(mesh)
+        raise
+    return objects, (yield from finished_ops.follow_meshes_steps(scene, objects, job))
 
 
 # --------------------------------------------------------------------------
@@ -998,7 +1068,7 @@ class OBJECT_OT_RefineShells(SteppedOperator, Operator):
 # [node] action.restore_original_meshes
 # [feature] op:object.restore_original_meshes
 @refuse_when_unavailable
-class OBJECT_OT_RestoreOriginalMeshes(Operator):
+class OBJECT_OT_RestoreOriginalMeshes(SteppedOperator, Operator):
     """Put back the mesh from before the passes, for every refined object. Edits made to the refined mesh are lost"""
 
     bl_idname = "object.restore_original_meshes"
@@ -1023,14 +1093,17 @@ class OBJECT_OT_RestoreOriginalMeshes(Operator):
         return not reason
 
     def invoke(self, context, event):
+        self._from_ui = True
         return _confirm_edits(self, context, event, self._objects(context))
 
-    def execute(self, context):
+    def steps(self, context, job):
         try:
-            done, problems = restore_coarse(context, self._objects(context))
+            done, problems = yield from restore_steps(context, self._objects(context), job)
         except ValueError as exc:
-            self.report({"ERROR"}, str(exc))
+            told(self).report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        # The timeline was playing the animation that is gone.
+        self._played = False
         # [feature] msg:OBJECT_OT_RestoreOriginalMeshes.restored_the_original_mesh_of
         self.report({"INFO"}, iface_("Restored the original mesh of {objects}").format(
             objects=", ".join(obj.name for obj in done)))

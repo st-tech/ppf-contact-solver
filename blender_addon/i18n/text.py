@@ -40,6 +40,12 @@ def _english_now() -> bool:
     return getattr(_local, "depth", 0) > 0
 
 
+def reads_english() -> bool:
+    """Whether what this thread writes now is for a tool call, which reads
+    English."""
+    return _english_now()
+
+
 class english_mode:
     """While entered, messages formatted on this thread format as English.
 

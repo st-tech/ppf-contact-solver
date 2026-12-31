@@ -379,7 +379,7 @@ try:
     # ---- G: a legacy entry's first keyframe is the starting frame ----------
     overlay_mod = __import__(pkg + ".ui.dynamics.overlay_geometry.colliders",
                              fromlist=["_resolve_scene_dyn_params"])
-    migrate_mod = __import__(pkg + ".core.migrate_dyn_params",
+    migrate_mod = __import__(pkg + ".core.compat.scene_dyn_params",
                              fromlist=["convert_legacy_dyn_params"])
     utils_mod = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
     state.use_scene_frame_start = False

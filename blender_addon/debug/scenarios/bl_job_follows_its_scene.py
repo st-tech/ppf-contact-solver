@@ -140,7 +140,8 @@ try:
     # B. a pin capture
     ok, err = pc.start_capture_for_pins(ctx, [(gi, 0)])
     try:
-        more = pc._tick_job(ctx, budget_ms=1)
+        # The vertices of the pin are read first, then the frames.
+        more = pc._tick_job(ctx, budget_ms=1) and pc._tick_job(ctx, budget_ms=1)
         stepped = scene.frame_current
         with other_active():
             more_later, aborted, error = pc.advance_pin_capture(ctx)

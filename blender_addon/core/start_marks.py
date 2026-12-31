@@ -73,7 +73,9 @@ def put(scene, frame: int, signatures: dict, counts: dict, records: list, ease=(
     global _marks
     _marks = {"scene": scene.session_uid, "frame": frame, "signatures": signatures,
               "counts": counts, "records": records, "ease": tuple(ease),
-              "squeezed": tuple(squeezed), "picks": tuple(picks), "epoch": None}
+              "squeezed": tuple(squeezed), "picks": tuple(picks), "epoch": None,
+              # Per object, what Blender had reported of it when last compared.
+              "compared": {}}
     redraw()
 
 
@@ -115,13 +117,34 @@ def _still_holds(epoch: int) -> bool:
     frame: elsewhere an animated object differs without having changed."""
     global _marks
     if _marks["epoch"] != epoch:
+        from ..ui.dynamics.overlay_geometry.pins import reported_updates
+
+        # Every update of any object asks this at the next redraw, so a drag at
+        # each step: only the objects Blender reported since are read again.
+        # One lookup by name walks the file's objects.
+        named: dict = {}
+        for obj in bpy.data.objects:
+            named.setdefault(obj.name, obj)
+        compared = _marks["compared"]
         for name, was in _marks["signatures"].items():
-            obj = bpy.data.objects.get(name)
+            obj = named.get(name)
+            if obj is not None:
+                updates = reported_updates(obj)
+                if updates is not None and compared.get(name) == updates:
+                    continue
             if obj is None or obj.type not in ("MESH", "CURVE", "CURVES") or signature(obj) != was:
                 _marks = None
                 return False
+            compared[name] = updates
         _marks["epoch"] = epoch
     return True
+
+
+def compare_all() -> None:
+    """An undo or a redo replaced the data: the next comparison reads every
+    object, whatever was reported of it."""
+    if _marks is not None:
+        _marks["compared"].clear()
 
 
 def marked(scene, epoch: int) -> list:

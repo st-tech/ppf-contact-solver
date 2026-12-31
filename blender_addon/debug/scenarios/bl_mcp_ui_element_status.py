@@ -40,6 +40,8 @@
 #   I. ``one_element_by_name`` -- an operator is found by bl_idname as by
 #      class name, a property by its reported name, and a name nothing has is
 #      an error rather than an empty answer.
+#   J. ``described_once`` -- the properties are described once for all groups, and
+#      no value is read to look for one that another name asks for.
 
 from __future__ import annotations
 
@@ -391,6 +393,34 @@ try:
         and "no_such_element" in answers["unknown"].get("message", ""),
         {key: str(value)[:200] for key, value in answers.items()},
     )
+
+    # ----- J --------------------------------------------------------
+    handlers = __import__(pkg + ".mcp.blender_handlers", fromlist=["x"])
+    presets = __import__(pkg + ".core.material_presets", fromlist=["x"])
+    counts = {"type": 0, "preset": 0}
+
+    def noting(key, real):
+        def run(*args, **kwargs):
+            counts[key] += 1
+            return real(*args, **kwargs)
+        return run
+
+    kept = handlers._get_blender_rna_property_type, presets._holds
+    handlers._get_blender_rna_property_type = noting("type", kept[0])
+    presets._holds = noting("preset", kept[1])
+    seen_counts = []
+    for made in range(2):
+        for asked in ({}, {"element_name": "OBJECT_OT_CreateGroup"}):
+            counts.update(type=0, preset=0)
+            handlers.get_ui_element_status(asked)
+            seen_counts.append(dict(counts))
+        bpy.ops.object.create_group()
+    handlers._get_blender_rna_property_type, presets._holds = kept
+    few, few_one, more, more_one = seen_counts
+    mcp_check(
+        result, "J_described_once",
+        few["type"] > 0 and few["preset"] > 0 and more["type"] == few["type"]
+        and few_one["preset"] == more_one["preset"] == 0, seen_counts)
 
     mcp_mod.stop_mcp_server()
 

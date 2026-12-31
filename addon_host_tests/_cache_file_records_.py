@@ -43,6 +43,8 @@ OTHER_FILES = {
 # Migrate PC2 Cache, which must move cache files through core.pc2 only.
 OTHER_FUNCTIONS = {
     ("ui/solver.py", "_remove_made"): "removes the copies a failed migration made",
+    ("core/encoder/mesh.py", "_evaluated_objects"): "unlinks an object from "
+                                                    "a collection, not a file",
 }
 
 # Functions of core/pc2.py that remove or move a file, and why each is
@@ -56,6 +58,9 @@ PC2_FUNCTIONS = {
     "reconcile_caches_after_step": "moves a pin capture back after a noted move",
     "migrate_pc2_on_save": "the first Save notes the mesh modifier's file; "
                            "captures are found by key, never by path",
+    "commit": "puts a staged capture in the place of the earlier one, under "
+              "the same name",
+    "discard": "removes a staged capture that never became the cache",
     "migrate_pin_deform": "captures are found by key, never by path",
 }
 

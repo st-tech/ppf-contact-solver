@@ -256,7 +256,7 @@ Fields and the script push every simulated group by default. To limit one:
 
 <!-- [feature] op:scene.force_field_choose_groups -->
 1. Untick **Apply to All Groups**. On a never-limited field, this is the
-   **Choose Groups** button. <!-- [feature] prop:State.force_field_script_all --> <!-- [feature] prop:ForceFieldTarget.apply_all --> <!-- [feature] list:SCENE_UL_ForceFieldGroups -->
+   **Choose Groups** button. <!-- [feature] prop:State.force_field_script_all --> <!-- [feature] prop:ForceFieldTarget.apply_all --> <!-- [feature] list:SCENE_UL_ForceFieldGroups --> <!-- [feature] prop:ForceFieldTarget.groups_index --> <!-- [feature] prop:State.force_field_script_groups_index -->
 2. Click **+** (**Add Group**) for each group. <!-- [feature] op:scene.force_field_add_group -->
 3. To drop one, select it and click **-** (**Remove Group**). <!-- [feature] op:scene.force_field_remove_group -->
 

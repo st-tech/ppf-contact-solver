@@ -16,6 +16,7 @@ from ..state import (
     find_available_group_slot,
     iterate_active_object_groups,
 )
+from .removed_pins import OBJECT_OT_DismissRemovedPins
 from .utils import (
     dialog_target_changed,
     group_key_refusal,
@@ -374,6 +375,9 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
         # selected object, on the first one that gets that far.
         other_members = None
         selected = list(selected_objects(context))
+        # Cameras, lights and empties swept up beside meshes are left out in
+        # silence; said when the click added nothing.
+        not_meshes = []
         # Each object is assigned whole in one step, so a canceled run leaves
         # the ones before it in the group and the rest as they were.
         try:
@@ -391,7 +395,17 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                         iface_("Object '{name}' is library-linked and cannot be assigned").format(name=obj.name),
                     )
                     continue
-                if not is_acceptable or obj_uid in existing_uuids:
+                if not is_acceptable:
+                    if obj.type in ("CURVE", "CURVES"):
+                        # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_was_not_added_curves_go
+                        told(self).report(
+                            {"WARNING"},
+                            iface_("Object '{name}' was not added: curves go in a Rod group").format(name=obj.name),
+                        )
+                    else:
+                        not_meshes.append(obj)
+                    continue
+                if obj_uid in existing_uuids:
                     continue
 
                 # A SAND group accepts ONLY a committed particle mesh (a
@@ -436,7 +450,14 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                 # The Wireframe and All Edges viewport overlays belong to
                 # the user: assignment and removal leave them as they are.
                 if obj.type == "MESH" and group.object_type == "ROD":
-                    if not any(
+                    # A Wireframe draws the edges of faces and nothing else:
+                    # on an edge mesh, the usual way to model a rope, it
+                    # leaves no vertex at all and the rod disappears, and it
+                    # hides any loose edge of a mesh that has faces too.
+                    faces_only = bool(obj.data.polygons) and not any(
+                        e.is_loose for e in obj.data.edges
+                    )
+                    if faces_only and not any(
                         m.type == "WIREFRAME" for m in obj.modifiers
                     ):
                         wire = obj.modifiers.new(name="Wireframe", type="WIREFRAME")
@@ -453,6 +474,13 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                 if group.show_overlay_color:
                     obj.color = group.color
                 job.wrote = True
+            if not job.wrote:
+                for obj in not_meshes:
+                    # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_was_not_added_it_is
+                    told(self).report(
+                        {"WARNING"},
+                        iface_("Object '{name}' was not added: it is not a mesh").format(name=obj.name),
+                    )
         finally:
             # A canceled or failed run shows what it had assigned by then.
             if not job.stale:
@@ -521,6 +549,41 @@ def remove_assigned_object(group, index: int, held=None) -> None:
     taken off it while it is still a member, and every group reference naming
     it (pins, allowance entries, merge pairs) goes with the assignment.
     """
+    obj_uuid = _take_out(group, index, held)
+    if obj_uuid:
+        cleanup_group_references_for_object(group, obj_uuid)
+    group.assigned_objects_index = index_after_removal(
+        group.assigned_objects_index, [index], len(group.assigned_objects)
+    )
+
+
+def remove_all_assigned_objects(group) -> None:
+    """:func:`remove_assigned_object` for every object of *group*, the last
+    first, with what names them dropped in one pass: dropped per object, each
+    pass walked every pin of the group. One that raises leaves the objects
+    before it out of the group, and nothing on the group naming them."""
+    from ...core.pc2 import group_pointers, uuids_held_outside
+    from ...core.uuid_registry import object_index
+
+    held = uuids_held_outside(group_pointers([group]))
+    gone, removed = set(), []
+    try:
+        with object_index():
+            while group.assigned_objects:
+                index = len(group.assigned_objects) - 1
+                gone.add(_take_out(group, index, held))
+                removed.append(index)
+    finally:
+        cleanup_group_references_for_objects(group, gone - {""})
+        group.assigned_objects_index = index_after_removal(
+            group.assigned_objects_index, removed, len(group.assigned_objects)
+        )
+
+
+def _take_out(group, index: int, held) -> str:
+    """Take the row at *index* out of *group*'s list, with the tint and the
+    playback cache of its object, and return its UUID. What else on the group
+    names it is the caller's to drop, except for a row without a UUID."""
     from ...core.pc2 import cleanup_mesh_cache
     from ...core.uuid_registry import resolve_assigned
 
@@ -539,13 +602,9 @@ def remove_assigned_object(group, index: int, held=None) -> None:
         reset_object_display(obj)
 
     group.assigned_objects.remove(index)
-    if obj_uuid:
-        cleanup_group_references_for_object(group, obj_uuid)
-    else:
+    if not obj_uuid:
         cleanup_unmigrated_references(group, obj_name)
-    group.assigned_objects_index = index_after_removal(
-        group.assigned_objects_index, [index], len(group.assigned_objects)
-    )
+    return obj_uuid
 
 
 # [node] group.objects
@@ -615,6 +674,7 @@ def _apply_cleanup():
 
     from ...mesh_ops.cleaning_ops import mesh_edit_refusal
     from .overlay import apply_object_overlays
+    from .removed_pins import note_removed_pins
 
     scene = bpy.context.scene
     if scene is None:
@@ -644,6 +704,9 @@ def _apply_cleanup():
                 if not busy:
                     indices_to_remove.append(i)
         removed = set()
+        if indices_to_remove:
+            rows = [group.assigned_objects[i] for i in indices_to_remove]
+            note_removed_pins(scene, group, {row.uuid: row.name for row in rows if row.uuid})
         for i in reversed(indices_to_remove):
             removed.add(group.assigned_objects[i].uuid)
             group.assigned_objects.remove(i)
@@ -666,11 +729,10 @@ def _apply_cleanup():
     # since a non-member and a never-tinted object are indistinguishable
     # from here.
     #
-    # A copy made with Duplicate is the one case left uncovered: it
-    # inherits the color of the member it was copied from and belongs to no
-    # group, so it keeps that color until the user changes it. That is a
-    # stale color on an object the add-on does not own, which is the side
-    # to err on.
+    # A copy made with Duplicate inherits the color of the member it was
+    # copied from and belongs to no group. It is not found by scanning here:
+    # the pass that takes the UUID it shares with the member knows it is a
+    # copy and gives it the default color (``_drop_copied_tints``).
 
     # Merge pairs are not scanned here. A pair ends with its object's
     # membership, which the loop above ends through
@@ -708,6 +770,7 @@ classes = (
     OBJECT_OT_DeleteAllGroups,
     OBJECT_OT_AddObjectsToGroup,
     OBJECT_OT_RemoveObjectFromGroup,
+    OBJECT_OT_DismissRemovedPins,
 )
 
 

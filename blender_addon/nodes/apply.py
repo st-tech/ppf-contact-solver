@@ -18,10 +18,13 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
+from types import GeneratorType
 
 import bpy  # pyright: ignore
 import numpy as np
 
+from ..models.defaults import MAX_COLLISION_WINDOWS
+from ..core.compat import seam_runs
 from ..core.direction_pairs import Resulting
 from ..core.encoder import resolve_start_frame
 from ..core.stepped import BUDGET, drain, lent, sliced
@@ -73,6 +76,15 @@ def call(tool: str, **args) -> dict:
     return result
 
 
+def settable(tool: str) -> list:
+    """The properties *tool* writes."""
+    from ..mcp.decorators import get_handler_registry
+    from ..mcp.rna_bindings import tool_bindings
+
+    func = get_handler_registry()[tool]["func"]
+    return [p.identifier for p in tool_bindings(tool, getattr(func, "_original_func", func)).values()]
+
+
 def digest(data) -> str:
     def encode(value):
         if isinstance(value, np.ndarray):
@@ -91,16 +103,22 @@ _NOT_SETTINGS = ("rna_type", "show_overlay", "preview", "show_preview", "vg_hash
                  "show_vertex_spin", "show_max_towards_spin", "show_vertex_scale", "show_max_towards_scale")
 
 
-def dump(item, names=None):
-    """A PropertyGroup's stored values, nested collections included."""
+# Set on a velocity keyframe, a static or pin operation and a collision window an
+# Apply wrote. One without it was added by hand, and Apply leaves it there.
+MARK = "from_graph"
+
+
+def dump(item, names=None, marks=False):
+    """A PropertyGroup's stored values, nested collections included. *marks*
+    keeps :data:`MARK`, for a copy that is written back."""
     out = {}
     for prop in item.bl_rna.properties:
         name = prop.identifier
-        if name in _NOT_SETTINGS or (names is not None and name not in names):
+        if name in _NOT_SETTINGS or (names is not None and name not in names) or (name == MARK and not marks):
             continue
         value = getattr(item, name)
         if prop.type == "COLLECTION":
-            out[name] = [dump(row) for row in value]
+            out[name] = [dump(row, marks=marks) for row in value]
         elif prop.type == "POINTER":
             out[name] = value.name if value is not None and hasattr(value, "name") else None
         else:
@@ -113,7 +131,7 @@ def _kept(held, names=None):
     """Put back what *held* gives, a list of items or one item's *names*, when
     the write inside is refused after it has cleared it."""
     item = held()
-    before = dump(item, names) if names is not None else [dump(row) for row in item]
+    before = dump(item, names) if names is not None else [dump(row, marks=True) for row in item]
     try:
         yield
     except GraphError:
@@ -152,11 +170,9 @@ def write_curve(scene, path: str, keys: list, first) -> None:
     inserts one key through its tool, whose checks then stand for all."""
     from ..core.utils import get_id_fcurves
 
-    owner_path, _, name = path.rpartition(".")
-    owner = scene.path_resolve(owner_path)
     for curve in [c for c in get_id_fcurves(scene) if c.data_path == path]:
         for frame in [p.co[0] for p in curve.keyframe_points]:
-            owner.keyframe_delete(data_path=name, frame=frame, index=curve.array_index if curve.array_index else -1)
+            scene.keyframe_delete(data_path=path, frame=frame, index=curve.array_index if curve.array_index else -1)
     if len(keys) == 0:
         return
     first(int(keys[0][0]), keys[0][1])
@@ -171,6 +187,8 @@ def write_curve(scene, path: str, keys: list, first) -> None:
             point.interpolation = "LINEAR"
         curve.update()
     # The field shows the value of the frame the timeline is on.
+    owner_path, _, name = path.rpartition(".")
+    owner = scene.path_resolve(owner_path)
     current = [c for c in get_id_fcurves(scene) if c.data_path == path]
     for curve in current:
         value = curve.evaluate(scene.frame_current)
@@ -196,9 +214,38 @@ def vertex_group_name(name: str) -> str:
     return name.encode()[:52].decode(errors="ignore") + " " + tail
 
 
+def _dynamic_settings(kind: str) -> list:
+    """The scene settings, as the tools call them, that the dynamic parameter
+    *kind* drives."""
+    from ..core.scene_schedule import param_props
+
+    return ["gravity" if prop == "gravity_3d" else prop for prop in param_props(kind)]
+
+
+def _map_source(parameter: str, at: int) -> str:
+    """The attribute that holds sample *at* of the map the graph writes."""
+    return f"ppf {parameter}" + (f" {at}" if at else "")
+
+
 def _prop(name: str) -> str:
     """The property of the scene setting the tools call *name*."""
     return "gravity_3d" if name == "gravity" else name
+
+
+def _by_hand(operation) -> bool:
+    """Whether a pin operation was added outside Apply. One that follows the
+    pin's keyframes or capture belongs to those."""
+    return operation.op_type != "EMBEDDED_MOVE" and not operation.from_graph
+
+
+def _same_place(kind: str, entry, values: dict) -> bool:
+    """Whether writing *values* takes *entry*'s place: an object holds one
+    velocity keyframe per frame, and a window twice is the same window."""
+    if kind == "velocity":
+        return entry.frame == values.get("frame")
+    if kind == "collision_window":
+        return (entry.frame_start, entry.frame_end) == (values.get("frame_start"), values.get("frame_end"))
+    return False
 
 
 class Planner:
@@ -215,16 +262,17 @@ class Planner:
         self.root = get_addon_data(self.scene)
         self.state = self.root.state
         self.record = json.loads(json.dumps(record or {}))
-        for key in ("groups", "scene", "colliders", "merges", "names", "seams", "tacks", "trims", "tailor", "fluid_sims"):
+        for key in ("groups", "scene", "colliders", "merges", "names", "seams", "tacks", "trims", "tailor", "fluid_sims", "made"):
             self.record.setdefault(key, {})
         self._key_by_uuid()
         self._key_targets_by_uuid()
         self.steps: list = []
         self.errors: list = []
-        self.pin_rows: dict = {}  # group key -> {(object UUID, vertex group): row}
+        self.notes: list = []  # what Apply leaves as it is, to be told
         self.uuid_of: dict = {}   # setup group key -> uuid, once it exists
         self.leaving: set = set()  # UUIDs of objects a step takes out of a group
         self.unpaired: set = set()  # record keys of pairs a step removes
+        self._fields: dict = {}   # prefixes -> the assigned object fields they name
 
     # -- Renamed objects ---------------------------------------------------------
 
@@ -314,7 +362,7 @@ class Planner:
     # -- Sections ---------------------------------------------------------------
 
     def section(self, book: dict, key: str, wanted, current, write, text: str, node: str, clear=None,
-                before=None, stale=False):
+                before=None, stale=False, adopt=None):
         """One step when *wanted* or what the scene holds differs from the record.
 
         *wanted* empty means the graph does not name it: *clear* undoes what an
@@ -340,6 +388,8 @@ class Planner:
             self.steps.append(Step(f"clear {text}", undo, node))
             return
         want = digest(wanted)
+        if self.adopting and adopt is not None and held_digest(current) is not None:
+            adopt()
         if held is not None and before is not None and held[0] == digest(before):
             held[0] = want
 
@@ -349,7 +399,7 @@ class Planner:
             return
 
         def run():
-            write()
+            yield from _parts(write())
             book[named()] = [want, digest(current())]
         if not stale and held is not None and now is not None and held == [want, now]:
             return
@@ -393,9 +443,10 @@ class Planner:
                          lambda: call("set_connection_settings", settings=values), "connection settings", "")
         self._match_groups()
         groups = self.setup.groups
-        if any(p["settings"].get("follow_surface") for g in groups for p in g["pins"]):
-            # The collider has to be in its Static group before a pin follows it.
-            groups = sorted(groups, key=lambda g: g["type"] != "STATIC")
+        # Groups take their slots in the setup's order. A pin that follows a
+        # surface waits: the collider has to be in its Static group first.
+        following = []
+        self.books: dict = {}  # setup group key -> its record sections
         sims = self.setup.scene.get("fluid_sims", [])
         self._fluid_sims(sims)  # before the groups, whose materials pick one
         #: How far the plan is, for a progress bar.
@@ -404,12 +455,21 @@ class Planner:
         done = 0
         for group in groups:
             yield
-            for _ in self._group(group):
+            late = any(p["settings"].get("follow_surface") for p in group["pins"])
+            if late:
+                following.append(group)
+            for _ in self._group(group, pins=not late):
+                done += 1
+                self.progress = min(1.0, done / total)
+                yield
+        for group in following:
+            for _ in self._pins(group, self.books[group["key"]]):
                 done += 1
                 self.progress = min(1.0, done / total)
                 yield
         self._drop_fluid_sims({s["name"] for s in sims})
         self._scene()
+        self._unread_data()
         self._refused_steps()
         return self.steps
 
@@ -546,7 +606,7 @@ class Planner:
             raise Gone("the group is gone")
         return group
 
-    def _group(self, want):
+    def _group(self, want, pins=True):
         key, node = want["key"], want["node"]
         label = f"group '{want['name']}'"
         exists = key in self.uuid_of
@@ -574,6 +634,7 @@ class Planner:
                 self.uuid_of[key] = uuid
                 self.record["groups"][uuid] = {"node": node, "sections": book}
             self.steps.append(Step(f"create {want['type']} {label}", create, node))
+        self.books[key] = book
         held = set()
         if exists:
             from ..core.uuid_registry import get_object_by_uuid
@@ -597,7 +658,8 @@ class Planner:
             self._object(want, book, row)
             yield
         self._allowances(want, book, label)
-        yield from self._pins(want, book)
+        if pins:
+            yield from self._pins(want, book)
         self._maps(want, book, label)
         self._keys(want, book, label)
 
@@ -777,30 +839,74 @@ class Planner:
         def of(kind):
             return lambda: f"{kind}|{self._uuid(name)}"
 
-        def rows(kind, attribute, clear, add, text):
+        def rows(kind, attribute, remove, add, text):
             wanted = by_kind.get(kind, [])
 
+            def entries():
+                return getattr(self._assigned(key, name), attribute)
+
+            def graphs(entry):
+                """Whether *entry* is the graph's to replace: one it wrote, or one
+                where it now writes."""
+                return entry.from_graph or any(_same_place(kind, entry, w["values"]) for w in wanted)
+
+            def drop():
+                """Take the graph's entries off; returns how many added by hand
+                stood above the first of them."""
+                gone = [at for at, entry in enumerate(entries()) if graphs(entry)]
+                for at in reversed(gone):
+                    which = {"frame": entries()[at].frame} if kind == "velocity" else {"index": at}
+                    call(remove, **ids(), **which)
+                return gone[0] if gone else 0
+
             def write():
-                with _kept(lambda: getattr(self._assigned(key, name), attribute)):
-                    call(clear, **ids())
+                with _kept(entries):
+                    above = drop()
+                    hand = len(entries())
                     for item in wanted:
                         extra = {"op_type": item["op_type"]} if "op_type" in item else {}
                         call(add, **ids(), **extra, **item["values"])
+                    made = entries()
+                    if kind == "velocity":
+                        for entry in made:
+                            entry.from_graph = graphs(entry)
+                    elif kind == "static_operation":
+                        # A new operation goes on top.
+                        for at in range(len(made) - hand):
+                            made[at].from_graph = True
+                        for at in range(above):
+                            made.move(len(made) - hand + at, at)
+                    else:
+                        for at in range(hand, len(made)):
+                            made[at].from_graph = True
+
+            def adopt():
+                for entry in entries():
+                    entry.from_graph = True
             planned = len(self.steps)
             self.section(book, of(kind), [[w.get("op_type"), w["values"]] for w in wanted],
-                         lambda: [dump(i) for i in getattr(self._assigned(key, name), attribute)],
+                         lambda: [dump(i) for i in entries() if i.from_graph],
                          write, f"{text} of {name}", wanted[0]["node"] if wanted else want["node"],
-                         clear=lambda: call(clear, **ids()))
+                         clear=drop, adopt=adopt if wanted else None)
             if len(self.steps) > planned:
                 self._refused(want, name, kind, wanted)
+                # A group or an object this plan adds holds nothing yet.
+                there = held_digest(lambda: len(entries())) is not None
+                hand = sum(not graphs(entry) for entry in entries()) if there else 0
+                if hand:
+                    self.notes.append(f"{text} of {name}: keeps {hand} added by hand")
+                    if kind == "collision_window" and hand + len(wanted) > MAX_COLLISION_WINDOWS:
+                        self.errors.append(GraphError(
+                            f"{name} holds {hand} collision window(s) added by hand, and an object takes "
+                            f"{MAX_COLLISION_WINDOWS} in all", wanted[0]["node"] if wanted else want["node"]).report())
 
-        rows("velocity", "velocity_keyframes", "clear_velocity_keyframes", "add_velocity_keyframe", "velocity")
+        rows("velocity", "velocity_keyframes", "remove_velocity_keyframe", "add_velocity_keyframe", "velocity")
         if want["type"] == "STATIC":
-            rows("static_operation", "static_ops", "clear_static_ops", "add_static_op", "static operations")
+            rows("static_operation", "static_ops", "remove_static_op", "add_static_op", "static operations")
         elif "static_operation" in by_kind:
             self.errors.append(GraphError("only a STATIC group takes static operations",
                                           by_kind["static_operation"][0]["node"]).report())
-        rows("collision_window", "collision_windows", "clear_collision_windows", "add_collision_window",
+        rows("collision_window", "collision_windows", "remove_collision_window", "add_collision_window",
              "collision windows")
 
         def values(kind, tool, prefixes, text, write=None):
@@ -808,7 +914,7 @@ class Planner:
             merged: dict = {}
             for item in wanted:
                 merged.update(item["values"])
-            names = [p.identifier for p in self._assigned_rna() if p.identifier.startswith(prefixes)]
+            names = self._assigned_fields(prefixes)
 
             def reset():
                 assigned = self._assigned(key, name)
@@ -1025,6 +1131,14 @@ class Planner:
 
         return AssignedObject.bl_rna.properties
 
+    def _assigned_fields(self, prefixes) -> list:
+        """The properties of an assigned object whose names start with one of
+        *prefixes*, found once: a plan asks for the same five lists per object."""
+        if prefixes not in self._fields:
+            self._fields[prefixes] = [
+                p.identifier for p in self._assigned_rna() if p.identifier.startswith(prefixes)]
+        return self._fields[prefixes]
+
     def _allowances(self, want, book, label):
         from ..models.intersection_allowances import allowance_by_key, allowance_objects
 
@@ -1067,41 +1181,21 @@ class Planner:
 
     def _pin_item(self, key, object_name, group_name):
         from ..core.uuid_registry import get_object_uuid
-        from ..models.groups import decode_vertex_group_identifier
+        from ..models.groups import pin_index_of
 
-        uuid = get_object_uuid(self.objects[object_name])
-        rows = self._live(key).pin_vertex_groups
-
-        def is_it(item):
-            return item.object_uuid == uuid and decode_vertex_group_identifier(item.name)[1] == group_name
-
-        # One walk of the group's pins says where each was, and the row is read
-        # again before it is given, as a step may have moved or removed it.
-        held = self.pin_rows.get(key)
-        if held is None:
-            held = self.pin_rows[key] = {}
-            for at, item in enumerate(rows):
-                held.setdefault((item.object_uuid, decode_vertex_group_identifier(item.name)[1]), at)
-        at = held.get((uuid, group_name))
-        if at is not None and at < len(rows) and is_it(rows[at]):
-            return rows[at]
-        # Not where it was, or not there then: a new pin is at the end. Listed
-        # first, as Blender walks to a row it is asked for by number.
-        items = list(rows)
-        for at in range(len(items) - 1, -1, -1):
-            if is_it(items[at]):
-                held[(uuid, group_name)] = at
-                return items[at]
-        return None
+        obj, group = self.objects[object_name], self._live(key)
+        at = pin_index_of(group, obj, get_object_uuid(obj), group_name)
+        return None if at < 0 else group.pin_vertex_groups[at]
 
     def _pins(self, want, book):
-        from ..models.groups import pin_identifier, static_pin_refusal
+        from ..core.pin_rename import pin_name_refusal
+        from ..models.groups import decode_vertex_group_identifier, pin_identifier, static_pin_refusal
 
         key, order = want["key"], []
         seen = set()
         for pin in want["pins"]:
             name, group_name = pin["object"], vertex_group_name(pin["vertex_group"])
-            refusal = static_pin_refusal(_TypeOnly(want["type"]))
+            refusal = static_pin_refusal(_TypeOnly(want["type"])) or pin_name_refusal(group_name)
             if refusal:
                 self.errors.append(GraphError(refusal, pin["node"]).report())
                 return
@@ -1122,22 +1216,35 @@ class Planner:
                 continue
 
             def drop(section=section, name=name, group_name=group_name):
-                if name in self.scene.objects and self._pin_item(key, name, group_name) is not None:
-                    call("remove_pin_vertex_group", group_uuid=self.uuid_of[key],
-                         vertex_group_identifier=pin_identifier(name, group_name))
+                item = self._pin_item(key, name, group_name) if name in self.scene.objects else None
+                if item is not None:
+                    ids = {"group_uuid": self.uuid_of[key], "vertex_group_identifier": pin_identifier(name, group_name)}
+                    if any(_by_hand(o) for o in item.operations):
+                        for at in reversed([at for at, o in enumerate(item.operations) if o.from_graph]):
+                            call("remove_pin_operation", **ids, index=at)
+                    else:
+                        call("remove_pin_vertex_group", **ids)
                 book.pop(section, None)
             if uuid in members:
-                self.steps.append(Step(f"remove pin '{group_name}' of {name}", drop, want["node"]))
+                item = self._pin_item(key, name, group_name) if key in self.uuid_of else None
+                if item is not None and any(_by_hand(o) for o in item.operations):
+                    text = f"take the graph's operations off pin '{group_name}' of {name}"
+                    self.notes.append(f"pin '{group_name}' of {name} stays, with the operations added to it by hand")
+                else:
+                    text = f"remove pin '{group_name}' of {name}"
+                self.steps.append(Step(text, drop, want["node"]))
         if len(order) > 1:
             # The later pin wins a vertex two pins hold, so their order counts.
             def ordered():
                 """Whether each object's pins are all there, in this order.
                 Pins of different objects share no vertex."""
-                rows = {i.as_pointer(): at for at, i in enumerate(self._live(key).pin_vertex_groups)}
+                rows: dict = {}
+                for at, item in enumerate(self._live(key).pin_vertex_groups):
+                    rows.setdefault((item.object_uuid, decode_vertex_group_identifier(item.name)[1]), at)
                 last: dict = {}
                 for n, g in order:
-                    item = self._pin_item(key, n, g)
-                    if item is None or (at := rows[item.as_pointer()]) < last.get(n, -1):
+                    at = rows.get((self._uuid(n), g))
+                    if at is None or at < last.get(n, -1):
                         return False
                     last[n] = at
                 return True
@@ -1169,7 +1276,7 @@ class Planner:
         if want["type"] == "PDRD" and any(o["op_type"] not in ("MOVE_BY", "SPIN") for o in pin["operations"]):
             self.errors.append(GraphError("a PDRD pin only moves and spins", node, "operations").report())
         ids = {"vertex_group_identifier": identifier}
-        names = self._settable("set_pin_settings")
+        names = settable("set_pin_settings")
 
         def members():
             if not on_mesh or group_name not in obj.vertex_groups:
@@ -1181,43 +1288,65 @@ class Planner:
             item = self._pin_item(key, name, group_name)
             if item is None:
                 raise Gone("the pin is gone")
-            return [dump(item, names), [dump(o) for o in item.operations if o.op_type != "EMBEDDED_MOVE"],
+            return [dump(item, names), [dump(o) for o in item.operations
+                                        if o.op_type != "EMBEDDED_MOVE" and o.from_graph],
                     members() if indices is not None else None]
+
+        def adopt():
+            item = self._pin_item(key, name, group_name)
+            for operation in item.operations if item is not None else ():
+                operation.from_graph = operation.op_type != "EMBEDDED_MOVE"
 
         def fill():
             uuid = self.uuid_of[key]
             if indices is not None and on_mesh:
+                new = group_name not in obj.vertex_groups
                 call("create_vertex_group", object_name=name, name=group_name, indices=indices.tolist(),
-                     replace=group_name in obj.vertex_groups)
+                     replace=not new)
+                made = f"vg|{self._uuid(name)}|{group_name}"
+                if new or made in self.record["made"]:
+                    self.record["made"][made] = members()
             extra = {"indices": indices.tolist()} if indices is not None and not on_mesh else {}
             item = self._pin_item(key, name, group_name)
+            stashed = []
             if item is not None and extra:
+                stashed = [dump(o, marks=True) for o in item.operations if _by_hand(o)]
                 call("remove_pin_vertex_group", group_uuid=uuid, **ids)
                 item = None
             if item is None:
                 call("add_pin_vertex_group", group_uuid=uuid, **ids, **extra)
                 item = self._pin_item(key, name, group_name)
+                for operation in stashed:
+                    _restore(item.operations.add(), operation)
             for setting in names:
                 item.property_unset(setting)
             item.follow_surface = ""  # Computed, so there is nothing to unset.
             # A value the pin holds already asks for no write, and a call of
             # nothing else is refused.
             settings = {k: v for k, v in pin["settings"].items() if not holds(item, k, v)}
-            # An operation that follows the pin's own keyframes or its capture
-            # belongs to those, so it stays. The others go before the settings:
-            # a pin that has any follows no surface.
-            for at in reversed(range(len(item.operations))):
-                if item.operations[at].op_type != "EMBEDDED_MOVE":
-                    call("remove_pin_operation", group_uuid=uuid, **ids, index=at)
+            # The graph's own operations go before the settings: a pin that has
+            # any follows no surface. One added by hand stays, and so does one
+            # that follows the pin's keyframes or capture.
+            mine = [at for at, o in enumerate(item.operations) if o.from_graph]
+            above = sum(_by_hand(o) for o in list(item.operations)[:mine[0]]) if mine else 0
+            for at in reversed(mine):
+                call("remove_pin_operation", group_uuid=uuid, **ids, index=at)
             if settings:
                 call("set_pin_settings", group_uuid=uuid, **ids, **settings)
             for operation in pin["operations"]:
                 call("add_pin_operation", group_uuid=uuid, **ids, **operation)
+            # A new operation goes on top.
+            item = self._pin_item(key, name, group_name)
+            added = len(pin["operations"])
+            for at in range(added):
+                item.operations[at].from_graph = True
+            for at in range(above):
+                item.operations.move(added + at, at)
 
         def write():
             """A refused write leaves the pin as it was: fill() clears it first."""
             item = self._pin_item(key, name, group_name)
-            before = None if item is None else dump(item)
+            before = None if item is None else dump(item, marks=True)
             try:
                 fill()
             except GraphError:
@@ -1231,7 +1360,11 @@ class Planner:
         planned = len(self.steps)
         self.section(book, lambda: f"pin|{self._uuid(name)}|{group_name}",
                      [pin["settings"], pin["operations"], None if indices is None else digest(indices)],
-                     current, write, f"pin '{group_name}' of {name}", node)
+                     current, write, f"pin '{group_name}' of {name}", node, adopt=adopt)
+        if len(self.steps) > planned:
+            item = self._pin_item(key, name, group_name) if key in self.uuid_of else None
+            if item is not None and (hand := sum(_by_hand(o) for o in item.operations)):
+                self.notes.append(f"pin '{group_name}' of {name}: keeps {hand} operation(s) added by hand")
         def trackable():
             item = self._pin_item(key, name, group_name) if key in self.uuid_of else None
             if not on_mesh:
@@ -1272,22 +1405,17 @@ class Planner:
         return names
 
     def _kept_operations(self, key, name, group_name, pin_stays) -> set:
-        """The types of the operations a write leaves on a pin: those that
-        follow its keyframes or capture, which go only with the pin itself."""
-        item = self._pin_item(key, name, group_name) if pin_stays and key in self.uuid_of else None
-        return set() if item is None else {o.op_type for o in item.operations if o.op_type == "EMBEDDED_MOVE"}
-
-    def _settable(self, tool) -> list:
-        from ..mcp.decorators import get_handler_registry
-        from ..mcp.rna_bindings import tool_bindings
-
-        func = get_handler_registry()[tool]["func"]
-        return [p.identifier for p in tool_bindings(tool, getattr(func, "_original_func", func)).values()]
+        """The types of the operations a write leaves on a pin: those added by
+        hand, and those that follow its keyframes or capture, which go only with
+        the pin itself."""
+        item = self._pin_item(key, name, group_name) if key in self.uuid_of else None
+        return set() if item is None else {o.op_type for o in item.operations
+                                          if _by_hand(o) or (pin_stays and o.op_type == "EMBEDDED_MOVE")}
 
     # -- Values by vertex and by frame -------------------------------------------------------
 
     def _maps(self, want, book, label):
-        key, wanted = want["key"], {m["parameter"]: m for m in want["maps"]}
+        key, wanted = want["key"], {m["parameter"]: m for m in (*want["maps"], *want["painted"])}
         for parameter in sorted({*wanted, *(k[4:] for k in book if k.startswith("map "))}):
             item = wanted.get(parameter)
 
@@ -1308,12 +1436,16 @@ class Planner:
                 self.section(book, f"map {parameter}", [], None, None, f"weight map {parameter} of {label}",
                              want["node"], clear=remove)
                 continue
-            sources = [f"ppf {parameter}" + (f" {at}" if at else "") for at in range(len(item["weights"]))]
+            if "weights" not in item:
+                self._painted_map(want, book, label, item, entries, remove)
+                continue
+            sources = [_map_source(parameter, at) for at in range(len(item["weights"]))]
 
             def write(item=item, sources=sources, remove=remove):
                 for source, sample in zip(sources, item["weights"]):
                     for name, weights in sample["objects"].items():
                         _write_attribute(self.objects[name], source, weights)
+                        self.record["made"][f"attr|{self._uuid(name)}|{source}"] = True
                 remove()
                 call("add_material_map", group_uuid=self.uuid_of[key], parameter=item["parameter"],
                      source_type="ATTRIBUTE", source_name=sources[0], target_value=item["target"])
@@ -1329,6 +1461,76 @@ class Planner:
             self.section(book, f"map {parameter}",
                          _map_wanted(item, str), current, write, f"weight map {parameter} of {label}", item["node"],
                          before=_map_wanted(item, self._old))
+
+    def _painted_map(self, want, book, label, item, entries, remove):
+        """A map of weights the meshes hold, with its later samples."""
+        from ..mcp.handlers.material_maps import _check_source
+
+        rows = [[None, item["source_name"], item["source_type"]], *item["samples"]]
+        for _, name, kind in rows:
+            if found := refusals.refusal(lambda: _check_source(kind, name)):
+                self.errors.append(GraphError(found, item["node"], "source_name").report())
+                return
+        key, parameter = want["key"], item["parameter"]
+
+        def write():
+            remove()
+            call("add_material_map", group_uuid=self.uuid_of[key], parameter=parameter,
+                 source_type=item["source_type"], source_name=item["source_name"], target_value=item["target"])
+            at = len(self._live(key).material_maps) - 1
+            for frame, name, kind in item["samples"]:
+                call("add_material_map_sample", group_uuid=self.uuid_of[key], index=at,
+                     frame=frame, source_name=name, source_type=kind)
+
+        self.section(book, f"map {parameter}", [item["target"], rows], lambda: [dump(e) for e in entries()],
+                     write, f"weight map {parameter} of {label}", item["node"])
+
+    def _unread_data(self):
+        """Take off the meshes the vertex groups and weights this graph made
+        there and no longer asks for: a pin node or a map node was removed."""
+        made = self.record["made"]
+        wanted = set()
+        for group in self.setup.groups:
+            wanted |= {f"vg|{self._uuid(p['object'])}|{vertex_group_name(p['vertex_group'])}"
+                       for p in group["pins"]}
+            wanted |= {f"attr|{self._uuid(name)}|{_map_source(item['parameter'], at)}"
+                       for item in group["maps"] for at, sample in enumerate(item["weights"])
+                       for name in sample["objects"]}
+        for key in sorted(set(made) - wanted):
+            kind, uuid, data = key.split("|", 2)
+            name = self._name(uuid)
+            obj = self.objects.get(name)
+            if obj is None or obj.mode == "EDIT" or data in self.setup.read:
+                continue
+
+            def drop(key=key, kind=kind, uuid=uuid, data=data, obj=obj):
+                written = made.pop(key)
+                if self._data_in_use(obj, uuid, data):
+                    return
+                if kind == "attr":
+                    if (held := obj.data.attributes.get(data)) is not None:
+                        obj.data.attributes.remove(held)
+                elif (held := obj.vertex_groups.get(data)) is not None and written == digest(
+                        [v.index for v in obj.data.vertices if any(g.group == held.index for g in v.groups)]):
+                    obj.vertex_groups.remove(held)  # One painted since is the artist's.
+            what = "vertex group" if kind == "vg" else "weights"
+            self.steps.append(Step(f"remove {what} '{data}' from {name}", drop))
+
+    def _data_in_use(self, obj, uuid, data) -> bool:
+        """Whether a pin or a map of the scene still reads *data* of *obj*."""
+        from ..models.groups import decode_vertex_group_identifier, iterate_active_object_groups
+
+        if any(data in (m.source_name, m.mask) for m in obj.ppf_angle_maps):
+            return True
+        for group in iterate_active_object_groups(self.scene):
+            if not any(a.uuid == uuid for a in group.assigned_objects):
+                continue
+            if any(p.object_uuid == uuid and decode_vertex_group_identifier(p.name)[1] == data
+                   for p in group.pin_vertex_groups):
+                return True
+            if any(data in (m.source_name, *(s.source_name for s in m.samples)) for m in group.material_maps):
+                return True
+        return False
 
     def _keys(self, want, book, label):
         from ..models.groups import get_group_slot_index
@@ -1466,6 +1668,10 @@ class Planner:
 
         values, keyed = want.get("parameters", {}), want.get("parameter_keys", {})
         held = _parameter_report(self.state)
+        # A setting a schedule of the graph drives is written with its keys
+        # (_dynamic): alone it is refused once they are on the timeline.
+        driven = {n for kind in want.get("dynamic", {}) for n in _dynamic_settings(kind)}
+        values = {n: v for n, v in values.items() if n not in driven}
         # A setting whose schedule goes holds its starting value afterwards, not
         # the one the slider shows now.
         changed = {n: v for n, v in values.items()
@@ -1474,10 +1680,17 @@ class Planner:
         def path(name):
             return "zozo_contact_solver.state." + ("gravity_3d" if name == "gravity" else name)
 
+        def animated(n):
+            return f"value {n}" in book and book[f"value {n}"][0] is None
+        # A setting the graph animated and now holds still is written, to be on
+        # record as this Apply's.
+        changed.update({n: v for n, v in values.items() if animated(n) and f"keys {n}" in book})
+        kept = self._release_keys(values, keyed, book, path)
         cleared = dropped | {_prop(k[5:]) for k in book if k.startswith("keys ") and k[5:] not in keyed}
         for name in sorted({k[5:] for k in book if k.startswith("keys ")} - set(keyed)):
             self.section(book, f"keys {name}", [], None, None, f"keyframes of {name}", "",
                          clear=lambda n=name: write_curve(self.scene, path(n), [], None))
+        self._restore(values, keyed, kept, book, path)
         if found := refusals.wind(self.state, changed, []):
             self.errors.append(GraphError(found, "").report())
         if changed and (found := refusals.scene_settings(
@@ -1485,19 +1698,115 @@ class Planner:
             self.errors.append(GraphError(found, "").report())
         if changed:
             shown = ", ".join(f"{n} {_rounded(held.get(n))} to {_rounded(v)}" for n, v in sorted(changed.items()))
-            self.steps.append(Step(f"set scene settings: {shown}",
-                                   lambda: call("set_scene_parameters", **changed)))
+            def write():
+                before = {n: self._static(n) for n in changed}
+                call("set_scene_parameters", **changed)
+                for n, was in before.items():
+                    # [wrote, before the graph first wrote it]. A value changed
+                    # since the last write is what stood before this one.
+                    entry = book.get(f"value {n}")
+                    if entry and (entry[0] is None or _alike(entry[0], was)):
+                        was = entry[1]
+                    book[f"value {n}"] = [self._static(n), was]
+            self.steps.append(Step(f"set scene settings: {shown}", write))
         for name, keys in sorted(keyed.items()):
             def first(frame, value, name=name):
                 extra = {"vector": value} if isinstance(value, list) else {"value": value}
                 call("set_scene_keyframe", setting=name, frame=frame, interpolation="LINEAR", **extra)
+            def animate(n=name, k=keys, f=first):
+                book.setdefault(f"value {n}", [None, self._static(n)])
+                write_curve(self.scene, path(n), k, f)
             planned = len(self.steps)
             self.section(book, f"keys {name}", keys, lambda n=name: curve_keys(path(n), self.scene),
-                         lambda n=name, k=keys, f=first: write_curve(self.scene, path(n), k, f),
-                         f"{len(keys)} keyframes of {name}", "")
+                         animate, f"{len(keys)} keyframes of {name}", "")
             if len(self.steps) > planned and (found := refusals.scene_keys(
                     self.state, name, keys, self._switched(values))):
                 self.errors.append(GraphError(found, "").report())
+
+    def _static(self, name: str):
+        """What the scene setting *name* holds, as the record keeps it."""
+        value = getattr(self.state, _prop(name))
+        return value if isinstance(value, (bool, int, float, str)) else list(value)
+
+    def _release_keys(self, values, keyed, book, path) -> set:
+        """Keyframes the graph no longer names and that were edited since it
+        wrote them are the user's now. Returns their settings."""
+        kept: set = set()
+        for name in sorted({k[5:] for k in book if k.startswith("keys ")} - set(keyed) - set(values)):
+            if held_digest(lambda: curve_keys(path(name), self.scene)) == book[f"keys {name}"][1]:
+                continue
+            if curve_keys(path(name), self.scene):
+                self.notes.append(f"the keyframes of {name} were changed since the graph set them, "
+                                  "so they stay")
+                kept.add(name)
+            book.pop(f"keys {name}")
+            book.pop(f"value {name}", None)
+        return kept
+
+    def _restore(self, values, keyed, kept, book, path) -> None:
+        """Give back what an earlier Apply replaced, for the scene settings the
+        graph no longer names. A setting changed since keeps its value. A record
+        with no "value" entry, as of a file saved before there were any, gives
+        back nothing."""
+        driven = {n for kind in self.setup.scene.get("dynamic", {}) for n in _dynamic_settings(kind)}
+        dynamic = {n for k in book if k.startswith("dynamic ") for n in _dynamic_settings(k[8:])}
+        back = {}
+        for key in sorted(k for k in book if k.startswith("value ")):
+            name = key[6:]
+            if name in values or name in keyed or name in kept or name in driven:
+                continue
+            wrote, before = book[key]
+            if _prop(name) not in self.state.bl_rna.properties:
+                book.pop(key)
+                continue
+            held = self._static(name)
+            # A setting the graph animated holds whatever frame the timeline is
+            # on; its curve was compared already.
+            animated = f"keys {name}" in book or name in dynamic
+            if not animated and (wrote is None or not _alike(held, wrote)):
+                book.pop(key)
+                if wrote is not None and not _alike(held, before):
+                    self.notes.append(f"{name} was changed since the graph set it, so it keeps "
+                                      f"{_rounded(held)}")
+                continue
+            if not animated and curve_keys(path(name), self.scene):
+                book.pop(key)
+                self.notes.append(f"{name} has keyframes now, so it keeps them")
+                continue
+            if not animated and _alike(held, before):
+                book.pop(key)
+                continue
+            back[name] = (held, before)
+        for name in self._held_switches(back, values, keyed):
+            back.pop(name)
+            self.notes.append(f"{name} stays as it is, since the graph sets what it would take over")
+        if not back:
+            return
+
+        def restore():
+            for name, (_, before) in back.items():
+                setattr(self.state, _prop(name), before)
+                book.pop(f"value {name}", None)
+        shown = ", ".join(f"{n} {_rounded(h)} to {_rounded(b)}" for n, (h, b) in back.items())
+        self.steps.append(Step(f"restore scene settings: {shown}", restore))
+
+    def _held_switches(self, back, values, keyed) -> list:
+        """The settings of *back* that must not be given back, because giving
+        one back would grey out a setting the graph names, have it refused or
+        leave it unused. The graph was accepted before this Apply restored
+        anything, so it stays accepted."""
+        from ..mcp.handlers.remote import _SWITCHED_SCENE_FIELDS
+
+        named = {_prop(name) for name in (*values, *keyed)}
+        named.update(_prop(name) for kind in self.setup.scene.get("dynamic", {})
+                     for name in _dynamic_settings(kind))
+        held = [
+            switch for field, switch, offered_at, _ in _SWITCHED_SCENE_FIELDS
+            if field in named and switch in back and bool(back[switch][1]) != offered_at
+        ]
+        if "schwarz_levels" in named and "precond" in back and back["precond"][1] != "SCHWARZ":
+            held.append("precond")
+        return sorted(set(held))
 
     def _schedule(self, kind: str) -> list:
         """What the scene holds of the dynamic parameter *kind*: the curves
@@ -1523,11 +1832,24 @@ class Planner:
                          clear=lambda k=kind: self._remove_dynamic(k))
         return dropped
 
+    def _whole_wind(self, keys, book) -> list:
+        """The wind keys with the part the graph leaves out as the scene holds
+        it: what the graph's Scene Settings give, else what stood before the
+        graph keyed the wind."""
+        given = self.setup.scene.get("parameters", {})
+        own = {}
+        for name in _dynamic_settings("WIND"):
+            held = book.get(f"value {name}") if "dynamic WIND" in book else None
+            own[name] = given[name] if name in given else held[1] if held else self._static(name)
+        return [{**own, **row} for row in keys]
+
     def _dynamic(self, want, book):
         for kind in sorted(want):
-            keys = want[kind]
+            keys = self._whole_wind(want[kind], book) if kind == "WIND" else want[kind]
 
             def write(kind=kind, keys=keys):
+                for name in _dynamic_settings(kind):
+                    book.setdefault(f"value {name}", [None, self._static(name)])
                 self._remove_dynamic(kind)
                 first = {k: v for k, v in keys[0].items() if k != "frame"}
                 # The first key is the scene's own setting at the starting frame.
@@ -1535,7 +1857,9 @@ class Planner:
                     first = {kind.lower(): first["value"]}
                 call("set_scene_parameters", **first)
                 call("add_dynamic_param", param_type=kind)
+                # A step for each: one costs as much as a small group.
                 for row in keys[1:]:
+                    yield
                     call("add_dynamic_param_keyframe", param_type=kind, **row)
 
             planned = len(self.steps)
@@ -1781,17 +2105,19 @@ class Planner:
                 before = [(p, s) for p in call("list_seams", object_a=a, object_b=b)["pairs"]
                           for s in p["seams"]] if paired else []
                 unsew(a, b)
-                try:
-                    for item in items:
-                        # Each node's runs belong to its own A and B.
-                        call("sew_seam", object_a=item["a"], object_b=item["b"], **item["values"])
-                except GraphError:
-                    unsew(a, b)
-                    for pair, seam in before:
-                        call("sew_seam", **_sewn_again(pair, seam))
-                    if not paired and has_pair(a, b):
-                        call("remove_merge_pair", object_a=a, object_b=b)
-                    raise
+                # A seam the pair held may be one a new seam would be refused as.
+                with seam_runs.sewing_again([seam for _, seam in before]):
+                    try:
+                        for item in items:
+                            # Each node's runs belong to its own A and B.
+                            call("sew_seam", object_a=item["a"], object_b=item["b"], **item["values"])
+                    except GraphError:
+                        unsew(a, b)
+                        for pair, seam in before:
+                            call("sew_seam", **_sewn_again(pair, seam))
+                        if not paired and has_pair(a, b):
+                            call("remove_merge_pair", object_a=a, object_b=b)
+                        raise
             planned = len(self.steps)
             self.section(book, keyed(a, b), [[i["a"], i["b"], i["values"]] for i in items], current, write,
                          f"seams of {a} and {b}", items[0]["node"],
@@ -2150,6 +2476,13 @@ def _attribute_digest(obj, name):
     return digest(values)
 
 
+def _parts(ran):
+    """Go through the rest of a write that is a generator, one that may be
+    left between two of its parts; any other has already been done."""
+    if isinstance(ran, GeneratorType):
+        yield from ran
+
+
 def run_steps(planner: Planner) -> list:
     """Run a plan's steps in order and return what each did. A step that fails
     raises GraphError naming its node; what ran before it stays, and the record
@@ -2162,7 +2495,7 @@ def step_through(planner: Planner):
     done = []
     for step in planner.steps:
         try:
-            step.run()
+            yield from _parts(step.run())
         except GraphError as exc:
             written = "; ".join(row["change"] for row in done[:8])
             if len(done) > 8:

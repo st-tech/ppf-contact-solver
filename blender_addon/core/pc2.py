@@ -5,6 +5,7 @@
 # Used to store per-frame vertex positions for simulation animation.
 
 import contextlib
+import functools
 import os
 import struct
 import time
@@ -162,12 +163,21 @@ def write_pc2(filepath, frames, start=0.0, sampling=1.0, record=None):
     n_frames = len(frames)
     n_verts = frames[0].shape[0]
     cache_files.release(filepath)
-    with open(filepath, "wb") as f:
-        _write_pc2_header(f, n_verts, start, sampling, n_frames)
+    # A file already there is written over in place: emptied first, ext4 puts
+    # the whole new one on the disk before the close returns (0.9 s for a
+    # capture of 240 MB, 0.05 s for the first one). It counts no frame until
+    # every one is in, so a write that stops half way leaves no mixture.
+    if not os.path.exists(filepath):
+        create_pc2_file(filepath, n_verts, start, sampling)
+    with open(filepath, "r+b") as f:
+        _write_pc2_header(f, n_verts, start, sampling, 0)
         for positions in frames:
-            f.write(numpy.asarray(positions, dtype="<f").tobytes())
+            f.write(numpy.ascontiguousarray(positions, dtype="<f").data)
         if record is not None:
             f.write(record.pack())
+        f.truncate()
+        f.seek(PC2_FRAMECOUNT_OFFSET)
+        f.write(struct.pack("<i", n_frames))
 
 
 def create_pc2_file(filepath, n_verts, start=0.0, sampling=1.0):
@@ -278,6 +288,21 @@ def read_pc2_frame(filepath, frame_idx, n_verts):
     offset = PC2_HEADER_SIZE + frame_idx * n_verts * FRAME_VERTEX_SIZE
     with _reading(filepath) as f:
         f.seek(offset)
+        return _read_floats(f, (n_verts, 3))
+
+
+def read_pc2_frame_if(filepath, frame_idx, n_verts):
+    """Frame *frame_idx* of the PC2 file, or None when the file holds no such
+    frame or another vertex count. Read through one handle: a drawn frame asks
+    this of every object, and opening the files is what that costs."""
+    with _reading(filepath) as f:
+        f.seek(PC2_NVERTS_OFFSET)
+        held = struct.unpack("<i", f.read(4))[0]
+        f.seek(PC2_FRAMECOUNT_OFFSET)
+        n_frames = struct.unpack("<i", f.read(4))[0]
+        if held != n_verts or not 0 <= frame_idx < n_frames:
+            return None
+        f.seek(PC2_HEADER_SIZE + frame_idx * n_verts * FRAME_VERTEX_SIZE)
         return _read_floats(f, (n_verts, 3))
 
 
@@ -426,8 +451,22 @@ def get_pc2_path(key):
     same sanitisation still produces the old filename so
     ``object_pc2_key`` can detect and migrate it.
     """
+    return os.path.join(get_pc2_dir(), cache_file_name(key))
+
+
+def cache_file_name(key: str) -> str:
+    """The name of the cache file of *key* in the cache folder."""
     safe = key.replace(" ", "_").replace("/", "_")
-    return os.path.join(get_pc2_dir(), f"{safe}.pc2")
+    return f"{safe}.pc2"
+
+
+def cache_file_names() -> "set[str]":
+    """The names of the files in the cache folder: whether each of many
+    objects has one, from one look at the folder."""
+    try:
+        return set(os.listdir(get_pc2_dir()))
+    except FileNotFoundError:
+        return set()  # nothing has been cached yet
 
 
 def object_pc2_key(obj) -> str:
@@ -444,23 +483,12 @@ def object_pc2_key(obj) -> str:
     read no cache at all, and the next frame written would start an empty
     one beside the solve the legacy file holds.
     """
+    from .compat.caches import carry_name_keyed_cache
     from .uuid_registry import get_or_create_object_uuid
     uid = get_or_create_object_uuid(obj)
     if not uid:
         return ""  # a linked object or override: it owns no cache
-    target = get_pc2_path(uid)
-    if not os.path.exists(target):
-        legacy = get_pc2_path(obj.name)
-        if legacy != target and os.path.exists(legacy):
-            try:
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                move_cache_file(legacy, target)
-            except OSError as exc:
-                raise OSError(
-                    f"the solver cache of '{obj.name}' at {legacy} could not "
-                    f"be renamed to {target}, the name it is kept under now: "
-                    f"{exc}"
-                ) from exc
+    carry_name_keyed_cache(obj, get_pc2_path(obj.name), get_pc2_path(uid))
     return uid
 
 
@@ -924,8 +952,10 @@ def strip_modifiers_above_cache(obj):
             obj.modifiers.remove(mod)
 
 
-def has_mesh_cache(obj):
+def has_mesh_cache(obj, files=None):
     """Check if *obj* has simulation animation (modifier, curve cache, or PC2 file).
+
+    *files*, for a loop over many objects, is :func:`cache_file_names`.
 
     Reached from read-only contexts (panel draw, operator poll), so it
     uses the side-effect-free :func:`object_pc2_key_readonly`. An object
@@ -940,9 +970,9 @@ def has_mesh_cache(obj):
     if obj.type in _HANDLER_PLAYED_TYPES and key in _curve_cache:
         return True
     # Also check for PC2 file on disk (survives addon reload)
-    if os.path.exists(get_pc2_path(key)):
-        return True
-    return False
+    if files is not None:
+        return cache_file_name(key) in files
+    return os.path.exists(get_pc2_path(key))
 
 
 def assigned_uuids_in_active_groups(scene) -> "set[str]":
@@ -1448,12 +1478,10 @@ def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False,
             snapshot = _saved_handle_types.pop(key, None)
             _handles_freed.discard(key)
             if snapshot is not None:
+                from .curve_rod import set_handle_types
                 for spline, per_spline in zip(obj.data.splines, snapshot):
-                    if spline.type != "BEZIER":
-                        continue
-                    for bp, (left, right) in zip(spline.bezier_points, per_spline):
-                        bp.handle_left_type = left
-                        bp.handle_right_type = right
+                    if spline.type == "BEZIER":
+                        set_handle_types(spline, per_spline)
         else:
             _saved_handle_types.pop(key, None)
             _handles_freed.discard(key)
@@ -1687,7 +1715,7 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
     n_frames = cache.shape[0]
     idx = max(0, min(frame_idx, n_frames - 1))
     cv_data = cache[idx]
-    from .curve_rod import get_curve_cv_count
+    from .curve_rod import free_handles, get_curve_cv_count
     count = get_curve_cv_count(obj)
     if len(cv_data) != count:
         _log_curve_handler_error(
@@ -1703,8 +1731,7 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
             if spline.type == "BEZIER":
                 for bp in spline.bezier_points:
                     per_spline.append((bp.handle_left_type, bp.handle_right_type))
-                    bp.handle_left_type = "FREE"
-                    bp.handle_right_type = "FREE"
+                free_handles(spline)
             snapshot.append(per_spline)
         _saved_handle_types[key] = snapshot
         _handles_freed.add(key)
@@ -1805,12 +1832,10 @@ def _restore_dropped_curve_rest(obj):
     shown[mask] = frames[0, mask]
     _write_curve_cvs(obj, shown)
     if handles is not None:
+        from .curve_rod import set_handle_types
         for spline, per_spline in zip(obj.data.splines, handles):
-            if spline.type != "BEZIER":
-                continue
-            for bp, (left, right) in zip(spline.bezier_points, per_spline):
-                bp.handle_left_type = left
-                bp.handle_right_type = right
+            if spline.type == "BEZIER":
+                set_handle_types(spline, per_spline)
 
 
 def _apply_hair_points(obj, frame_idx, key):
@@ -2226,6 +2251,108 @@ def remove_curve_handler():
 # ---------------------------------------------------------------------------
 
 _static_deform_cache: dict[str, numpy.ndarray] = {}
+
+
+class StagedCapture:
+    """A captured deformation written beside its cache file in steps, which it
+    replaces at :meth:`commit` and not before.
+
+    Until then the capture there is whole, on the disk and in memory, and
+    :meth:`discard` leaves nothing of the new one. *cache* is the in-memory
+    cache of its kind, which holds *frames* itself afterwards, so the caller
+    writes to it no more.
+    """
+
+
+    def __init__(self, cache: dict, key: str, frames, record: CaptureRecord):
+        self._cache = cache
+        self._key = key
+        self._frames = numpy.ascontiguousarray(frames, dtype="<f")
+        self._record = record
+        self._file = None
+        self._target = ""   # the cache file the staged one was made beside
+        self._whole = False
+        self._committed = False
+
+    def _staged(self) -> str:
+        return self._target + ".part"
+
+    def steps(self):
+        """Write the staged file, yielding after each frame; nothing when it is
+        there already. A file saved meanwhile under another name has another
+        cache folder, and the staged file is then made there."""
+        while not self._committed:
+            target = get_pc2_path(self._key)
+            if self._whole and target == self._target:
+                return
+            self.discard()
+            self._target = target
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            # Held open until it is whole: Windows scans a written file at
+            # every close.
+            self._file = open(self._staged(), "wb")
+            _write_pc2_header(self._file, self._frames.shape[1],
+                              float(self._record.start), 1.0, len(self._frames))
+            for row in range(len(self._frames)):
+                self._file.write(self._frames[row].data)
+                yield
+                if get_pc2_path(self._key) != target:
+                    break
+            else:
+                self._file.write(self._record.pack())
+                self._file.close()
+                self._file = None
+                self._whole = True
+
+    def commit(self) -> None:
+        """Make the staged file the cache. One that cannot be put there raises
+        ``OSError`` with the earlier capture in its place."""
+        if self._committed:
+            return
+        for _ in self.steps():
+            pass
+        cache_files.release(self._target)
+        aside = self._target + ".old"
+        replaced = os.path.exists(self._target)
+        # The earlier file is moved aside, not renamed over: ext4 then writes
+        # the whole new one to the disk before the rename returns (3.4 s for a
+        # capture of 460 MB).
+        if replaced:
+            os.replace(self._target, aside)
+        try:
+            rename_without_replacing(self._staged(), self._target)
+        except BaseException:
+            if replaced:
+                os.replace(aside, self._target)
+            raise
+        self._committed = True
+        self._cache[self._key] = self._frames
+        _capture_records[self._key] = self._record
+        _stale_static.discard(self._key)
+        cache_files.wrote(self._target)
+        if replaced:
+            # Nothing reads this name, and the next capture replaces it.
+            with contextlib.suppress(OSError):
+                os.remove(aside)
+
+    def discard(self) -> None:
+        """Delete the staged file."""
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        self._whole = False
+        if not self._committed and self._target and os.path.exists(self._staged()):
+            os.remove(self._staged())
+
+
+def stage_static_deform(obj, frames, record) -> StagedCapture:
+    """:func:`write_static_deform_pc2` as a :class:`StagedCapture`."""
+    return StagedCapture(_static_deform_cache, static_deform_pc2_key(obj), frames, record)
+
+
+def stage_pin_anim(obj, vg_name: str, frames, record) -> StagedCapture:
+    """:func:`write_pin_anim_pc2` as a :class:`StagedCapture`."""
+    return StagedCapture(_pin_anim_cache, pin_anim_pc2_key(obj, vg_name), frames, record)
 
 
 def static_deform_pc2_key(obj) -> str:
@@ -2662,20 +2789,22 @@ def migrate_pc2_on_save(*_args):
     target_dir = get_pc2_dir()
     tmp_dir = os.path.realpath(unsaved_dir())
     # The pin-deform files of the temp folder, keyed by every "<uuid>__" they
-    # can start with. The folder is listed once, on the first object that
-    # asks: a listing per object made a save grow with objects times files.
+    # can start with, sorted out on the first object that asks. The folder is
+    # listed once: a listing per object made a save grow with objects times
+    # files.
     pin_files = None
+    tmp_files = os.listdir(tmp_dir) if os.path.isdir(tmp_dir) else []
+    tmp_names = {name.lower() for name in tmp_files}
 
     def list_pin_files() -> dict:
         found: dict = {}
-        if os.path.isdir(tmp_dir):
-            for fname in os.listdir(tmp_dir):
-                if not fname.endswith(PIN_DEFORM_SUFFIX + ".pc2"):
-                    continue
-                cut = fname.find("__")
-                while cut >= 0:
-                    found.setdefault(fname[:cut], []).append(fname)
-                    cut = fname.find("__", cut + 1)
+        for fname in tmp_files:
+            if not fname.endswith(PIN_DEFORM_SUFFIX + ".pc2"):
+                continue
+            cut = fname.find("__")
+            while cut >= 0:
+                found.setdefault(fname[:cut], []).append(fname)
+                cut = fname.find("__", cut + 1)
         return found
 
     def migrate_pin_deform(obj):
@@ -2697,6 +2826,10 @@ def migrate_pc2_on_save(*_args):
                 shutil.move(pd_old, pd_new)
                 load_pin_anim_cache(fname[:-len(".pc2")])
 
+    # The caches share a folder, and asking for each of them held every save
+    # for 0.1 s with 400 objects.
+    in_tmp = functools.lru_cache(maxsize=None)(
+        lambda folder: is_within(folder, tmp_dir))
     for obj in bpy.data.objects:
         if obj.type == "CURVES":
             # A Hair Curves pin can carry a captured deformation, as a mesh
@@ -2708,8 +2841,9 @@ def migrate_pc2_on_save(*_args):
             # never diverge from the name every reader/existence check uses.
             sd_key = static_deform_pc2_key(obj)
             sd_name = os.path.basename(get_pc2_path(sd_key))
-            sd_old = os.path.realpath(os.path.join(tmp_dir, sd_name))
-            if os.path.exists(sd_old):
+            sd_old = os.path.join(tmp_dir, sd_name)
+            if sd_name.lower() in tmp_names and os.path.exists(sd_old):
+                sd_old = os.path.realpath(sd_old)
                 os.makedirs(target_dir, exist_ok=True)
                 sd_new = os.path.join(target_dir, sd_name)
                 if not same_file(sd_new, sd_old):
@@ -2720,7 +2854,12 @@ def migrate_pc2_on_save(*_args):
             if mod is None:
                 continue
             abs_path = os.path.realpath(bpy.path.abspath(mod.filepath))
-            if not is_within(abs_path, tmp_dir):
+            # Asked first: is_within looks at every folder above the file, for
+            # every object at every save, and after the first save the temp
+            # folder holds no cache of this file any more.
+            if os.path.basename(abs_path).lower() not in tmp_names:
+                continue
+            if not in_tmp(os.path.dirname(abs_path)):
                 continue
             if not os.path.exists(abs_path):
                 continue
@@ -2972,11 +3111,19 @@ def warn_missing_frames_on_render(scene, *_args):
         # The answer is of the connection's project; the record counted
         # against it is of the scene being rendered.
         state = get_addon_data(scene).state
-        if not answer_counts_for_record(state):
+        from . import solved_frames
+        from .client import upload_mismatch
+
+        if not answer_counts_for_record(state) or upload_mismatch(state):
             _render_job["warned"] = True
             return
         response = com.info.response
         remote_frames = int(response.get("frame", 0)) if response else 0
+        record = state.sent_upload()
+        if record and not (com.is_connected() and com.is_server_running()):
+            # No server answers: what the last one said of this upload.
+            remote_frames = solved_frames.last(
+                record["project"], record["data"], record["param"])
         if remote_frames <= 0 or is_running(response):
             _render_job["warned"] = True
             return

@@ -483,7 +483,7 @@ pub struct Backend {
     /// Whether this backend goes on from the last step of another, in the same
     /// process.
     #[serde(skip)]
-    pub goes_on: bool,
+    pub carries_on: bool,
     /// The simulation time at which the step holding the current pose pair
     /// began, when its frames are being written. A resume reads it from the
     /// checkpoint's `stepstart_<N>.bin.gz`, which exists when the step crossed
@@ -729,7 +729,7 @@ impl Backend {
             "#v = {}, #f = {}, #tet = {}",
             mesh.mesh.mesh.vertex_count, num_face, num_tet
         );
-        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, goes_on: false }
+        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, carries_on: false }
     }
 
     fn fetch_state(&mut self, dataset: &DataSet, param: &ParamSet) {
@@ -773,7 +773,7 @@ impl Backend {
         );
         let state = State::parse(&super::read_gz(path_state.as_str()))
             .unwrap_or_else(|e| panic!("{path_state} cannot be read: {e}. It was written by a solver with another checkpoint layout, or cut short; run the scene from the start"));
-        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, goes_on: false }
+        Self { state, mesh, friction_memory: None, authored_rest: None, driven_inv_rest: false, driven_hinges: Vec::new(), creep_folds: Vec::new(), run_state: None, statistics_tracking: None, step_start: None, joined: None, joins: Vec::new(), join_looked: None, carries_on: false }
     }
 
     /// Write `vert_<n>.bin`, `time_per_frame.out`, and
@@ -1651,7 +1651,7 @@ impl Backend {
         mut param: ParamSet,
         mut scene: Scene,
     ) -> Option<(Backend, DataSet, ParamSet, Scene)> {
-        let resumed = program_args.load > 0 || self.goes_on;
+        let resumed = program_args.load > 0 || self.carries_on;
         let initialize_finish_path = std::path::Path::new(program_args.output.as_str())
             .join(ppf_cts_formats::files::INITIALIZE_FINISH);
         let finished_path = std::path::Path::new(program_args.output.as_str())
@@ -1659,7 +1659,7 @@ impl Backend {
         if finished_path.disk_exists() {
             ppf_cts_disk::remove_file(finished_path.clone()).unwrap();
         }
-        if !self.goes_on && initialize_finish_path.disk_exists() {
+        if !self.carries_on && initialize_finish_path.disk_exists() {
             ppf_cts_disk::remove_file(initialize_finish_path.clone()).unwrap();
         }
         let mut timeline_statistics = crate::statistics::TimelineStatistics::load(
@@ -1801,11 +1801,11 @@ impl Backend {
             // installs and the force field above), so what the resumed run will
             // write again is discarded here, and not before (`setup` in
             // `main.rs` says why).
-            if program_args.load > 0 && !self.goes_on {
+            if program_args.load > 0 && !self.carries_on {
                 super::discard_after_resume_point(program_args);
             }
             write_translation_locks(&program_args.output, &scene);
-            if !self.goes_on {
+            if !self.carries_on {
                 write_current_time_to_file(initialize_finish_path.to_str().unwrap()).unwrap();
                 crate::status_writer::progress(
                     Phase::Initialized,
@@ -1824,23 +1824,23 @@ impl Backend {
             // The pairs of a start that crosses, by name. Any other refusal
             // comes with no record.
             let records = fetch_records();
+            let mut first_pair = None;
             if !records.is_empty() {
                 let names = object_names(&program_args.path);
                 let scale =
                     if sim_args.world_scaling > 0.0 { 1.0 / sim_args.world_scaling } else { 1.0 };
                 for record in &records {
-                    crate::driver::log::message!(
-                        "{}",
-                        crate::driver::limiting::describe_crossing(
-                            &dataset,
-                            record,
-                            f64::from(scale),
-                            &|object| quoted_name(&names, object),
-                        )
+                    let line = crate::driver::limiting::describe_crossing(
+                        &dataset,
+                        record,
+                        f64::from(scale),
+                        &|object| quoted_name(&names, object),
                     );
+                    crate::driver::log::message!("{line}");
+                    first_pair.get_or_insert(line);
                 }
             }
-            crate::status_writer::terminal_init_failure();
+            crate::status_writer::terminal_init_failure(first_pair.as_deref());
             std::process::exit(1);
         }
         let mut last_time = Instant::now();
@@ -2452,7 +2452,9 @@ impl Backend {
                 let pinch = crate::driver::pinch::take();
                 // So does a linear solve that lost a stiff object's inertia.
                 let unresolved = crate::driver::unresolved::take();
-                if pinch.is_some() || unresolved.is_some() {
+                // A pin driven through an invisible collider names its object.
+                let through = crate::driver::pinch::take_through_analytic();
+                if pinch.is_some() || unresolved.is_some() || through.is_some() {
                     let names = object_names(&program_args.path);
                     let name = |object: Option<u32>| quoted_name(&names, object);
                     let unresolved = unresolved
@@ -2461,8 +2463,13 @@ impl Backend {
                         // The session log's scan shows this line to a Python user.
                         crate::driver::log::message!("### cg failed. {sentence}");
                     }
-                    let sentences =
-                        [pinch.map(|pinch| crate::driver::pinch::describe(&pinch, &name)), unresolved];
+                    let sentences = [
+                        pinch.map(|pinch| crate::driver::pinch::describe(&pinch, &name)),
+                        through.map(|object| {
+                            crate::driver::pinch::describe_through_analytic(object, &name)
+                        }),
+                        unresolved,
+                    ];
                     for sentence in sentences.into_iter().flatten() {
                         detail.push_str(". ");
                         detail.push_str(&sentence);
@@ -2492,7 +2499,9 @@ impl Backend {
                 // it lands the panic below sees a terminal outcome present and
                 // skips its Crashed{Panic}.
                 crate::status_writer::terminal_crash(kind, detail.clone());
-                panic!("failed to advance");
+                // The kind's summary and the step's own report go with the
+                // panic: it is all a script's exception carries.
+                panic!("failed to advance: {}. {detail}", kind.summary());
             }
             // Frame detection happens AFTER advance: the post-step state is
             // what gets recorded, with pin and free verts both at sim time =
@@ -2665,7 +2674,7 @@ impl Backend {
         next.joins.push(joined);
         super::save(&next.joins, &format!("{}/{}", program_args.output, ppf_cts_formats::files::JOINED));
         next.join_looked = self.join_looked;
-        next.goes_on = true;
+        next.carries_on = true;
         Some((next, dataset))
     }
 

@@ -222,7 +222,7 @@ EDITS = frozenset({
     "delete_group", "delete_pin_keyframes", "dissolve_degenerate_faces",
     "duplicate_group", "finalize_curve", "load_profile", "merge_by_distance",
     "migrate_pc2_cache", "move_pin_operation", "move_pin_vertex_group",
-    "move_static_op", "paste_material_parameters", "paste_pin_operations",
+    "dismiss_removed_pins_note", "move_static_op", "paste_material_parameters", "paste_pin_operations",
     "paste_velocity_keyframes", "populate_example",
     "recalculate_normals_outside", "refresh_full_pin_state",
     "remove_all_objects_from_group", "remove_collider_keyframe",

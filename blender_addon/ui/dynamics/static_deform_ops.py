@@ -33,19 +33,20 @@ from ...core.pc2 import (
     display_only_modifier_names,
     remove_static_deform_pc2,
     resume_mesh_cache_display,
+    stage_static_deform,
+    static_deform_pc2_key,
     suspend_mesh_cache_display,
-    write_static_deform_pc2,
 )
 from ...core.op_reports import told
 from ...core.transform import zup_to_yup
 from ...core.utils import (
     attach_modal,
-    eval_deform_local_positions,
     is_deforming_static_object,
+    own_timer_event,
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
-from . import job_scene
+from . import capture_end, job_scene
 from .job_outcomes import (
     STATIC_CAPTURE,
     clear_outcome,
@@ -67,7 +68,7 @@ _capture_job: dict = {
     # Per-entry frame range so two objects with independent deformer
     # chains each capture only the frames their own animation covers.
     "objects": [],
-    "object_cursor": 0,    # index of in-flight entry
+    "object_cursor": 0,    # index of the entry read next
     "total_frames_processed": 0,
     "total_frames": 0,
     "saved_frame": 1,
@@ -79,6 +80,8 @@ _capture_job: dict = {
     # {obj_uuid: prior show_viewport} for ContactSolverCache modifiers
     # suspended for the duration of the capture (see _start_job).
     "suspended_caches": {},
+    # What follows the last frame, in steps (see capture_end).
+    **capture_end.fresh(),
 }
 
 
@@ -96,6 +99,7 @@ def _reset_job() -> None:
         "status": "",
         "error": "",
         "suspended_caches": {},
+        **capture_end.fresh(),
     })
 
 
@@ -586,15 +590,22 @@ def unevaluated_refusal(obj, depsgraph, frame: int) -> str:
     """
     if obj.evaluated_get(depsgraph).is_evaluated:
         return ""
+    if obj.name not in depsgraph.view_layer.objects:
+        return iface_(
+            "'{name}' is not in this view layer (its collection is excluded), "
+            "so its deformation cannot be read. Include the collection and "
+            "capture again."
+        ).format(name=obj.name)
     return iface_(
         "'{name}' is disabled in viewports at frame {frame}, so its "
         "deformation cannot be read. Enable it and capture again."
     ).format(name=obj.name, frame=frame)
 
 
-def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str]:
+def _process_one_frame(context, depsgraph, entry, frame: int, reader) -> tuple[bool, str]:
     """Capture one frame of one object's deformed mesh into ``entry``.
 
+    *reader* is the slice's (``capture_end.slice_of_frames``).
     Returns ``(ok, reason)``. ``ok == False`` aborts the whole job: a
     topology mismatch mid-capture is unrecoverable (the PC2 reader
     assumes a fixed vertex count per file).
@@ -612,10 +623,8 @@ def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str
     # sits), so an Armature or Lattice in front of a Subdivision is captured
     # on the base cage the solver builds the collider from, and the modifiers
     # after the cut run on top of the cache on display.
-    local = eval_deform_local_positions(
-        obj, context,
-        exclude_modifier_names=display_only_modifier_names(obj, "STATIC"),
-    )
+    local = reader.points(
+        obj, entry["obj_uuid"], context, display_only_modifier_names(obj, "STATIC"), frame)
     if local is None:
         return False, (
             iface_(
@@ -688,15 +697,33 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "status": iface_("Capturing..."),
         "error": "",
         "suspended_caches": suspended,
+        **capture_end.fresh(),
     })
     return True, ""
 
 
 def _tick_job(context, *, budget_ms: int = 40) -> bool:
-    """Capture frames until the per-tick budget expires. Returns ``True``
-    if more frames remain, ``False`` when complete or aborted/failed."""
+    """Capture frames, then write what was captured beside the caches, until
+    the per-tick budget expires. Returns ``True`` if more of either remains,
+    ``False`` once :func:`_finalize_job` can put it in place, or when
+    aborted/failed."""
     deadline = time.perf_counter() + budget_ms / 1000.0
-    objects = _capture_job["objects"]
+    if _capture_job["finish"] is None:
+        if _tick_frames(context, budget_ms=budget_ms):
+            return True
+        if _capture_job["aborted"]:
+            return False
+        capture_end.begin(_capture_job, capture_end.steps(
+            (_staged(entry) for entry in _capture_job["objects"]),
+            lambda: _restore(context)))
+    elif not _still_wanted(context):
+        return False
+    return capture_end.advance(_capture_job, deadline)
+
+
+def _still_wanted(context) -> bool:
+    """False, with the job stopped for it, once the scene or a group is no
+    longer the one the capture was started on."""
     # The scene change first: the group check below reads the active scene.
     reason = job_scene.changed(
         _capture_job["scene_uid"],
@@ -704,45 +731,55 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
             "The active scene changed while the capture ran, so it was "
             "stopped; run it again on the scene it was started on"
         ),
-    )
+    ) or left_group_refusal(context.scene, _capture_job["objects"])
     if reason:
         _capture_job["error"] = reason
         _capture_job["aborted"] = True
+    return not _capture_job["aborted"]
+
+
+def _tick_frames(context, *, budget_ms: int) -> bool:
+    """Capture frames until the per-tick budget expires. Returns ``True``
+    if more frames remain, ``False`` when complete or aborted/failed."""
+    deadline = time.perf_counter() + budget_ms / 1000.0
+    objects = _capture_job["objects"]
+    if not _still_wanted(context):
         return False
     scene = context.scene
-    refusal = left_group_refusal(scene, objects)
-    if refusal:
-        _capture_job["error"] = refusal
-        _capture_job["aborted"] = True
-        return False
-    while time.perf_counter() < deadline:
-        if _capture_job["aborted"]:
-            return False
-        idx = _capture_job["object_cursor"]
-        if idx >= len(objects):
-            return False
-        entry = objects[idx]
-        if entry["frames_done"] >= entry["frames"].shape[0]:
-            _capture_job["object_cursor"] += 1
-            continue
-        frame = entry["frame_start"] + entry["frames_done"]
-        scene.frame_set(frame)
-        depsgraph = context.evaluated_depsgraph_get()
-        ok, reason = _process_one_frame(context, depsgraph, entry, frame)
-        if not ok:
-            _capture_job["error"] = reason
-            _capture_job["aborted"] = True
-            return False
-        _capture_job["total_frames_processed"] += 1
-        _capture_job["status"] = (
-            iface_("Capturing {name} [{done}/{total}] ({source})").format(
-                name=entry['obj_name'],
-                done=entry['frames_done'],
-                total=entry['frames'].shape[0],
-                source=entry['range_source'],
+    # Every entry is read at a frame before the next frame is set: a frame costs
+    # an evaluation of the whole scene, whichever object is read there. They all
+    # begin at the starting frame, so the cursor going round keeps them level.
+    shown = None
+    with capture_end.slice_of_frames(_capture_job) as reader:
+        while time.perf_counter() < deadline:
+            if _capture_job["aborted"]:
+                return False
+            if _capture_job["total_frames_processed"] >= _capture_job["total_frames"]:
+                return False
+            entry = objects[_capture_job["object_cursor"]]
+            _capture_job["object_cursor"] = (_capture_job["object_cursor"] + 1) % len(objects)
+            if entry["frames_done"] >= entry["frames"].shape[0]:
+                continue
+            frame = entry["frame_start"] + entry["frames_done"]
+            if frame != shown:
+                scene.frame_set(frame)
+                shown = frame
+            depsgraph = context.evaluated_depsgraph_get()
+            ok, reason = _process_one_frame(context, depsgraph, entry, frame, reader)
+            if not ok:
+                _capture_job["error"] = reason
+                _capture_job["aborted"] = True
+                return False
+            _capture_job["total_frames_processed"] += 1
+            _capture_job["status"] = (
+                iface_("Capturing {name} [{done}/{total}] ({source})").format(
+                    name=entry['obj_name'],
+                    done=entry['frames_done'],
+                    total=entry['frames'].shape[0],
+                    source=entry['range_source'],
+                )
             )
-        )
-    return _capture_job["object_cursor"] < len(objects)
+    return _capture_job["total_frames_processed"] < _capture_job["total_frames"]
 
 
 def left_group_refusal(scene, entries: list) -> str:
@@ -772,29 +809,36 @@ def left_group_refusal(scene, entries: list) -> str:
     return ""
 
 
-def _finalize_job(context) -> tuple[int, int]:
-    """Write completed entries to PC2 and restore the saved frame.
-
-    Returns ``(objects_written, total_frames_written)``. Entries with
-    a partial buffer (job aborted mid-object) are skipped, since Capture
-    Deformation is atomic per object.
-    """
+def _staged(entry):
+    """The staged cache of *entry*, or None for one whose object is gone or
+    whose frames are not all in: Capture Deformation is atomic per object."""
     from ...core.uuid_registry import get_object_by_uuid
 
-    objects_written = 0
-    frames_written = 0
-    for entry in _capture_job["objects"]:
-        if entry["frames_done"] < entry["frames"].shape[0]:
-            continue
-        obj = get_object_by_uuid(entry["obj_uuid"])
-        if obj is None:
-            continue
-        write_static_deform_pc2(
+    obj = get_object_by_uuid(entry["obj_uuid"])
+    if obj is None or entry["frames_done"] < entry["frames"].shape[0]:
+        return None
+    return capture_end.staged(
+        _capture_job, static_deform_pc2_key(obj),
+        lambda: stage_static_deform(
             obj, entry["frames"],
             capture_record_for(
                 entry["start_matrix"], entry["frame_start"], CAPTURE_SAMPLED,
             ),
-        )
+        ))
+
+
+def _finalize_job(context) -> tuple[int, int]:
+    """Put the completed entries in the place of their caches.
+
+    Returns ``(objects_written, total_frames_written)``.
+    """
+    objects_written = 0
+    frames_written = 0
+    for entry in _capture_job["objects"]:
+        capture = _staged(entry)
+        if capture is None:
+            continue
+        capture.commit()
         objects_written += 1
         frames_written += entry["frames"].shape[0]
     return objects_written, frames_written
@@ -809,25 +853,40 @@ def _restore_frame(context) -> None:
         scene.frame_set(int(saved), subframe=float(_capture_job["saved_subframe"]))
 
 
+def _restore(context) -> None:
+    """Put back what the capture changed to read the frames: the solver
+    caches it hid and the frame."""
+    from ...core.uuid_registry import get_object_by_uuid
+
+    if _capture_job["restored"]:
+        return
+    # The caches first: the frame is then evaluated once, as it is shown.
+    # Either can raise (a tick that failed inside frame_set fails again here),
+    # and the other is still put back.
+    try:
+        for uid, prior in _capture_job["suspended_caches"].items():
+            resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+        _capture_job["suspended_caches"] = {}
+    finally:
+        _restore_frame(context)
+    _capture_job["restored"] = True
+
+
 def _cleanup_after_job(context) -> None:
-    """Restore the saved frame, resume the suspended ContactSolverCache
-    modifiers, and reset the job singleton.
+    """Put back what the job changed, drop what it staged and did not put in
+    place, and reset the job singleton.
 
     The non-timer half of the modal teardown, factored out so the
     all-objects coordinator (which owns its own timer) can clean up the
     job after each phase without an operator instance.
     """
-    from ...core.uuid_registry import get_object_by_uuid
-
-    # The frame is set first and can raise (a tick that failed inside
-    # frame_set fails again here): the caches still come back and the job
-    # still ends, or Bake, Capture and Resolve stay refused for the session.
+    # The job ends whatever raises, or Bake, Capture and Resolve stay refused
+    # for the session.
     try:
-        _restore_frame(context)
+        _restore(context)
     finally:
         try:
-            for uid, prior in _capture_job.get("suspended_caches", {}).items():
-                resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+            capture_end.drop(_capture_job)
         finally:
             _reset_job()
 
@@ -868,7 +927,7 @@ class _ModalCaptureBase:
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        if event.type != "TIMER":
+        if event.type != "TIMER" or not own_timer_event(self):
             return {"PASS_THROUGH"}
         # Any exception inside the tick must still run _teardown, or the
         # suspended ContactSolverCache stays disabled and the job flag
@@ -1077,6 +1136,13 @@ def object_needs_deformation_capture(obj, context) -> bool:
     stepping the scene on every redraw. The encoder runs the full
     depsgraph-backed gate at Transfer.
     """
+    # Nothing on the object could move or reshape it, as on nearly every
+    # collider: a panel redraw asks this of every one.
+    if (obj is not None and obj.animation_data is None and obj.parent is None
+            and not len(obj.constraints) and not len(obj.modifiers)):
+        mesh = obj.data if obj.type == "MESH" else None
+        if mesh is None or (mesh.animation_data is None and mesh.shape_keys is None):
+            return False
     from ...core.utils import _has_nonfcurve_motion_source, has_animated_mesh_data
     return (
         is_deforming_static_object(obj, context, allow_eval=False)
@@ -1204,11 +1270,9 @@ def _scene_has_capturable_static(context) -> bool:
     soon as one active STATIC-group MESH object needs a deformation capture.
 
     Resolving every assigned STATIC object by UUID per redraw was the cost
-    (~0.03ms each); the declarative "is this deforming" predicate is ~25x
-    cheaper. So this scans ``bpy.data.objects`` with that cheap predicate
-    first -- which rejects the rigid-collider majority without resolving
-    anything -- and only confirms STATIC-group membership (a UUID-set lookup)
-    for the few deforming candidates. Equivalent result to
+    (~0.03ms each). So this scans ``bpy.data.objects``, passes over what is in
+    no STATIC group (a UUID-set lookup) and asks the declarative "is this
+    deforming" predicate of the rest. Equivalent result to
     :func:`collect_capturable_static_objects` (``allow_eval=False``); the
     full list builder used by ``execute`` still resolves per assignment.
     """
@@ -1226,11 +1290,9 @@ def _scene_has_capturable_static(context) -> bool:
     if not static_uuids:
         return False
     for obj in bpy.data.objects:
-        if obj.type != "MESH":
+        if get_object_uuid(obj) not in static_uuids or obj.type != "MESH":
             continue
-        if not object_needs_deformation_capture(obj, context):
-            continue
-        if get_object_uuid(obj) in static_uuids:
+        if object_needs_deformation_capture(obj, context):
             return True
     return False
 

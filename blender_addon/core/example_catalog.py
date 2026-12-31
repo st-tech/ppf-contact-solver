@@ -22,6 +22,8 @@
 from __future__ import annotations
 
 import ast
+import hashlib
+import io
 import math
 import os
 from dataclasses import dataclass
@@ -316,16 +318,41 @@ def _budget(tree: ast.Module) -> Budget | None:
     return None
 
 
+# What each script was last read as, by path: (digest of its bytes, entry).
+# Parsing the shipped scripts takes most of a second, which list_examples and
+# populate_example would hold the UI for on every call. The entry is a function
+# of the path and the bytes alone, so the bytes are read each time.
+_parsed: dict = {}
+
+
 def read_example(path: str) -> Example | None:
     """The script's entry, or None when it opts out of the panel."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        return _unreadable(path, exc)
+    digest = hashlib.blake2b(data).digest()
+    held = _parsed.get(path)
+    if held is None or held[0] != digest:
+        held = _parsed[path] = (digest, _parse_example(path, data))
+    return held[1]
+
+
+def _unreadable(path: str, exc: Exception) -> Example:
+    key = os.path.splitext(os.path.basename(path))[0]
+    return Example(key, path, key.replace("-", " ").replace("_", " ").title(), "", (),
+                   **_error(_UNREADABLE, kind=type(exc).__name__, detail=str(exc)))
+
+
+def _parse_example(path: str, data: bytes) -> Example | None:
     key = os.path.splitext(os.path.basename(path))[0]
     fallback = key.replace("-", " ").replace("_", " ").title()
     try:
-        with open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read(), filename=path)
-    except (OSError, SyntaxError, UnicodeDecodeError) as exc:
-        return Example(key, path, fallback, "", (),
-                       **_error(_UNREADABLE, kind=type(exc).__name__, detail=str(exc)))
+        # Decoded as a text file is read, with its newlines.
+        tree = ast.parse(io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read(), filename=path)
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        return _unreadable(path, exc)
     if not _offered(tree):
         return None
     build = next(
@@ -363,12 +390,26 @@ def read_example(path: str) -> Example | None:
                    limits=limits, budget=budget)
 
 
-def read_catalog(directory: str | None = None) -> list[Example]:
-    """Every `*.py` in the examples directory that the panel offers, sorted by
-    file name."""
+def script_paths(directory: str | None = None) -> list[str]:
+    """Every `*.py` in the examples directory, sorted by file name."""
     directory = directory or examples_dir()
     if not directory or not os.path.isdir(directory):
         return []
     names = sorted(n for n in os.listdir(directory) if n.endswith(".py") and not n.startswith("_"))
-    found = (read_example(os.path.join(directory, n)) for n in names)
+    return [os.path.join(directory, n) for n in names]
+
+
+def read_catalog(directory: str | None = None) -> list[Example]:
+    """The scripts of the examples directory that the panel offers, sorted by
+    file name."""
+    found = (read_example(path) for path in script_paths(directory))
+    return [e for e in found if e is not None]
+
+
+def read_catalog_steps(directory: str | None = None):
+    """:func:`read_catalog` with a step for each script (``core.stepped``)."""
+    found = []
+    for path in script_paths(directory):
+        found.append(read_example(path))
+        yield
     return [e for e in found if e is not None]

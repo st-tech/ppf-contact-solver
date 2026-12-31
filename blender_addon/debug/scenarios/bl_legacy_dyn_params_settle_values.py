@@ -52,7 +52,7 @@ try:
     later.wind_strength_value = 1.0
     # What an undo or a pasted scene arrives with: no file load, so nothing
     # re-evaluates the animation after the conversion.
-    mig = __import__(pkg + ".core.migrate_dyn_params", fromlist=["x"])
+    mig = __import__(pkg + ".core.compat.scene_dyn_params", fromlist=["x"])
     scene = bpy.context.scene
     stale_error = ""
     try:

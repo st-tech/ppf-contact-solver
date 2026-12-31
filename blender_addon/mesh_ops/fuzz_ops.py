@@ -18,6 +18,7 @@ import bpy  # pyright: ignore
 import numpy as np
 from mathutils import Vector  # pyright: ignore
 
+from ..core.numpy_mesh_utils import loop_vertex_indices
 from ..core.utils import get_id_fcurves
 from ..i18n.text import iface_
 from . import finished_ops
@@ -306,8 +307,7 @@ def grow(scene, view) -> None:
     # How much cloth the map shows on one unit: the middle over the faces.
     corners = np.empty(len(mesh.polygons), dtype=np.int32)
     mesh.polygons.foreach_get("loop_start", corners)
-    ends = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("vertex_index", ends)
+    ends = loop_vertex_indices(mesh)
     points, flat = np.empty(3 * len(mesh.vertices), dtype=np.float32), np.empty(2 * len(mesh.loops), dtype=np.float32)
     mesh.vertices.foreach_get("co", points)
     layer.uv.foreach_get("vector", flat)
@@ -343,4 +343,4 @@ def follow(scene, view) -> None:
     if hair is None or much <= 0.0 or hair.modifiers[NAME].node_group is None:
         grow(scene, view)
     else:
-        hair.modifiers[NAME].node_group.nodes[NAME].outputs[0].default_value = much
+        finished_ops.put(hair.modifiers[NAME].node_group.nodes[NAME].outputs[0], default_value=much)

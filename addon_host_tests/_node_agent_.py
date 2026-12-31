@@ -128,17 +128,19 @@ def test_an_actions_arguments_are_read_as_the_tool_reads_them(nodes):
     catalog = nodes.catalog.build(_ToolFacts())
     sockets = catalog.inputs("action", {"tool": "t"})
     assert (sockets["object_names"].kind, sockets["object_names"].names) == ("STRING", True)
-    assert sockets["frames"].kind == "ANY"
+    assert (sockets["frames"].kind, sockets["frames"].numbers) == ("ANY", "INT")
     assert sockets["group_uuid"].description == "Group name, or its UUID."
 
-    world = types.SimpleNamespace(frame_range=lambda values: (1, 60, 30.0))
+    world = types.SimpleNamespace(frame_range=lambda values: (1, 60, 30.0), has_object=lambda name: True)
 
     def run(**values):
         doc = _graph(nodes, catalog, [_node("out", "output"), _node("a", "action", {"tool": "t"}, **values)],
                      [("a.then", "out.actions")])
         return nodes.evaluate.evaluate(catalog, doc, world)
 
-    bad = run(group_uuid="Cloth", frames="10, 20")
+    typed = run(group_uuid="Cloth", frames="10, 20")
+    assert not typed.errors and typed.actions[0]["args"]["frames"] == [10, 20]
+    bad = run(group_uuid="Cloth", frames="ten, 20")
     assert [(e["node"], e["socket"]) for e in bad.errors] == [("a", "frames")] and not bad.actions
     good = run(group_uuid="Cloth", object_names="Shirt, Flag")
     assert not good.errors and good.actions[0]["args"]["object_names"] == ["Shirt", "Flag"]

@@ -4604,9 +4604,7 @@ pub(crate) mod tests {
     const FLAP_B_FLAT: [f32; 3] = [0.5, -1.0, 0.0];
     const FLAP_B_BENT: [f32; 3] = [0.5, -0.6, -0.8];
     /// A second bend, so a test that needs two DIFFERENT poses of one hinge
-    /// has one that is not the flat book. Flat is the degenerate case for the
-    /// analytic eigensystem, not merely a special value; see
-    /// `a_hinge_at_its_rest_angle_carries_no_force`.
+    /// has one that is not the flat book.
     const FLAP_B_START: [f32; 3] = [0.5, -0.8, -0.6];
 
     fn hinge_material(bend: f32) -> HingeParam {
@@ -4918,24 +4916,73 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_exactly_flat_hinge_carries_no_force_and_no_hessian() {
-        // FLAT IS THE DEGENERATE CASE FOR THE ANALYTIC EIGENSYSTEM, which is
-        // worth recording where a reader will meet it. The two flap directions
-        // measured across the shared edge are exactly anti-parallel there, so
-        // the binormal the Wu and Kim decomposition is built on is undefined
-        // and `shell_bend_force_hessian` returns a ZERO Hessian rather than
-        // a projection of something it cannot form. The FORCE is still exact,
-        // and it is zero here because the angle is exactly zero and so is the
-        // rest angle. This is the shared body's own behavior, identical on
-        // every backend, and not something this assembly decides.
+    fn an_exactly_flat_hinge_carries_no_force_and_its_whole_stiffness() {
+        // At its rest angle the Hessian is `k g g^T`, `g` the gradient of the
+        // angle. The flaps are one high, so `g` is one at each of them and,
+        // with the feet halfway, minus one at both ends of the edge.
         let mut fixture = Bending::book(FLAP_B_FLAT, hinge_material(1.0e5));
         let assembled = fixture.assemble(0.01).expect("the flat hinge assembles");
         assert_eq!(fixture.angle_at(&fixture.start_of_step()), 0.0);
         for dof in 0..12 {
             assert_eq!(assembled.force[dof], 0.0, "dof {dof} of a flat hinge");
         }
+        let stiffness = fixture.stiffness();
+        assert!(stiffness > 0.0);
         for (slot, value) in assembled.dense.iter().enumerate() {
-            assert_eq!(*value, 0.0, "slot {slot} of a flat hinge's Hessian");
+            let (row, column) = (slot / 12, slot % 12);
+            let wanted = match (row % 3 == 2 && column % 3 == 2, (row < 6) == (column < 6)) {
+                (false, _) => 0.0,
+                (true, true) => stiffness,
+                (true, false) => -stiffness,
+            };
+            assert!(
+                (f64::from(*value) - wanted).abs() <= 1.0e-5 * stiffness,
+                "({row}, {column}) of a flat hinge's Hessian is {value}, not {wanted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nearly_flat_hinge_keeps_its_stiffness() {
+        // The cross product of the two flap directions is rounding there. A
+        // frame built on its direction loses the stiffness, by chance of the
+        // pose, and a free corner is then held by its inertia alone.
+        let turn = na::Rotation3::from_euler_angles(0.4, -0.7, 1.1);
+        let assembled_at = |rest: f32, bend: f64| {
+            let mut fixture = Bending::book(FLAP_B_FLAT, hinge_material(1.0e5));
+            fixture.hinge_prop_mut().rest_angle = rest;
+            let flap = [0.3, -bend.cos(), -bend.sin()];
+            let place = |p: [f64; 3]| {
+                let q = turn * na::Vector3::from(p) * 3.0e-3 + na::Vector3::new(0.05, 0.3, -0.02);
+                [q[0] as f32, q[1] as f32, q[2] as f32]
+            };
+            let corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.8, 1.0, 0.0], flap];
+            for (vertex, corner) in corners.into_iter().enumerate() {
+                let [x, y, z] = place(corner);
+                fixture.scene.place(vertex, x, y, z);
+            }
+            let dense = fixture.assemble(0.01).expect("the hinge assembles").dense;
+            (dense, fixture.stiffness())
+        };
+        let trace = |dense: &[f32]| (0..12).map(|k| f64::from(dense[13 * k])).sum::<f64>();
+        for rest in [0.0f32, 0.5, -0.5] {
+            // Well off flat, where the cross product has a direction.
+            let (reference, stiffness) = assembled_at(rest, 2.0e-3);
+            let wanted = trace(&reference);
+            assert!(wanted > stiffness, "rest {rest}: the reference is {wanted}");
+            for k in 0..400 {
+                let bend = (f64::from(k) - 200.0) * 5.0e-9;
+                let (dense, _) = assembled_at(rest, bend);
+                let worst = dense
+                    .iter()
+                    .zip(&reference)
+                    .map(|(a, b)| f64::from((a - b).abs()))
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst <= 1.0e-2 * wanted,
+                    "rest {rest}, bent by {bend:e}: an entry is off by {worst} of a trace of {wanted}"
+                );
+            }
         }
     }
 

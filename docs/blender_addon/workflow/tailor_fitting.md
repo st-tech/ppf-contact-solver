@@ -113,7 +113,7 @@ so it leaves no dent, and the pieces stay a set distance apart.
 1. Press ![](../images/snap_merge/icons/tack.png){width=22px} **Tack** in the **Tailor** panel. It shows in Object Mode with two pieces or more. <!-- [feature] op:object.tailor_tack -->
 2. Click where two layers lie on each other. The tack goes straight through the
    cloth there. **Esc** leaves.
-3. Transfer again, or press **Update Params on Remote**.
+3. Transfer again, or press **Update Params**.
 
 **A tack holds pieces that already meet; if it has to pull them, change the cut.**
 Pulled cloth bows out beside the tack.
@@ -125,7 +125,7 @@ Pulled cloth bows out beside the tack.
 | **Strength** | How hard it holds, over the whole disc, default 4. <!-- [feature] prop:TackItem.strength --> |
 | ![](../images/snap_merge/icons/trash.png){width=22px} **Remove Tack** | The pieces are free there again. <!-- [feature] op:object.tailor_remove_tack --> |
 
-A tack is a place on the pattern of each piece, **Place on A** and **Place on B** <!-- [feature] prop:TackItem.object_a --> <!-- [feature] prop:TackItem.object_b -->, so it holds when a piece gets a new
+A tack is a place on the pattern of each piece, **Place on A** and **Place on B** <!-- [feature] prop:TackItem.object_a --> <!-- [feature] prop:TackItem.object_b --> <!-- [feature] prop:State.tacks_index -->, so it holds when a piece gets a new
 mesh. <!-- [feature] prop:TackItem.point_a --> <!-- [feature] prop:TackItem.point_b --> The
 button itself is a trimming: fasten it at the same spot.
 

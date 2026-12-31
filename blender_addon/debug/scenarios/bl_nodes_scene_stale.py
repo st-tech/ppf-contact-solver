@@ -8,7 +8,8 @@
 #
 #   A. stale_items_are_reported_and_kept: pins and velocity of a group turned
 #      STATIC, a pin whose vertex group is gone, windows behind a switch now
-#      off, a weight map that is off, and one a modifier's attribute feeds.
+#      off, and a weight map that is off. A map a modifier's attribute feeds
+#      is used, so it is a Weight Map node.
 #   B. an_edit_of_a_map_leaves_the_one_that_is_off.
 #   C. a_refused_write_keeps_what_it_cleared.
 #   D. pins_of_different_objects_need_no_order.
@@ -91,7 +92,8 @@ try:
     before = held()
     left, doc = graph_of("Stale")
     record("A_stale_items_are_reported_and_kept",
-           len(left) == 6 and len(of(doc, "pin")) == 2 and not of(doc, "velocity")
+           len(left) == 5 and len(of(doc, "pin")) == 2
+           and [n["values"]["source_name"] for n in of(doc, "weight_map")] == ["grown"] and not of(doc, "velocity")
            and not of(doc, "collision_window") and not of(doc, "map_range")
            and changes("Stale") == [] and held() == before, {"left": left, "held": held()})
     record("D_pins_of_different_objects_need_no_order",
@@ -102,17 +104,17 @@ try:
     must("add_material_map", group_uuid=cloth, parameter="bend", source_type="VERTEX_GROUP",
          source_name="side", target_value=4.0, enabled=False)
     doc = graph_of("Mapped")[1]
-    spread = of(doc, "map_range")[0]["id"]
-    edit("Mapped", {"op": "set", "id": spread, "values": {"to_max": 5.0}})
+    painted = next(n["id"] for n in of(doc, "weight_map") if n["values"]["parameter"] == "bend")
+    edit("Mapped", {"op": "set", "id": painted, "values": {"target_value": 5.0}})
     must("apply_node_graph", name="Mapped")
     maps = sorted((m.parameter, m.source_name, m.enabled) for m in live(cloth).material_maps)
-    # The panel map ran from 10 down to 3; it now runs between 5 and 10.
+    # The panel map ran from 10 down to 3; it now runs from 10 to 5.
     ends = [live(cloth).bend] + [round(m.target_value, 4) for m in live(cloth).material_maps
                                  if m.parameter == "bend" and m.enabled]
     record("B_an_edit_of_a_map_leaves_the_one_that_is_off",
-           maps == [("bend", "ppf bend", True), ("bend", "side", False), ("friction", "top", False),
+           maps == [("bend", "side", False), ("bend", "top", True), ("friction", "top", False),
                     ("strain-limit", "grown", True)]
-           and ends == [5.0, 10.0], {"maps": maps, "ends": ends})
+           and ends == [10.0, 5.0], {"maps": maps, "ends": ends})
 
     velocity(cloth, "Cloth0")
     doc = graph_of("Moving")[1]

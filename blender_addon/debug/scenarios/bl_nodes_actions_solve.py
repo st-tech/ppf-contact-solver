@@ -12,6 +12,8 @@
 #      the step after it does not run.
 #   D. stop_starts_nothing_more: a stopped run ends where it is.
 #   E. an_action_without_a_graph_is_refused: a graph with no action says so.
+#   F. a_chain_that_connects_runs_again: a graph whose chain starts with Connect
+#      and Start Server runs while both are already done, as on its second run.
 #
 # Needs a server and a short solve.
 
@@ -31,6 +33,7 @@ _CHECKS = (
     "C_a_failed_action_stops_the_rest",
     "D_stop_starts_nothing_more",
     "E_an_action_without_a_graph_is_refused",
+    "F_a_chain_that_connects_runs_again",
 )
 
 _DRIVER_BODY = r"""
@@ -80,6 +83,16 @@ try:
         record("B_the_solve_used_the_graph",
                len(drop) == 4 and max(abs(drop[0]), abs(drop[1])) < 1e-3 and max(drop[2], drop[3]) < -1e-3,
                {"frames": len(frames), "moved": drop})
+
+        graph("Again", [node("join", "action", {"tool": "connect"}),
+                        node("serve", "action", {"tool": "start_remote_server"}),
+                        node("look", "action", {"tool": "update_remote_status"})],
+              [("join.then", "serve.after"), ("serve.then", "look.after"), ("look.then", "Setup.actions")])
+        must("run_node_actions", name="Again")
+        again = yield from finish(60.0)
+        record("F_a_chain_that_connects_runs_again",
+               again["state"] == "FINISHED" and [row["node"] for row in again["done"]][-3:] == ["join", "serve", "look"],
+               {"status": again})
 
         graph("Bad", [node("wrong", "action", {"tool": "delete_group"}, group_uuid="No such group"),
                       node("after", "action", {"tool": "clear_solver"})],

@@ -58,7 +58,7 @@ def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
     return False
 
 
-def refresh_pin_hashes(obj, vg_name: str) -> None:
+def refresh_pin_hashes(obj, vg_name: str, vg_hash=None) -> None:
     """Restate the content hash of every pin naming *vg_name* on *obj*, in
     every scene.
 
@@ -67,6 +67,8 @@ def refresh_pin_hashes(obj, vg_name: str) -> None:
     group belongs to the object, and an object linked into two scenes is
     pinned by the groups of both, so the scene shown is not the only one whose
     pins the rewrite changed.
+
+    *vg_hash* is the hash when the caller has it, else it is taken once.
     """
     from ...core.uuid_registry import compute_vg_hash, get_object_uuid
     from ...models.groups import decode_vertex_group_identifier, has_addon_data
@@ -80,7 +82,9 @@ def refresh_pin_hashes(obj, vg_name: str) -> None:
                 if pin.object_uuid != obj_uuid:
                     continue
                 if decode_vertex_group_identifier(pin.name)[1] == vg_name:
-                    pin.vg_hash = str(compute_vg_hash(obj, vg_name))
+                    if vg_hash is None:
+                        vg_hash = compute_vg_hash(obj, vg_name)
+                    pin.vg_hash = str(vg_hash)
 
 
 def edit_selection(obj):
@@ -302,7 +306,8 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
                 return {"CANCELLED"}
 
         # Add to pin list
-        from ...core.uuid_registry import get_or_create_object_uuid, compute_vg_hash
+        from ...core.uuid_registry import (
+            compute_vg_hash, get_or_create_object_uuid, hash_indices)
         from ...models.groups import encode_vertex_group_identifier
         obj_uuid = get_or_create_object_uuid(obj)
         if not obj_uuid:
@@ -310,7 +315,10 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             # [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_writable_library_linked
             self.report({"ERROR"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
             return {"CANCELLED"}
-        new_hash = str(compute_vg_hash(obj, name))
+        # A mesh's group was made or emptied above, so it holds the selection
+        # and nothing else: reading that back is a Python step per vertex.
+        new_hash = (hash_indices(selected) if obj.type == "MESH"
+                    else compute_vg_hash(obj, name))
         # Duplicate check by UUID + vg_name — consistent with _raw_create_pin
         # and MCP handler add_pin_vertex_group.
         if not pin_already_exists(group, obj_uuid, name):
@@ -318,8 +326,8 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             item = group.pin_vertex_groups.add()
             item.name = identifier
             item.object_uuid = obj_uuid
-            item.vg_hash = new_hash
-        refresh_pin_hashes(obj, name)
+            item.vg_hash = str(new_hash)
+        refresh_pin_hashes(obj, name, new_hash)
 
         reenter_mode(sharing, "EDIT")
         apply_object_overlays()
@@ -359,14 +367,16 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
             return {"CANCELLED"}
 
         from ...models.groups import decode_vertex_group_identifier, encode_vertex_group_identifier
-        from ...core.uuid_registry import get_or_create_object_uuid, compute_vg_hash, get_object_by_uuid
+        from ...core.uuid_registry import get_or_create_object_uuid, compute_vg_hash, get_object_by_uuid, object_index
 
         obj_name, vg_name = decode_vertex_group_identifier(identifier)
+        with object_index():
+            members = [get_object_by_uuid(a.uuid) if a.uuid else None
+                       for a in group.assigned_objects]
         # A vertex group name holding "][" decodes as another pair, so it is
         # read from the identifier by the object's own name.
         from ...core.pin_rename import pin_name_refusal
-        for assigned in group.assigned_objects:
-            candidate = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+        for candidate in members:
             prefix = f"[{candidate.name}][" if candidate is not None else ""
             if prefix and identifier.startswith(prefix):
                 refusal = pin_name_refusal(identifier[len(prefix):-1])
@@ -380,13 +390,12 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
         # identity gate.
         obj = None
         if obj_name and vg_name:
-            for assigned in group.assigned_objects:
+            for assigned, candidate in zip(group.assigned_objects, members):
                 if not assigned.uuid:
                     raise ValueError(
                         f"pin_ops: assigned object has empty UUID"
                         f" (name={getattr(assigned, 'name', '?')})"
                     )
-                candidate = get_object_by_uuid(assigned.uuid)
                 if candidate is None:
                     continue
                 # Curves store pins as custom properties, not vertex groups
@@ -634,6 +643,15 @@ def pin_member_indices(obj, vg_name: str) -> set[int] | None:
     return set(get_vertices_in_group(obj, vg))
 
 
+def _edit_mesh_members(bm, vg_index: int) -> list:
+    """The vertices of the edit mesh *bm* that vertex group *vg_index* holds.
+    They last as long as the caller keeps *bm*."""
+    layer = bm.verts.layers.deform.active
+    if layer is None:
+        return []
+    return [vert for vert in bm.verts if vg_index in vert[layer]]
+
+
 def _pin_select(operator, context, select):
     """Select or deselect pin vertices in edit mode (like Blender's built-in)."""
     import bmesh
@@ -672,10 +690,12 @@ def _pin_select(operator, context, select):
 
     if obj.type == "MESH":
         # A vertex group edited in this Edit Mode session (Ctrl+G, Assign)
-        # lives in the edit mesh only: the membership read below is the
-        # mesh's, so it is written back first.
-        obj.update_from_editmode()
-    pin_indices = pin_member_indices(obj, vg_name)
+        # lives in the edit mesh only, so the members are read there.
+        vg = obj.vertex_groups.get(vg_name)
+        bm = bmesh.from_edit_mesh(obj.data)
+        pin_indices = None if vg is None else _edit_mesh_members(bm, vg.index)
+    else:
+        pin_indices = pin_member_indices(obj, vg_name)
     if pin_indices is None:
         # [feature] msg:_pin_select.vertex_group_not_found
         operator.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
@@ -706,12 +726,9 @@ def _pin_select(operator, context, select):
         from ...core.hair_curves import set_point_selection
         count = set_point_selection(obj, pin_indices, select)
     else:
-        bm = bmesh.from_edit_mesh(obj.data)
-        bm.verts.ensure_lookup_table()
-        for idx in pin_indices:
-            if idx < len(bm.verts):
-                bm.verts[idx].select = select
-                count += 1
+        for vert in pin_indices:
+            vert.select = select
+        count = len(pin_indices)
         bm.select_flush_mode()
         bmesh.update_edit_mesh(obj.data)
 
@@ -1432,6 +1449,28 @@ class OBJECT_OT_MovePinOperation(Operator):
         return {"FINISHED"}
 
 
+def _selected_vertices(mesh):
+    """The indices of the selected vertices of *mesh*, as an array."""
+    import numpy as np
+
+    chosen = np.empty(len(mesh.vertices), dtype=bool)
+    mesh.vertices.foreach_get("select", chosen)
+    return np.flatnonzero(chosen)
+
+
+def _world_points(obj, indices):
+    """``matrix_world @ co`` of the vertices *indices* of *obj*, rounded as
+    mathutils rounds it."""
+    import numpy as np
+
+    co = np.empty(3 * len(obj.data.vertices), dtype=np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    points = np.ones((len(indices), 1, 4), dtype=np.float32)
+    points[:, 0, :3] = co.reshape(-1, 3)[indices]
+    matrix = np.array(obj.matrix_world, dtype=np.float32)[:3]
+    return (matrix * points).sum(axis=2, dtype=np.float64).astype(np.float32)
+
+
 # [node] pin_operation.spin_center, pin_operation.scale_center
 # [feature] op:object.pick_center_from_selected
 @refuse_when_unavailable
@@ -1462,16 +1501,16 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         obj = active_object(context)
         sharing = objects_sharing_mode(obj)
         set_mode(mode="OBJECT")
-        selected = [v for v in obj.data.vertices if v.select]
+        selected = _selected_vertices(obj.data)
+        points = _world_points(obj, selected)
         reenter_mode(sharing, "EDIT")
 
-        if not selected:
+        if not len(selected):
             # [feature] msg:OBJECT_OT_PickCenterFromSelected.no_vertices_selected
             self.report({"WARNING"}, iface_("No vertices selected"))
             return {"CANCELLED"}
 
-        mat = obj.matrix_world
-        centroid = np.mean([list(mat @ v.co) for v in selected], axis=0)
+        centroid = np.mean(points, axis=0, dtype=np.float64)
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
@@ -1529,7 +1568,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
         obj = active_object(context)
         sharing = objects_sharing_mode(obj)
         set_mode(mode="OBJECT")
-        selected = [v for v in obj.data.vertices if v.select]
+        selected = _selected_vertices(obj.data)
         reenter_mode(sharing, "EDIT")
 
         if len(selected) != 1:
@@ -1537,7 +1576,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
             self.report({"WARNING"}, iface_("Select exactly one vertex"))
             return {"CANCELLED"}
 
-        vi = selected[0].index
+        vi = int(selected[0])
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)

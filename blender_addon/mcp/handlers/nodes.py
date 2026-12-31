@@ -17,6 +17,7 @@ import bpy  # pyright: ignore
 from ...core.limits import MAX_MAP_VALUES
 from ...nodes.graph import GraphError, near
 from ..decorators import MCPError, mcp_handler, refuse_unreadable_name
+from ..tool_steps import run_steps_over_redraws
 from ..undo_steps import mark_written
 
 GRAPH_TOOLS = frozenset({
@@ -142,7 +143,7 @@ def get_node_type(type: str, props: Optional[dict[str, Any]] = None, inputs: Opt
     """
     from ...nodes.catalog import VALUE_KINDS
     from ...nodes.facts import catalog
-    from ...nodes.graph import check_props
+    from ...nodes.graph import check_props, refuse_property
 
     if props is not None and not isinstance(props, dict):
         raise MCPError("props is an object, {name: value}")
@@ -159,6 +160,7 @@ def get_node_type(type: str, props: Optional[dict[str, Any]] = None, inputs: Opt
         raise MCPError(exc.args[0]) from None
     for name in inputs or ():
         if name not in sockets:
+            _graph_call(refuse_property, known, "", type, name)
             raise MCPError(f"Node type {type} has no input '{name}'{near(name, sockets)}; it has {', '.join(sockets)}")
 
     def described(socket):
@@ -438,9 +440,10 @@ def check_node_graph(name: str):
     Args:
         name: Graph name from list_node_graphs.
     """
-    from ...nodes.service import check
+    from ...nodes.service import check_steps
 
-    return check(_tree(name))
+    tree = _tree(name)
+    return (yield from run_steps_over_redraws("Check", lambda job, seconds: check_steps(tree, job=job, seconds=seconds)))
 
 
 # [node] none: the node editor's own tool
@@ -451,6 +454,7 @@ def apply_node_graph(name: str, allow_cache_loss: bool = False):
 
     Only what differs is written, so a second call changes nothing.
     Groups, colliders and merge pairs the graph made before and no longer has are removed.
+    A scene setting it wrote and no longer names goes back to what it was, unless changed since.
     Groups made elsewhere are left alone, and an object in one of them is refused.
     If a step is refused, the steps before it stay. Call again after fixing it.
 
@@ -458,14 +462,28 @@ def apply_node_graph(name: str, allow_cache_loss: bool = False):
         name: Graph name from list_node_graphs.
         allow_cache_loss: Allow steps that delete a fetched animation. Without it they are refused, and named.
     """
-    from ...nodes.service import apply, check
+    from ...nodes.service import apply_steps, check_steps
 
     tree = _tree(name)
-    if not allow_cache_loss:
-        loses = check(tree, visit=True)["loses"]
-        if loses:
-            raise MCPError(f"Applying '{name}' deletes {'; '.join(loses)}. Pass allow_cache_loss to go on")
-    return _graph_call(apply, tree, on_write=mark_written)
+
+    def work(job, seconds):
+        low = 0.0
+        if not allow_cache_loss:
+            low = 0.2
+            loses = (yield from check_steps(tree, visit=True, job=job, seconds=seconds, span=(0.0, low)))["loses"]
+            if loses:
+                raise MCPError(f"Applying '{name}' deletes {'; '.join(loses)}. Pass allow_cache_loss to go on")
+
+        def on_write():
+            mark_written()
+            if job is not None:
+                job.wrote = True
+        return (yield from apply_steps(tree, on_write=on_write, job=job, seconds=seconds, span=(low, 1.0)))
+
+    try:
+        return (yield from run_steps_over_redraws("Apply", work))
+    except GraphError as exc:
+        raise MCPError(str(exc)) from None
 
 
 # [node] none: the node editor's own tool
@@ -625,12 +643,22 @@ def node_graph_from_scene(name: str):
     Args:
         name: Name of the new graph. Refused if one has it.
     """
-    from ...nodes.scene_graph import graph_from_scene
+    from ...nodes.scene_graph import graph_from_scene_steps
 
     _refuse_name(name)
     if name in bpy.data.node_groups:
         raise MCPError(f"A node graph named '{name}' exists")
-    tree, left = _graph_call(graph_from_scene, name)
+
+    def work(job, seconds):
+        made = yield from graph_from_scene_steps(name, job=job, seconds=seconds)
+        if job is not None:
+            job.wrote = True
+        return made
+
+    try:
+        tree, left = yield from run_steps_over_redraws("Graph from Scene", work)
+    except GraphError as exc:
+        raise MCPError(str(exc)) from None
     return {"message": f"Created node graph '{tree.name}'", "name": tree.name,
             "node_count": len(tree.nodes), "not_in_graph": left}
 

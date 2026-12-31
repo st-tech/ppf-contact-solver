@@ -162,3 +162,63 @@ def test_start_server_judges_the_server_already_there(
         assert [type(e).__name__ for e in engine.sent] == ["ServerLaunched"]
     # Nothing was launched beside the server that holds the port.
     assert not any("ppf-cts-server --" in c for c in backend.commands)
+
+
+# A path that holds no build of the selection has nothing to refuse a server
+# by, so one left running by another tree is taken, and warned of.
+@pytest.mark.parametrize("kind", ["SSHBackend", "DockerBackend"])
+@pytest.mark.parametrize("path, answering, said", [
+    # The path is mistyped.
+    ("nowhere", "other/target", "does not exist"),
+    # A directory with no build in it.
+    ("empty", "other/target", "holds no GPU build"),
+    # The same directory, the server running from inside it.
+    ("empty", "empty/target", ""),
+    # A solver root with its builds, as the Docker image lays them out.
+    ("solver root", "solver root/target", ""),
+])
+def test_a_server_outside_a_path_with_no_build_is_warned_of(
+        mods, host, tmp_path, kind, path, answering, said):
+    for name in ("empty/target", "other/target"):
+        (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    directory = tmp_path / path
+    remote_builds = mods["remote_builds"]
+    listed = subprocess.run(
+        ["/bin/sh", "-c", remote_builds.probe_command(str(directory))],
+        capture_output=True, text=True, check=True)
+    remote_builds.load_builds(listed.stdout.splitlines(), str(directory))
+    answer = tmp_path / answering
+    backend = make(mods, kind, directory, "GPU", answer)
+    state = mods["state"]
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(
+                phase=state.Phase.ONLINE, server=state.Server.UNKNOWN,
+                remote_root="/r")
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(event)
+
+    engine = Engine()
+    runner = mods["effect_runner"].EffectRunner(engine)
+    runner.stop()
+    runner._backend = backend
+    runner._project_name = "p"
+    runner._do_query({})
+    # Taken either way: a warning, not a refusal.
+    assert [type(e).__name__ for e in engine.sent] == ["ServerPolled"]
+    warning = remote_builds.server_warning()
+    if said:
+        assert said in warning
+        assert str(directory) in warning and str(answer) in warning
+    else:
+        assert warning == ""
+
+
+def test_the_warning_goes_with_the_connection(mods, host):
+    remote_builds = mods["remote_builds"]
+    remote_builds.set_server_warning("w")
+    remote_builds.forget_builds()
+    assert remote_builds.server_warning() == ""

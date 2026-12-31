@@ -77,17 +77,10 @@ namespace linalg {
 #define LA_MIN_NORMAL_F32 1.17549435e-38f
 
 // ---- per-scalar helpers -----------------------------------------------------
-// float uses the intrinsics. abs on any other scalar resolves via ADL to its
-// own free abs(). sqrt on a non-float scalar is computed in float32 (convert
-// in, sqrtf, convert back) -- never double, and sqrt() is deliberately left
-// undefined on those scalar types. The non-template float overloads are an
-// exact match and win over the templates.
+// The intrinsics, in float only: no vector with another scalar takes a norm or
+// an absolute value.
 static LA_HD inline float la_sqrt(float x) { return SM_SQRT(x); }
 static LA_HD inline float la_abs(float x) { return SM_ABS(x); }
-template <class T> static LA_HD T la_sqrt(SM_THREAD const T &x) {
-    return static_cast<T>(SM_SQRT(static_cast<float>(x)));
-}
-template <class T> static LA_HD T la_abs(SM_THREAD const T &x) { return abs(x); }
 
 template <class T, int R, int C> struct SMat;
 template <class T, int N> struct VecRef;
@@ -95,7 +88,7 @@ template <class T, int R, int C> struct MatRef;
 template <class V, class Ptr> struct Map;
 
 // ---------------------------------------------------------------------------
-// Strided vector view (result of .col(), .row(), .head()/.segment()).
+// Strided vector view (result of .col(), .row(), .segment()).
 // Behaves as an lvalue (write-back) AND converts to a materialized vector.
 // stride is a runtime int: 1 for columns/segments, R for rows.
 // ---------------------------------------------------------------------------
@@ -397,8 +390,6 @@ template <class T, int R, int C> struct SMat {
     LA_HD SM_THREAD const T &operator[](int i) const { return m[i]; }
     LA_HD SM_THREAD T *data() { return m; }
     LA_HD SM_THREAD const T *data() const { return m; }
-    LA_HD constexpr int rows() const { return R; }
-    LA_HD constexpr int size() const { return R * C; }
     LA_HD SMat eval() const { return *this; }
 
     // in-place arithmetic -----------------------------------------------------
@@ -419,19 +410,6 @@ template <class T, int R, int C> struct SMat {
     }
 
     // reductions / vector ops -------------------------------------------------
-    LA_HD T sum() const {
-        T acc = T(0);
-        for (int i = 0; i < R * C; ++i)
-            acc = acc + m[i];
-        return acc;
-    }
-    LA_HD T trace() const {
-        T acc = T(0);
-        int n = R < C ? R : C;
-        for (int i = 0; i < n; ++i)
-            acc = acc + m[i + i * R];
-        return acc;
-    }
     template <class O> LA_HD T dot(SM_THREAD const O &o) const {
         T acc = T(0);
         for (int i = 0; i < R * C; ++i)
@@ -558,14 +536,6 @@ template <class T, int R, int C> struct SMat {
         return out;
     }
 
-    // diagonal (read) ---------------------------------------------------------
-    LA_HD SMat<T, (R < C ? R : C), 1> diagonal() const {
-        constexpr int N = R < C ? R : C;
-        SMat<T, N, 1> out;
-        for (int i = 0; i < N; ++i)
-            out.m[i] = m[i + i * R];
-        return out;
-    }
     // asDiagonal: build a dense diagonal matrix from a vector (vector case).
     LA_HD SMat<T, R, R> asDiagonal() const {
         SMat<T, R, R> out = SMat<T, R, R>::Zero();
@@ -589,12 +559,6 @@ template <class T, int R, int C> struct SMat {
     template <int BR, int BC>
     LA_HD MatRef<T, BR, BC> block(int i, int j) const {
         return MatRef<T, BR, BC>(const_cast<SM_THREAD T *>(&m[i + j * R]), R);
-    }
-    template <int NN> LA_HD VecRef<T, NN> head() {
-        return VecRef<T, NN>(&m[0], 1);
-    }
-    template <int NN> LA_HD VecRef<T, NN> head() const {
-        return VecRef<T, NN>(const_cast<SM_THREAD T *>(&m[0]), 1);
     }
     template <int NN> LA_HD VecRef<T, NN> segment(int i) {
         return VecRef<T, NN>(&m[i], 1);

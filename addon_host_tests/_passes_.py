@@ -93,8 +93,10 @@ def played(monkeypatch):
     module(PKG + ".core.status", RemoteStatus=Status)
     module(PKG + ".core.utils", redraw_all_areas=lambda _c: None)
     module(PKG + ".core.uuid_registry", get_object_by_uuid=world.shells.get, get_object_uuid=lambda _o: "id-a")
-    module(PKG + ".i18n.text", iface_=lambda text: text)
-    module(PKG + ".ui.solver", local_animation_blocks_run=lambda _c: world.animated)
+    module(PKG + ".i18n.text", iface_=lambda text: text,
+           join=lambda separator, parts: separator.join(parts))
+    module(PKG + ".ui.solver", local_animation_blocks_run=lambda _c: world.animated,
+           solver_writes_refusal=lambda: "")
     module(PKG + ".models.groups", get_addon_data=lambda _s: SimpleNamespace(state=SimpleNamespace(
         frame_count=5, convert_fetched_frames_to_list=lambda: list(range(world.fetched)))))
     module(PKG + ".nodes.graph", GraphError=ValueError, shown_node=str)

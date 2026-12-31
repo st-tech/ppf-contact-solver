@@ -311,7 +311,8 @@ class SSHState(PropertyGroup):
     # [node] connection.port
     # [feature] prop:SSHState.port
     port: IntProperty(  # pyright: ignore
-        name="Port", default=22, min=1, max=65535, options=NOT_ANIMATABLE
+        name="Port", default=22, min=1, max=65535, options=NOT_ANIMATABLE,
+        description="SSH port of the host. The solver server's port is Docker Port",
     )
     # [node] connection.username
     # [feature] prop:SSHState.username
@@ -402,7 +403,7 @@ class SSHState(PropertyGroup):
     # native types replaced it: they reach the same server and also know how to
     # start it, which build directory it came out of, and which device it runs
     # on. Nothing may take the number back, because a `.blend` saved with Local
-    # still carries it; `core.migrate_renames.migrate_retired_connection`
+    # still carries it; `core.compat.scene_renames.migrate_retired_connection`
     # moves such a file onto this platform's native type and carries its path
     # across, which is why no item is offered for it here.
     #
@@ -641,7 +642,7 @@ class SSHState(PropertyGroup):
         default=DEFAULT_SERVER_PORT,
         min=1024,
         max=65535,
-        description="Port for the remote server (must be exposed in Docker)",
+        description="Port of the solver server, for every connection type. A Docker container must expose it",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
 
@@ -825,6 +826,7 @@ BACKEND_STATE_PROPS = frozenset({
 BACKEND_RECORD_PROPS = frozenset({
     "last_session_id",
     "mesh_hash_json",
+    "sent_upload_json",
     "pending_mesh_hash_json",
     "transfer_world_json",
     "pending_transfer_world_json",
@@ -1171,8 +1173,13 @@ class State(PropertyGroup):
     force_field_script_groups: CollectionProperty(
         type=ForceFieldGroupRef, options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.force_field_script_groups_index
-    force_field_script_groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    force_field_script_groups_index: IntProperty(
+        name="Selected Group",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [node] force_field.visualize
     # [feature] prop:State.force_field_visualize
     force_field_visualize: BoolProperty(
@@ -1201,8 +1208,13 @@ class State(PropertyGroup):
     # [node] fluid_sim
     # [feature] prop:State.fluid_sims
     fluid_sims: CollectionProperty(type=FluidSimItem, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.fluid_sims_index
-    fluid_sims_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    fluid_sims_index: IntProperty(
+        name="Selected Air Simulation",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [node] scene_settings.air_friction
     # [feature] prop:State.air_friction
     air_friction: FloatProperty(
@@ -1378,8 +1390,13 @@ class State(PropertyGroup):
     # [node] checkpoints.frames
     # [feature] prop:State.save_checkpoint_frames
     save_checkpoint_frames: CollectionProperty(type=SaveCheckpointFrameItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.save_checkpoint_frames_index
-    save_checkpoint_frames_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    save_checkpoint_frames_index: IntProperty(
+        name="Selected Checkpoint Frame",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
     def convert_save_checkpoint_frames_to_remote(self) -> list[int]:
         """Sorted, de-duplicated solver 0-based frames for the encoder.
@@ -1493,8 +1510,13 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.refine_objects_index
-    refine_objects_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    refine_objects_index: IntProperty(
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [node] action.run_simulation
     # [feature] prop:State.run_max_increase
     run_max_increase: FloatProperty(
@@ -1936,8 +1958,13 @@ class State(PropertyGroup):
     # [node] action.list_checkpoint_frames
     # [feature] prop:State.checkpoint_frames
     checkpoint_frames: CollectionProperty(type=CheckpointFrameItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.checkpoint_frames_index
-    checkpoint_frames_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    checkpoint_frames_index: IntProperty(
+        name="Selected Checkpoint",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
     def convert_checkpoint_frames_to_list(self) -> list[int]:
         """Convert the checkpoint frames collection to a list of integers."""
@@ -1973,8 +2000,13 @@ class State(PropertyGroup):
     # [node] merge
     # [feature] prop:State.merge_pairs
     merge_pairs: CollectionProperty(type=MergePairItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.merge_pairs_index
-    merge_pairs_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    merge_pairs_index: IntProperty(
+        name="Selected Stitch Pair",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
     # What is picked in the running Tailor Mode (TailorSession.picks), kept in
     # the scene so that undo and redo step through the picks too.
@@ -1984,8 +2016,13 @@ class State(PropertyGroup):
 
     # [feature] prop:State.tacks
     tacks: CollectionProperty(type=TackItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.tacks_index
-    tacks_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    tacks_index: IntProperty(
+        name="Selected Tack",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
     # Global (not per-pair) toggle: when on, fetched frames show the
     # stitches closed (client._apply_post_snap_closure) so seams read as
@@ -2174,8 +2211,13 @@ class State(PropertyGroup):
     # [node] wall, sphere
     # [feature] prop:State.invisible_colliders
     invisible_colliders: CollectionProperty(type=InvisibleColliderItem)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:State.invisible_colliders_index
-    invisible_colliders_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    invisible_colliders_index: IntProperty(
+        name="Selected Collider",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [node] none: which box is open
     # [feature] prop:State.show_invisible_colliders
     show_invisible_colliders: BoolProperty(
@@ -2354,7 +2396,7 @@ class State(PropertyGroup):
         name="Color By",
         items=[
             ("SPEED", "Speed", "How fast the air moves", "NONE", 1),
-            # 2 and 3 were smoke and heat (core.migrate_renames).
+            # 2 and 3 were smoke and heat (core.compat.scene_renames).
             ("PRESSURE", "Pressure", "Pressure above or below that of the air around", "NONE", 4),
             ("VORTICITY", "Vorticity", "How fast the air spins", "NONE", 5),
         ],
@@ -2601,6 +2643,38 @@ class State(PropertyGroup):
         options={"HIDDEN"},
     )  # pyright: ignore
 
+    # The project and the hashes of the upload this file last sent, or last
+    # found to be what it encodes. A server keeps one upload per project name,
+    # so this tells a copy of the file's run from this file's.
+    # [node] none: a record of what the solver was sent
+    # [feature] prop:State.sent_upload_json
+    sent_upload_json: StringProperty(
+        name="Sent Upload JSON",
+        default="",
+        options={"HIDDEN"},
+    )  # pyright: ignore
+
+    def sent_upload(self) -> dict:
+        """The record ``record_sent_upload`` keeps, or {}."""
+        return stored_json_record(self.sent_upload_json, "sent_upload_json")
+
+    def record_sent_upload(self, project: str, data: str, param: str):
+        """Record that the server's upload of *project* is of this file.
+
+        An empty hash stands for a payload the upload left as it was: the
+        record keeps its own, and with no record of the project there is none
+        to complete."""
+        record = self.sent_upload()
+        if record.get("project") != project:
+            record = {}
+        data = data or record.get("data", "")
+        param = param or record.get("param", "")
+        if not data or not param:
+            return
+        encoded = json.dumps({"project": project, "data": data, "param": param})
+        if encoded != self.sent_upload_json:
+            self.sent_upload_json = encoded
+
     def set_mesh_hash(self, hash_data: dict):
         """Store mesh hash data as JSON string."""
         self.mesh_hash_json = json.dumps(hash_data)
@@ -2757,6 +2831,7 @@ classes = [
 # is carried across the step unchanged.
 _OUTSIDE_RECORDS = (
     "dropped_caches", "mesh_hash_json", "transfer_world_json", "transfer_edits_json",
+    "sent_upload_json",
     "last_session_id",
 )
 _carried: dict[int, tuple] = {}

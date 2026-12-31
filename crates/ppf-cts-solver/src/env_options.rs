@@ -71,7 +71,7 @@ pub fn dump_dir() -> String {
 
 /// Whether `PPF_HOST_BASELINE` was set when the test binary ran, for the test
 /// that asserts the default ISA baseline (`build.rs` reads the variable).
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 pub fn host_baseline_overridden() -> bool {
     std::env::var_os("PPF_HOST_BASELINE").is_some()
 }

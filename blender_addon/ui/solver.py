@@ -39,6 +39,12 @@ from .dynamics.job_outcomes import (
 )
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
+from ..core.client import (
+    foreign_upload_and_no_objects,
+    no_object_in_a_group,
+    holds_foreign_upload,
+    upload_mismatch,
+)
 from ..core.derived import is_server_busy_from_response as is_running
 from ..core.facade import engine
 from ..core.pc2 import lead_in_keys_refusal
@@ -63,10 +69,11 @@ from ..core.pc2 import (
     remove_orphan_curve_playback,
 )
 from ..core.file_identity import same_file
-from ..core.uuid_registry import get_object_uuid
+from ..core.uuid_registry import get_object_uuid, object_index, with_object_index
 from ..core.utils import (
     attach_modal,
     get_category_name,
+    own_timer_event,
     redraw_all_areas,
     ui_scale,
 )
@@ -79,10 +86,13 @@ from ..models.groups import (
 from .geometry_cleanup_ops import popup_transfer_error
 from .state import blender_frame_to_checkpoint, checkpoint_to_blender_frame
 from .dynamics import job_scene
+from .dynamics.force_field_status import draw_wrapped
 from .dynamics.utils import unregister_classes
+from .dynamics.force_field_status import draw_hint, draw_wrapped
 from .dynamics.bake_ops import (
     bake_progress_snapshot,
     is_bake_running,
+    offline_unfetched_frame_count,
     unfetched_frame_count,
 )
 from .dynamics.pin_capture_ops import (
@@ -331,12 +341,102 @@ def _detect_pc2_basename_mismatch(context):
 def mesh_topology_stale_message(context) -> str:
     """The line Run, Resume and Fetch All report when the mesh hash stored at
     last transfer no longer matches the current scene, or "" when it does (or
-    none was stored). The MCP tools carry the same line as a warning."""
+    none was stored)."""
     try:
         state = get_addon_data(context.scene).state
         return state.validate_mesh_hash(context)
     except Exception as exc:
         return iface_("The mesh topology check failed: {error}").format(error=exc)
+
+
+# What the latest topology check of a Run, a Resume or a Fetch All said.
+_topology_said = ""
+
+
+def topology_said() -> str:
+    """The line the Run, Resume or Fetch All pressed last reported on the mesh
+    topology, or "": the tools that press one carry it in their reply, which
+    asked the scene a second time before."""
+    return _topology_said
+
+
+def _say_topology(op, msg: str) -> None:
+    """Report *msg*, what a topology check found, and keep it."""
+    global _topology_said
+    _topology_said = msg
+    if msg:
+        op.report({"WARNING"}, msg)
+        from ..models.console import console
+        console.write(f"[Mesh hash] {msg}")
+
+
+# What the latest Transfer, Update Params, Run or Resume said of the wind.
+_wind_said = ""
+
+
+def wind_said() -> str:
+    """The line that press reported on groups the wind does not move, or ""."""
+    return _wind_said
+
+
+# The same of Sand members that are not particle meshes.
+_sand_said = ""
+
+
+def sand_said() -> str:
+    """The line that press reported on sand meshes with faces, or ""."""
+    return _sand_said
+
+
+def _say_sand(op, context) -> None:
+    """Warn where a Sand group holds a mesh whose faces its grains pull apart."""
+    global _sand_said
+    from ..core import sand_mesh
+
+    names = sand_mesh.members_in_scene(context.scene)
+    _sand_said = ""
+    if names:
+        _sand_said = iface_(sand_mesh.WARNING).format(names=sand_mesh.quoted(names))
+        op.report({"WARNING"}, _sand_said)
+        from ..models.console import console
+        console.write(_sand_said)
+
+
+def _say_wind(op, context) -> None:
+    """Warn where the wind is on and a group has nothing it can push."""
+    global _wind_said
+    from ..core import wind_reach
+
+    names = wind_reach.unmoved_in_scene(context.scene)
+    _wind_said = ""
+    if names:
+        _wind_said = iface_(wind_reach.WARNING).format(groups=wind_reach.quoted(names))
+        op.report({"WARNING"}, _wind_said)
+        from ..models.console import console
+        console.write(_wind_said)
+
+
+# What the latest of those presses said of inflated seams.
+_inflation_said = ""
+
+
+def inflation_said() -> str:
+    """The line that press reported on sewn pieces inflation cannot puff, or ""."""
+    return _inflation_said
+
+
+def _say_inflation(op, context) -> None:
+    """Warn where inflation pushes two sewn pieces the same way."""
+    global _inflation_said
+    from ..core import inflate_fronts
+
+    pairs = inflate_fronts.unpuffed_in_scene(context.scene)
+    _inflation_said = ""
+    if pairs:
+        _inflation_said = iface_(inflate_fronts.WARNING).format(pairs=pairs)
+        op.report({"WARNING"}, _inflation_said)
+        from ..models.console import console
+        console.write(_inflation_said)
 
 
 def changed_objects(scene) -> list:
@@ -366,10 +466,7 @@ def _warn_if_mesh_topology_stale_steps(op, context):
         msg = yield from state.validate_mesh_hash_steps(context)
     except Exception as exc:
         msg = iface_("The mesh topology check failed: {error}").format(error=exc)
-    if msg:
-        op.report({"WARNING"}, msg)
-        from ..models.console import console
-        console.write(f"[Mesh hash] {msg}")
+    _say_topology(op, msg)
 
 
 def _warn_if_mesh_topology_stale(op, context) -> None:
@@ -379,11 +476,7 @@ def _warn_if_mesh_topology_stale(op, context) -> None:
     Doesn't block the operation — transfers must remain in the user's
     control — but makes the divergence visible instead of silently
     running the sim on stale geometry."""
-    msg = mesh_topology_stale_message(context)
-    if msg:
-        op.report({"WARNING"}, msg)
-        from ..models.console import console
-        console.write(f"[Mesh hash] {msg}")
+    _say_topology(op, mesh_topology_stale_message(context))
 
 
 def _report_fluid_volumes(op) -> None:
@@ -411,7 +504,7 @@ def _staged_encode_active() -> bool:
     final stage, so ``engine.state.busy`` (which the action polls otherwise
     rely on to disable each other) stays False for the whole encode window.
     The action operators add ``not _staged_encode_active()`` to their poll so
-    a second Transfer / Run / Update Params on Remote / Resume cannot start
+    a second Transfer / Run / Update Params / Resume cannot start
     while an encode is still staging.
     """
     return encode_progress.is_active()
@@ -534,7 +627,7 @@ def _check_uuid_consistency(context) -> str:
         more = iface_(" (+{count} more)").format(count=len(missing_uuid) - 3) if len(missing_uuid) > 3 else ""
         return iface_("Objects missing UUID: {names}{more}. Run UUID Migration first.").format(names=names, more=more)
     # Check if broader migration is needed (pins, pairs, keyframes)
-    from ..core.migrate import needs_migration
+    from ..core.compat.scene_identifiers import needs_migration
     return needs_migration()
 
 
@@ -659,7 +752,7 @@ def _draw_passes(layout, context, state) -> None:
     if not state.show_passes:
         return
     box.prop(state, "run_passes")
-    shells = [obj for _, _, obj in refine_ops.shells(context.scene)]
+    shells = refine_ops.drawn_shells(context.scene)
     if not shells:
         _draw_wrapped(box, context, iface_("More than one pass needs cloth. Add an object to a Shell group"), "INFO")
     elif state.run_passes > 1:
@@ -668,7 +761,7 @@ def _draw_passes(layout, context, state) -> None:
         # The scene's own list, of which the rows show the shells.
         col.template_list("SOLVER_UL_RefineObjects", "", context.scene, "objects",
                           state, "refine_objects_index", rows=min(max(len(shells), 2), 6))
-        shells = refine_ops.wanted(context.scene)
+        shells = refine_ops.drawn_wanted(context.scene)
         if not shells:
             _draw_wrapped(box, context,
                           iface_("More than one pass needs cloth to refine. Turn it on in the list of the Multi-Pass Cloth box"), "INFO")
@@ -702,7 +795,8 @@ def _draw_run(box, context, state) -> None:
         _draw_wrapped(box, context, now["message"], "ERROR")
     if now["state"] != "RUNNING" and refine_ops.held(context.scene):
         # [feature] hint:_draw_run.refined_mesh_temporary_until_baked
-        box.label(text="Refined mesh, temporary until baked", icon="MOD_TRIANGULATE")
+        draw_hint(
+            box, context, iface_("Refined mesh, temporary until baked"), icon="MOD_TRIANGULATE", depth=2)
         box.operator("object.restore_original_meshes", icon="LOOP_BACK")
 
 
@@ -728,6 +822,7 @@ class SOLVER_PT_SolverPanel(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         root = get_addon_data(context.scene)
         state = root.state
@@ -742,9 +837,11 @@ class SOLVER_PT_SolverPanel(Panel):
         # first sign of trouble is a failure from a button that looked ready.
         if not cbor2_available():
             row = box.row()
-            row.label(text=iface_("cbor2 is missing; Transfer and Run cannot encode"), icon="ERROR")
+            draw_wrapped(
+                row, context, iface_("cbor2 is missing; Transfer and Run cannot encode"), icon="ERROR", depth=2)
             row = box.row()
-            row.label(text=iface_("Install it from the Backend Communicator panel"))
+            draw_wrapped(
+                row, context, iface_("Install it from the Backend Communicator panel"), depth=2)
         row = box.row()
         row.operator(SOLVER_OT_Transfer.bl_idname, icon="EXPORT")
         row.operator(SOLVER_OT_UpdateParams.bl_idname, icon="OPTIONS")
@@ -772,11 +869,8 @@ class SOLVER_PT_SolverPanel(Panel):
             # Draw cannot raise: the cause is shown here and written once.
             from ..models.console import console
             console.write_once(f"cannot list the PC2 data directory: {exc}")
-            box.row().label(
-                text=iface_("Cannot list the data folder: {error}").format(error=exc),
-                icon="ERROR",
-                translate=False,
-            )
+            draw_wrapped(
+                box.row(), context, iface_("Cannot list the data folder: {error}").format(error=exc), icon="ERROR", depth=2)
             missing_pc2 = []
         if missing_pc2:
             row = box.row()
@@ -810,10 +904,8 @@ class SOLVER_PT_SolverPanel(Panel):
                 names = join("", [
                     names, iface_(", +{count} more").format(count=len(orphans) - 3)])
             col = box.column(align=True)
-            col.label(
-                text=iface_("Stale cache on {names}").format(names=names),
-                icon="ERROR",
-            )
+            draw_wrapped(
+                col, context, iface_("Stale cache on {names}").format(names=names), icon="ERROR", depth=2)
             col.label(text=iface_("(not in any group)"))
             col.operator(SOLVER_OT_RemoveStaleCaches.bl_idname, icon="TRASH")
 
@@ -846,10 +938,35 @@ class SOLVER_PT_SolverPanel(Panel):
             )
 
         # Show missing frames warning (not during simulation)
-        n_missing = unfetched_frame_count(context.scene)
+        if holds_foreign_upload(state):
+            _draw_wrapped(box, context, iface_(
+                "The server holds an earlier upload of project '{name}'. This "
+                "file has not transferred it, so its statistics are not shown."
+            ).format(name=com.project_name), "INFO")
+        elif (upload_mismatch(state) and not com.busy()
+              and com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE,
+                                      RemoteStatus.SIMULATION_FAILED)):
+            _draw_wrapped(box, context, iface_(
+                "The server holds another upload of project '{name}' than "
+                "this file last recorded."
+            ).format(name=com.project_name), "INFO")
+        n_missing = (0 if holds_foreign_upload(state)
+                     else unfetched_frame_count(context.scene))
         if n_missing > 0:
-            row = box.row()
-            row.label(text=iface_("{count} frames unfetched. Press \"Fetch All Animation\".").format(count=n_missing), icon="ERROR")
+            draw_wrapped(
+                box, context,
+                iface_("1 frame unfetched. Press \"Fetch All Animation\".") if n_missing == 1
+                else iface_("{count} frames unfetched. Press \"Fetch All Animation\".").format(count=n_missing),
+                icon="ERROR",
+            )
+        n_offline = offline_unfetched_frame_count(context.scene)
+        if n_offline > 0:
+            draw_wrapped(
+                box, context,
+                iface_("Solved frames never fetched: {count}. Start the server "
+                       "and press \"Fetch All Animation\".").format(count=n_offline),
+                icon="ERROR",
+            )
 
         if not has_dynamic:
             # [feature] hint:SOLVER_PT_SolverPanel.no_dynamics_to_simulate
@@ -863,24 +980,11 @@ class SOLVER_PT_SolverPanel(Panel):
         # Warn when local animation is the only blocker for Run
         from ..mesh_ops.refine_ops import held
         if local_animation_blocks_run(context) and not (state.run_passes > 1 and held(context.scene)):
-            status = com.info.status
-            response = com.info.response
-            run_ready = (
-                not com.busy()
-                and status in (
-                    RemoteStatus.READY,
-                    RemoteStatus.RESUMABLE,
-                    RemoteStatus.SIMULATION_FAILED,
-                )
-                and com.is_connected()
-                and com.is_server_running()
-                and status.ready()
-                and not is_running(response)
-            )
-            if run_ready:
+            if _server_can_run(context):
                 row = box.row()
                 # [feature] hint:SOLVER_PT_SolverPanel.clear_local_animation_before_running
-                row.label(text="Clear local animation before running", icon="INFO")
+                draw_hint(
+                    row, context, iface_("Clear local animation before running"), icon="INFO", depth=2)
 
         # Deformation caches: batch re-capture / clear of every STATIC-collider
         # deform cache and every animated-pin capture. Plain (always-expanded)
@@ -1015,6 +1119,10 @@ class SOLVER_OT_SelectStartFinding(Operator):
 def _select_found(operator, context, wanted):
     """Select each ``(object name, vertices)`` of *wanted* and show the
     vertices in Edit Mode; with no vertices, the objects alone."""
+    import numpy as np
+
+    from ..core.numpy_mesh_utils import edge_vertex_indices, loop_vertex_indices
+
     objects = []
     for name, _vertices in wanted:
         obj = bpy.data.objects.get(name)
@@ -1032,13 +1140,19 @@ def _select_found(operator, context, wanted):
     if wanted[0][1] is None:
         return {"FINISHED"}
     for obj, (_name, vertices) in zip(objects, wanted):
-        mesh, chosen = obj.data, set(vertices)
-        for vertex in mesh.vertices:
-            vertex.select = vertex.index in chosen
-        for edge in mesh.edges:
-            edge.select = all(v in chosen for v in edge.vertices)
-        for face in mesh.polygons:
-            face.select = all(v in chosen for v in face.vertices)
+        # Whole arrays: a Python step per vertex, edge and face took a second
+        # on a mesh of 160,000 vertices.
+        mesh = obj.data
+        wanted_ids = np.asarray(list(vertices), dtype=np.int64)
+        chosen = np.zeros(len(mesh.vertices), dtype=bool)
+        chosen[wanted_ids[(wanted_ids >= 0) & (wanted_ids < len(chosen))]] = True
+        mesh.vertices.foreach_set("select", chosen)
+        mesh.edges.foreach_set("select", chosen[edge_vertex_indices(mesh)].all(axis=1))
+        starts = np.empty(len(mesh.polygons), dtype=np.int32)
+        mesh.polygons.foreach_get("loop_start", starts)
+        corners = chosen[loop_vertex_indices(mesh)]
+        mesh.polygons.foreach_set(
+            "select", np.logical_and.reduceat(corners, starts) if len(starts) else starts.astype(bool))
     context.tool_settings.mesh_select_mode = (True, False, False)
     selection.set_mode("EDIT")
     return {"FINISHED"}
@@ -1088,6 +1202,11 @@ class SOLVER_OT_CheckStartPose(SteppedOperator, Operator):
         return {"FINISHED"}
 
 
+# Why the buttons that act on the server's run are greyed in a scene that has
+# nothing to do with it.
+_NOTHING_OF_THIS_FILE = "Nothing of this file has been transferred. Add a group, then Transfer"
+
+
 class PanelHint(str):
     """A poll message that tells an artist which button comes next. The MCP
     tools leave it out: ``poll_cause`` names the same causes by their tools."""
@@ -1101,7 +1220,7 @@ def _say_what_is_missing(cls, context, *, transferred: bool) -> None:
     if not com.is_connected():
         text = iface_("Connect first: Backend Communicator, Connect")
     elif not com.is_server_running():
-        text = iface_("Start the server first: Backend Communicator, Start Server on Remote")
+        text = iface_("Start the server first: Backend Communicator, Start Server")
     elif not has_simulatable_dynamics(context.scene):
         text = iface_("Put a mesh in a group first: Cloth in the Tailor panel, or Create Group")
     elif status.in_progress() or com.busy() or _staged_encode_active() or is_running(com.info.response):
@@ -1119,9 +1238,8 @@ def _say_what_is_missing(cls, context, *, transferred: bool) -> None:
 # [feature] op:solver.transfer
 @refuse_when_unavailable
 class SOLVER_OT_Transfer(AsyncOperator):
-    """Upload the scene to the solver, overwriting data.pickle and
-    param.pickle without touching cached artifacts (tetrahedralization,
-    BVH, mesh caches). Use ``Delete Remote Data`` to wipe everything."""
+    """Upload the scene to the solver. What the server has already built for
+    it is reused where it can be; Delete Remote Data wipes everything."""
 
     bl_idname = "solver.transfer"
     bl_label = "Transfer"
@@ -1168,6 +1286,9 @@ class SOLVER_OT_Transfer(AsyncOperator):
         return ready
 
     def execute(self, context):
+        _say_wind(self, context)
+        _say_sand(self, context)
+        _say_inflation(self, context)
         error = _check_project_name_sync(context, wait=self.at_once)
         if error:
             self.report({"ERROR"}, error)
@@ -1255,9 +1376,15 @@ class SOLVER_OT_Transfer(AsyncOperator):
 
         landed = self._landed = threading.Event()
 
+        project = com.project_name
+        data_hash = self._payload["data_hash"]
+        param_hash = self._payload["param_hash"]
+
         def record_landed_upload():
             landed.set()
-            get_addon_data(scene).state.commit_transfer(stamp)
+            state = get_addon_data(scene).state
+            state.commit_transfer(stamp)
+            state.record_sent_upload(project, data_hash, param_hash)
             com.animation.clear()
 
         if not com.build_pipeline(
@@ -1315,20 +1442,8 @@ class SOLVER_OT_Run(AsyncOperator):
             return False
         if is_bake_running():
             return False
-        status = com.info.status
-        response = com.info.response
         base = (
-            not com.busy()
-            and not _staged_encode_active()
-            and status in (
-                RemoteStatus.READY,
-                RemoteStatus.RESUMABLE,
-                RemoteStatus.SIMULATION_FAILED,
-            )
-            and com.is_connected()
-            and com.is_server_running()
-            and com.info.status.ready()
-            and not is_running(response)
+            _server_can_run(context)
             and not local_animation_blocks_run(context)
         )
         if not base:
@@ -1336,6 +1451,9 @@ class SOLVER_OT_Run(AsyncOperator):
         return base
 
     def execute(self, context):
+        _say_wind(self, context)
+        _say_sand(self, context)
+        _say_inflation(self, context)
         from ..nodes import passes
 
         passes.forget_ended()
@@ -1373,6 +1491,10 @@ class SOLVER_OT_Run(AsyncOperator):
         from ..core.facade import engine
         server_data = engine.state.server_data_hash
         if server_data and local_data != server_data:
+            if holds_foreign_upload(get_addon_data(context.scene).state):
+                raise StageAbort(iface_(
+                    "This file has not transferred what the server holds. "
+                    "Click \"Transfer\" before running."))
             raise StageAbort(
                 iface_(
                     "Geometry has changed since the last transfer. "
@@ -1395,9 +1517,11 @@ class SOLVER_OT_Run(AsyncOperator):
             raise StageAbort(
                 iface_(
                     "Parameters have changed since the last transfer. "
-                    "Click \"Update Params on Remote\" before running."
+                    "Click \"Update Params\" before running."
                 )
             )
+        # Both checks passed: what the server holds is this scene's.
+        _adopt_server_upload(context)
 
     def _stage_start_run(self, context):
         # The scene's animation is cleared only once the run is taken up.
@@ -1441,16 +1565,58 @@ class SOLVER_OT_Run(AsyncOperator):
         )
 
 
+def _server_can_run(context) -> bool:
+    """Whether the server side lets Run start, a local animation aside: the
+    part of Run's poll that the panel's "Clear local animation" note shares."""
+    status = com.info.status
+    response = com.info.response
+    return (
+        not com.busy()
+        and not _staged_encode_active()
+        and status in (
+            RemoteStatus.READY,
+            RemoteStatus.RESUMABLE,
+            RemoteStatus.SIMULATION_FAILED,
+        )
+        and com.is_connected()
+        and com.is_server_running()
+        and status.ready()
+        and not is_running(response)
+        # A refused build reads as a failed simulation here, and the
+        # server has nothing built to start.
+        and response.get("status") != "NO_BUILD"
+        # A file that holds objects but no record of its Transfer (saved
+        # before it, then reopened) may hold exactly what was sent: the click's
+        # geometry check decides that.
+        and not foreign_upload_and_no_objects(context.scene)
+    )
+
+
+def past_last_frame_warning(context, checkpoint: int) -> str:
+    """What a resume from the solver's saved state *checkpoint* is warned
+    with when no frame is left after it, or "". The solver loads it, simulates
+    nothing and reports a finished run. Not a refusal: a script or node graph
+    that resumes a finished run keeps working."""
+    state = get_addon_data(context.scene).state
+    if checkpoint < int(state.frame_count) - 1:
+        return ""
+    return iface_(
+        "Frame {frame} is the last frame, so no frame is left to simulate. "
+        "Raise Frame Count and press Update Params to simulate further."
+    ).format(frame=checkpoint_to_blender_frame(
+        checkpoint, resolve_start_frame(state)))
+
+
 def _refuse_drifted_resume(op, context) -> bool:
     """Switch to the panel's project and refuse a Resume of a drifted scene.
 
     Returns True, with the reason reported on *op*, when the resume must not
     go ahead. Resume does NOT re-upload or rebuild; it continues the run
     already on the server from a checkpoint (a rebuild happens only on
-    "Transfer" or "Update Params on Remote"). So, like Run, it is refused when the live
+    "Transfer" or "Update Params"). So, like Run, it is refused when the live
     encoding has drifted from what the server last echoed: a geometry change
     invalidates the saved state entirely (a fresh Transfer + Run is
-    required), and a parameter change must be pushed via "Update Params on Remote"
+    required), and a parameter change must be pushed via "Update Params"
     (which preserves the checkpoints) before resuming. Both Resume operators
     run it, the dialog both before its checkpoint picker opens and at its OK.
     """
@@ -1498,13 +1664,14 @@ def _refuse_drifted_resume(op, context) -> bool:
     if error:
         op.report({"ERROR"}, error)
         return True
+    _adopt_server_upload(context)
     return False
 
 
 _DRIFTED_GEOMETRY = ("Geometry has changed; resume is not possible. Click "
                      "\"Transfer\" and \"Run\" for a fresh simulation.")
 _DRIFTED_PARAMS = ("Parameters have changed since the last transfer. Click "
-                   "\"Update Params on Remote\" before resuming.")
+                   "\"Update Params\" before resuming.")
 
 
 def _drift_message(local_data: str, local_param: str, texts=None) -> str:
@@ -1519,6 +1686,44 @@ def _drift_message(local_data: str, local_param: str, texts=None) -> str:
     if server_param and local_param != server_param:
         return texts[1] if texts else iface_(_DRIFTED_PARAMS)
     return ""
+
+
+def _adopt_server_upload(context) -> None:
+    """Record the server's upload as this file's, its encoding having been
+    checked against the live scene's."""
+    from ..core.facade import engine
+    get_addon_data(context.scene).state.record_sent_upload(
+        com.project_name, engine.state.server_data_hash,
+        engine.state.server_param_hash)
+
+
+def _other_upload_refusal_steps(context):
+    """Why the server's frames are not this scene's to fetch, or "".
+
+    Another copy of the file that uploaded under the same project name left
+    its run there, and fetched here, its frames replaced this scene's
+    animation with no word of it. The scene is encoded only where the file's
+    record names another upload, as Run encodes it: a record older than the
+    upload (the file was not saved after its Transfer) over an unchanged
+    scene is this file's.
+    """
+    if not upload_mismatch(get_addon_data(context.scene).state):
+        return ""
+    try:
+        local_data = yield from data_hash_steps(context)
+        local_param = yield from param_hash_steps(context)
+    except (Cbor2NotInstalledError, ValueError) as e:
+        # A scene that does not encode cannot be shown to be what the server
+        # holds: refused, with why it does not encode.
+        return str(e)
+    if not _drift_message(local_data, local_param):
+        _adopt_server_upload(context)
+        return ""
+    return iface_(
+        "The server holds another upload of project '{name}' than this file "
+        "sent, so its frames were not fetched. Click \"Transfer\" and \"Run\" "
+        "to simulate this file."
+    ).format(name=com.project_name)
 
 
 def data_hash_steps(context):
@@ -1552,6 +1757,8 @@ def _drift_refusal_steps(op, context):
             popup_transfer_error(e)
     else:
         refusal = _drift_message(local_data, local_param, texts)
+        if not refusal:
+            _adopt_server_upload(context)
     if refusal and texts:
         owner.own_refusal = refusal
     return refusal
@@ -1588,13 +1795,16 @@ class SOLVER_OT_Resume(AsyncOperator):
     auto_redraw: bool = True
 
     @classmethod
-    def poll(cls, _):
+    def poll(cls, context):
         if not _poll_passes(cls) or not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
             return False
         status = com.info.status
         response = com.info.response
+        if foreign_upload_and_no_objects(context.scene):
+            cls.poll_message_set(iface_(_NOTHING_OF_THIS_FILE))
+            return False
         # Resume stays available not only in the normal RESUMABLE state but also
         # after a failed simulation, as long as the server still holds at least
         # one saved checkpoint to load from. saved_state_frames() reads the
@@ -1611,6 +1821,9 @@ class SOLVER_OT_Resume(AsyncOperator):
         )
 
     def execute(self, context):
+        _say_wind(self, context)
+        _say_sand(self, context)
+        _say_inflation(self, context)
         from ..nodes import passes
 
         passes.forget_ended()
@@ -1624,6 +1837,9 @@ class SOLVER_OT_Resume(AsyncOperator):
             ])
         if _refuse_drifted_resume(self, context):
             return {"CANCELLED"}
+        warning = past_last_frame_warning(context, max(com.saved_state_frames()))
+        if warning:
+            self.report({"WARNING"}, warning)
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         # The poll was asked before the switch to the panel's project, and
@@ -1635,6 +1851,9 @@ class SOLVER_OT_Resume(AsyncOperator):
         return {"RUNNING_MODAL"}
 
     def _stage_resume(self, context):
+        warning = past_last_frame_warning(context, max(com.saved_state_frames()))
+        if warning:
+            self.report({"WARNING"}, warning)
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         if not com.resume(context):
@@ -1703,10 +1922,13 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
     _refused = ""
 
     @classmethod
-    def poll(cls, _):
+    def poll(cls, context):
         if not _poll_passes(cls) or not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
+            return False
+        if foreign_upload_and_no_objects(context.scene):
+            cls.poll_message_set(iface_(_NOTHING_OF_THIS_FILE))
             return False
         status = com.info.status
         response = com.info.response
@@ -1727,15 +1949,15 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     def invoke(self, context, event):
         # Run the drift guards BEFORE opening the checkpoint picker, so the user
-        # is told to Transfer / Update Params on Remote up front instead of after choosing
+        # is told to Transfer / Update Params up front instead of after choosing
         # a checkpoint. Resume does NOT re-upload or rebuild; it continues the
         # simulation already on the server from the chosen checkpoint (a rebuild
-        # happens only on "Transfer" or "Update Params on Remote"). So, like
+        # happens only on "Transfer" or "Update Params"). So, like
         # Run, refuse
         # when the live encoding has drifted from what the server last echoed: a
         # geometry change invalidates the cached state entirely (a fresh
         # Transfer + Run is required), and a param change must be pushed via
-        # "Update Params on Remote" (which preserves the checkpoints) before
+        # "Update Params" (which preserves the checkpoints) before
         # resuming.
         # The panel's press (``staged``) runs the guards a slice at a time, and
         # their last stage opens the picker (``checked``); a script's runs them
@@ -1781,6 +2003,9 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
             layout.label(text="No saved checkpoints available.", icon="ERROR")
 
     def execute(self, context):
+        _say_wind(self, context)
+        _say_sand(self, context)
+        _say_inflation(self, context)
         # The drift guards ran in invoke() so the user hears of a drift before
         # choosing, and run again here: timers keep running while the dialog
         # is open, so an MCP call can change the scene before its OK, and a
@@ -1839,6 +2064,9 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
                 "The saved checkpoints changed since they were listed; "
                 "open Resume again.")
             return {"CANCELLED"}
+        warning = past_last_frame_warning(context, from_frame)
+        if warning:
+            self.report({"WARNING"}, warning)
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         from ..nodes import passes
@@ -1882,7 +2110,7 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
     """Update the parameters of the solver."""
 
     bl_idname = "solver.update_params"
-    bl_label = "Update Params on Remote"
+    bl_label = "Update Params"
     cancel_message = "Canceled before the parameters were uploaded."
 
     # A script's call that answers later: the MCP tool sets it.
@@ -1940,6 +2168,9 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         return self._start(context, at_once=False)
 
     def execute(self, context):
+        _say_wind(self, context)
+        _say_sand(self, context)
+        _say_inflation(self, context)
         # A script needs the refusal from this call.
         return self._start(context, at_once=not self.staged)
 
@@ -1981,8 +2212,13 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         # preserves whatever's already on disk.
         landed = self._landed = threading.Event()
 
+        scene = context.scene
+        project = com.project_name
+        param_hash = self._payload["param_hash"]
+
         def note_landed():
             landed.set()
+            get_addon_data(scene).state.record_sent_upload(project, "", param_hash)
 
         if not com.build_pipeline(
             data=b"", param=self._payload["param"],
@@ -2258,9 +2494,8 @@ class SOLVER_OT_ClearAnimation(Operator):
     def execute(self, context):
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
-        context.scene.frame_set(
-            resolve_start_frame(get_addon_data(context.scene).state)
-        )
+        # In one call: in slices, Blender evaluates the whole scene again after
+        # each, which takes as long as the slice and more.
         clear_animation_data(context)
         return {"FINISHED"}
 
@@ -2346,11 +2581,16 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         # via the cached uuid resolver (no per-object name reconciliation),
         # instead of building the full list with resolve_assigned per redraw.
         from .dynamics.static_deform_ops import scene_has_capturable_static
-        from .dynamics.pin_capture_ops import collect_capturable_pins
-        return bool(
-            scene_has_capturable_static(context)
-            or collect_capturable_pins(context, cheap=True)
-        )
+        from .dynamics.pin_capture_ops import scene_has_capturable_pin
+        # Every pin's object from one walk of the file: a lookup by name per
+        # pin made a redraw grow with the square of the object count, and the
+        # first redraw after a file is opened, which knows no names yet, took
+        # most of a second at 1600 pinned objects.
+        with object_index():
+            return bool(
+                scene_has_capturable_static(context)
+                or scene_has_capturable_pin(context)
+            )
 
     def execute(self, context):
         from .dynamics.static_deform_ops import collect_capturable_static_objects
@@ -2416,7 +2656,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         return False
 
     def modal(self, context, event):
-        if event.type != "TIMER":
+        if event.type != "TIMER" or not own_timer_event(self):
             return {"PASS_THROUGH"}
         from .dynamics import pin_capture_ops as pc
         from .dynamics import static_deform_ops as sd
@@ -2860,6 +3100,33 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         return {"FINISHED"}
 
 
+def _lead_in_refused(op, context) -> bool:
+    refusal = lead_in_keys_refusal(
+        context.scene,
+        resolve_start_frame(get_addon_data(context.scene).state))
+    if refusal:
+        op.report({"ERROR"}, refusal)
+    return bool(refusal)
+
+
+def _request_fetch(op, context) -> bool:
+    """Ask for the Fetch All of *op*; False when it is not taken up."""
+    # Keyed only once the request is taken up: keyed first, a refused one
+    # left them on every object.
+    op._fetch_id = com.fetch(context)
+    if not op._fetch_id:
+        return False
+    prepare_animation_targets(context)
+    # The scene the frames are applied to: the window may show another
+    # one when the fetch ends. Kept by its session uid: an undo frees the
+    # scene struct a held reference points at, and the fetch that had
+    # applied every frame then ended in "StructRNA of type Scene has been
+    # removed".
+    op._scene_uid = context.scene.session_uid
+    start_fetch(com.session_id)
+    return True
+
+
 # [node] action.fetch_animation
 # [feature] op:solver.fetch_remote_data
 @refuse_when_unavailable
@@ -2868,9 +3135,15 @@ class SOLVER_OT_FetchData(AsyncOperator):
 
     bl_idname = "solver.fetch_remote_data"
     bl_label = "Fetch All Animation"
+    cancel_message = "Canceled before the fetch was started."
+    # The check only warns. The fetch before this one ends by moving the
+    # timeline and playing it, which can come between two slices of the check.
+    stages_send_scene = False
 
     timeout: float = 86400.0
     auto_redraw: bool = True
+    # 0 until the request is taken up.
+    _fetch_id = 0
 
     @classmethod
     def poll(cls, context):
@@ -2884,9 +3157,18 @@ class SOLVER_OT_FetchData(AsyncOperator):
         if refusal:
             cls.poll_message_set(refusal)
             return False
+        if foreign_upload_and_no_objects(context.scene):
+            cls.poll_message_set(iface_(_NOTHING_OF_THIS_FILE))
+            return False
         response = com.info.response
         frame = response.get("frame", -1)
         frame = int(frame) if frame is not None else -1
+        # Only where there are frames to fetch: with none, that is the reason.
+        if frame > 0 and no_object_in_a_group(context.scene):
+            cls.poll_message_set(iface_(
+                "This scene has none of the simulated objects. Add a group, "
+                "then Transfer"))
+            return False
         status = com.info.status
         return (
             not com.busy()
@@ -2899,29 +3181,46 @@ class SOLVER_OT_FetchData(AsyncOperator):
             and not is_running(response)
         )
 
+    def invoke(self, context, event):
+        # The button. The topology check reads the members of every pin, which
+        # held the interface for half a second on 640,000 pinned vertices, so
+        # it runs a slice at a time and the fetch is asked for after it.
+        if _lead_in_refused(self, context):
+            return {"CANCELLED"}
+        return self.start_stages(context, [
+            ("Checking scene geometry...", self._stage_check_topology,
+             len(bpy.data.objects)),
+            ("Checking the server's upload...", self._stage_check_upload,
+             _geometry_units(context)),
+            ("Starting fetch...", self._stage_fetch),
+        ])
+
     def execute(self, context):
-        refusal = lead_in_keys_refusal(
-            context.scene,
-            resolve_start_frame(get_addon_data(context.scene).state))
+        # A script or an MCP call: it needs the answer from this call.
+        if _lead_in_refused(self, context):
+            return {"CANCELLED"}
+        _warn_if_mesh_topology_stale(self, context)
+        refusal = drain(_other_upload_refusal_steps(context))
         if refusal:
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
-        _warn_if_mesh_topology_stale(self, context)
-        # Keyed only once the request is taken up: keyed first, a refused one
-        # left them on every object.
-        self._fetch_id = com.fetch(context)
-        if not self._fetch_id:
+        if not _request_fetch(self, context):
             return not_taken_up(self)
-        prepare_animation_targets(context)
-        # The scene the frames are applied to: the window may show another
-        # one when the fetch ends. Kept by its session uid: an undo frees the
-        # scene struct a held reference points at, and the fetch that had
-        # applied every frame then ended in "StructRNA of type Scene has been
-        # removed".
-        self._scene_uid = context.scene.session_uid
-        start_fetch(com.session_id)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
+
+    def _stage_check_topology(self, context):
+        yield from _warn_if_mesh_topology_stale_steps(self, context)
+
+    def _stage_check_upload(self, context):
+        refusal = yield from _other_upload_refusal_steps(context)
+        if refusal:
+            raise StageAbort(refusal)
+
+    def _stage_fetch(self, context):
+        if not _request_fetch(self, context):
+            # What is in the way, in the words the panel shows it.
+            raise StageAbort(iface_(com.info.status.value))
 
     def is_complete(self) -> bool:
         # A frame the pump holds part written is the fetch's last work.
@@ -2931,7 +3230,9 @@ class SOLVER_OT_FetchData(AsyncOperator):
         report_outcome(self, FETCH, "ERROR", iface_("Operation timed out"))
 
     def cancel(self, context):
-        record_canceled(FETCH)
+        # Before the request there is no fetch to record the end of.
+        if self._fetch_id:
+            record_canceled(FETCH)
         super().cancel(context)
 
     def on_failure(self, context, message):
@@ -2959,10 +3260,12 @@ class SOLVER_OT_FetchData(AsyncOperator):
         fetched = state.convert_fetched_frames_to_list()
         frame_count = max(fetched) if fetched else 0
         if frame_count > 0:
-            scene.frame_end = frame_count + start_frame
-            scene.frame_start = start_frame
+            # Start and End are the user's. Start is not written, and End is
+            # only raised to hold the fetched frames.
+            scene.frame_end = max(scene.frame_end, frame_count + start_frame)
 
-        scene.frame_set(start_frame)
+        # Playback begins where the user's timeline begins.
+        scene.frame_set(scene.frame_start)
         # animation_play toggles: one the artist started while the frames came
         # would be paused by it.
         if context.scene == scene and not (context.screen and context.screen.is_animation_playing):
@@ -2997,7 +3300,7 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
         # first poll lands. status.in_progress() covers the local-side
         # window right after Run/Resume/Fetch is clicked; is_running
         # only flips once the remote echoes BUSY, which can lag a tick.
-        # A staged encode (Transfer, Update Params on Remote, Run) is not busy yet: it
+        # A staged encode (Transfer, Update Params, Run) is not busy yet: it
         # dispatches only on its last stage, which would then upload onto, or
         # start a run on, the data deleted under it.
         return (

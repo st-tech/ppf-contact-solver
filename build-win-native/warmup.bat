@@ -141,9 +141,6 @@ if "!HAS_CUDA!"=="1" (
     set "CUDA_HAVE="
     if exist "%CUDA_DIR%\.ppf-cuda-components" set /p CUDA_HAVE=<"%CUDA_DIR%\.ppf-cuda-components"
     if not "!CUDA_HAVE!"=="!CUDA_WANT!" for %%C in (%CUDA_COMPONENTS%) do if not exist "%DOWNLOADS%\!FILE_%%C!" set "PROBE=!PROBE! URL_%%C"
-    REM build.bat fetches Eigen, and it is probed here so that a rotted pointer
-    REM stops the warmup rather than the build.
-    for %%I in ("%FILE_EIGEN%") do if not exist "%BUILD_WIN%\deps\%%~nI" if not exist "%DOWNLOADS%\%FILE_EIGEN%" set "PROBE=!PROBE! URL_EIGEN"
 )
 if "!HAS_ROCM!"=="1" (
     if not exist "%ROCM_DIR%\bin\hipcc.exe" if not exist "%DOWNLOADS%\%FILE_ROCM_SDK%" set "PROBE=!PROBE! URL_ROCM_SDK"

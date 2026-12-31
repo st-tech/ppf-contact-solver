@@ -237,7 +237,7 @@ try:
     want_pinned = set()
     for g in body.vertex_groups:
         want_pinned.update(utils.get_vertices_in_group(body, g))
-    want_hashes = [(g.name, reg._hash_indices(reg._get_vg_indices(body, g.name)))
+    want_hashes = [(g.name, reg.hash_indices(reg._get_vg_indices(body, g.name)))
                    for g in body.vertex_groups]
     with counting(utils, "get_vertices_in_group") as per_pin:
         pinned = encoder_mesh._group_pinned_vertex_indices(first, body)

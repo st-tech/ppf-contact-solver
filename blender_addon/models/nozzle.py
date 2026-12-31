@@ -118,12 +118,12 @@ def opening_size(obj) -> float:
                for k in (0, 1))
 
 
-def cells_across(sim, obj) -> float | None:
-    """How many cells the opening of *obj* is wide, where the cell size is set
-    by value; None where the triangles set it."""
-    if sim.cell_from != "VALUE" or sim.cell_size <= 0.0:
+def cells_across(sim, obj, cell: float) -> float | None:
+    """How many cells of size *cell* the opening of *obj* is wide, where the
+    cell size is set by value; None where the triangles set it."""
+    if sim.cell_from != "VALUE" or cell <= 0.0:
         return None
-    return opening_size(obj) / sim.cell_size
+    return opening_size(obj) / cell
 
 
 def half_width(obj, axis: int) -> float:

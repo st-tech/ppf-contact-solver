@@ -82,11 +82,12 @@ def _wrap_draw(name: str, fn):
 def _wrap_draw_item(name: str, fn):
     """For UIList.draw_item — full Blender signature."""
 
-    # A list's draw_item may take the trailing ``flt_flag`` or not; hand
-    # on exactly the arguments the wrapped method declares.
+    # A list's draw_item declares as many of the trailing ``index`` and
+    # ``flt_flag`` as it uses, or neither; hand on exactly the arguments the
+    # wrapped method declares.
     import inspect
 
-    takes_flt_flag = "flt_flag" in inspect.signature(fn).parameters
+    declared = len(inspect.signature(fn).parameters)
 
     def wrapper(
         self, context, layout, data, item, icon,
@@ -94,15 +95,10 @@ def _wrap_draw_item(name: str, fn):
     ):
         t0 = time.perf_counter()
         try:
-            if takes_flt_flag:
-                return fn(
-                    self, context, layout, data, item, icon,
-                    active_data, active_propname, index, flt_flag,
-                )
-            return fn(
+            return fn(*(
                 self, context, layout, data, item, icon,
-                active_data, active_propname, index,
-            )
+                active_data, active_propname, index, flt_flag,
+            )[:declared])
         finally:
             _record(name, time.perf_counter() - t0)
 

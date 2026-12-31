@@ -1,4 +1,4 @@
-# File: migrate_dyn_params.py
+# File: core/compat/scene_dyn_params.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
@@ -55,7 +55,8 @@ def convert_legacy_dyn_params(scene, *, least: int = 2) -> str:
 
     Returns a human-readable summary, empty when there was nothing to do.
     """
-    from .encoder import resolve_start_frame
+    from ...models.groups import owner_data_path
+    from ..encoder import resolve_start_frame
 
     root = getattr(scene, "zozo_contact_solver", None)
     state = getattr(root, "state", None)
@@ -92,7 +93,8 @@ def convert_legacy_dyn_params(scene, *, least: int = 2) -> str:
                     setattr(state, prop, tuple(getattr(kf, value_field)))
                 else:
                     setattr(state, prop, float(kf.scalar_value))
-            state.keyframe_insert(data_path=prop, frame=frame)
+            scene.keyframe_insert(
+                data_path=owner_data_path(state, prop), frame=frame)
 
         # WIND kept its strength in a separate legacy field, so it needs its
         # own curve or the direction would animate against a frozen strength.
@@ -100,8 +102,8 @@ def convert_legacy_dyn_params(scene, *, least: int = 2) -> str:
             for index, kf in enumerate(item.keyframes):
                 if index and not kf.use_hold:
                     state.wind_strength = float(kf.wind_strength_value)
-                state.keyframe_insert(
-                    data_path="wind_strength",
+                scene.keyframe_insert(
+                    data_path=owner_data_path(state, "wind_strength"),
                     frame=start_frame if index == 0 else int(kf.frame),
                 )
 
@@ -135,7 +137,7 @@ def convert_legacy_dyn_params(scene, *, least: int = 2) -> str:
 def _apply_linear_interpolation(scene, state, item, prop, start_frame):
     """The solver ramps linearly between a list's entries, so each converted
     key is Linear rather than the preferences' default for a new key."""
-    from .utils import get_id_fcurves
+    from ..utils import get_id_fcurves
 
     props = (prop, "wind_strength") if item.param_type == "WIND" else (prop,)
     paths = {f"zozo_contact_solver.state.{name}" for name in props}
@@ -156,7 +158,7 @@ def _apply_hold_interpolation(scene, state, item, prop):
     constant-interpolation segment; leaving it linear would ramp through values
     the legacy schedule never produced.
     """
-    from .utils import get_id_fcurves
+    from ..utils import get_id_fcurves
 
     props = (prop, "wind_strength") if item.param_type == "WIND" else (prop,)
     paths = {f"zozo_contact_solver.state.{name}" for name in props}
@@ -191,7 +193,7 @@ def _settle_to_curves(scene, state):
     without this the slider read that last value (a wind of strength 1 beside
     a curve at 0) until the next frame change moved it, which a Transfer's
     encode does."""
-    from .utils import get_id_fcurves
+    from ..utils import get_id_fcurves
 
     prefix = "zozo_contact_solver.state."
     frame = scene.frame_current
@@ -210,3 +212,8 @@ def _settle_to_curves(scene, state):
             setattr(state, prop, tuple(current))
         else:
             setattr(state, prop, value)
+
+
+def convert_waiting_dyn_params(scene) -> str:
+    """The load step: nothing when no list waits."""
+    return convert_legacy_dyn_params(scene) if count_legacy_dyn_params(scene) else ""

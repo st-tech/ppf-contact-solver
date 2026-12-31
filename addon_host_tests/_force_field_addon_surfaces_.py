@@ -278,6 +278,26 @@ def status():
     return load_addon_module("ui.dynamics.force_field_status")
 
 
+def test_a_long_word_is_cut_in_few_measurements(status):
+    # A character less at a time, a text of 4000 characters without a space took
+    # 2 s in each redraw of the panel that shows it.
+    asked = [0]
+
+    def width(text):
+        asked[0] += 1
+        return sum(3 if c in "mw" else 1 for c in text)
+
+    word = "mill/wide.json," * 100
+    lines = status.wrap_lines(word, 40, width)
+    assert "".join(lines) == word
+    assert asked[0] < 20 * len(lines)
+    # Each line is as long as fits.
+    for line, following in zip(lines, lines[1:]):
+        assert width(line) <= 40 < width(line + following[0])
+    # A character wider than the width still gets a line.
+    assert status.wrap_lines("mm", 2, width) == ["m", "m"]
+
+
 def test_a_frame_is_bounded_by_its_bricks(status):
     assert status.BRICK_BYTES == 8 * 8 * 8 * 4 * 4
     assert status.brick_count((8, 8, 8)) == 1

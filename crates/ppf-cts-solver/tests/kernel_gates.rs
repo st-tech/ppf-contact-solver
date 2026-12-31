@@ -159,6 +159,20 @@ fn the_baraffwitkin_hessian_is_the_clamped_derivative_of_its_gradient() {
     assert!(out.contains("PASS: 600 cases"), "{out}");
 }
 
+/// The inflation pressure on a face reads no absolute position. A force taken
+/// from the enclosed volume is right only on a closed surface: on an open one,
+/// which a single sheet or a stitched pair of panels is, it grows with the
+/// distance from the world origin.
+#[test]
+fn the_inflation_pressure_is_the_same_wherever_the_scene_stands() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("pressure_translation");
+    assert!(out.contains("PASS: 4 offsets"), "{out}");
+}
+
 /// `normalize()` must not guard on `norm() > 0`: `squaredNorm()` underflows well
 /// before `norm()` would, so the guard passes and the division returns a
 /// NON-ZERO vector left unnormalized. Every consumer of a unit normal then

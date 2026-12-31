@@ -20,24 +20,30 @@
 import functools
 import hashlib
 import json
+import re
+import types
 import zlib
+from operator import attrgetter
 
 import bpy  # pyright: ignore
 import numpy as np
 from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
-from ..core import finished, fold_lines
+from ..core import edit_sync, finished, fold_lines
 from ..core import seam as seam_math
 from ..core.availability import refuse_when_unavailable
 from ..core.numpy_mesh_utils import edge_vertex_indices, loop_edge_indices, loop_vertex_indices
+from ..core.op_reports import told
 from ..core.pattern import pattern_islands
 from ..core.selection import active_object, mode, selected_objects
+from ..core.stepped import WAIT, drain, in_thread, lent, sliced
+from ..core.stepped_op import SteppedOperator
 from ..core.utils import FINISHED_PIECE_MARK as PIECE
 from ..core.utils import FINISHED_VIEW_MARK as MARK
 from ..i18n.text import iface_, tip_
 from ..models import tailor_piece
-from ..models.groups import get_addon_data, invalidate_overlays, iterate_active_object_groups
+from ..models.groups import get_addon_data, invalidate_overlays, iterate_active_object_groups, member_index
 from . import loop_surface, seam_ops, turn_edge_ops
 
 _POINT, _SLACK, _CORNER = "ppf_seam_point", "ppf_seam_slack", "ppf_cut_corner"
@@ -69,6 +75,8 @@ SEAM_NEAR, EDGE_NEAR, NEAR = "ppf_seam_near", "ppf_edge_near", 0.02
 _TURNS_OVER = 115.0
 
 NAME = "Finished View"
+# The input of a piece's node that says where the furrows of its stitches are (``dent_ops``).
+DENTS = "Dents"
 LOOK = ("smoothness", "thickness", "seam_lines", "handmade", "stitch_dents", "wear", "fuzz", "lining", "facing", "edge")     # of ``FinishedLook``
 # Seen from the ring round a point, how far it is moved out before smoothing,
 # so that the smooth surface runs through the solved points.
@@ -138,22 +146,25 @@ class _Nodes:
         self.group = bpy.data.node_groups.new(name, "GeometryNodeTree")
         self.group[MARK] = True
 
-    def socket(self, in_out):
-        self.group.interface.new_socket("Geometry", in_out=in_out, socket_type="NodeSocketGeometry")
+    def socket(self, in_out, name="Geometry", kind="NodeSocketGeometry"):
+        self.group.interface.new_socket(name, in_out=in_out, socket_type=kind)
         return self.group.nodes.new("NodeGroupInput" if in_out == "INPUT" else "NodeGroupOutput")
 
     def add(self, kind, inputs=(), **settings):
         """A node with its settings. *inputs*: ``(name or index, value)``,
         where an index counts the sockets in use."""
+        # Blender looks through the whole tree after each new node, setting, value and
+        # link, so what a node has already is not set again.
         node = self.group.nodes.new(kind)
         for key, value in settings.items():
-            setattr(node, key, value)
+            if getattr(node, key) != value:
+                setattr(node, key, value)
         live = [s for s in node.inputs if s.enabled]
         for key, value in inputs:
             socket = live[key] if isinstance(key, int) else next(s for s in live if s.name == key)
             if isinstance(value, bpy.types.NodeSocket):
                 self.group.links.new(value, socket)
-            else:
+            elif not isinstance(value, bool | int | float | str) or socket.default_value != value:
                 socket.default_value = value
         return node
 
@@ -201,6 +212,18 @@ class _Nodes:
         times = self.math("FLOOR", self.math("LOGARITHM", self.math("MAXIMUM", room, 1.0), 4.0))
         return self.out("GeometryNodeSubdivideMesh", [("Mesh", mesh), ("Level", self.math("MINIMUM", times, float(level)))])
 
+    def within(self, name, shape, steps, *more):
+        """Steps that put *shape* through a group of its own, which ``steps(n, shape)`` fills;
+        *more* are geometries it is given after that one. Blender looks through a whole tree
+        for all that is written to it, so two of half the size are made in half the time."""
+        inner = _Nodes(name)
+        for k in range(len(more) + 1):
+            inner.group.interface.new_socket(f"Geometry {k}" if k else "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        given = inner.group.nodes.new("NodeGroupInput").outputs[:len(more) + 1]
+        end = inner.socket("OUTPUT")
+        inner.group.links.new((yield from steps(inner, *given)), end.inputs[0])
+        return self.out("GeometryNodeGroup", list(enumerate((shape, *more))), node_tree=inner.group)
+
     def finish(self, end, given, done, needs):
         """Link *done* to the output node *end*. Where the geometry *given* lacks an attribute of
         *needs*, because the modifier that writes it is off or gone, *given* goes on as it came."""
@@ -218,35 +241,177 @@ class _Nodes:
         return self.out("GeometryNodeSwitch", [("Switch", truth), ("False", 0.0), ("True", 1.0)], input_type="FLOAT")
 
 
-def _piece_source(n, name, obj, start, turned, uv):
-    """The geometry of one piece as it is now, its points numbered from *start*
-    on. A piece whose mesh has other points than the view was made for gets no
-    numbers, and so stays unsewn instead of being sewn at the wrong points."""
-    source = n.add("GeometryNodeObjectInfo", [("Object", obj)], transform_space="RELATIVE")
-    source.name = name           # ``_viewed`` finds the pieces by these
-    shape = source.outputs["Geometry"]
+# What reads the settings of a node of each kind that a build could have left otherwise.
+_settable: dict = {}
+
+
+_PLAIN = frozenset((bool, int, float, str, type(None)))
+
+
+def _written(owner) -> tuple:
+    """The settings of *owner*, a node or a socket."""
+    kind = type(owner)
+    settings = _settable.get(kind)
+    if settings is None:
+        names = [p.identifier for p in owner.bl_rna.properties if not p.is_readonly and p.type != "COLLECTION"]
+        settings = _settable[kind] = attrgetter(*names)
+    found = []
+    for value in settings(owner):
+        if type(value) in _PLAIN:
+            pass
+        elif isinstance(value, bpy.types.NodeTree):
+            value = "a group"           # ``_contents`` tells which, and what is in it
+        elif isinstance(value, bpy.types.ID):
+            value = value.session_uid
+        elif not isinstance(value, bool | int | float | str | None):
+            value = tuple(sorted(value) if isinstance(value, set) else value) if hasattr(value, "__len__") else type(value).__name__
+        found.append(value)
+    return tuple(found)
+
+
+def _contents(group) -> list:
+    """All that is in *group* and the groups in it: the sockets, the nodes with their
+    settings, and the links. Not where on the pattern the stitches of a piece press in,
+    which ``dent_ops.paint`` writes again."""
+    place = {node.name: k for k, node in enumerate(group.nodes)}
+    told, inner = [[(item.item_type, _written(item)) for item in group.interface.items_tree]], []
+    for node in group.nodes:
+        told.append((node.bl_idname, _written(node), [_written(s) for s in node.inputs if not _is_dents(s)],
+                     [_written(s) for s in node.outputs]))
+        tree = getattr(node, "node_tree", None)
+        if tree is not None:
+            inner += [tree] if tree not in inner else []
+            told.append(inner.index(tree))
+    told.append([(place[x.from_node.name], x.from_socket.identifier, place[x.to_node.name], x.to_socket.identifier, x.is_muted)
+                 for x in group.links])
+    return told + [_contents(one) for one in inner]
+
+
+def _is_dents(socket) -> bool:
+    return socket.name == DENTS
+
+
+def _as_built(group) -> bytes:
+    return hashlib.blake2b(repr(_contents(group)).encode(), digest_size=16).digest()
+
+
+# What the node groups of the views were built from, and the name and :func:`_as_built` of
+# each at the end of that, by ``session_uid``.
+_built: dict = {}
+
+
+class _Groups:
+    """The node groups of a view made again. One built from the same and since
+    unchanged goes over to the new view: Blender takes a second to build them all."""
+
+    def __init__(self):
+        self.held, self.of, self.over, self.read = {}, {}, [], {}
+        self.before = {group.session_uid for group in bpy.data.node_groups}
+
+    def look_at(self, old):
+        """Steps that find the groups of the view *old* that can go over."""
+        alive = {group.session_uid for group in bpy.data.node_groups}
+        for uid in [uid for uid in _built if uid not in alive]:
+            del _built[uid]
+        for mod in old.modifiers if old is not None else ():
+            group = getattr(mod, "node_group", None)
+            key, name, was = _built.get(group.session_uid, (None,) * 3) if group is not None else (None,) * 3
+            # A group that something else shows too would be changed under it.
+            if key is not None and group.users == 1 and group.name == name and _as_built(group) == was:
+                self.held[key] = group
+            yield
+
+    def give(self, view, name, key, make):
+        """Steps that add the modifier *name* to *view* with the group that ``make()``
+        builds from *key*, which names all that it reads. ``make()`` returns the group,
+        or the steps that do."""
+        key = name, key
+        group = self.held.pop(key, None)
+        if group is None:
+            group = make()
+            if isinstance(group, types.GeneratorType):
+                group = yield from group
+        else:
+            self.over.append(group)
+        self.of[key] = group
+        view.modifiers.new(name, "NODES").node_group = group
+        yield
+
+    def take_over(self) -> None:
+        """Once the old view is gone: what it was told of the stitches goes, and the
+        groups built beside its own take the names those had."""
+        for socket in [s for group in self.over for node in group.nodes for s in node.inputs if _is_dents(s)]:
+            if any(socket.default_value):       # Blender goes through the tree for each one written
+                socket.default_value = (0.0, 0.0, 0.0)
+        for group in [g for g in bpy.data.node_groups if g.get(MARK) and g.session_uid not in self.before]:
+            name = re.sub(r"\.\d{3,}$", "", group.name)
+            if group.name != name:
+                group.name = name
+
+    def look_back(self):
+        """Steps that read the groups given, once the look is written to them."""
+        for key, group in self.of.items():
+            self.read[key] = _as_built(group)
+            yield
+
+    def close(self) -> None:
+        """Remember the groups given, now that they have their names."""
+        for key, group in self.of.items():
+            _built[group.session_uid] = key, group.name, self.read[key]
+
+
+def _sew_key(pieces, turned, caught, *rest) -> tuple:
+    """All that :func:`_sew_nodes_steps` reads of the pieces, and the *rest* it is given."""
+    return tuple((o.session_uid, len(o.data.vertices), o.name in turned, o.name in caught, _render_uv(o), tuple(
+        (slot.slot_index, slot.material.session_uid if slot.material else None) for slot in o.material_slots if slot.link == "OBJECT"))
+        for o in pieces), *rest
+
+
+def _piece_kind(obj, turned, uv, k) -> tuple:
+    """What :func:`_piece_nodes` is built from: pieces that agree in it share a group."""
+    own = _render_uv(obj)
+    # Only a material of the mesh comes along by itself.
+    slots = tuple((slot.slot_index, slot.material) for slot in obj.material_slots if slot.link == "OBJECT")
+    return own if uv and own != uv else "", slots, turned, uv, k
+
+
+def _piece_nodes(own, slots, turned, uv, k):
+    """The group that gives the geometry of one piece as it is now, its points numbered
+    from *Start* on. A piece whose mesh has other points than the view was made for gets
+    no numbers, and so stays unsewn instead of being sewn at the wrong points.
+
+    One group for all pieces of a kind: Blender looks through a whole tree for every node
+    put into it, so a tree with the nodes of each piece took a time that grows with the
+    square of how many there are."""
+    from . import dent_ops
+
+    n = _Nodes("Finished View Piece")
+    for name, kind in (("Object", "NodeSocketObject"), ("Points", "NodeSocketInt"), ("Start", "NodeSocketFloat")):
+        n.group.interface.new_socket(name, in_out="INPUT", socket_type=kind)
+    obj, count, start, dents = n.socket("INPUT", DENTS, "NodeSocketVector").outputs[:4]
+    end = n.socket("OUTPUT")
+    shape = n.add("GeometryNodeObjectInfo", [("Object", obj)], transform_space="RELATIVE").outputs["Geometry"]
     points = n.add("GeometryNodeAttributeDomainSize", [("Geometry", shape)], component="MESH").outputs["Point Count"]
-    same = n.compare(points, len(obj.data.vertices), "EQUAL", "INT")
-    index = n.out("ShaderNodeMath", [(0, n.out("GeometryNodeInputIndex")), (1, float(start))], operation="ADD")
+    same = n.compare(points, count, "EQUAL", "INT")
+    index = n.out("ShaderNodeMath", [(0, n.out("GeometryNodeInputIndex")), (1, start)], operation="ADD")
     index = n.out("GeometryNodeSwitch", [("Switch", same), ("False", -1), ("True", index)], input_type="INT")
     shape = n.store(shape, _VERTEX, index, "INT", "POINT")
-    own = _render_uv(obj)
-    if uv and own and own != uv:
+    if own:
         shape = n.store(shape, uv, n.named(own, "FLOAT_VECTOR"), "FLOAT2", "CORNER")
-    # Only a material of the mesh comes along by itself.
-    for slot in obj.material_slots:
-        if slot.link == "OBJECT":
-            here = n.compare(n.out("GeometryNodeInputMaterialIndex"), slot.slot_index, "EQUAL", "INT")
-            shape = n.out("GeometryNodeSetMaterial", [("Geometry", shape), ("Selection", here), ("Material", slot.material)])
+    for slot, material in slots:
+        here = n.compare(n.out("GeometryNodeInputMaterialIndex"), slot, "EQUAL", "INT")
+        shape = n.out("GeometryNodeSetMaterial", [("Geometry", shape), ("Selection", here), ("Material", material)])
     if turned:
         shape = n.out("GeometryNodeFlipFaces", [("Mesh", shape)])
-    return shape
+    n.group.links.new(dent_ops.tell_map(n, shape, dents, k), end.inputs[0])
+    return n.group
 
 
 def _render_uv(obj) -> str:
     return next((layer.name for layer in obj.data.uv_layers if layer.active_render), "")
 
 
+@member_index()
 def reach_of(scene, pieces) -> float:
     """The distance the solver holds two of *pieces* apart at."""
     return 2.0 * max(sum(seam_ops.snap_ops._get_pair_contact_gaps(scene, a, a)) for a in pieces)
@@ -271,26 +436,26 @@ def _straight(n, position, ends, angle, creases, open_):
     folded = n.ramp(angle, *creases)
     share = n.math("MAXIMUM", at_point(folded, "FLOAT"), 1e-6)
     middle = at_point(n.scaled(n.vector("ADD", a, b), n.times(0.5, folded)), "FLOAT_VECTOR")
+    yield
     long = at_point(n.times(n.times(0.5, folded), n.out("ShaderNodeVectorMath", [(0, a), (1, b)], operation="DISTANCE")), "FLOAT")
     off = n.out("ShaderNodeVectorMath", [(0, middle), (1, n.scaled(position, share))], operation="DISTANCE")
+    yield
     turns = n.times(n.ramp(n.math("DIVIDE", off, n.math("MAXIMUM", long, 1e-9)), 0.15, 0.35), n.ramp(share, 0.0, 1.0 / 6.0))
     turns = n.out("GeometryNodeSwitch", [("Switch", open_), ("False", turns), ("True", 0.0)], input_type="FLOAT")
     for _ in range(3):              # one cell further each time
+        yield
         turns = n.ramp(n.out("GeometryNodeBlurAttribute", [("Value", turns), ("Iterations", 1), ("Weight", 1.0)],
                              data_type="FLOAT"), 0.0, 1.0 / 7.0)
     return n.math("SUBTRACT", 1.0, turns)
 
 
-def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
-    """The group that joins the pieces along their closed seams. *reach*: the
+def _sew_nodes_steps(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
+    """Steps that build the group that joins the pieces along their closed seams. *reach*: the
     distance the solver holds two pieces apart at; *seams*: how many are joined.
     *hold*: how far points move out before they are smoothed.
     *maps*: the UV map of the pattern of each piece (``dent_ops.maps_of``).
     *tied*: the view holds where pleated edges go (``finished.tie_table``).
     *caught*: the pieces that lie on a seam of others (``finished.caught_layers``)."""
-    from . import dent_ops
-
-    reach_out, fades, creases, beside = hold
     n = _Nodes("Finished View Sew")
     table = n.socket("INPUT").outputs[0]
     end = n.socket("OUTPUT")
@@ -302,13 +467,29 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
     for obj in pieces:
         start[obj.name] = at
         at += len(obj.data.vertices)
+    painted, place, made = sorted(set(maps)), {obj.name: k for k, obj in enumerate(pieces)}, {}
     for obj in order:
-        name = f"Piece {pieces.index(obj)}"
-        source = _piece_source(n, name, obj, start[obj.name], obj.name in turned, uv)
-        k = pieces.index(obj)
-        n.group.links.new(dent_ops.tell_map(n, source, name, sorted(set(maps)).index(maps[k])), joined.inputs[0])
+        kind = _piece_kind(obj, obj.name in turned, uv, painted.index(maps[place[obj.name]]))
+        if kind not in made:
+            made[kind] = _piece_nodes(*kind)
+        node = n.add("GeometryNodeGroup", [("Object", obj), ("Points", len(obj.data.vertices)), ("Start", float(start[obj.name]))],
+                     node_tree=made[kind])
+        node.name = f"Piece {place[obj.name]}"          # ``_viewed`` finds the pieces by these
+        n.group.links.new(node.outputs[0], joined.inputs[0])
+        yield
+    flaps = [(start[p.name], len(p.data.vertices)) for p in pieces if p.name in caught]
+    shape = yield from n.within("Finished View Join", joined.outputs[0], lambda m, cloth, held: _join_nodes_steps(
+        m, cloth, held, reach, seams, hold, uv, tied, flaps), table)
+    n.group.links.new(shape, end.inputs[0])
+    return n.group
+
+
+def _join_nodes_steps(n, shape, table, reach, seams, hold, uv, tied, flaps):
+    """Steps that join the pieces in *shape* where *table*, the view's own mesh, says that they
+    meet. *uv*: the map of the pattern. *flaps*: ``(first, count)`` of the vertices of each
+    piece that lies on a seam of others. The rest as :func:`_sew_nodes_steps`."""
+    reach_out, fades, creases, beside = hold
     number = n.named(_VERTEX, "INT")
-    shape = joined.outputs[0]
     if tied:
         # A tie names two vertices of the band by their numbers: put the points
         # in that order, so that a number is where its point is.
@@ -317,6 +498,7 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
         value = n.out("GeometryNodeSampleIndex", [("Geometry", table), ("Value", n.named(name, kind)), ("Index", number)],
                       data_type=kind, domain="POINT")
         shape = n.store(shape, name, value, kind, "CORNER" if (name, kind) in _TOLD else "POINT")
+        yield
     # The vertices of one seam point draw together as all of them come near,
     # and meet in their middle, or on the side with the larger share.
     point = n.named(_POINT, "INT")
@@ -334,11 +516,13 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
                    data_type="FLOAT", domain="POINT").outputs["Mean"]
     meet = n.out("ShaderNodeVectorMath", [
         (0, pulls), ("Scale", n.out("ShaderNodeMath", [(0, 1.0), (1, shares)], operation="DIVIDE"))], operation="SCALE")
+    yield
     slack = n.named(_SLACK, "FLOAT")
     near, far = (n.out("ShaderNodeMath", [(0, slack), (1, k * reach)], operation="ADD") for k in (_SHUT, _DRAW))
     sewn = n.compare(point, 0, "GREATER_THAN", "INT")
     shape = n.store(shape, _CLOSED, n.logic("AND", n.compare(widest, near, "LESS_THAN"), sewn), "BOOLEAN", "POINT")
     shut = n.named(_CLOSED, "BOOLEAN")
+    yield
     drawn = n.out("ShaderNodeVectorMath", [
         (0, n.out("ShaderNodeVectorMath", [(0, meet), (1, position)], operation="SUBTRACT")),
         ("Scale", n.ramp(widest, far, near))], operation="SCALE")
@@ -347,6 +531,7 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
     ends = n.add("GeometryNodeInputMeshEdgeVertices")
     both = n.logic("AND", *(n.compare(n.out("GeometryNodeFieldAtIndex", [("Index", ends.outputs[k]), ("Value", point)],
                                             data_type="INT", domain="POINT"), 0, "GREATER_THAN", "INT") for k in (0, 1)))
+    yield
     faces = n.out("GeometryNodeInputMeshEdgeNeighbors")
     shape = n.store(shape, _LINE, n.logic("AND", both, n.compare(faces, 1, "EQUAL", "INT")), "BOOLEAN", "EDGE")
     moved = sewn
@@ -362,6 +547,7 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
         there = [n.compare(n.out("GeometryNodeFieldAtIndex", [("Index", end), ("Value", number)],
                                  data_type="INT", domain="POINT"), end, "EQUAL", "INT") for end in tie_ends]
         held = n.logic("AND", n.compare(tie_ends[0], -1, "GREATER_THAN", "INT"), n.logic("AND", *there))
+        yield
         target = n.out("ShaderNodeVectorMath", [
             (0, c), (1, n.out("ShaderNodeVectorMath", [
                 (0, n.out("ShaderNodeVectorMath", [(0, d), (1, c)], operation="SUBTRACT")),
@@ -372,6 +558,7 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
                          data_type="FLOAT", domain="POINT").outputs["Max"]
         away = n.out("GeometryNodeSwitch", [("Switch", sewn), ("False", away), ("True", of_point)],
                      input_type="FLOAT")
+        yield
         # The outermost of n layers is held up to n contact distances away.
         layers = n.named(_TIE_OVER, "FLOAT")
         near, far = (n.out("ShaderNodeMath", [(0, n.times(layers, reach)), (1, k * reach)], operation="ADD")
@@ -384,20 +571,21 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
         place = n.out("GeometryNodeSwitch", [("Switch", held), ("False", place), ("True", onto)],
                       input_type="VECTOR")
         moved = n.logic("OR", sewn, held)
+    yield
     shape = n.out("GeometryNodeSetPosition", [("Geometry", shape), ("Selection", moved), ("Position", place)])
     # What moved into one place is one point. The rest is not selected, so a
     # layer that lies on another is never merged with it.
     # A flap caught in a seam goes to the seam and stays a layer: joined to it, its
     # edge would have three faces, and a thickness would tear it open.
-    layer = [n.logic("AND", n.compare(number, start[p.name] - 1, "GREATER_THAN", "INT"),
-                     n.compare(number, start[p.name] + len(p.data.vertices), "LESS_THAN", "INT"))
-             for p in pieces if p.name in caught]
+    layer = [n.logic("AND", n.compare(number, first - 1, "GREATER_THAN", "INT"), n.compare(number, first + count, "LESS_THAN", "INT"))
+             for first, count in flaps]
     if layer:
         layer = functools.reduce(lambda a, b: n.logic("OR", a, b), layer)
         shape = n.out("GeometryNodeMergeByDistance", [
             ("Geometry", shape), ("Selection", n.logic("AND", shut, layer)), ("Distance", 1e-6)])
         shut = n.logic("AND", shut, n.logic("NOT", layer))
     shape = n.out("GeometryNodeMergeByDistance", [("Geometry", shape), ("Selection", shut), ("Distance", 1e-6)])
+    yield
     # A fold pressed flat runs in a straight line, and a corner of the cut stays one.
     # Both come in by degrees with the angle, so that nothing jumps on the frame
     # where cloth folds past a limit.
@@ -416,23 +604,27 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
         folded = n.out("GeometryNodeSwitch", [("Switch", n.compare(faces, 2, "EQUAL", "INT")), ("False", 0.0),
                                               ("True", sharp(*fades))], input_type="FLOAT")
         shape = n.store(shape, _FOLD, folded, "FLOAT", "EDGE")
+    yield
     # At a point this is the mean of its edges, and two of them make a fold.
     free = n.ramp(n.named(_HELD, "FLOAT"), 1.0 / 3.0, 0.0)
     closed = n.compare(faces, 1, "GREATER_THAN", "INT")
     shape = n.store(shape, _LINE, n.logic("AND", n.named(_LINE, "BOOLEAN"), closed), "BOOLEAN", "EDGE")
-    shape = _even_seams(n, shape, _EVEN, free)
+    yield
+    shape = yield from _even_seams(n, shape, _EVEN, free)
     # A seam the cloth turns over at, as where a facing meets its edge, is that
     # edge and gets no line. The whole seam says so, or the line would break up.
     # The number is 0 where seams meet, so one end of an edge there still has it.
     number = n.out("ShaderNodeMath", [(k, n.out("GeometryNodeFieldAtIndex", [
         ("Index", ends.outputs[k]), ("Value", n.named(_SEAM, "INT"))], data_type="INT", domain="POINT")) for k in (0, 1)],
         operation="MAXIMUM")
+    yield
     line = n.named(_LINE, "BOOLEAN")
     # Edges beside the seam share its number. They are counted out.
     folds, edges = (n.add("GeometryNodeFieldAverage", [(0, value), ("Group ID", number)], data_type="FLOAT",
                           domain="EDGE").outputs["Mean"] for value in (n.times(angle, line), line))
     shape = n.store(shape, _DRAWN, n.logic("AND", line, n.compare(folds, n.times(edges, 2.0), "LESS_THAN")), "BOOLEAN", "EDGE")
-    shape = _tell_edges(n, shape, seams, number)
+    yield
+    shape = yield from _tell_edges(n, shape, seams, number)
     shape = n.store(shape, _SOLVED, position, "FLOAT_VECTOR", "POINT")
     normal = n.add("GeometryNodeInputNormal").outputs["Normal"]
     ring = n.out("GeometryNodeBlurAttribute", [("Value", position), ("Iterations", 1), ("Weight", 1.0)],
@@ -440,6 +632,7 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
     off = n.add("ShaderNodeVectorMath", [(0, n.vector("SUBTRACT", position, ring)), (1, normal)],
                 operation="DOT_PRODUCT").outputs["Value"]
     out = n.times(n.times(off, reach_out), free)
+    yield
     if beside:
         # A fold passes through a point along two of its edges, of six or so, and
         # through two of the neighbours of a point beside it.
@@ -448,20 +641,25 @@ def _sew_nodes(pieces, turned, reach, seams, hold, maps, tied=False, caught=()):
                        data_type="FLOAT")
         out = n.times(out, n.ramp(around, 2.0 / 7.0, 0.0))
     shape = n.out("GeometryNodeSetPosition", [("Geometry", shape), ("Offset", n.scaled(normal, out))])
-    shape = _through_seams(n, shape, reach, triangles=bool(beside))
+    yield
+    shape = yield from n.within("Finished View Through Seams", shape, lambda m, cloth: _through_seams(m, cloth, reach, triangles=bool(beside)))
     crease = sharp(1.9, 2.9)
     if creases:
         open_ = n.compare(n.out("GeometryNodeFieldOnDomain", [("Value", n.out("GeometryNodeSwitch", [
             ("Switch", closed), ("False", 1.0), ("True", 0.0)], input_type="FLOAT"))], data_type="FLOAT", domain="EDGE"), 0.0,
             "GREATER_THAN")
-        shape = n.store(shape, _PRESSED, _straight(n, position, ends, angle, creases, open_), "FLOAT", "POINT")
+        yield
+        straight = yield from _straight(n, position, ends, angle, creases, open_)
+        shape = n.store(shape, _PRESSED, straight, "FLOAT", "POINT")
+        yield
         crease = n.math("MAXIMUM", crease, n.times(n.ramp(angle, *creases), n.named(_PRESSED, "FLOAT")))
     shape = n.store(shape, "crease_edge", crease, "FLOAT", "EDGE")
     shape = n.store(shape, "crease_vert", n.named(_CORNER, "FLOAT"), "FLOAT", "POINT")
     shape = n.add("GeometryNodeSetShadeSmooth", [(0, shape)]).outputs[0]
-    shape = _note_places(n, shape, uv)
-    n.group.links.new(shape, end.inputs[0])
-    return n.group
+    yield
+    if uv:
+        shape = yield from n.within("Finished View Places", shape, lambda m, cloth: _note_places(m, cloth, uv))
+    return shape
 
 
 def _through_seams(n, shape, reach, triangles):
@@ -477,10 +675,13 @@ def _through_seams(n, shape, reach, triangles):
     count = n.add("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"]
     ends = n.add("GeometryNodeInputMeshEdgeVertices")
     middle = n.scaled(n.vector("ADD", ends.outputs["Position 1"], ends.outputs["Position 2"]), 0.5)
+    yield
     seam = n.number(n.named(_DRAWN, "BOOLEAN"))
     open_ = n.number(n.compare(n.out("GeometryNodeInputMeshEdgeNeighbors"), 1, "EQUAL", "INT"))
     seams, rims = (n.times(mean(value, "FLOAT"), count) for value in (seam, open_))       # how many edges of a point
+    yield
     inner = n.logic("AND", n.compare(seams, 0.5, "GREATER_THAN"), n.compare(rims, 0.5, "LESS_THAN"))
+    yield
     # Another piece sewn across a seam brings its open edges to the middle of it: no end.
     end = n.logic("AND", n.logic("AND", n.compare(seams, 0.5, "GREATER_THAN"), n.compare(seams, 1.5, "LESS_THAN")),
                   n.logic("AND", n.compare(rims, 1.5, "GREATER_THAN"), n.compare(rims, 2.5, "LESS_THAN")))
@@ -491,6 +692,7 @@ def _through_seams(n, shape, reach, triangles):
     rim = n.compare(mean(open_, "FLOAT"), 1e-6, "GREATER_THAN")
     whole = n.math("DIVIDE", n.math("ADD", count, 1.0), n.math("MAXIMUM", count, 1.0))
     for _ in range(3):                                  # the points beside one move too
+        yield
         # Where the surface passes a point: a part of the way to the mean of those
         # round it, and along an open edge a third of the way to those beside it.
         ring = n.out("GeometryNodeBlurAttribute", [("Value", position), ("Iterations", 1), ("Weight", 1.0)],
@@ -498,6 +700,7 @@ def _through_seams(n, shape, reach, triangles):
         inside = n.scaled(n.vector("SUBTRACT", ring, position), n.times(whole, 0.5 if triangles else 0.6))
         beside = n.scaled(mean(n.scaled(middle, open_), "FLOAT_VECTOR"),
                           n.math("DIVIDE", 1.0, n.math("MAXIMUM", mean(open_, "FLOAT"), 1e-6)))
+        yield
         along = n.scaled(n.vector("SUBTRACT", beside, position), 2.0 / 3.0)
         passes = n.vector("ADD", position, n.out(
             "GeometryNodeSwitch", [("Switch", rim), ("False", inside), ("True", along)], input_type="VECTOR"))
@@ -505,8 +708,10 @@ def _through_seams(n, shape, reach, triangles):
         # Square to the cloth: along it, a seam between wide and narrow cells may slide.
         square = n.scaled(normal, n.add("ShaderNodeVectorMath", [(0, short), (1, normal)], operation="DOT_PRODUCT").outputs["Value"])
         short = n.out("GeometryNodeSwitch", [("Switch", rim), ("False", square), ("True", short)], input_type="VECTOR")
+        yield
         size = n.add("ShaderNodeVectorMath", [(0, short)], operation="LENGTH").outputs["Value"]
         over = n.math("DIVIDE", n.math("MAXIMUM", n.math("SUBTRACT", size, 0.5 * reach), 0.0), n.math("MAXIMUM", size, 1e-9))
+        yield
         part = n.math("MAXIMUM", over, n.number(rim))
         # A point moves the surface at it by two thirds of its own motion.
         shape = n.out("GeometryNodeSetPosition", [("Geometry", shape), (
@@ -532,6 +737,7 @@ def _tell_edges(n, shape, seams, number):
                  data_type="FLOAT", domain="POINT").outputs["Mean"]
     to_seam, to_edge = finished.FAR, n.named(_TO_EDGE, "FLOAT")
     for distance, by in zip(_TO_SEAM, _BY_SEAM):
+        yield
         share = n.out("GeometryNodeSampleIndex", [("Geometry", table.outputs[0]), ("Value", over), ("Index", n.named(by, "INT"))],
                       data_type="FLOAT", domain="POINT")
         turned = n.compare(share, 0.25, "GREATER_THAN")
@@ -540,6 +746,7 @@ def _tell_edges(n, shape, seams, number):
                       for a, b in ((far, finished.FAR), (finished.FAR, far)))
         to_seam = n.out("ShaderNodeMath", [(0, to_seam), (1, seam)], operation="MINIMUM")
         to_edge = n.out("ShaderNodeMath", [(0, to_edge), (1, edge)], operation="MINIMUM")
+    yield
     # Stored one after the other, so the first must not be read by the second.
     shape = n.store(shape, SEAM_NEAR, to_seam, "FLOAT", "POINT")
     return n.store(shape, EDGE_NEAR, to_edge, "FLOAT", "POINT")
@@ -569,8 +776,10 @@ def _even_seams(n, shape, times, free, carry=0):
         count = n.add("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"]
         cut = n.logic("AND", n.compare(n.times(mean(n.named(_LINE, "BOOLEAN")), count), 1.5, "LESS_THAN"),
                       n.compare(mean(n.compare(n.out("GeometryNodeInputMeshEdgeNeighbors"), 1, "EQUAL", "INT")), 1e-6, "GREATER_THAN"))
+        yield
         slide = n.scaled(slide, n.number(n.logic("NOT", cut)))
         shape = n.store(shape, _MOVE, n.vector("ADD", position, n.scaled(slide, free)), "FLOAT_VECTOR", "POINT")
+    yield
     lines = n.out("GeometryNodeDeleteGeometry", [("Geometry", shape), ("Selection", n.logic("NOT", n.named(_LINE, "BOOLEAN")))],
                   domain="EDGE", mode="EDGE_FACE")
     beside = n.add("GeometryNodeInputMeshVertexNeighbors").outputs["Vertex Count"]
@@ -586,12 +795,14 @@ def _even_seams(n, shape, times, free, carry=0):
         # Without a round there is nothing to even: the seam is where the solve put it.
         slid = n.logic("AND", n.logic("OR", along, n.compare(beside, 1, "EQUAL", "INT")), n.compare(times, 0, "GREATER_THAN", "INT"))
         start = n.out("GeometryNodeSwitch", [("Switch", slid), ("False", position), ("True", n.named(_MOVE, "FLOAT_VECTOR"))], input_type="VECTOR")
+    yield
     once = blurred(start)
     even = n.out("ShaderNodeVectorMath", [
         (0, n.out("ShaderNodeVectorMath", [(0, once), ("Scale", 2.0)], operation="SCALE")), (1, blurred(once))],
         operation="SUBTRACT")
     even = n.out("GeometryNodeSampleIndex", [("Geometry", lines), ("Value", even), ("Index", n.out("GeometryNodeInputIndex"))],
                  data_type="FLOAT_VECTOR", domain="POINT")
+    yield
     move = n.out("ShaderNodeVectorMath", [(0, even), (1, position)], operation="SUBTRACT")
     out = n.add("ShaderNodeVectorMath", [(0, move), (1, normal)], operation="DOT_PRODUCT").outputs["Value"]
     out = n.out("ShaderNodeVectorMath", [(0, normal), ("Scale", n.times(out, free))], operation="SCALE")
@@ -599,6 +810,7 @@ def _even_seams(n, shape, times, free, carry=0):
     if carry:
         # The seams and the open edges keep what they have, and the rest takes the
         # mean of its neighbours, again and again.
+        yield
         shape = n.store(shape, _MOVE, move, "FLOAT_VECTOR", "POINT")
         edges = n.out("GeometryNodeSwitch", [("Switch", n.logic("OR", n.named(_LINE, "BOOLEAN"), n.compare(
             n.out("GeometryNodeInputMeshEdgeNeighbors"), 2, "NOT_EQUAL", "INT"))), ("False", 1.0), ("True", 0.0)], input_type="FLOAT")
@@ -611,8 +823,6 @@ def _even_seams(n, shape, times, free, carry=0):
 
 def _note_places(n, shape, uv):
     """Keep on *shape* what :func:`_set_depths` needs. *uv*: its map of the pattern."""
-    if not uv:
-        return shape
     start = n.out("GeometryNodeCornersOfFace", [("Face Index", n.out("GeometryNodeInputIndex"))])
     # Two ways across the face, for three corners as for four: from the first to the
     # third, and from the second to the last.
@@ -625,14 +835,18 @@ def _note_places(n, shape, uv):
         return less("SUBTRACT", at[2], at[0]), less("SUBTRACT", at[3], at[1])
 
     (ax, ay), (bx, by) = (n.add("ShaderNodeSeparateXYZ", [(0, way)]).outputs[:2] for way in ways(uv, "FLOAT_VECTOR"))
+    yield
     cross = lambda a, b, c, d: n.math("SUBTRACT", n.times(a, b), n.times(c, d))
     size = cross(ax, by, ay, bx)
     for name, kept in _DEEPER.items():
+        yield
         one, two = ways(name, "FLOAT")
+        yield
         # A face of no size on the pattern divides by 0, which gives 0 here.
         way = n.out("ShaderNodeCombineXYZ", [(0, n.math("DIVIDE", cross(one, by, two, ay), size)),
                                              (1, n.math("DIVIDE", cross(two, ax, one, bx), size))])
         shape = n.store(shape, kept, way, "FLOAT_VECTOR", "FACE")
+    yield
     return n.store(shape, _WAS, n.named(uv, "FLOAT_VECTOR"), "FLOAT_VECTOR", "CORNER")
 
 
@@ -653,18 +867,21 @@ def _set_depths(n, shape, uv):
     return shape
 
 
-def _seam_nodes(uv):
-    """The group that evens the seams of the smooth surface. Dividing the faces
+def _seam_nodes_steps(uv):
+    """Steps that build the group that evens the seams of the smooth surface. Dividing the faces
     draws a seam to and fro between its stitches. Its points slide back within
     the surface. A crease would straighten the seam too, but shows as a ridge."""
     n = _Nodes("Finished View Seams")
+    yield
     whole = _set_depths(n, n.socket("INPUT").outputs[0], uv)
     end = n.socket("OUTPUT")
     times = n.add("GeometryNodeSwitch", [("Switch", n.out("GeometryNodeIsViewport"))], input_type="INT")
     times.name = "Rounds"           # ``update_look`` sets them
     free = n.ramp(n.named(_HELD, "FLOAT"), 1.0 / 3.0, 0.0)
     rounds = next(s for s in times.outputs if s.enabled)
-    shape = _even_seams(n, whole, rounds, free, rounds)
+    yield
+    shape = yield from _even_seams(n, whole, rounds, free, rounds)
+    yield
     # Up to here these two are metres of cloth, which dividing the faces keeps even.
     for name in (SEAM_NEAR, EDGE_NEAR):
         near = n.out("ShaderNodeMapRange", [("Value", n.named(name, "FLOAT")), ("From Min", 0.0), ("From Max", NEAR),
@@ -814,8 +1031,8 @@ def _mark_nodes(width):
     return n.group
 
 
-def _turned_sides_nodes(uv):
-    """The group that remembers what the sheet was before it got its thickness:
+def _turned_sides_nodes_steps(uv):
+    """Steps that build the group that remembers what the sheet was before it got its thickness:
     its middle, the way it faces, and on a cut edge the way out of the cloth, in
     space and on the pattern *uv*, there per metre of cloth."""
     n = _Nodes("Finished View Turned Sides")
@@ -841,6 +1058,7 @@ def _turned_sides_nodes(uv):
         hand = n.math("SIGN", n.add("ShaderNodeSeparateXYZ", [(0, around)]).outputs[2])
     out, on_uv, count = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0
     for name, a, b in (("Next Edge Index", 0, 1), ("Previous Edge Index", -1, 0)):
+        yield
         cut = n.number(n.compare(n.out("GeometryNodeFieldAtIndex", [("Index", edges.outputs[name]), ("Value", beside)],
                                        data_type="INT", domain="EDGE"), 1, "EQUAL", "INT"))
         count = n.math("ADD", count, cut)
@@ -850,6 +1068,7 @@ def _turned_sides_nodes(uv):
             drawn = n.vector("SUBTRACT", at(pattern, b), at(pattern, a))
             size = n.math("DIVIDE", hand, n.add("ShaderNodeVectorMath", [(0, way)], operation="LENGTH").outputs["Value"])
             on_uv = n.vector("ADD", on_uv, n.scaled(n.vector("CROSS_PRODUCT", drawn, (0.0, 0.0, 1.0)), n.times(size, cut)))
+    yield
     # Counted on the corners, and only then handed to the points: a point gets the
     # mean of its corners, so how many cut sides they have goes along.
     rows = [(_OUTWARD, out, "FLOAT_VECTOR"), (_HALF, count, "FLOAT")] + ([(_ON_UV, on_uv, "FLOAT_VECTOR")] if uv else [])
@@ -864,8 +1083,8 @@ def _turned_sides_nodes(uv):
     return n.group
 
 
-def _turned_rim_nodes(uv, inside):
-    """The group that makes the cloth as thick as its plies and its layers along
+def _turned_rim_nodes_steps(uv, inside):
+    """Steps that build the group that makes the cloth as thick as its plies and its layers along
     a turned edge, and rounds the cut edges: a turned one to a half circle, a plain
     one to a low dome, which gets the material of the edges. The pattern *uv* runs on
     round them. The cloth is turned to the inside, so most of the thickness goes there,
@@ -884,23 +1103,27 @@ def _turned_rim_nodes(uv, inside):
     span = n.out("ShaderNodeVectorMath", [(0, ends.outputs["Position 1"]), (1, ends.outputs["Position 2"])], operation="DISTANCE")
     span = n.out("GeometryNodeFieldOnDomain", [("Value", span)], data_type="FLOAT", domain="EDGE")
     span = n.out("GeometryNodeBlurAttribute", [("Value", span), ("Iterations", 6), ("Weight", 1.0)], data_type="FLOAT")
+    yield
     side = n.named(_TURN_SIDE, "FLOAT")
     spread = n.times(_SPREAD, n.math("SUBTRACT", 1.0, n.math("POWER", side, 4.0)))
     crisp = n.math("SUBTRACT", wide, _STEP)
     full = n.math("MAXIMUM", n.math("MINIMUM", crisp, _STEP), n.math("SUBTRACT", wide, n.times(span, spread)))
     here = n.times(n.ramp(far, wide, n.math("MINIMUM", crisp, full)), n.number(is_turned))
+    yield
     layers = n.math("ADD", 1.0, n.times(here, n.math("SUBTRACT", n.named(_TURN_LAYERS, "FLOAT"), 1.0)))
     off = n.vector("SUBTRACT", n.out("GeometryNodeInputPosition"), middle)
     shape = n.store(whole, _SIDE, n.math("SIGN", n.add("ShaderNodeVectorMath", [(0, off), (1, faces)], operation="DOT_PRODUCT").outputs["Value"]),
                     "FLOAT", "POINT")
     size = n.times(n.add("ShaderNodeVectorMath", [(0, off)], operation="LENGTH").outputs["Value"], n.named(_PLIES, "FLOAT"))
     shape = n.store(shape, _HALF, n.times(size, layers), "FLOAT", "POINT")
+    yield
     # Half of what is added, less what shows outside.
     back = n.times(n.times(size, n.math("SUBTRACT", layers, 1.0)), n.times(n.named(_TURN_SIDE, "FLOAT"), -inside * (1.0 - 2.0 * _SHOWS)))
     shape = n.store(shape, _MID, n.vector("ADD", middle, n.scaled(faces, back)), "FLOAT_VECTOR", "POINT")
     half = n.named(_HALF, "FLOAT")
     side = n.named(_SIDE, "FLOAT")
     shape = n.out("GeometryNodeSetPosition", [("Geometry", shape), ("Position", n.vector("ADD", middle, n.scaled(faces, n.times(side, half))))])
+    yield
     # Thickness wrote the faces twice, then those of the rim.
     last = n.add("GeometryNodeAttributeStatistic", [("Geometry", shape), ("Attribute", n.named(_FACE, "INT"))],
                  data_type="FLOAT", domain="FACE").outputs["Max"]
@@ -912,6 +1135,7 @@ def _turned_rim_nodes(uv, inside):
     edges = n.store(parts.outputs["Selection"], _DOME, n.out("GeometryNodeSwitch", [
         ("Switch", n.named(_FOLDED, "BOOLEAN")), ("False", _CUT), ("True", 1.0)], input_type="FLOAT"), "FLOAT", "FACE")
     edges = n.store(edges, _DOME, n.named(_DOME, "FLOAT"), "FLOAT", "POINT")
+    yield
     # As one vector: between two points the rim is then as straight as the face it
     # meets, also where the thickness changes, and no slit opens.
     edges = n.store(edges, _FACES, n.scaled(faces, half), "FLOAT_VECTOR", "POINT")
@@ -927,6 +1151,7 @@ def _turned_rim_nodes(uv, inside):
         run = n.times(half, n.math("MINIMUM", turn, n.math("SUBTRACT", np.pi, turn)))
         on = n.vector("ADD", n.named(uv, "FLOAT_VECTOR"), n.scaled(n.named(_ON_UV, "FLOAT_VECTOR"), run))
         fine = n.store(fine, uv, on, "FLOAT2", "CORNER")
+    yield
     # The flatter the dome, the more its sides look the way the cloth does.
     look = n.vector("NORMALIZE", faces)
     flat = n.scaled(look, n.times(n.math("COSINE", turn), dome))
@@ -936,6 +1161,7 @@ def _turned_rim_nodes(uv, inside):
     painted = [n.out("GeometryNodeSetMaterial", [("Geometry", fine), ("Selection", n.logic("NOT", n.named(_FOLDED, "BOOLEAN")))])]
     cut = n.add("GeometryNodeSeparateGeometry", [("Geometry", edges), ("Selection", n.named(_FOLDED, "BOOLEAN"))], domain="FACE").outputs["Inverted"]
     for way in (1.0, -1.0):
+        yield
         # A copy of the rim laid on the face: one side stays at the edge.
         inward = n.times(n.math("SUBTRACT", 1.0, n.times(side, way)), 0.5 * _LAPS)
         lap = n.store(cut, uv, n.vector("SUBTRACT", n.named(uv, "FLOAT_VECTOR"), n.scaled(n.named(_ON_UV, "FLOAT_VECTOR"), inward)),
@@ -946,6 +1172,7 @@ def _turned_rim_nodes(uv, inside):
         place = n.vector("SUBTRACT", n.vector("ADD", middle, up), n.scaled(outward, inward))
         lap = n.out("GeometryNodeSetPosition", [("Geometry", lap), ("Position", place)])
         painted.append(n.out("GeometryNodeSetMaterial", [("Geometry", n.out("GeometryNodeFlipFaces", [("Mesh", lap)]))]))
+    yield
     for k, shape in enumerate(painted):                 # ``update_look`` sets the material
         shape.node.name = f"Edge {k}"
     both = n.add("GeometryNodeJoinGeometry")
@@ -1006,6 +1233,7 @@ def _groove_nodes(width):
     return n.group
 
 
+@member_index()
 def _sewn_pairs(scene) -> list:
     """``(pair, seams, source, target)`` of each pair with seams between cloth."""
     out = []
@@ -1018,11 +1246,15 @@ def _sewn_pairs(scene) -> list:
     return out
 
 
+def _sewn_names(scene) -> list:
+    """The names of the two pieces of each of :func:`_sewn_pairs`."""
+    return [(a.name, b.name) for _pair, _seams, a, b in _sewn_pairs(scene)]
+
+
 def sewn_garment(scene, objects) -> list:
     """The names of the pieces sewn to *objects*, directly or through others;
     of every sewn piece when none of *objects* is one."""
-    pairs = [(a.name, b.name) for _pair, _seams, a, b in _sewn_pairs(scene)]
-    return finished.connected(pairs, [obj.name for obj in objects])
+    return finished.connected(_sewn_names(scene), [obj.name for obj in objects])
 
 
 def is_sewn(scene, piece) -> bool:
@@ -1030,12 +1262,14 @@ def is_sewn(scene, piece) -> bool:
     return any(piece in pair[2:] for pair in _sewn_pairs(scene))
 
 
-def _unsewn(scene) -> list:
+@member_index()
+def _unsewn(scene, pairs=None) -> list:
     """``(piece, with_garment)`` of each cloth of a Shell group that no seam
-    joins: whether its group holds sewn pieces too, as a belt's does."""
+    joins: whether its group holds sewn pieces too, as a belt's does. *pairs*:
+    :func:`_sewn_names`, when they are known."""
     from ..core.uuid_registry import get_object_by_uuid
 
-    sewn, out = set(sewn_garment(scene, [])), []
+    sewn, out = {name for pair in (_sewn_names(scene) if pairs is None else pairs) for name in pair}, []
     for group in iterate_active_object_groups(scene):
         if group.object_type != "SHELL":
             continue
@@ -1046,22 +1280,34 @@ def _unsewn(scene) -> list:
     return out
 
 
+@member_index()
 def _pieces_to_show(scene, objects) -> tuple:
     """``(sewn, alone, asked)``, the names of what a view of *objects* shows: the
     garments they are sewn into, and those that no seam joins. Without *objects*,
     every sewn piece, and the cloth in the groups with them. *asked*: the names of
     *objects*; what keeps one of them from being shown is an error."""
-    unsewn = _unsewn(scene)
+    pairs = _sewn_names(scene)
+    unsewn = _unsewn(scene, pairs)
     named = {obj.name for obj in objects}
     alone = [o.name for o, _near in unsewn if o.name in named]
-    every = sewn_garment(scene, [])
+    every = finished.connected(pairs, [])
     if named & set(every) or alone:
-        return (sewn_garment(scene, objects) if named & set(every) else []), alone, named
+        return (finished.connected(pairs, named) if named & set(every) else []), alone, named
     return every, [o.name for o, near in unsewn if near] if every else [], set()
 
 
 def _joined_seams(scene, names, alone=()):
-    """What the seams of the pieces *names* join, as a dict: ``objects`` by
+    """:func:`_joined_seams_steps` run to its end."""
+    return drain(_joined_seams_steps(scene, names, alone))
+
+
+def _joined_seams_steps(scene, names, alone=()):
+    """:func:`_seams_told`, with the index of the pieces kept for a slice."""
+    return (yield from sliced(_seams_told(scene, names, alone), member_index))
+
+
+def _seams_told(scene, names, alone):
+    """Steps that tell what the seams of the pieces *names* join, as a dict: ``objects`` by
     name, their ``flats`` and ``borders``, the ``pairs`` of vertices that meet,
     the ``shares`` of each vertex in where they do (``finished.shares``), the
     two ``runs`` of each joined seam as ``(name, vertices)``,
@@ -1080,10 +1326,12 @@ def _joined_seams(scene, names, alone=()):
             shares[obj.name] = np.ones(len(obj.data.vertices), dtype=np.float32)
             borders[obj.name], ways[obj.name] = finished.boundary(*_mesh_arrays(obj))
 
-    for pair, seams, source, target in _sewn_pairs(scene):
-        if source.name not in names:
-            continue
-        problem = seam_ops.seam_problem(scene, pair)
+    # What is read of the pairs is read at once: their collection may move under a yield.
+    sewn = [(seam_ops.seam_problem(scene, pair), pair.weld, seams, source, target)
+            for pair, seams, source, target in _sewn_pairs(scene) if source.name in names]
+    yield
+    for problem, weld, seams, source, target in sewn:
+        yield
         if problem:
             raise ValueError(problem)
         know(source)
@@ -1120,10 +1368,11 @@ def _joined_seams(scene, names, alone=()):
             runs.append(((source.name, a), (target.name, b)))
             facing.append((source.name, target.name,
                            finished.run_way(a, ways[source.name]) * finished.run_way(b, ways[target.name]) < 0))
-            folds.append((source.name, target.name, not _folds_back(pair, seam)))
+            folds.append((source.name, target.name, not _folds_back(weld, seam)))
             joined += 1
     for name in alone:
         know(scene.objects[name])
+        yield
     sizes = {n: len(o.data.polygons) for n, o in objects.items()}
     turned = finished.inside_out(sizes, facing)
     return {"objects": objects, "flats": flats, "borders": borders, "pairs": pairs, "shares": shares, "runs": runs, "tied": tied,
@@ -1131,7 +1380,14 @@ def _joined_seams(scene, names, alone=()):
 
 
 def _mesh_arrays(obj):
-    mesh = obj.data
+    if obj.is_evaluated:                    # its mesh is the one to show
+        return _arrays(obj.data)
+    # Its attributes are read many times faster than its edges and corners.
+    with edit_sync.edited_mesh(obj) as mesh:
+        return _arrays(mesh)
+
+
+def _arrays(mesh) -> tuple:
     return edge_vertex_indices(mesh).ravel(), loop_edge_indices(mesh), loop_vertex_indices(mesh)
 
 
@@ -1145,6 +1401,11 @@ def _face_corners(obj) -> tuple:
 def _parts(obj):
     """The number of the loose part each vertex of *obj* is in. Parts may lie on
     one another in the pattern."""
+    return drain(_parts_steps(obj))
+
+
+def _parts_steps(obj):
+    """Steps of :func:`_parts`."""
     edges = _mesh_arrays(obj)[0].reshape(-1, 2)
     count = len(obj.data.vertices)
 
@@ -1153,7 +1414,7 @@ def _parts(obj):
         label[edges] = pattern_islands(edges, count)[:, None]
         return label
 
-    return _kept(obj, "parts", (edges, np.array(count)), numbered)
+    return (yield from _kept_steps(obj, "parts", (edges, np.array(count)), numbered, count))
 
 
 def _folded_over(obj) -> list:
@@ -1235,25 +1496,53 @@ def _refuse_linked(pieces) -> None:
             ).format(name=obj.name))
 
 
-def _refuse_other_points(pieces) -> None:
-    """A modifier that adds or removes points of a piece leaves its seams
-    without the vertices they were sewn at."""
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    for obj in pieces:
-        # In Edit Mode only ``to_mesh`` has the points: ``data`` has none there.
-        shown = obj.evaluated_get(depsgraph)
-        points = len(shown.to_mesh().vertices)
-        shown.to_mesh_clear()
-        if points != len(obj.data.vertices):
-            raise ValueError(iface_(
-                "A modifier of '{name}' adds or removes vertices, so its seams cannot be joined. "
-                "Apply it or turn it off"
-            ).format(name=obj.name))
+# The modifiers that move the points of a mesh, or write on it, and leave their number.
+_KEEPS_POINTS = _STANDS_IN_FOR | {
+    "ARMATURE", "CAST", "CLOTH", "COLLISION", "CORRECTIVE_SMOOTH", "CURVE", "DATA_TRANSFER", "DISPLACE", "DYNAMIC_PAINT",
+    "HOOK", "LAPLACIANDEFORM", "LAPLACIANSMOOTH", "LATTICE", "MESH_CACHE", "MESH_DEFORM", "NORMAL_EDIT", "SHRINKWRAP",
+    "SIMPLE_DEFORM", "SMOOTH", "SOFT_BODY", "SURFACE", "SURFACE_DEFORM", "UV_PROJECT", "UV_WARP", "VERTEX_WEIGHT_EDIT",
+    "VERTEX_WEIGHT_MIX", "VERTEX_WEIGHT_PROXIMITY", "WARP", "WAVE", "WEIGHTED_NORMAL"}
 
 
-def _folds_back(pair, seam) -> bool:
-    """Whether *seam* holds one piece folded back over the other."""
-    return bool(pair.weld) and abs(seam.get("fold_angle", 0.0)) > 90.0
+def _pieces_of_other_points(pieces, old) -> dict:
+    """Why a piece cannot be sewn, by name: :func:`_has_other_points` of each that has
+    a modifier which could add points, as the view will show it. *old*: the view that is
+    about to be replaced and is not drawn before that, or None. It reads the pieces, and
+    building it again for this costs as much as a playback step of a large garment."""
+    lost = {}
+    idle = [] if old is None else [(mod, mod.show_viewport) for mod in old.modifiers]
+    unsure = [obj for obj in pieces if any(mod.type not in _KEEPS_POINTS for mod in obj.modifiers)]
+    # What the view stands in for adds points, and will be off.
+    idle += [(mod, True) for obj in unsure for mod in obj.modifiers if mod.type in _STANDS_IN_FOR and mod.show_viewport]
+    for mod, _shown in idle:
+        mod.show_viewport = False
+    try:
+        bpy.context.view_layer.update()
+        for obj in unsure:
+            if _has_other_points(obj):
+                lost[obj.name] = iface_(
+                    "A modifier of '{name}' adds or removes vertices, so its seams cannot be joined. "
+                    "Apply it or turn it off"
+                ).format(name=obj.name)
+    finally:
+        for mod, shown in idle:
+            mod.show_viewport = shown
+    return lost
+
+
+def _has_other_points(obj) -> bool:
+    """Whether a modifier of *obj* adds or removes points, which leaves its seams without
+    the vertices they were sewn at."""
+    # In Edit Mode only ``to_mesh`` has the points: ``data`` has none there.
+    shown = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    points = len(shown.to_mesh().vertices)
+    shown.to_mesh_clear()
+    return points != len(obj.data.vertices)
+
+
+def _folds_back(weld, seam) -> bool:
+    """Whether *seam*, of a pair joined by *weld*, holds one piece folded back over the other."""
+    return bool(weld) and abs(seam.get("fold_angle", 0.0)) > 90.0
 
 
 def _seams_mark(scene, names) -> int:
@@ -1266,7 +1555,7 @@ def _seams_mark(scene, names) -> int:
         if '"fold_angle"' not in pair.seams_json and '"allowance"' not in pair.seams_json:
             return pair.seams_json
         seams = json.loads(pair.seams_json)
-        back = "".join(str(k) for k, seam in enumerate(seams) if _folds_back(pair, seam))
+        back = "".join(str(k) for k, seam in enumerate(seams) if _folds_back(pair.weld, seam))
         return json.dumps([{k: v for k, v in seam.items() if k not in ("fold_angle", "allowance")} for seam in seams],
                           separators=(",", ":")) + back
 
@@ -1281,7 +1570,9 @@ def _viewed(view) -> list:
     the view was made for. A deleted piece is None."""
     group = view.modifiers["Sew"].node_group if "Sew" in view.modifiers else None
     made = json.loads(view[MARK])["pieces"]
-    return [(group.nodes[f"Piece {k}"].inputs["Object"].default_value if group else None, *counts)
+    # Asked for by name, Blender looks through all nodes for each.
+    nodes = {node.name: node for node in group.nodes} if group else {}
+    return [(nodes[f"Piece {k}"].inputs["Object"].default_value if group else None, *counts)
             for k, counts in enumerate(made)]
 
 
@@ -1354,7 +1645,8 @@ def _tell_fastened(scene) -> None:
     fasten_ops.follow_view(scene)
 
 
-# What was last made of each piece, ``{(session_uid, what): (digest, made)}``.
+# What was last made of each piece, ``{(session_uid, what): (digest, made)}``, and with
+# the *what* "lines" ``{digest: distances}`` (:func:`_lines_of`).
 # Every change of the look asks for all of it again, on each step of a dragged
 # slider, and working it out is most of the time that takes, so each is kept
 # under a digest of all it is made of.
@@ -1363,23 +1655,58 @@ _made: dict = {}
 
 def _kept(obj, what, inputs, make):
     """``make()``, kept for *obj* as long as the arrays *inputs* are the same."""
-    digest = hashlib.blake2b(digest_size=16)
-    for a in inputs:
-        digest.update(f"{a.dtype.str}{a.shape}".encode())
-        digest.update(np.ascontiguousarray(a))
-    key, slot = digest.digest(), (obj.session_uid, what)
+    return drain(_kept_steps(obj, what, inputs, make, 0))
+
+
+def _kept_steps(obj, what, inputs, make, size):
+    """Steps of :func:`_kept`, whose ``make()`` reads *size* elements and nothing of Blender."""
+    key, slot = _digest(inputs), (obj.session_uid, what)
     held = _made.get(slot)
     if held is None or held[0] != key:
-        held = _made[slot] = (key, make())
+        held = _made[slot] = (key, (yield from in_thread(make, size)))
     return held[1]
 
 
-def _nearness(objects, flats, borders, runs, points, folded) -> dict:
-    """``finished.nearness`` of the pieces *objects*, kept as long as all it is
+def _digest(arrays) -> bytes:
+    digest = hashlib.blake2b(digest_size=16)
+    for a in arrays:
+        digest.update(f"{a.dtype.str}{a.shape}".encode())
+        digest.update(np.ascontiguousarray(a))
+    return digest.digest()
+
+
+# The most lines of a piece whose distances :func:`_lines_of` keeps.
+_LINES = 8
+
+
+def _lines_of(obj):
+    """``finished._to_lines`` for the piece *obj*, which keeps what it measured last: how wide a
+    turned edge is and how many layers it has change nothing of how far each point is from it,
+    and both ``finished.turned`` and ``finished.strips`` ask for that."""
+    held = _made.setdefault((obj.session_uid, "lines"), {})
+
+    def to_lines(*of):
+        key = _digest(of)
+        far = held.pop(key, None)
+        if far is None:
+            far = finished._to_lines(*of)
+            while len(held) >= _LINES:
+                del held[next(iter(held))]
+        held[key] = far                         # the last one asked for stays the longest
+        return far
+
+    return to_lines
+
+
+def _nearness_steps(objects, flats, borders, runs, points, folded):
+    """Steps that give ``finished.nearness`` of the pieces *objects*, kept as long as all it is
     made of stays: a view made again for another look or a firm edge has the
     same cloth and the same seams."""
     names = list(objects)
-    parts = {n: _parts(o) for n, o in objects.items()}
+    parts = {}
+    for n, o in objects.items():
+        parts[n] = yield from _parts_steps(o)
+        yield
     inputs = [a for n in names for a in (flats[n], parts[n], points[n], np.array(sorted(borders[n]), dtype=np.int64),
                                           np.array(folded[n], dtype=np.int64))]
     inputs += [a for run in runs for name, vertices in run
@@ -1389,7 +1716,11 @@ def _nearness(objects, flats, borders, runs, points, folded) -> dict:
         near = finished.nearness(flats, parts, borders, runs, points, folded)
         return [near[n] for n in names]           # by place: a piece may be renamed
 
-    return dict(zip(names, _kept(objects[names[0]], "nearness", inputs, measured)))
+    yield
+    # A piece is measured to each of its runs by itself.
+    size = sum(map(len, parts.values())) + sum(len(flats[name]) for run in runs for name, _vertices in run)
+    every = yield from _kept_steps(objects[names[0]], "nearness", inputs, measured, size)
+    return dict(zip(names, every))
 
 
 def _made_facing(obj, flat, tri, islands, free, weights) -> np.ndarray:
@@ -1432,13 +1763,14 @@ def _keep(view, name, rows) -> None:
         view.data.update_tag()
 
 
-def _read_turned(scene, view) -> bool:
+def _read_turned(scene, view, strips=None) -> bool:
     """Keep in *view* where its pieces are more than one layer: along turned edges,
-    and along seams with an allowance. Whether there are any."""
+    and along seams with an allowance. Whether there are any. *strips*:
+    ``seam_ops.seam_strips``, when they are known."""
     if _TURN_SIDE not in view.data.attributes:          # a view of an older version keeps what it shows
         held = view.data.attributes.get(_TURN_WIDE)
         return held is not None and any(each.value for each in held.data)
-    rows, strips = [], seam_ops.seam_strips(scene)
+    rows, strips = [], seam_ops.seam_strips(scene) if strips is None else strips
     for obj, points, _faces in _viewed(view):
         row = np.full(points, finished.FAR), np.zeros(points), np.ones(points), np.ones(points)
         if obj is not None and len(obj.data.vertices) == points:
@@ -1448,12 +1780,12 @@ def _read_turned(scene, view) -> bool:
                 flat, parts = seam_ops._piece_arrays(scene, obj)[1], _parts(obj)
             if len(edges):
                 of = flat, parts, edges, wide, layers
-                row = _kept(obj, "turned", (*of, np.array(finished.CHANGES)), lambda: finished.turned(*of))
+                row = _kept(obj, "turned", (*of, np.array(finished.CHANGES)), lambda: finished.turned(*of, _lines_of(obj)))
             if sewn:
                 each = [len(strip[0]) for strip in sewn]
                 along = (flat, parts, np.concatenate([strip[0] for strip in sewn]),
                          *(np.repeat([strip[k] for strip in sewn], each).astype(np.float64) for k in (1, 2)))
-                seamed = _kept(obj, "turned seams", (*along, np.array(finished.CHANGES)), lambda: finished.turned(*along))
+                seamed = _kept(obj, "turned seams", (*along, np.array(finished.CHANGES)), lambda: finished.turned(*along, _lines_of(obj)))
                 row = finished.with_seams(row, seamed, _STEP)
         rows.append(row)
     points = np.empty(len(view.data.vertices), dtype=np.int32)
@@ -1464,11 +1796,12 @@ def _read_turned(scene, view) -> bool:
     return any(row[1].any() for row in rows)
 
 
-def _read_strips(scene, view) -> None:
-    """Keep in *view* what a material reads of the layers of cloth (``_TOLD``)."""
+def _read_strips(scene, view, strips=None) -> None:
+    """Keep in *view* what a material reads of the layers of cloth (``_TOLD``). *strips* as
+    for :func:`_read_turned`."""
     if STRIP_DEPTH not in view.data.attributes:         # a view of an older version
         return
-    rows, sewn = [], seam_ops.seam_strips(scene)
+    rows, sewn = [], seam_ops.seam_strips(scene) if strips is None else strips
     for obj, points, _faces in _viewed(view):
         row = []
         whole = obj is not None and len(obj.data.vertices) == points
@@ -1480,7 +1813,7 @@ def _read_strips(scene, view) -> None:
                 row += np.full(points, -finished.FAR), np.ones(points)
                 continue
             of = seam_ops._piece_arrays(scene, obj)[1], _parts(obj), edges, wide, layers
-            row += _kept(obj, what, of, lambda: finished.strips(*of))
+            row += _kept(obj, what, of, lambda: finished.strips(*of, _lines_of(obj)))
         rows.append((*row, np.full(points, 1.0 if obj is None else obj.ppf_tailor.plies)))
     for (name, _kind), values in zip(_TOLD, zip(*rows)):
         _keep(view, name, values)
@@ -1528,17 +1861,6 @@ def _write_look(held, look, prefix="") -> None:
             setattr(held, prefix + name, value)
 
 
-def take_scene_look(scene) -> int:
-    """Give the views of an older file, where the scene held the look, that
-    look. Returns how many there were."""
-    old = [view for view in finished_views(scene) if "look" not in json.loads(view[MARK])]
-    state = get_addon_data(scene).state
-    for view in old:
-        view[MARK] = json.dumps({**json.loads(view[MARK]), "look": True})
-        _write_look(view.ppf_finished, {name: getattr(state, "finished_" + name) for name in LOOK})
-    return len(old)
-
-
 def update_look(scene, view=None) -> None:
     """Show *view*, or every view of *scene*, as its look is set and its pieces are."""
     views = finished_views(scene)
@@ -1551,8 +1873,24 @@ def update_look(scene, view=None) -> None:
         _tell_fastened(scene)
 
 
+def put(owner, **values) -> None:
+    """Set what differs of *values* on *owner*, a modifier, node or socket. Blender evaluates the
+    whole view again for a value written to it, also for the one it has."""
+    for name, value in values.items():
+        if getattr(owner, name) != value:
+            setattr(owner, name, value)
+
+
 def _update_look(scene, view) -> None:
-    from . import dent_ops, fuzz_ops, wear_ops
+    from . import fuzz_ops
+
+    _apply_look(scene, view)
+    fuzz_ops.follow(scene, view)
+
+
+def _apply_look(scene, view) -> None:
+    """What :func:`update_look` does for *view*, but for its fibers, which need it in the scene."""
+    from . import dent_ops, wear_ops
 
     look = view.ppf_finished
     dent_ops.tell_look(view)
@@ -1561,9 +1899,10 @@ def _update_look(scene, view) -> None:
     steps, thickness = look.smoothness, look.thickness
     lined = thickness > 0.0 and look.lining is not None
     _read_facing(scene, view, look.facing if lined else "")
-    turned = _read_turned(scene, view)
+    strips = seam_ops.seam_strips(scene)
+    turned = _read_turned(scene, view, strips)
     plied = _read_plies(view)
-    _read_strips(scene, view)
+    _read_strips(scene, view, strips)
     edge = look.edge
     for mod in view.modifiers:
         if mod.name == "Smooth":
@@ -1571,42 +1910,40 @@ def _update_look(scene, view) -> None:
             if mod.type == "NODES":
                 loop_surface.set_level(mod.node_group, steps, fine)
             else:
-                mod.levels, mod.render_levels = steps, fine
+                put(mod, levels=steps, render_levels=fine)
         elif mod.name == "Even Seams":
             # Each level halves the edges, and evening the same length takes 4 times as many.
             for socket in mod.node_group.nodes["Rounds"].inputs:
                 if socket.enabled and socket.name in ("True", "False"):
-                    socket.default_value = 4 ** (steps if socket.name == "True" else steps + 1) if steps else 0
+                    put(socket, default_value=4 ** (steps if socket.name == "True" else steps + 1) if steps else 0)
         elif mod.name == "Thickness":
-            mod.thickness = thickness
-            mod.show_viewport = mod.show_render = thickness > 0.0
+            put(mod, thickness=thickness, show_viewport=thickness > 0.0, show_render=thickness > 0.0)
         elif mod.name == "Pressed Edge":
             # Of an older view. It rounded folded edges by less than one can see.
-            mod.show_viewport = mod.show_render = False
+            put(mod, show_viewport=False, show_render=False)
         elif mod.name in ("Lining", "Facing Edge"):
-            mod.node_group.nodes["Lining"].inputs["Material"].default_value = look.lining
-            mod.show_viewport = mod.show_render = lined and (mod.name == "Lining" or bool(look.facing))
+            put(mod.node_group.nodes["Lining"].inputs["Material"], default_value=look.lining)
+            shown = lined and (mod.name == "Lining" or bool(look.facing))
+            put(mod, show_viewport=shown, show_render=shown)
         elif mod.name in ("Seam Sides", "Seam Lines", "Seam Groove"):
             if mod.name == "Seam Sides" and "Seam Lines" in mod.node_group.nodes:
-                mod.node_group.nodes["Seam Lines"].boolean = look.seam_lines
+                put(mod.node_group.nodes["Seam Lines"], boolean=look.seam_lines)
                 if "Press" in mod.node_group.nodes:     # of a view that still rounds folded edges
-                    mod.node_group.nodes["Press"].outputs[0].default_value = 0.0
-            mod.show_viewport = mod.show_render = look.seam_lines
+                    put(mod.node_group.nodes["Press"].outputs[0], default_value=0.0)
+            put(mod, show_viewport=look.seam_lines, show_render=look.seam_lines)
         elif mod.name in ("Turned Sides", "Turned Rim", "Turned Shade"):
             # A plain round edge is too small to see while working, and it slows playback.
-            mod.show_viewport = thickness > 0.0 and (turned or plied or edge is not None)
-            mod.show_render = thickness > 0.0
+            put(mod, show_viewport=thickness > 0.0 and (turned or plied or edge is not None), show_render=thickness > 0.0)
             if mod.name == "Turned Rim" and "Has Edge" in mod.node_group.nodes:
                 for node in mod.node_group.nodes:
                     if node.bl_idname == "GeometryNodeSetMaterial":
-                        node.inputs["Material"].default_value = edge
-                mod.node_group.nodes["Has Edge"].inputs["Switch"].default_value = edge is not None
+                        put(node.inputs["Material"], default_value=edge)
+                put(mod.node_group.nodes["Has Edge"].inputs["Switch"], default_value=edge is not None)
         elif mod.name == wear_ops.NAME:
-            mod.node_group.nodes[wear_ops.NAME].outputs[0].default_value = look.wear
-            mod.show_viewport = mod.show_render = look.wear > 0.0
+            put(mod.node_group.nodes[wear_ops.NAME].outputs[0], default_value=look.wear)
+            put(mod, show_viewport=look.wear > 0.0, show_render=look.wear > 0.0)
         elif mod.name in ("Turned Edge", "Cloth Sides"):
-            mod.show_viewport = mod.show_render = thickness > 0.0
-    fuzz_ops.follow(scene, view)
+            put(mod, show_viewport=thickness > 0.0, show_render=thickness > 0.0)
 
 
 def has_facing(view) -> bool:
@@ -1670,6 +2007,17 @@ def add_finished_view(scene, objects=None, smoothness=None, thickness=None, firm
     stay as they are and are left out of the render. ``not_shown`` in the answer
     names the cloth that no seam joins and that the view leaves out, each with the
     reason. Raises ValueError with a readable reason, and leaves the view there was."""
+    return drain(add_finished_view_steps(
+        scene, objects, smoothness=smoothness, thickness=thickness, firm=firm, seam_lines=seam_lines, lining=lining, facing=facing,
+        edge=edge, plies=plies, handmade=handmade, stitch_dents=stitch_dents, wear=wear, fuzz=fuzz, view=view))
+
+
+def add_finished_view_steps(scene, objects=None, smoothness=None, thickness=None, firm=None, seam_lines=None,
+                            lining=None, facing=None, edge=None, plies=None, handmade=None, stitch_dents=None, wear=None, fuzz=None,
+                            view=None, job=None):
+    """Steps of :func:`add_finished_view`. A view is built beside the one it replaces, in no
+    scene, and put there in one step at its end: a run given up before that leaves all as
+    it was. *job*: the run they are of (``core.stepped``)."""
     seam_ops._require_writable(scene)
     look = {name: value for name, value in (
         ("smoothness", smoothness), ("thickness", thickness), ("seam_lines", seam_lines), ("handmade", handmade), ("stitch_dents", stitch_dents), ("wear", wear),
@@ -1680,12 +2028,12 @@ def add_finished_view(scene, objects=None, smoothness=None, thickness=None, firm
         if one != view and not any(obj.users_scene for obj in _pieces_of(one)):
             _remove_view(one)
     if view is not None:
-        return _make(scene, *_again(scene, view), look, firm, plies)
+        return (yield from _make_steps(scene, *_again(scene, view), look, firm, plies, job))
     views, whose = finished_views(scene), _whose(scene, objects or [])
     if whose[3] or not views:
-        return _make(scene, *whose, look, firm, plies)
+        return (yield from _make_steps(scene, *whose, look, firm, plies, job))
     if len(views) == 1:
-        return _make(scene, *_again(scene, views[0]), look, firm, plies)
+        return (yield from _make_steps(scene, *_again(scene, views[0]), look, firm, plies, job))
     # Every view is made again, and what is told of pieces goes to the views they are in.
     shown = {one: _pieces_of(one) for one in views}
     for obj in (*(firm or ()), *(plies or ())):
@@ -1696,33 +2044,80 @@ def add_finished_view(scene, objects=None, smoothness=None, thickness=None, firm
         own = shown[whose[0]]
         held = firm if not firm or any(obj in own for obj in firm) else None
         layers = ({obj: n for obj, n in plies.items() if obj in own} or None) if plies else plies
-        done.append(_make(scene, *whose, look, held, layers))
+        done.append((yield from _make_steps(scene, *whose, look, held, layers, job)))
     return {"views": done, "pieces": [name for one in done for name in one["pieces"]], "not_shown": done[-1]["not_shown"],
             "seams_joined": sum(one["seams_joined"] for one in done), "layers_kept": sum(one["layers_kept"] for one in done)}
 
 
-def follow_meshes(scene, objects) -> list:
-    """Make the views that show any of *objects* again, whose meshes were
+def follow_meshes_steps(scene, objects, job=None):
+    """Steps that make the views that show any of *objects* again, whose meshes were
     replaced: a view holds the numbers of their points. Each keeps its look and
-    stays hidden where it was. Returns why one could not be made, for each."""
+    stays hidden where it was. Returns why one could not be made, for each. Until a view is
+    made it rests, as it would show its pieces unsewn; given up, it is there as it was, and
+    ``view_problem`` tells that it is to be made again. *job*: the run they are of."""
+    from . import fasten_ops
+
     problems = []
-    for view in [one for one in finished_views(scene) if set(_pieces_of(one)) & set(objects)]:
-        name, hidden, unseen, unrendered = view.name, view.hide_viewport, view.hide_get(), view.hide_render
-        try:
-            made = _make(scene, *_again(scene, view), {}, None, None)
-        except ValueError as exc:
-            problems.append(iface_("'{name}' was not made again: {why}").format(name=name, why=exc))
-            continue
-        view = scene.objects[made["object"]]
-        view.hide_viewport, view.hide_render = hidden, unrendered
-        view.hide_set(unseen)
-        draw_pieces(scene)
+    waiting = {one.name: (one.hide_viewport, one.hide_get(), one.hide_render)
+               for one in finished_views(scene) if set(_pieces_of(one)) & set(objects)}
+    if not waiting:
+        return problems
+
+    def rest(name, hidden):
+        if name in scene.objects:
+            scene.objects[name].hide_viewport = hidden
+
+    for name in waiting:
+        rest(name, True)
+    fasten_ops.follow_view(scene, rest=True)
+    draw_pieces(scene)
+    try:
+        yield
+        for name, (hidden, unseen, unrendered) in list(waiting.items()):
+            if name not in scene.objects:
+                continue
+            try:
+                made = yield from _make_steps(scene, *_again(scene, scene.objects[name]), {}, None, None, job)
+            except ValueError as exc:
+                problems.append(iface_("'{name}' was not made again: {why}").format(name=name, why=exc))
+                continue
+            view = scene.objects[made["object"]]
+            view.hide_viewport, view.hide_render = hidden, unrendered
+            view.hide_set(unseen)
+            draw_pieces(scene)
+            del waiting[name]
+    finally:
+        if waiting and not (job is not None and job.stale):
+            for name, (hidden, _unseen, _unrendered) in waiting.items():
+                rest(name, hidden)
+            fasten_ops.follow_view(scene)
+            draw_pieces(scene)
     return problems
 
 
-def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
-    """Make the view that shows the sewn pieces *names* and those *alone*, in
+def _make_steps(scene, old, names, alone, asked, look, firm, plies, job=None):
+    """Steps that make the view that shows the sewn pieces *names* and those *alone*, in
     place of *old*, whose look it takes on but for *look*."""
+    begun = []
+    try:
+        return (yield from _view_steps(scene, old, names, alone, asked, look, firm, plies, job, begun))
+    except ReferenceError:
+        raise ValueError(iface_("A piece was deleted since the finished view was made")) from None
+    finally:
+        # Of a view given up. An undo or another file took it along, and there is nothing to touch.
+        if begun and not (job is not None and job.stale):
+            for block in reversed(begun):
+                (bpy.data.meshes if isinstance(block, bpy.types.Mesh) else bpy.data.objects).remove(block)
+            _remove_unused()
+
+
+def _view_steps(scene, old, names, alone, asked, look, firm, plies, job, begun):
+    """The steps of :func:`_make_steps`. *begun* is empty again once the view is in place;
+    until then it holds the mesh and the object of the one being built."""
+    def reached(share):
+        if job is not None:             # a run that has done other work before does not go back
+            job.progress = max(job.progress, share)
+
     from . import dent_ops, fuzz_ops, stitch_ops, wear_ops
 
     others = {obj for view in finished_views(scene) if view != old for obj in _pieces_of(view)}
@@ -1736,57 +2131,50 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
         except ValueError as exc:
             kept_out[name] = str(exc)
             alone.remove(name)
-    seams = _joined_seams(scene, set(names), alone)
+    mark = _seams_mark(scene, set(names))
+    yield
+    seams = yield from _joined_seams_steps(scene, set(names), alone)
     pieces = list(seams["objects"].values())
     _refuse_linked(pieces)
     strange = next((obj.name for obj in plies or () if obj not in pieces), None)
     if strange:
         raise ValueError(iface_("'{name}' is no piece of the finished view, so it has no plies there").format(name=strange))
-    stitch_ops.follow_lines(scene, pieces)
-    state = get_addon_data(scene).state
-    before = [obj for obj in scene.objects if PIECE in obj and obj not in others]
-    _show_again(scene, others)
-    _show_only_in(pieces)
-    # The view to be replaced reads the pieces just changed. It is not built
-    # again for them: that costs as much as a playback step of a large garment.
-    idle = [] if old is None else [(mod, mod.show_viewport) for mod in old.modifiers]
-    for mod, _shown in idle:
-        mod.show_viewport = False
-    try:
-        bpy.context.view_layer.update()
-        for piece in pieces:
-            try:
-                _refuse_other_points([piece])
-            except ValueError as exc:
-                if piece.name in asked or piece.name not in alone:
-                    raise
-                kept_out[piece.name] = str(exc)
-    except ValueError:
-        _show_again(scene, others)
-        _show_only_in(before)
-        draw_pieces(scene)
-        raise
-    finally:
-        for mod, shown in idle:
-            mod.show_viewport = shown
+    for piece in pieces:
+        with lent():                # it refuses to write under a run, this one too
+            drawn = stitch_ops.follow_lines(scene, [piece])
+        if drawn and job is not None:
+            job.wrote = True
+        yield
+    # Where the interface turns between the steps it has drawn the old view already.
+    lost = _pieces_of_other_points(pieces, old if job is None or bpy.app.background else None)
+    for piece in pieces:
+        if piece.name in lost:
+            if piece.name in asked or piece.name not in alone:
+                raise ValueError(lost[piece.name])
+            kept_out[piece.name] = lost[piece.name]
     if any(name in alone for name in kept_out):
         alone = [name for name in alone if name not in kept_out]
-        seams = _joined_seams(scene, set(names), alone)
+        seams = yield from _joined_seams_steps(scene, set(names), alone)
         pieces = list(seams["objects"].values())
-        _show_again(scene, others)
-        _show_only_in(pieces)
+    reached(0.2)
+    yield
+    state = get_addon_data(scene).state
     if old is not None:
         look = {**_look_of(old), **look}
     elif not others:
         look = {**{name: getattr(state, "finished_" + name) for name in LOOK}, **look}
     whole = not asked or old is not None and json.loads(old[MARK])["all"]
     called = old.name if old is not None else NAME
-    worn = wear_ops.kept(old)
-    _remove_view(old)
+    groups = _Groups()
+    yield from groups.look_at(old)
 
     counts = {n: len(o.data.vertices) for n, o in seams["objects"].items()}
     points = finished.seam_points(counts, seams["pairs"])
-    corners = [finished.cut_corners(seams["flats"][n], seams["borders"][n]) for n in counts]
+    corners = []
+    for n in counts:
+        yield
+        corners.append(finished.cut_corners(seams["flats"][n], seams["borders"][n]))
+    yield
     sewn = [points[n][0] > 0 for n in counts]
     # The cut turns where a seam ends, at a hem or the tip of a dart. The seam does not.
     ends = finished.seam_ends({n: points[n][0] for n in counts}, seams["runs"])
@@ -1796,10 +2184,16 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
     seams["turned"] ^= caught
     numbers = finished.seam_numbers({n: points[n][0] for n in counts}, [
         () if (a[0] in caught) != (b[0] in caught) else (a, b) for a, b in seams["runs"]])
-    near = _nearness(seams["objects"], seams["flats"], seams["borders"], seams["runs"], {n: points[n][0] for n in counts},
-                     {n: _folded_over(o) for n, o in seams["objects"].items()})
-    around = finished.cloth_around([seams["flats"][n] for n in counts], [_face_corners(o) for o in seams["objects"].values()],
-                                   [points[n][0] for n in counts])
+    yield
+    near = yield from _nearness_steps(
+        seams["objects"], seams["flats"], seams["borders"], seams["runs"], {n: points[n][0] for n in counts},
+        {n: _folded_over(o) for n, o in seams["objects"].items()})
+    yield
+    faces = [_face_corners(o) for o in seams["objects"].values()]
+    yield
+    around = yield from in_thread(lambda: finished.cloth_around(
+        [seams["flats"][n] for n in counts], faces, [points[n][0] for n in counts]), sum(counts.values()))
+    reached(0.4)
     # A firm piece outweighs every side that is not.
     shares = [np.full(counts[n], 1.0 / finished.LEAST_SHARE) if n in firm else seams["shares"][n] for n in counts]
     rows = ([points[n][0] for n in counts], [points[n][1] for n in counts],
@@ -1809,6 +2203,7 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
             [np.zeros(k, dtype=np.float32) for k in counts.values()],
             *([np.full(k, x, dtype=np.float32) for k in counts.values()] for x in (-finished.FAR, 1.0, -finished.FAR, 1.0, 1.0)))
     mesh = bpy.data.meshes.new(NAME)
+    begun.append(mesh)
     mesh.vertices.add(sum(counts.values()))
     for (name, kind), parts in zip(_TABLE + _TOLD, rows, strict=True):
         mesh.attributes.new(name, kind, "POINT").data.foreach_set("value", np.concatenate(parts))
@@ -1816,15 +2211,17 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
     if tied:
         for (name, kind), values in zip(_TIED, finished.tie_table(counts, seams["tied"], points)):
             mesh.attributes.new(name, kind, "POINT").data.foreach_set("value", values)
+    # In no scene until it is whole, so it is neither drawn nor saved nor found.
     view = bpy.data.objects.new(called, mesh)
+    begun.append(view)
     view[MARK] = json.dumps({
         "pieces": [[len(o.data.vertices), len(o.data.polygons)] for o in pieces],
-        "seams": _seams_mark(scene, set(names)),
+        "seams": mark,
         "firm": [k for k, o in enumerate(pieces) if o.name in firm],
         "all": whole, "look": True})
     _write_look(view.ppf_finished, {**look, "lining": look.get("lining") or None, "edge": look.get("edge") or None})
     view.hide_select = True      # a click reaches the pieces below it
-    scene.collection.objects.link(view)
+    yield
     reach = reach_of(scene, pieces)
     # Cloth that no seam joins looks out; the garment may look in.
     garment = [piece for piece in pieces if piece.name not in alone]
@@ -1832,51 +2229,91 @@ def _make(scene, old, names, alone, asked, look, firm, plies) -> dict:
     if not out:
         seams["turned"] |= set(alone)
     view[MARK] = json.dumps({**json.loads(view[MARK]), "inward": [k for k, o in enumerate(pieces) if (o.name in seams["turned"]) == out]})
+    yield
     kind = "NODES" if loop_surface.suits(pieces) else "SUBSURF"
     maps = dent_ops.maps_of(scene, pieces, _joined_uv(pieces))
-    view.modifiers.new("Sew", "NODES").node_group = _sew_nodes(
-        pieces, seams["turned"], reach, len(seams["runs"]), _HOLD[kind], maps, tied, caught)
-    smooth = view.modifiers.new("Smooth", kind)
+    joined_uv, hold = _joined_uv(pieces), _HOLD[kind]
+    yield from groups.give(view, "Sew", _sew_key(pieces, seams["turned"], caught, reach, len(seams["runs"]), hold, tuple(maps), tied),
+                           lambda: _sew_nodes_steps(pieces, seams["turned"], reach, len(seams["runs"]), hold, maps, tied, caught))
+    reached(0.7)
     if kind == "NODES":
-        smooth.node_group = loop_surface.surface_nodes(_Nodes("Finished View Smooth"), _joined_uv(pieces))
+        yield from groups.give(view, "Smooth", joined_uv, lambda: loop_surface.surface_steps(_Nodes("Finished View Smooth"), joined_uv))
     else:
+        smooth = view.modifiers.new("Smooth", kind)
         smooth.boundary_smooth = "PRESERVE_CORNERS"
         # The points of the divided mesh instead of the surface it tends to: seven
         # times faster on a jacket, and closer to the solved points.
         smooth.use_limit_surface = False
-    view.modifiers.new("Even Seams", "NODES").node_group = _seam_nodes(_joined_uv(pieces))
+    yield from groups.give(view, "Even Seams", joined_uv, lambda: _seam_nodes_steps(joined_uv))
     uv = _render_uv(sorted(pieces, key=lambda o: bool(_render_uv(o)))[-1])
-    view.modifiers.new("Turned Sides", "NODES").node_group = _turned_sides_nodes(uv)
+    yield from groups.give(view, "Turned Sides", uv, lambda: _turned_sides_nodes_steps(uv))
     view.modifiers.new("Thickness", "SOLIDIFY").offset = 0.0
-    view.modifiers.new("Cloth Sides", "NODES").node_group = _sides_nodes()
-    view.modifiers.new("Lining", "NODES").node_group = _lining_nodes(float(out))
-    view.modifiers.new("Turned Rim", "NODES").node_group = _turned_rim_nodes(uv, 1.0 if out else -1.0)
+    yield from groups.give(view, "Cloth Sides", None, _sides_nodes)
+    yield from groups.give(view, "Lining", out, lambda: _lining_nodes(float(out)))
+    yield from groups.give(view, "Turned Rim", (uv, out), lambda: _turned_rim_nodes_steps(uv, 1.0 if out else -1.0))
     # On the finished surface: Thickness would close a groove made before it.
-    view.modifiers.new("Seam Sides", "NODES").node_group = _mark_nodes(_WIDE * reach)
+    yield from groups.give(view, "Seam Sides", reach, lambda: _mark_nodes(_WIDE * reach))
     if not _bevel_node():
         sides = view.modifiers.new("Seam Lines", "BEVEL")
         sides.width, sides.segments, sides.limit_method, sides.use_clamp_overlap = _WIDE * reach, 4, "WEIGHT", False
-    view.modifiers.new("Seam Groove", "NODES").node_group = _groove_nodes(_WIDE * reach)
-    view.modifiers.new("Turned Edge", "NODES").node_group = _edge_nodes()
-    view.modifiers.new("Facing Edge", "NODES").node_group = _border_nodes()
-    view.modifiers.new("Turned Shade", "NODES").node_group = _turned_shade_nodes()
-    dented = view.modifiers.new(dent_ops.NAME, "NODES")
-    dented.node_group = dent_ops.place_nodes(sorted(set(maps)))
+    yield from groups.give(view, "Seam Groove", reach, lambda: _groove_nodes(_WIDE * reach))
+    yield from groups.give(view, "Turned Edge", None, _edge_nodes)
+    yield from groups.give(view, "Facing Edge", None, _border_nodes)
+    yield from groups.give(view, "Turned Shade", None, _turned_shade_nodes)
+    painted = tuple(sorted(set(maps)))
+    yield from groups.give(view, dent_ops.NAME, painted, lambda: dent_ops.place_nodes(painted))
+    dented = view.modifiers[dent_ops.NAME]
     dented.show_viewport = dented.show_render = False       # ``dent_ops.paint`` shows it
-    view.modifiers.new(wear_ops.NAME, "NODES").node_group = wear_ops.wear_nodes()
-    for piece in pieces if plies is not None else ():
-        if piece.ppf_tailor.plies != plies.get(piece, 1.0):
-            piece.ppf_tailor.plies = plies.get(piece, 1.0)
-    wear_ops.put_back(view, worn)
-    update_look(scene, view)
-    draw_pieces(scene)
-    invalidate_overlays()        # the stitches of the pieces are no longer drawn
-    _tint_groups()
-    dent_ops.paint()
+    yield from groups.give(view, wear_ops.NAME, None, wear_ops.wear_nodes)
+    reached(0.9)
+    # What the look reads of the pieces, which ``update_look`` below then finds kept.
+    wear_ops.put_back(view, wear_ops.kept(old))
+    shown = view.ppf_finished
+    if shown.wear > 0.0:
+        wear_ops.renew(scene, view)
+        yield
+    _read_facing(scene, view, shown.facing if shown.thickness > 0.0 and shown.lining is not None else "")
+    yield
+    _read_turned(scene, view)
+    yield
+    _read_strips(scene, view)
+    yield
+    # Nothing shows it yet, so all that is left to write then are the names.
+    _apply_look(scene, view)
+    yield
+    yield from groups.look_back()
     not_shown = [{"name": o.name, "why": kept_out.get(o.name) or (
         iface_("No seam joins it to the pieces shown") if near or asked
         else iface_("No seam joins it, and no piece of its group is sewn"))}
         for o, near in _unsewn(scene) if o.name not in seams["objects"] and o not in others]
+    # Blender evaluates the new view right after the step below, so it gets a turn of its own.
+    yield WAIT
+
+    # From here on in one step: the old view goes and the new one takes its place.
+    for piece, (count, faces) in zip(pieces, json.loads(view[MARK])["pieces"]):
+        if scene.objects.get(piece.name) is not piece:
+            raise ReferenceError
+        if (len(piece.data.vertices), len(piece.data.polygons)) != (count, faces):
+            raise ValueError(iface_("The mesh of '{name}' changed since the finished view was made").format(name=piece.name))
+    if job is not None:
+        job.wrote = True
+    _show_again(scene, others)
+    _show_only_in(pieces)
+    _remove_view(old)
+    begun.clear()
+    groups.take_over()
+    view.name, mesh.name = called, NAME
+    scene.collection.objects.link(view)
+    for piece in pieces if plies is not None else ():
+        if piece.ppf_tailor.plies != plies.get(piece, 1.0):
+            piece.ppf_tailor.plies = plies.get(piece, 1.0)
+    # Before the look: its fibers have the view evaluated, and a piece written after that has it done again.
+    draw_pieces(scene)
+    update_look(scene, view)
+    invalidate_overlays()        # the stitches of the pieces are no longer drawn
+    _tint_groups()
+    dent_ops.paint()
+    groups.close()
     held = _look_of(view)
     return {"object": view.name, "pieces": [o.name for o in pieces], "not_shown": not_shown, "seams_joined": seams["joined"],
             "layers_kept": seams["layers"], "firm": firm_pieces(scene, view),
@@ -1917,9 +2354,16 @@ def _remove_view(view) -> None:
         bpy.data.objects.remove(view)
         if mesh.users == 0:
             bpy.data.meshes.remove(mesh)
+    _remove_unused()
+
+
+def _remove_unused() -> None:
+    """Remove what no view uses any more."""
     for kind in (bpy.data.node_groups, bpy.data.materials):       # the groups first: they use the material
-        for block in [b for b in kind if b.get(MARK) and b.users == 0]:
-            kind.remove(block)
+        # A group may be all that used another one.
+        while unused := [b for b in kind if b.get(MARK) and b.users == 0]:
+            for block in unused:
+                kind.remove(block)
 
 
 def remove_finished_view(scene, view=None) -> bool:
@@ -1982,7 +2426,7 @@ def _remove_empty_view() -> None:
 # [node] finished_view, finished_view.view_name
 # [feature] op:object.tailor_finished_view
 @refuse_when_unavailable
-class OBJECT_OT_TailorFinishedView(Operator):
+class OBJECT_OT_TailorFinishedView(SteppedOperator, Operator):
     """Show the pieces as one finished garment, with the seams joined, on every frame. Select pieces to finish only them and what is sewn to them"""
 
     bl_idname = "object.tailor_finished_view"
@@ -2008,20 +2452,20 @@ class OBJECT_OT_TailorFinishedView(Operator):
     def poll(cls, context):
         return seam_ops._poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         try:
             if self.again:
-                done = add_finished_view(context.scene, view=shown_view(context))
+                done = yield from add_finished_view_steps(context.scene, view=shown_view(context), job=job)
             else:
-                done = add_finished_view(context.scene, selected_objects(context))
+                done = yield from add_finished_view_steps(context.scene, selected_objects(context), job=job)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(told(self), exc)
         # [feature] msg:OBJECT_OT_TailorFinishedView.finished_view_joined_seams_of_pieces
-        self.report({"INFO"}, iface_("Finished view: joined {seams} seams of {pieces} pieces").format(
+        told(self).report({"INFO"}, iface_("Finished view: joined {seams} seams of {pieces} pieces").format(
             seams=done["seams_joined"], pieces=len(done["pieces"])))
         if done["not_shown"]:
             # [feature] msg:OBJECT_OT_TailorFinishedView.not_in_the_finished_view_select
-            self.report({"WARNING"}, iface_("Not in the finished view: {names}. Select them with the garment to show them").format(
+            told(self).report({"WARNING"}, iface_("Not in the finished view: {names}. Select them with the garment to show them").format(
                 names=", ".join(row["name"] for row in done["not_shown"])))
         return {"FINISHED"}
 
@@ -2029,7 +2473,7 @@ class OBJECT_OT_TailorFinishedView(Operator):
 # [node] finished_view.firm
 # [feature] op:object.tailor_firm_edge
 @refuse_when_unavailable
-class OBJECT_OT_TailorFirmEdge(Operator):
+class OBJECT_OT_TailorFirmEdge(SteppedOperator, Operator):
     """Close the seams of the active piece on its edge instead of halfway, as for a waistband. Press again to undo"""
 
     bl_idname = "object.tailor_firm_edge"
@@ -2041,16 +2485,16 @@ class OBJECT_OT_TailorFirmEdge(Operator):
         obj = active_object(context)
         return obj is not None and PIECE in obj and seam_ops._poll(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         scene, piece = context.scene, active_object(context)
         view = finished_view(scene, piece)
         try:
             if view is None:
                 raise ValueError(view_problem(scene))
             firm = set(firm_pieces(scene, view)) ^ {piece.name}
-            add_finished_view(scene, firm=[scene.objects[n] for n in firm], view=view)
+            yield from add_finished_view_steps(scene, firm=[scene.objects[n] for n in firm], view=view, job=job)
         except ValueError as exc:
-            return seam_ops._fail(self, exc)
+            return seam_ops._fail(told(self), exc)
         return {"FINISHED"}
 
 

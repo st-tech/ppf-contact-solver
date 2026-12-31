@@ -13,7 +13,9 @@
 # `check` confirms both are there and publishes nothing. `publish` checks the
 # same, then makes two releases:
 #   * <tag> (addon-YYYY-MM-DD-HHMM), the immutable dated release holding the
-#     zip, created at $GITHUB_SHA; a re-run uploads the zip to it again;
+#     zip, on a tag at $GITHUB_SHA (tag.sh); a re-run uploads the zip to it
+#     again. The release names no target: GITHUB_TOKEN is refused one on a
+#     commit the branch has been pushed past;
 #   * addon-latest, a fixed mutable tag whose release holds only index.json,
 #     replaced in place each time, giving users a permanent URL (printed at
 #     the end). Its archive_url points at the dated release, so historical
@@ -48,8 +50,9 @@ if gh release view "$TAG" >/dev/null 2>&1; then
   echo "Release $TAG exists (a re-run); uploading its zip again."
   gh release upload "$TAG" --clobber "$ZIP_ASSET"
 else
+  bash "$(dirname "$0")/tag.sh" create "$TAG"
   gh release create "$TAG" \
-    --target "$GITHUB_SHA" \
+    --verify-tag \
     --title "Blender Add-on $VERSION ($TAG)" \
     --notes "manifest version: $VERSION" \
     "$ZIP_ASSET"

@@ -567,6 +567,10 @@ def find_degenerate_tessellation(obj, local_verts=None, conditioning=True) -> di
     return drain(degenerate_tessellation_steps(obj, local_verts, conditioning))
 
 
+# Vertices from which a mesh's bulk reads are each a step of their own.
+HEAVY_MESH_VERTICES = 100_000
+
+
 def degenerate_tessellation_steps(obj, local_verts=None, conditioning=True):
     """Locate triangles with no usable rest shape in the tessellation the
     encoder ships.
@@ -647,6 +651,11 @@ def degenerate_tessellation_steps(obj, local_verts=None, conditioning=True):
 
     import numpy as np
 
+    # On a heavy mesh the tessellation and each bulk read are tens of
+    # milliseconds apiece, so the interface gets a turn between them.
+    heavy = len(mesh.vertices) >= HEAVY_MESH_VERTICES
+    if heavy:
+        yield
     if local_verts is not None and len(local_verts) == len(mesh.vertices):
         # The positions the encoder will ship: the starting frame's
         # deform-evaluated pose. Judging the base cage instead lets a shape key
@@ -660,6 +669,8 @@ def degenerate_tessellation_steps(obj, local_verts=None, conditioning=True):
     # The LOCAL corners are kept: a candidate triangulation is chosen in the
     # space the repair runs bmesh in, not in the measurement space below.
     co_local = co
+    if heavy:
+        yield
     # Only the linear part of the transform: a translation cancels in the edge
     # vectors, while a non-uniform scale genuinely changes every triangle's
     # aspect ratio and so belongs in the measurement.
@@ -1136,13 +1147,14 @@ def has_deforming_modifier_stack(obj) -> bool:
     return False
 
 
-def _evaluates_to_base_mesh(obj, excluded) -> bool:
+def _evaluates_to_base_mesh(obj, excluded, synced=False) -> bool:
     """True when evaluating the mesh *obj* with the modifiers named in
     *excluded* hidden gives exactly its base vertices: it is not in Edit Mode
-    (the evaluation would read the edit mesh), has no shape keys (the
-    evaluation would read their mix) and every modifier is either hidden in
-    the viewport or in *excluded*."""
-    if obj.mode == "EDIT" or obj.data.shape_keys is not None:
+    (the evaluation would read the edit mesh) unless *synced* says that the
+    edit has just been written to the mesh, has no shape keys (the evaluation
+    would read their mix) and every modifier is either hidden in the viewport
+    or in *excluded*."""
+    if (obj.mode == "EDIT" and not synced) or obj.data.shape_keys is not None:
         return False
     return all(
         m.name in excluded or not m.show_viewport for m in obj.modifiers
@@ -1150,7 +1162,8 @@ def _evaluates_to_base_mesh(obj, excluded) -> bool:
 
 
 def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
-                                exclude_modifier_names=(), cut=None):
+                                exclude_modifier_names=(), cut=None,
+                                synced=False):
     """Return ``(N, 3)`` float32 local-space vertex positions of *obj* in the
     pose the solver starts from, evaluated at the current frame, or ``None``
     when no such pose keeps the base mesh's vertex count.
@@ -1180,6 +1193,11 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
 
     A list given as *cut* receives the modifiers of a mesh that were hidden for
     this read, for a caller that reads many frames and hides them once.
+
+    *synced* says that ``edit_sync.sync`` has just run on *obj*. In Edit Mode
+    the mesh then holds what the evaluation would give, unless a modifier or a
+    shape key moves it. An evaluation there evaluates everything that shows
+    the mesh again, the finished view above all.
 
     Returns ``None`` in two cases: *obj* is neither a mesh nor Hair Curves,
     or the cut stack still changes the vertex count, which takes a modifier in front of the
@@ -1211,7 +1229,7 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
     excluded = set(exclude_modifier_names)
     if exclude_modifier_name:
         excluded.add(exclude_modifier_name)
-    if _evaluates_to_base_mesh(obj, excluded):
+    if _evaluates_to_base_mesh(obj, excluded, synced):
         # Nothing but the hidden modifiers would run, so the evaluated mesh is
         # the base mesh. Reading it directly avoids two modifier toggles, each
         # of which makes Blender re-evaluate every object of the scene (and
@@ -1947,16 +1965,49 @@ def group_pins(group) -> dict:
     return index
 
 
+# Vertices whose memberships are read between two yields (about 10 ms). A step
+# longer than that runs well over the slice it starts in.
+_GROUP_VERTICES_PER_STEP = 1 << 13
+
+
 def _read_vertex_groups(obj, wanted) -> dict[int, list[int]]:
     """One pass over the vertices of the mesh *obj*: each group index of
     *wanted* with the vertices it holds, in vertex order."""
+    return drain(_read_vertex_groups_steps(obj, wanted))
+
+
+def _read_vertex_groups_steps(obj, wanted):
+    """:func:`_read_vertex_groups` in steps (``steps.drain``)."""
     members: dict[int, list[int]] = {index: [] for index in wanted}
-    for i, vert in enumerate(obj.data.vertices):
-        for g in vert.groups:
-            listed = members.get(g.group)
-            if listed is not None and (not listed or listed[-1] != i):
-                listed.append(i)
+    for start in range(0, len(obj.data.vertices), _GROUP_VERTICES_PER_STEP):
+        if start:
+            yield
+        # Taken from the mesh anew each step: an iterator kept over the yield
+        # points into an array that a script may have replaced meanwhile. A few
+        # at a time, since a slice makes an object of each of its vertices.
+        vertices = obj.data.vertices
+        end = min(start + _GROUP_VERTICES_PER_STEP, len(vertices))
+        for first in range(start, end, 1024):
+            for i, vert in enumerate(vertices[first:min(first + 1024, end)], first):
+                for g in vert.groups:
+                    listed = members.get(g.group)
+                    if listed is not None and (not listed or listed[-1] != i):
+                        listed.append(i)
     return members
+
+
+def pin_group_reads_steps(obj):
+    """Read the memberships the pins of the scene name on *obj* for the
+    ``vertex_group_reads`` held, in steps: the first question about a mesh
+    walks all its vertices, and made by ``get_vertices_in_group`` that walk
+    holds the interface for as long as it takes. Nothing outside one, or for
+    anything but a mesh."""
+    if _group_reads is None or obj is None or obj.type != "MESH":
+        return
+    held = _group_reads.setdefault(obj.as_pointer(), {})
+    wanted = _pinned_group_indices(obj) - held.keys()
+    if wanted:
+        held.update((yield from _read_vertex_groups_steps(obj, wanted)))
 
 
 def _pinned_group_indices(obj) -> set[int]:
@@ -2287,10 +2338,13 @@ def remove_id_curves(id_block, path_prefix: str) -> None:
 def _may_move(obj) -> bool:
     """True when anything could change *obj*'s world transform over time.
 
-    Its own transform curves, a driver, an NLA track or a constraint, on it or
-    on any parent up its chain. A collider carried by an animated parent moves
-    in the viewport without a curve of its own, and treating only its own
-    curves as motion shipped it to the solver frozen at its rest pose.
+    Its own transform curves, a driver, an NLA track, a constraint or a rigid
+    body simulation, on it or on any parent up its chain, a parent vertex
+    (which rides the parent mesh's deformation) or a path parent (which rides
+    the curve's evaluation time). A collider carried by an animated parent
+    moves in the viewport without a curve of its own, and treating only its own
+    curves as motion shipped it to the solver frozen at its rest pose. A true
+    answer only costs a sampling: an object that does not move is left out.
     """
     seen = set()
     o = obj
@@ -2303,7 +2357,16 @@ def _may_move(obj) -> bool:
             return True
         if len(getattr(o, "constraints", ())) > 0:
             return True
-        o = o.parent
+        body = getattr(o, "rigid_body", None)
+        if body is not None and body.type == "ACTIVE":
+            return True
+        parent = o.parent
+        if parent is not None and (
+            o.parent_type in {"VERTEX", "VERTEX_3"}
+            or (parent.type == "CURVE" and parent.data.use_path)
+        ):
+            return True
+        o = parent
     return False
 
 

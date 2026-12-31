@@ -110,11 +110,10 @@ pub struct Coupling {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Report {
     pub cells: u32,
+    #[cfg(test)]
     pub rebuilt: bool,
     /// Levels the surfaces are coarser than the cell size asked for.
     pub rough: u32,
-    /// How many times more than asked for the flow loses, to fit the cells allowed.
-    pub ease: f32,
     pub solved: Solved,
     /// The air's largest speed.
     pub speed: f32,
@@ -314,10 +313,12 @@ impl Air {
     }
 
     /// The tree and its fields.
+    #[cfg(test)]
     pub fn blocks(&self) -> &Blocks {
         &self.grid.blocks
     }
 
+    #[cfg(test)]
     pub fn value(&self) -> &Buffer<f32> {
         &self.grid.value
     }
@@ -343,6 +344,7 @@ impl Air {
     }
 
     /// The pockets of air as the last step found them.
+    #[cfg(test)]
     pub fn pockets(&self) -> &[Pocket] {
         &self.pressure.pockets.list
     }
@@ -706,7 +708,10 @@ impl Air {
         let pockets = &self.pressure.pockets;
         let highest = pockets.list.iter().map(|p| self.pocket_pressure(p)).fold(0.0, f64::max);
         Ok(Ok(Report {
-            cells, rebuilt, rough: self.rough, ease: self.ease, solved, speed, pockets: pockets.list.len() as u32,
+            cells,
+            #[cfg(test)]
+            rebuilt,
+            rough: self.rough, solved, speed, pockets: pockets.list.len() as u32,
             pocket_pressure: highest as f32,
         }))
     }

@@ -120,32 +120,21 @@ template <typename D>
 
 // The per-face pressure block, gradient and analytically PSD-projected Hessian.
 //
-// THE ABSOLUTE POSITION IS SPENT ONCE, HERE, AND THE JUSTIFICATION IS THAT THE
-// QUANTITY IS GENUINELY TRANSLATION-VARIANT. A single face's pressure gradient
-// depends on where the face sits; only the sum over a closed surface does not.
-// So the first vertex enters absolute, and the conditioning that makes that
-// safe is in face_pressure_gradient: the two edge vectors are differenced
-// first and stay at edge scale, which confines the absolute magnitude to
-// well-conditioned small-times-large products and keeps the area vector
-// `e1 x e2` a small-times-small one. Crossing two absolute positions instead
-// cancels the area vector down to the rounding left over when two large
-// coordinates agree in their leading digits, an error that grows with distance
-// from the origin, and that is the one re-association this project never makes.
-//
-// The Hessian still consumes the absolute columns: its SVD is of the absolute
-// matrix `[v0|v1|v2]`, so its PSD projection remains a function of where the
-// face sits in the world. That is a property of the per-face pressure
-// formulation itself and not of this call, and reconditioning it is open work.
+// NEITHER READS THE ABSOLUTE POSITION. The gradient is made of the two edge
+// vectors, and the Hessian projects the volume Hessian of the three positions
+// taken from the face's own centroid, itself formed from those edges. So a
+// scene simulates alike wherever it stands, and the SVD inside works at edge
+// scale.
 [[seam::device_fn]] inline void face_pressure_force_hessian(
     const Vec3f &x0, const Vec3f &x1,
     const Vec3f &x2, float pressure,
     Mat3x3f &gradient, Mat9x9f &hessian) {
-    Vec3f v0 = x0;
     Vec3f e1 = x1 - x0;
     Vec3f e2 = x2 - x0;
+    Vec3f v0 = (-1.0f / 3.0f) * (e1 + e2);
     Vec3f v1 = v0 + e1;
     Vec3f v2 = v0 + e2;
-    gradient = face_pressure_gradient(pressure, v0, e1, e2);
+    gradient = face_pressure_gradient(pressure, e1, e2);
     hessian = face_pressure_hessian(pressure, v0, v1, v2);
 }
 

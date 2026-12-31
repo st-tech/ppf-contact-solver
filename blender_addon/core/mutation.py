@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from typing import Any
 from ..mcp.deferred import Press, run_inline
@@ -147,25 +148,28 @@ def _deleted_merge_pair(pairs, object_a: str, object_b: str):
     A deleted object has no data-block to resolve, so its side goes by the
     name the pair stored and the other side by its present name.
     """
-    from .uuid_registry import get_object_by_uuid
+    from .uuid_registry import get_object_by_uuid, object_index
 
-    for pair in pairs:
-        sides = []
-        deleted = False
-        for stored, uuid in (
-            (pair.object_a, pair.object_a_uuid),
-            (pair.object_b, pair.object_b_uuid),
-        ):
-            obj = get_object_by_uuid(uuid) if uuid else None
-            deleted = deleted or obj is None
-            sides.append((stored if obj is None else obj.name, uuid))
-        (name_a, uuid_a), (name_b, uuid_b) = sides
-        if not deleted:
-            continue
-        if (object_a, object_b) == (name_a, name_b):
-            return uuid_a, uuid_b
-        if (object_a, object_b) == (name_b, name_a):
-            return uuid_b, uuid_a
+    # One walk of the file finds every pair's objects; each lookup by name
+    # walks the object list.
+    with object_index():
+        for pair in pairs:
+            sides = []
+            deleted = False
+            for stored, uuid in (
+                (pair.object_a, pair.object_a_uuid),
+                (pair.object_b, pair.object_b_uuid),
+            ):
+                obj = get_object_by_uuid(uuid) if uuid else None
+                deleted = deleted or obj is None
+                sides.append((stored if obj is None else obj.name, uuid))
+            (name_a, uuid_a), (name_b, uuid_b) = sides
+            if not deleted:
+                continue
+            if (object_a, object_b) == (name_a, name_b):
+                return uuid_a, uuid_b
+            if (object_a, object_b) == (name_b, name_a):
+                return uuid_b, uuid_a
     return None
 
 
@@ -366,7 +370,8 @@ def clear_invisible_colliders() -> dict[str, Any]:
 # -- pins ----------------------------------------------------------------
 
 
-def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dict[str, Any]:
+def create_pin(group_uuid: str, object_name: str, vertex_group_name: str,
+               absent: bool = False) -> dict[str, Any]:
     """Add a vertex group (mesh) or control-point pin set (curve) to a
     dynamics group's pin list.
 
@@ -376,6 +381,9 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
     Hair Curves objects must have a boolean or float point attribute of
     that name, or the name must be ``Roots``, which holds the first segment
     of every curve and needs no attribute.
+
+    *absent* says the caller has looked and the group has no such pin, which
+    saves a second search of all its pins.
     """
     require_editable_scene()
     import bpy  # pyright: ignore
@@ -423,7 +431,7 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
                 "MESH, CURVE or CURVES (Hair Curves)"
             )
         try:
-            _raw_create_pin(group_uuid, object_name, vertex_group_name)
+            _raw_create_pin(group_uuid, object_name, vertex_group_name, absent)
         except ValueError as e:
             raise MutationError(str(e))
         return {
@@ -491,19 +499,23 @@ def _raw_snap(object_a: str, uuid_a: str, object_b: str, uuid_b: str):
     from ..models.groups import get_addon_data
     from ..ui.state import get_snap_objects
     from .selected_row import selected_row
+    from .uuid_registry import object_index
 
     state = get_addon_data(bpy.context.scene).state
-    listed = {item[0] for item in get_snap_objects(None, bpy.context)}
-    for name, uid in ((object_a, uuid_a), (object_b, uuid_b)):
-        if uid not in listed:
-            raise MutationError(
-                f"object '{name}' cannot be snapped: the Snap pulldowns list "
-                "meshes, and the curves of a ROD group"
-            )
     # A snap the operator refuses leaves the two pulldowns as they were.
-    with selected_row(state, "snap_object_a", uuid_a), selected_row(
-        state, "snap_object_b", uuid_b
-    ):
+    with contextlib.ExitStack() as chosen:
+        # Each read and each choice of a pulldown lists every object: in one
+        # block they share one walk. It ends before the operator runs.
+        with object_index():
+            listed = {item[0] for item in get_snap_objects(None, bpy.context)}
+            for name, uid in ((object_a, uuid_a), (object_b, uuid_b)):
+                if uid not in listed:
+                    raise MutationError(
+                        f"object '{name}' cannot be snapped: the Snap pulldowns list "
+                        "meshes, and the curves of a ROD group"
+                    )
+            chosen.enter_context(selected_row(state, "snap_object_a", uuid_a))
+            chosen.enter_context(selected_row(state, "snap_object_b", uuid_b))
         yield Press(bpy.ops.object.snap_to_vertices)
 
 
@@ -543,14 +555,15 @@ def _raw_clear_invisible_colliders() -> None:
     invalidate_overlays()
 
 
-def _raw_create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> None:
+def _raw_create_pin(group_uuid: str, object_name: str, vertex_group_name: str,
+                    absent: bool = False) -> None:
     """Add a pin without validation (caller has validated)."""
     import bpy  # pyright: ignore
     from ..models.groups import (
-        decode_vertex_group_identifier,
         encode_vertex_group_identifier,
         get_group_by_uuid,
         invalidate_overlays,
+        pin_index_of,
     )
     from .uuid_registry import compute_vg_hash, get_or_create_object_uuid
     group = get_group_by_uuid(bpy.context.scene, group_uuid)
@@ -563,12 +576,8 @@ def _raw_create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -
         raise ValueError(f"object '{object_name}' is not writable (library-linked)")
     vg_hash_val = str(compute_vg_hash(obj, vertex_group_name))
     # Match-by-(UUID, vg_name); rename-safe duplicate detection.
-    for p in group.pin_vertex_groups:
-        if p.object_uuid != uuid_val:
-            continue
-        _, p_vg = decode_vertex_group_identifier(p.name)
-        if p_vg == vertex_group_name:
-            return
+    if not absent and pin_index_of(group, obj, uuid_val, vertex_group_name) >= 0:
+        return
     item = group.pin_vertex_groups.add()
     try:
         item.name = identifier

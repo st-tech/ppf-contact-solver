@@ -188,7 +188,7 @@ container on host networking is accepted as is. See
 
 ### "Docker port N is not exposed on container '...'"
 
-**Start Server on Remote** raises this on **Docker over SSH** and **Docker over
+**Start Server** raises this on **Docker over SSH** and **Docker over
 SSH Command**, from `docker port <container> N` on the remote host. Recreate
 the container with `docker run -p N:N`, or add the matching `ports` entry to
 your compose file. See
@@ -269,7 +269,7 @@ builds, or to **Automatic**.
 
 ### "No GPU build in this folder has a usable device"
 
-**Start Server on Remote** raises this when **GPU Backend** is **Automatic**,
+**Start Server** raises this when **GPU Backend** is **Automatic**,
 the folder has several GPU builds, and none finds a usable device. The message
 quotes each backend. Fix the GPU driver, or set **Compute Device** to **CPU**.
 
@@ -355,7 +355,7 @@ Keep a backup if they matter. See
 
 ### Status stuck on "Waiting for Server Start..."
 
-Press **Start Server on Remote**: you have not yet, or `ppf-cts-server` exited
+Press **Start Server**: you have not yet, or `ppf-cts-server` exited
 before it was ready. If it then times out, see the next entries. For a hanging
 connect, see [Connection timed out](#connection-timed-out-and-cancel).
 
@@ -416,7 +416,7 @@ the port. On the **Docker** type, **remote host** means the container.
 
 1. While connected, press **Force Terminate Process**. It ends a
    `ppf-cts-server` started with `--port N` on the host or in the container.
-2. Press **Start Server on Remote** again.
+2. Press **Start Server** again.
 3. If another program holds the port, stop it, or choose another port. Docker
    types have the **Docker Port** field. For an SSH type, set `docker_port` in a
    [connection profile](connections/profiles.md).
@@ -462,7 +462,7 @@ and [what the button ends](connections/index.md#port-already-in-use).
 The status reads *Protocol Version Mismatch*. The error line and add-on console
 read *Protocol version mismatch: server
 reports X, add-on expects Y.* The add-on stops the server, so press **Start
-Server on Remote** to restart from the binary on disk.
+Server** to restart from the binary on disk.
 
 If it comes back, the releases differ. Update the add-on, or take the matching
 solver image or Windows, macOS or Linux distribution. **Force Terminate
@@ -690,7 +690,7 @@ entry in its group, click **Remove Object**, then add the object again.
 
 ### "... while preparing; run it again"
 
-**Transfer**, **Run** and **Update Params on Remote** prepare the scene over
+**Transfer**, **Run** and **Update Params** prepare the scene over
 several redraws. A change meanwhile stops them, and nothing is sent. The
 message is one of these:
 
@@ -748,7 +748,7 @@ action did not run. Click it again in a moment.
 
 ### "The server no longer holds the build it was running" or "Server state lost during build"
 
-The build from **Transfer** (or **Update Params on Remote**) did not finish.
+The build from **Transfer** (or **Update Params**) did not finish.
 The server restarted, the build was cancelled, or its data was replaced, for
 example by another client using the same **Project Name**. Click **Transfer**
 again.
@@ -793,7 +793,7 @@ Objects](workflow/scene/static_objects.md#armature-driven-static-objects) and
 
 ### Captured deformation that no longer fits the scene
 
-**Transfer** and **Update Params on Remote** refuse a capture that would play
+**Transfer** and **Update Params** refuse a capture that would play
 wrongly, naming the object or pin. Capture it again (**Capture Deformation**,
 or **Re-capture All Deformations**). For scripted motion, write it again with
 `set_pin_animation` or `Pin.set_animation`.
@@ -844,7 +844,7 @@ Two refusals concern group membership:
 
 #### Bad frames and settings
 
-**Transfer** and **Update Params on Remote** also refuse bad frames and
+**Transfer** and **Update Params** also refuse bad frames and
 settings, naming the pin operation, collider or setting:
 
 - *... has to end after it starts* or *... starts before the starting frame*:
@@ -946,7 +946,7 @@ own.
 **Run** needs all of these:
 
 1. You are connected and the server is started (**Connect**, then **Start
-   Server on Remote**).
+   Server**).
 2. The status reads *Ready to Run*, *Resumable* or *Simulation Failed*.
    Another status, such as *Waiting for Data*, means you must **Transfer**.
 3. No simulation output is attached to the objects. Otherwise the panel shows
@@ -959,8 +959,8 @@ With the button enabled, two refusals name the fix:
 
 - *Geometry has changed since the last transfer. Click "Transfer" to
   re-upload before running.*: press **Transfer**.
-- *Parameters have changed since the last transfer. Click "Update Params on Remote"
-  before running.*: press **Update Params on Remote**.
+- *Parameters have changed since the last transfer. Click "Update Params"
+  before running.*: press **Update Params**.
 
 ### "Connection lost" during a run
 
@@ -1460,6 +1460,8 @@ A button acts on a row or object that is gone. Select it again, then retry.
 | *Object '...' not found* | The object was deleted, renamed, or is not a mesh or curve. | Assign it again. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.object_not_found -->
 | *'...' is not in this group* | The object is not assigned to the group. | Add it with **Add Selected Objects**. | <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_in_this_group -->
 | *Object '...' is already in another group* | An object belongs to one active group. | Remove it from the other group first. | <!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_already_in_another_group -->
+| *Object '...' was not added: curves go in a Rod group* | A curve was selected for a group of another type. | Add it to a group of type **Rod**. | <!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_was_not_added_curves_go -->
+| *Object '...' was not added: it is not a mesh* | Nothing was added, and this object cannot be simulated. | Select a mesh. For a text or surface, run **Object > Convert > Mesh** first. | <!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_was_not_added_it_is -->
 | *Not in group '...': ...* | Some objects you tried to add are not assigned to the group. The rest were added. | Assign them to the group first. | <!-- [feature] msg:OBJECT_OT_AddIntersectionAllowanceObjects.not_in_group -->
 
 #### Material maps

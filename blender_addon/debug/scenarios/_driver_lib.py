@@ -735,14 +735,24 @@ class DriverHelpers:
             return env["payload"]
         return env
 
+    def record_transfer(self):
+        # What the Transfer button records once its upload lands, for a scene
+        # a driver sends by hand: the ``on_landed`` of ``com.build_pipeline``.
+        # Without it the add-on reads the server's upload as another file's,
+        # and Run asks for a Transfer.
+        state = self.groups.get_addon_data(bpy.context.scene).state
+        stamp = state.pending_transfer_stamp()
+        return lambda: state.commit_transfer(stamp)
+
     def build_and_wait(self, data_bytes, param_bytes, message,
-                       *, timeout=90.0):
+                       *, timeout=90.0, data_hash=""):
         # Distinct from naive solver-state polling: a previous run can
         # leave solver=READY before the new build's transitions even
         # fire, so we require activity to return to IDLE first.
         self.trail_start()
         self.com.build_pipeline(data=data_bytes, param=param_bytes,
-                                message=message)
+                                data_hash=data_hash, message=message,
+                                on_landed=self.record_transfer())
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.facade.engine.dispatch(self.events.PollTick())
@@ -815,10 +825,11 @@ class DriverHelpers:
         data_bytes, param_bytes = self.encode_payload()
         before = self.facade.engine.state.server_upload_id
         self.trail_start()
-        self.facade.engine.dispatch(self.events.BuildPipelineRequested(
+        self.com.build_pipeline(
             data=data_bytes, param=param_bytes,
             data_hash=data_hash, param_hash=param_hash, message=message,
-        ))
+            on_landed=self.record_transfer(),
+        )
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.facade.engine.dispatch(self.events.PollTick())

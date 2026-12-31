@@ -5,6 +5,7 @@ This module contains MCP handlers for basic Blender operations like scene manage
 object creation, material handling, and other general Blender functionality.
 """
 
+import functools
 import io
 import os
 import sys
@@ -686,7 +687,7 @@ def _get_operator_status(
         from ..nodes import widgets as node_widgets
         from ..ui.dynamics import (
             flow_picture, fluid_sim_ops, force_field_ops, material_map_ops, nozzle_view, start_frame_ops,
-            statistics, tailor_mode, tailor_panel,
+            removed_pins, statistics, tailor_mode, tailor_panel,
         )
         from ..mesh_ops import (
             angle_map_ops,
@@ -723,7 +724,7 @@ def _get_operator_status(
             "solver": (solver, solver_control_ops, jupyter_ops, main_panel, examples),
             "dynamics": (
                 dynamics, geometry_cleanup_ops, material_map_ops, force_field_ops, fluid_sim_ops,
-                nozzle_view, flow_picture,
+                nozzle_view, flow_picture, removed_pins,
                 start_frame_ops, statistics, cleaning_ops, geometry_ref_ops, intersection_ops,
                 angle_map_ops, arrange_ops, fasten_ops, finished_ops, fold_ops, hold_ops, merge_ops, refine_ops, seam_ops, shell_intersection_ops, snap_ops,
                 stitch_line_ops, stitch_ops, tack_ops, turn_edge_ops, utility_ops, tailor_mode, tailor_panel,
@@ -813,37 +814,29 @@ def _get_property_status(
         # Dynamically discover State properties (solver/debug categories)
         addon_data = get_addon_data(scene)
         if addon_data and hasattr(addon_data, "state"):
-            state_properties = _discover_property_group_properties(
-                addon_data.state, "state", _categorize_state_property
-            )
-            properties.extend(
-                _filter_properties(state_properties, element_name, category)
-            )
+            properties.extend(_discover_property_group_properties(
+                addon_data.state, "state",
+                _property_rows(addon_data.state, _categorize_state_property, category), element_name))
 
         # Dynamically discover SSH State properties (client category)
         if addon_data and hasattr(addon_data, "ssh_state"):
-            ssh_properties = _discover_property_group_properties(
-                addon_data.ssh_state, "ssh_state", lambda name: "client"
-            )
-            properties.extend(
-                _filter_properties(ssh_properties, element_name, category)
-            )
+            properties.extend(_discover_property_group_properties(
+                addon_data.ssh_state, "ssh_state",
+                _property_rows(addon_data.ssh_state, lambda name: "client", category), element_name))
 
         # Dynamically discover Object group properties (dynamics category)
         if category in [None, "dynamics"]:
             from ..models.groups import iterate_active_object_groups
 
+            rows = None
             for i, group in enumerate(iterate_active_object_groups(scene)):
                 # Read-only: never call ensure_uuid() here; this runs in
                 # a timer context where ID-property writes are forbidden.
                 group_uuid = group.uuid if group.uuid else f"idx{i}"
-                prefix = f"group_{group_uuid}"
-                group_properties = _discover_property_group_properties(
-                    group, prefix, lambda name: "dynamics"
-                )
-                properties.extend(
-                    _filter_properties(group_properties, element_name, category)
-                )
+                # Every group has the same properties.
+                rows = rows or _property_rows(group, lambda name: "dynamics", category)
+                properties.extend(_discover_property_group_properties(
+                    group, f"group_{group_uuid}", rows, element_name))
 
     except Exception as e:
         raise MCPError(f"Failed to get property values: {str(e)}") from e
@@ -851,24 +844,40 @@ def _get_property_status(
     return properties
 
 
-def _discover_property_group_properties(
-    prop_group, prefix: str, categorize_func
-) -> list[dict]:
-    """Every RNA property of a PropertyGroup, with its value and type."""
-    properties = []
+def _property_rows(prop_group, categorize_func, category: Optional[str]) -> list[tuple]:
+    """``(name, reader, type, category)`` of every RNA property of a PropertyGroup
+    that is in *category*. *reader* turns its value into JSON terms, or is None
+    when the value is one already."""
+    rows = []
     for prop_info in prop_group.bl_rna.properties:
         attr_name = prop_info.identifier
-        if attr_name == "rna_type":
+        own = categorize_func(attr_name)
+        if attr_name == "rna_type" or category and own != category:
             continue
-        properties.append(
-            {
-                "name": f"{prefix}_{attr_name}",
-                "value": _serialize_property_value(
-                    prop_info, getattr(prop_group, attr_name)),
-                "type": _get_blender_rna_property_type(prop_info),
-                "category": categorize_func(attr_name),
-            }
-        )
+        kind = _get_blender_rna_property_type(prop_info)
+        plain = kind in ("bool", "int", "float", "string", "file_path", "enum")
+        reader = None if plain else functools.partial(_serialize_property_value, prop_info)
+        rows.append((attr_name, reader, kind, own))
+    return rows
+
+
+def _discover_property_group_properties(
+    prop_group, prefix: str, rows: list[tuple], element_name: Optional[str]
+) -> list[dict]:
+    """The properties *rows* of a PropertyGroup, with their values and types: all
+    of them, or the one reported as *element_name*."""
+    properties = []
+    for attr_name, reader, kind, category in rows:
+        name = f"{prefix}_{attr_name}"
+        if element_name and name != element_name:
+            continue
+        value = getattr(prop_group, attr_name)
+        properties.append({
+            "name": name,
+            "value": reader(value) if reader else value,
+            "type": kind,
+            "category": category,
+        })
     return properties
 
 
@@ -930,26 +939,6 @@ def _categorize_state_property(prop_name: str) -> str:
         "uuid_migration_result",
     }
     return "debug" if prop_name in debug_props else "solver"
-
-
-def _filter_properties(
-    properties: list[dict], element_name: Optional[str], category: Optional[str]
-) -> list[dict]:
-    """Filter properties based on element_name and category filters."""
-    filtered = []
-
-    for prop in properties:
-        # Skip if category filter doesn't match
-        if category and prop["category"] != category:
-            continue
-
-        # Skip if element_name filter doesn't match
-        if element_name and prop["name"] != element_name:
-            continue
-
-        filtered.append(prop)
-
-    return filtered
 
 
 # ============================================================================

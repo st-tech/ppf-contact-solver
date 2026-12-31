@@ -237,6 +237,23 @@ def record_probe_failure(message: str) -> None:
     _probed = True
 
 
+# Why the server attached on the solver host is worth a warning, "" for none
+# (``backends._remote_foreign_tree_warning``). Written by the worker thread that
+# asked the server, read by the panel, Connect and the MCP tools.
+_server_warning: str = ""
+
+
+def set_server_warning(text: str) -> None:
+    """Keep the warning about the server that answered, or clear it with ""."""
+    global _server_warning
+    _server_warning = text
+
+
+def server_warning() -> str:
+    """The warning about the server attached on the solver host, or ""."""
+    return _server_warning
+
+
 def forget_builds() -> None:
     """Drop what is known, so nothing is offered until the next probe.
 
@@ -244,11 +261,12 @@ def forget_builds() -> None:
     where a listing left over from this one would name directories that are not
     there.
     """
-    global _builds, _probe_error, _probed, _root
+    global _builds, _probe_error, _probed, _root, _server_warning
     _builds = {}
     _root = ""
     _probe_error = ""
     _probed = False
+    _server_warning = ""
 
 
 def cached_builds() -> dict[str, str]:

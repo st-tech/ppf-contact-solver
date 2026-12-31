@@ -281,7 +281,7 @@ class _Solver:
         if refusal:
             raise RuntimeError(f"Cannot clear the solver: {refusal}")
         from ...models.groups import iterate_active_object_groups
-        from ...core.uuid_registry import resolve_assigned
+        from ...core.uuid_registry import object_index, resolve_assigned
         from ...core.linked_data import linked_key_removal_refusal
         from ...ui.dynamics.utils import reset_object_display, scene_key_removal
 
@@ -310,11 +310,12 @@ class _Solver:
         for mesh, doomed in pin_keys:
             remove_id_fcurves(mesh, doomed)
         for group in iterate_active_object_groups(bpy.context.scene):
-            for assigned in group.assigned_objects:
-                member = resolve_assigned(assigned)
-                # An object a group of another scene holds keeps its tint.
-                if member is not None and not held_outside(assigned.uuid, mine, held):
-                    reset_object_display(member)
+            with object_index():
+                for assigned in group.assigned_objects:
+                    member = resolve_assigned(assigned)
+                    # An object a group of another scene holds keeps its tint.
+                    if member is not None and not held_outside(assigned.uuid, mine, held):
+                        reset_object_display(member)
             group.reset_to_defaults()
 
         # A keyframe on a scene setting would drive it away from the default
@@ -334,27 +335,29 @@ class _Solver:
         bl_props = state.bl_rna.properties
         skip = ({"bl_rna", "rna_type", "name", "fetched_frame"}
                 | BACKEND_STATE_PROPS | BACKEND_RECORD_PROPS)
-        for prop in bl_props:
-            pid = prop.identifier
-            if pid in skip or not hasattr(state, pid) or prop.is_readonly:
-                continue
-            # An array property's `default` is its element's default, a
-            # scalar, so the array takes `default_array`.
-            if getattr(prop, "is_array", False):
-                value = tuple(prop.default_array)
-            elif hasattr(prop, "default"):
-                value = prop.default
-            else:
-                continue
-            try:
-                setattr(state, pid, value)
-            except TypeError:
-                # An enum whose items are made when it is read (the profile
-                # and snap-object pickers) offers no "" default: its reset
-                # value is "NONE". Any other refusal propagates.
-                if prop.type != "ENUM":
-                    raise
-                setattr(state, pid, "NONE")
+        # The object pickers list every object each time one is set or read.
+        with object_index():
+            for prop in bl_props:
+                pid = prop.identifier
+                if pid in skip or not hasattr(state, pid) or prop.is_readonly:
+                    continue
+                # An array property's `default` is its element's default, a
+                # scalar, so the array takes `default_array`.
+                if getattr(prop, "is_array", False):
+                    value = tuple(prop.default_array)
+                elif hasattr(prop, "default"):
+                    value = prop.default
+                else:
+                    continue
+                try:
+                    setattr(state, pid, value)
+                except TypeError:
+                    # An enum whose items are made when it is read (the profile
+                    # and snap-object pickers) offers no "" default: its reset
+                    # value is "NONE". Any other refusal propagates.
+                    if prop.type != "ENUM":
+                        raise
+                    setattr(state, pid, "NONE")
 
         # Blender treats CollectionProperty.clear() as a write to the
         # owning ID and blocks it in restricted contexts (load_post,
@@ -1373,7 +1376,8 @@ class _Solver:
 
         Both objects must be SHELL.  Each vertex of A is tied to the point of
         B at the same fraction of the way along the seam.  A longer side is
-        eased in.  The merge pair is made when the objects have none.
+        eased in.  Each step of a run follows an edge of the mesh, so a list
+        that skips vertices, such as ``[0, 2, 4]``, is refused.  The merge pair is made when the objects have none.
 
         Args:
             object_a: Name of the piece whose vertices are tied.

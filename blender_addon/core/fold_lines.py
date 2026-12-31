@@ -44,10 +44,15 @@ def beside(edges, loop_points, following, face, count):
     edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
     loop_points = np.asarray(loop_points, dtype=np.int64)
     wanted = edge_keys(edges, count)
-    keys = edge_keys(np.stack([loop_points, following], axis=1), count)
-    order = np.flatnonzero(np.isin(keys, wanted))
-    order = order[np.argsort(keys[order], kind="stable")]
-    held = keys[order]
+    # The corners whose side runs between two vertices of the edges: few of a mesh.
+    near = np.zeros(count, dtype=bool)
+    near[edges] = True
+    order = np.flatnonzero(near[loop_points] & near[following])
+    keys = edge_keys(np.stack([loop_points[order], following[order]], axis=1), count)
+    ours = np.isin(keys, wanted)
+    order, keys = order[ours], keys[ours]
+    ranked = np.argsort(keys, kind="stable")
+    order, held = order[ranked], keys[ranked]
     first = np.searchsorted(held, wanted, side="left")
     found = np.searchsorted(held, wanted, side="right") - first
     issue = np.select([found < 2, found > 2], [OPEN, CROWDED], 0)

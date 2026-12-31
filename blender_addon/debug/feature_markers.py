@@ -20,7 +20,7 @@ prompt or resource, a ``@blender_api`` class or member, or a name in the
     # [feature] msg:OBJECT_OT_AddPinVertexGroup.no_vertices_selected
 
 A ``hint:`` is a line of explanation, warning or state the UI draws with
-``layout.label(text="...")``: four or more words, in the add-on. Its id is the
+``layout.label(text="...")`` or ``draw_hint(layout, context, iface_("..."))``: four or more words, in the add-on. Its id is the
 class (or function) that draws it and the first words of its text. The docs
 must tell the reader what it says, and what to do about it.
 
@@ -84,8 +84,22 @@ DOC_MARK = re.compile(r"<!--\s*\[feature\]\s+(\S+?)\s*-->")
 EXEMPT: dict[str, str] = {
     "op:ppf.report_refusal": "internal: shows another operator's refusal",
     "op:ppf.frame_pump": "internal: drives timers, has no button",
+    "op:ppf.tool_steps": "internal: runs a tool's work in slices, has no button",
+    "op:object.stitch_line_cut": "internal: the end of Draw Stitch Line, which presses it",
     "op:scene.select_statistics_object": "internal: the row click of a list",
 }
+# The names core/compat keeps for released scripts: the current name is the
+# feature, so a page describes that one.
+EXEMPT.update({
+    f"op:object.ppf_{name}": f"older name of object.{name}"
+    for name in ("delete_duplicate_faces", "dissolve_degenerate", "merge_by_distance",
+                 "recalc_normals_outside", "remove_loose_vertices", "scan_mesh_defects",
+                 "symmetric_triangulate", "triangulate_for_solver")
+})
+EXEMPT.update({
+    f"op:zozo_contact_solver.{name}": "retired tool name, runs the tool that replaced it"
+    for name in ("connect_local", "get_groups")
+})
 # Property UI names no page needs to use, each with why.
 EXEMPT_PROPERTY_LABELS: dict[str, str] = {
     "Cross Stitch JSON": "hidden storage: a merge pair's stitch points",
@@ -101,7 +115,25 @@ EXEMPT_PROPERTY_LABELS: dict[str, str] = {
     "Last Session": "hidden storage: the last connection's session id",
     "Mesh Hash JSON": "hidden storage: hashes of the transferred meshes",
     "Pending Mesh Hash JSON": "hidden storage: hashes awaiting the upload",
+    "Selected Air Simulation": "the row picked in a list, set by clicking it",
+    "Selected Checkpoint": "the row picked in a list, set by clicking it",
+    "Selected Checkpoint Frame": "the row picked in a list, set by clicking it",
+    "Selected Collider": "the row picked in a list, set by clicking it",
+    "Selected Collision Window": "the row picked in a list, set by clicking it",
+    "Selected Emitter": "the row picked in a list, set by clicking it",
+    "Selected Group": "the row picked in a list, set by clicking it",
+    "Selected Keyframe": "the row picked in a list, set by clicking it",
+    "Selected Material Map": "the row picked in a list, set by clicking it",
+    "Selected Move": "the row picked in a list, set by clicking it",
+    "Selected Object": "the row picked in a list, set by clicking it",
+    "Selected Operation": "the row picked in a list, set by clicking it",
+    "Selected Pin": "the row picked in a list, set by clicking it",
+    "Selected Sample": "the row picked in a list, set by clicking it",
+    "Selected Stitch Pair": "the row picked in a list, set by clicking it",
+    "Selected Tack": "the row picked in a list, set by clicking it",
+    "Selected Velocity Keyframe": "the row picked in a list, set by clicking it",
     "Start Not Sent": "hidden storage: cloth has a new start since the last Transfer",
+    "Sent Upload JSON": "hidden storage: the upload this file last sent",
     "Transfer World Matrices JSON": "hidden storage: transforms at Transfer",
     "Pending Transfer World Matrices JSON": "hidden storage: transforms awaiting the upload",
     "Transfer Edits JSON": "hidden storage: digests of the objects at Transfer",
@@ -397,12 +429,18 @@ def _label_hints(tree: ast.Module):
     """``(owner, statement, text)`` for each label statement that explains something."""
     for owner, stmt in _statements(tree):
         call = stmt.value if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) else None
+        text = None
         if call and isinstance(call.func, ast.Attribute) and call.func.attr == "label":
             text = next((_str(k.value) for k in call.keywords if k.arg == "text"), None)
             if text is None and call.args:
                 text = _str(call.args[0])
-            if text and _is_hint(text):
-                yield owner, stmt, text
+        elif call and ast.unparse(call.func) == "draw_hint" and len(call.args) > 2:
+            # The same line drawn over several rows: draw_hint(layout, context, iface_("..."))
+            wrapped = call.args[2]
+            if isinstance(wrapped, ast.Call) and ast.unparse(wrapped.func) == "iface_" and wrapped.args:
+                text = _str(wrapped.args[0])
+        if text and _is_hint(text):
+            yield owner, stmt, text
 
 
 def _messages(tree: ast.Module):

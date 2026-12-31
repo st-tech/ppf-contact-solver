@@ -5,7 +5,7 @@
 #
 # The remote kill ends ONE server: the one serving the port it was given.
 #
-# WHY THIS EXISTS. ``kill_remote_server`` is what Stop Server on Remote runs,
+# WHY THIS EXISTS. ``kill_remote_server`` is what Stop Server runs,
 # and what Force Terminate Process runs while connected, through an SSH or
 # Docker backend's ``exec_command``. A name-wide ``pkill -x ppf-cts-server``
 # would end EVERY server on the host, and a solver host is not always one

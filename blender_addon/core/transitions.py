@@ -137,6 +137,17 @@ _START_UNANSWERED = 1
 # Public API
 # ---------------------------------------------------------------------------
 
+# The events that ask for work. Each one taken up clears the error line.
+_USER_REQUESTS = (
+    ConnectRequested, DisconnectRequested, StartServerRequested,
+    StopServerRequested, KillServerRequested, BuildRequested, RunRequested,
+    ResumeRequested, AbortRequested, TerminateRequested, SaveAndQuitRequested,
+    SendDataRequested, BuildPipelineRequested, UploadOnlyRequested,
+    ReceiveDataRequested, FetchRequested, ExecRequested, ProjectSwitched,
+    QueryRequested,
+)
+
+
 def transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
     """Pure function: (AppState, Event) -> (new AppState, [Effect ...]).
 
@@ -146,6 +157,13 @@ def transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
     """
     new_state, effects = _transition(state, event)
     new_state = _scoped(new_state)
+    if new_state.error and isinstance(event, _USER_REQUESTS) \
+            and any(not isinstance(f, (DoLog, DoRedrawUI)) for f in effects):
+        # An accepted request is the next thing asked for: what an earlier
+        # one left on the error line goes with it.
+        new_state = replace(new_state, error="")
+    if new_state.poll_error and new_state.poll_error != new_state.error:
+        new_state = replace(new_state, poll_error="")
     if state.start_drops_buffer and new_state.starting_poll_guard == 0:
         # A RUN OR A RESUME DROPS THE RUNNER'S FRAME BUFFER ONCE ITS START IS
         # SETTLED, as the record below: the frames the buffer holds were
@@ -448,6 +466,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     # taken under until an answer names another (see
                     # ``_interpret_response``).
                     known_run_id=saved_run,
+                    run_param_hash="",
                     # And of the upload: one made by another client while
                     # this add-on was not connected keeps the run's name, and
                     # is the foreign upload the first answer naming it shows.
@@ -1263,6 +1282,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     server_upload_id="",
                     known_upload_id="",
                     known_run_id="",
+                    run_param_hash="",
                     active_upload_id="",
                     server_data_hash="",
                     server_param_hash="",
@@ -1318,7 +1338,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
 
         # ── Errors ─────────────────────────────────────────
         case LocalError(error=e):
-            return replace(state, error=e), ([DoLog(e)] if e else [])
+            return replace(state, error=e, poll_error=""), ([DoLog(e)] if e else [])
 
         case ErrorOccurred(error=e, source=src, answers_start=start_failed,
                            answers_build=build_failed, ends_launch=launch_job,
@@ -1413,6 +1433,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     server=server,
                     solver=solver,
                     error=e,
+                    # A query nobody named or waits on is a poll of the server.
+                    poll_error=e if query_failed and not (
+                        failed_id or start_failed or build_failed
+                        or cancel_failed) else "",
                     activity=Activity.IDLE if ends else state.activity,
                     progress=0.0 if ends else state.progress,
                     # What the ended job showed goes with it: the panel printed
@@ -1664,10 +1688,11 @@ def _interpret_response(
         # flight, the queued commands' answers) asked for another, and the
         # panel offered Stop and Run over a server being stopped.
         if state.server == Server.STOPPING:
-            stopped, stop = replace(state, version_ok=False, error=mismatch), []
+            stopped, stop = replace(state, version_ok=False, error=mismatch,
+                                    poll_error=mismatch), []
         else:
             stopped = replace(state, version_ok=False, error=mismatch,
-                              server=Server.STOPPING)
+                              poll_error=mismatch, server=Server.STOPPING)
             stop = [DoLog(mismatch), DoStopServer()]
         if not (answers_start or answers_build or command_id):
             return stopped, stop
@@ -1788,10 +1813,8 @@ def _interpret_response(
         status = {k: v for k, v in r.items() if k != "scene_info_error"}
         new_state, effects = _interpret_response(
             state, status, answers_start, answers_build, command_id)
-        return replace(
-            new_state,
-            error=f"Server could not read the scene description: {scene_info_error}",
-        ), effects
+        unread = f"Server could not read the scene description: {scene_info_error}"
+        return replace(new_state, error=unread, poll_error=unread), effects
     other_solver_projects = tuple(
         str(p) for p in (r.get("other_solver_projects") or ()) if p
     )
@@ -2234,6 +2257,13 @@ def _interpret_response(
     )
     other_run = run_changed and bool(state.known_run_id) and not own_run_named
     known_run_id = server_run_id or state.known_run_id
+    # A run that is going, or first named here, was made with the parameters
+    # the server holds now: it takes no Update Params while a solver runs.
+    run_param_hash = (
+        server_param_hash
+        if run_changed or solver in (Solver.RUNNING, Solver.STARTING, Solver.SAVING)
+        else state.run_param_hash
+    )
     own_start = state.own_start and not first_run_named and not start_refused
     outside_run = other_run or (
         state.solver not in (
@@ -2342,20 +2372,21 @@ def _interpret_response(
             own_upload=own_upload,
             known_upload_id=known_upload_id,
             known_run_id=known_run_id,
+            run_param_hash=run_param_hash,
             own_start=own_start,
             start_refusal=start_refusal,
             **outside,
         )
         return new_state, effects
 
-    # Build new state — clear client error on successful server response
+    # Build new state. A good answer ends the error a poll left, and only that.
     new_state = replace(
         state,
         **outside,
         solver=solver,
         server=Server.RUNNING,
         remote_root=root,
-        error="",
+        error="" if state.error == state.poll_error else state.error,
         server_error=error_msg,
         crash_kind=crash_kind,
         exiting_refusal=exiting_refusal,
@@ -2388,6 +2419,7 @@ def _interpret_response(
         own_upload=own_upload,
         known_upload_id=known_upload_id,
         known_run_id=known_run_id,
+        run_param_hash=run_param_hash,
         own_start=own_start,
         start_refusal=start_refusal,
     )

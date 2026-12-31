@@ -4932,7 +4932,14 @@ def build(n: int = 48, frame_count: int = 150):
         return [q[0], i, q[-1]]
 
     ia = threads(R_)
-    ib = [int(np.argmin(np.linalg.norm(L_.uv - q, axis=1))) for q in R_.uv[ia]]  # each thread goes straight through
+    # Each thread goes straight through. A run follows edges, so the outer two are
+    # taken among the neighbors of the middle one.
+    mid = int(np.argmin(np.linalg.norm(L_.uv - R_.uv[ia[1]], axis=1)))
+    e = edges_of(L_.tri)
+    beside = sorted(set(e[(e == mid).any(1)].ravel().tolist()) - {mid})
+    top = min(beside, key=lambda j: np.linalg.norm(L_.uv[j] - R_.uv[ia[0]]))
+    low = min((j for j in beside if j != top), key=lambda j: np.linalg.norm(L_.uv[j] - R_.uv[ia[2]]))
+    ib = [int(top), mid, int(low)]
     sew(R_, None, L_, None, "Button", ia, ib)
     # The trimmings: two buttons and their holes on the lapping front, three small buttons at each cuff.
     for k in range(2):

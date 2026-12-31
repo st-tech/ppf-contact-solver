@@ -138,7 +138,7 @@ try:
             "labels": set(lists._DYN_PARAM_LABELS),
             "list_encoder": set(imp(".core.encoder.dyn")._DYN_PARAM_SOLVER_KEYS),
             "list_keys": set(anim._LIST_SOLVER_KEYS),
-            "list_migration": set(imp(".core.migrate_dyn_params")._LEGACY),
+            "list_migration": set(imp(".core.compat.scene_dyn_params")._LEGACY),
         }
         wrong = {k: sorted(v ^ types) for k, v in found.items() if v != types}
         return not wrong, {"differ": wrong}

@@ -46,7 +46,7 @@ default** and holds:
 
 - **Snap To Nearby Vertices**: **Object A (moves):** and **Object B (target):**
   pickers and **Snap A to B**.
-- **Merge Pairs**, once a pair exists. <!-- [feature] list:OBJECT_UL_MergePairsList -->
+- **Merge Pairs**, once a pair exists. <!-- [feature] list:OBJECT_UL_MergePairsList --> <!-- [feature] prop:State.merge_pairs_index -->
 - The **Post Snap Exactly** checkbox.
 
 <!-- [feature] msg:OBJECT_OT_PickSnapObject.is_not_a_snap_eligible_object -->
@@ -144,7 +144,7 @@ The **Merge Pairs** box with one pair selected.
 
 | UI control | Key | Default | Description |
 | --- | --- | --- | --- |
-| **Stitch Stiffness** field | `stitch_stiffness` | 1.0 | Scales the pair's stitch force. Minimum 0 (no force), soft maximum 10000. Raise to hold seams firmer. Apply with **Update Params on Remote**. |
+| **Stitch Stiffness** field | `stitch_stiffness` | 1.0 | Scales the pair's stitch force. Minimum 0 (no force), soft maximum 10000. Raise to hold seams firmer. Apply with **Update Params**. |
 | **Weld** | `weld` | off | Two cloth objects only. Makes the seam act like the cloth around it. See [Weld Two Shells](#weld-two-shells). |
 | Eye icon in the pair's row (**Show Stitch**) | `show_stitch` | on | Toggles the pair's stitch lines. No effect on the solve. |
 
@@ -287,7 +287,7 @@ Pairs registered from Python or MCP without a snap have no stitch points, so
 ### Pairs That Cannot Stitch
 
 **Transfer** stops with *Merge pair(s) that cannot stitch*, naming each pair and
-reason. **Update Params on Remote** refuses them too, and **Merge Pairs** shows
+reason. **Update Params** refuses them too, and **Merge Pairs** shows
 the reason. The pair and stored stitch are kept.
 
 | Reason | Cause | Remedy |

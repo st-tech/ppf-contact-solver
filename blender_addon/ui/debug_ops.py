@@ -22,7 +22,10 @@ from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from ..i18n.text import iface_
 
-from ..core.async_op import AsyncOperator
+from ..core.async_op import AsyncOperator, StageAbort
+from ..core.encoder.mesh import encode_obj_steps
+from ..core.encoder.params import encode_param_steps
+from ..core.force_field import upload_refusal
 from ..core.utils import redraw_all_areas
 from ..models.console import console
 from ..models.groups import (
@@ -30,10 +33,13 @@ from ..models.groups import (
     has_simulatable_dynamics,
 )
 from ..ui.solver import (
+    _PARAM_UNITS,
     TransferRequestMixin,
     _check_merge_pairs_stitch,
     _check_project_name_sync,
     _check_uuid_consistency,
+    _geometry_units,
+    _stage_project_answer,
     _staged_encode_active,
     report_build_outcome,
 )
@@ -281,6 +287,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
     bl_label = "Transfer without Build"
 
     _mode = None
+    _staged = False
     timeout: float = 300.0
     auto_redraw: bool = True
 
@@ -312,24 +319,64 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
             and not is_running(response)
         )
 
+    def invoke(self, context, _event):
+        # The button prepares the scene over ticks of the event loop. A script
+        # has it prepared, and refused, inside its call.
+        self._staged = True
+        return self.execute(context)
+
     def execute(self, context):
-        for check in (_check_project_name_sync, _check_uuid_consistency,
-                      _check_merge_pairs_stitch):
-            error = check(context)
-            if error:
-                self.report({"ERROR"}, error)
-                return {"CANCELLED"}
-        # Encoded before anything is deleted: the delete takes the server's
-        # copy of the scene and every frame solved from it, and a scene that
-        # then did not encode would have lost them for nothing.
+        error = (_check_project_name_sync(context, wait=not self._staged)
+                 or _check_uuid_consistency(context)
+                 or _check_merge_pairs_stitch(context))
+        if error:
+            self.report({"ERROR"}, error)
+            return {"CANCELLED"}
+        # What the requests below belong to. The operator ends with them, so
+        # no later delete or connection receives the scene encoded here.
+        self._session = com.session_id
+        self._payload = {}
+        waits = [("Waiting for the server...", _stage_project_answer)] if self._staged else []
+        return self.start_stages(context, waits + [
+            ("Encoding scene geometry...", self._stage_encode_geometry,
+             _geometry_units(context)),
+            ("Encoding parameters...", self._stage_encode_params, _PARAM_UNITS),
+            ("Uploading scene (no build)...", self._stage_send),
+        ], at_once=not self._staged)
+
+    # Encoded before anything is deleted: the delete takes the server's copy of
+    # the scene and every frame solved from it, and a scene that then did not
+    # encode would have lost them for nothing.
+    def _stage_encode_geometry(self, context):
         try:
-            from ..core.encoder import prepare_upload
-            self._payload = prepare_upload(context)
+            data, data_hash = yield from encode_obj_steps(context)
         except (Cbor2NotInstalledError, ValueError) as e:
             com.set_error(str(e))
-            redraw_all_areas(context)
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
+            raise StageAbort(str(e))
+        self._payload.update(data=data, data_hash=data_hash)
+
+    def _stage_encode_params(self, context):
+        try:
+            param, param_hash = yield from encode_param_steps(context)
+        except (Cbor2NotInstalledError, ValueError) as e:
+            com.set_error(str(e))
+            raise StageAbort(str(e))
+        why = upload_refusal(len(self._payload["data"]), len(param))
+        if why is not None:
+            com.set_error(why)
+            raise StageAbort(why)
+        self._payload.update(param=param, param_hash=param_hash)
+
+    def _stage_send(self, context):
+        """Ask for the delete, or for the upload where there is nothing to
+        delete. What the poll asked is asked again: over the ticks of the
+        encode a run can have started, whose project the delete would take, and
+        another connection can have been made."""
+        if com.session_id != self._session:
+            raise StageAbort(iface_("aborted or disconnected"))
+        if (not com.is_server_running()
+                or com.info.status.in_progress() or is_running(com.info.response)):
+            raise StageAbort(iface_(com.info.status.value))
         # The scene as encoded, recorded once the upload has landed, as
         # Transfer records it: a fetch places its frames by the matrices the
         # objects were sent with.
@@ -339,16 +386,18 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         # Abort reports once the operator is gone.
         landed = []
 
+        project = com.project_name
+        _data, _param, data_hash, param_hash = self._payload
+
         def record_landed_upload():
             landed.append(True)
-            get_addon_data(scene).state.commit_transfer(stamp)
+            state = get_addon_data(scene).state
+            state.commit_transfer(stamp)
+            state.record_sent_upload(project, data_hash, param_hash)
             com.animation.clear()
 
         self._on_landed = record_landed_upload
         self._landed = landed
-        # What the requests below belong to. The operator ends with them, so
-        # no later delete or connection receives the scene encoded here.
-        self._session = com.session_id
         self._error_before = com.error
         self._server_error_before = com.server_error
         if com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
@@ -357,19 +406,15 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 {"INFO"},
                 iface_("Remote data already exists. Deleting first."),
             )
-            if not self.request_delete():
-                return not_taken_up(self)
-        elif not self._upload():
-            return not_taken_up(self)
-        self.setup_modal(context)
-        return {"RUNNING_MODAL"}
+            taken = self.request_delete()
+        else:
+            taken = self._upload()
+        if not taken:
+            raise StageAbort(iface_(com.info.status.value))
 
     def _upload(self) -> bool:
-        data, param, data_hash, param_hash = self._payload
         if not com.upload_only(
-            data=data, param=param,
-            data_hash=data_hash,
-            param_hash=param_hash,
+            **self._payload,
             message="Uploading scene (no build)...",
             on_landed=self._on_landed,
         ):
@@ -379,6 +424,9 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
 
     def is_complete(self) -> bool:
         return self._mode == "uploading" and not com.busy()
+
+    def is_cancelled(self) -> bool:
+        return com.is_aborting()
 
     def on_complete(self, context):
         redraw_all_areas(context)
@@ -411,6 +459,9 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                          and com.server_error != self._server_error_before)))
 
     def modal(self, context, event):
+        if self._stages is not None:
+            # Named, not super(): bl_mcp_connected_actions drives a stand-in.
+            return AsyncOperator.modal(self, context, event)
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         if self.timeout and self._start_time is not None:
@@ -758,7 +809,7 @@ class DEBUG_OT_RunUUIDMigration(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        from ..core.migrate import migrate_legacy_data
+        from ..core.compat.scene_identifiers import migrate_legacy_data
         result = migrate_legacy_data()
         from ..models.groups import get_addon_data
         get_addon_data(context.scene).state.uuid_migration_result = result
@@ -832,12 +883,18 @@ def render_start_refusal() -> str:
     return capture_refusal("OTHER") or frames_arriving_refusal()
 
 
+def last_render_row() -> dict | None:
+    """The row of the last Debug Render's ending, to tell one ending from the
+    next: another ending is another row, even where it reads the same."""
+    _apply_carried_render_run()
+    return _render_anim_last["run"]
+
+
 def last_render_run() -> dict | None:
     """How the last Debug Render ended: its ``outcome`` ("finished",
     "stopped" or "failed"), the frames it wrote of how many, the failure's
     ``error``, and the earlier frame files it deleted and could not delete."""
-    _apply_carried_render_run()
-    run = _render_anim_last["run"]
+    run = last_render_row()
     return None if run is None else dict(run)
 
 
@@ -1089,15 +1146,12 @@ def _expected_frame_paths(context):
 # [node] action.render_animation
 # [feature] op:debug.render_animation
 @refuse_when_unavailable
+# Drives scene.frame_set(N) and a synchronous single-frame render through a
+# bpy.app.timers chain. Output paths match the built-in Render Animation
+# (scene.render.frame_path(frame=N) per frame). Between frames the event loop
+# runs, so the Stop button click is processed before the next frame.
 class DEBUG_OT_RenderAnimation(Operator):
-    """Render the active frame range one frame at a time.
-
-    Drives ``scene.frame_set(N)`` -> synchronous single-frame render
-    via a ``bpy.app.timers`` chain. Output paths match the built-in
-    Render Animation (``scene.render.frame_path(frame=N)`` per frame).
-    Between frames the event loop runs, so the Stop button click is
-    processed before the next frame is submitted.
-    """
+    """Render the active frame range one frame at a time. Stop takes effect between frames"""
 
     bl_idname = "debug.render_animation"
     bl_label = "Render Animation"

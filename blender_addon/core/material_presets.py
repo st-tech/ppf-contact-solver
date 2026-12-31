@@ -29,6 +29,9 @@ _PRESETS_PATH = os.path.join(
 
 # Parsed-once cache; the bundled file never changes at runtime.
 _cache = None
+# Property names per group class; a class's properties are fixed while it is
+# registered, and a reload brings a new class and a new module.
+_names: dict = {}
 
 # Keys a preset table may carry that are NOT applied to the group:
 #  - ``description`` is the dropdown tooltip;
@@ -76,10 +79,24 @@ def _holds(group, key, want) -> bool:
     return have == want
 
 
-def _values(preset: dict, group) -> dict:
-    """What applying *preset* writes on *group*, padlocks aside."""
-    rna = group.bl_rna.properties
-    return {k: v for k, v in preset.items() if k not in _SKIP_KEYS and k in rna}
+def _params(group, preset: dict):
+    """What applying *preset* writes on *group*, padlocks aside, as (key, value).
+
+    Lazy, and against the property names read once: the Dynamics panel asks
+    for the preset of every open group on every redraw, and a lookup in
+    ``bl_rna.properties`` per preset key is what that redraw then spent its
+    time on.
+    """
+    names = _property_names(group)
+    return ((k, v) for k, v in preset.items() if k not in _SKIP_KEYS and k in names)
+
+
+def _property_names(group) -> frozenset:
+    cls = type(group)
+    names = _names.get(cls)
+    if names is None:
+        names = _names[cls] = frozenset(group.bl_rna.properties.keys())
+    return names
 
 
 def preset_of(group) -> str:
@@ -90,7 +107,7 @@ def preset_of(group) -> str:
     """
     for name, preset in load_material_presets().items():
         if preset.get("object_type") == group.object_type and all(
-            _holds(group, k, v) for k, v in _values(preset, group).items()
+            _holds(group, k, v) for k, v in _params(group, preset)
         ):
             return name
     return ""
@@ -101,11 +118,15 @@ def is_untouched(group) -> bool:
     what a new group starts with."""
     from ..models.groups import OBJECT_GROUP_DEFAULTS
 
-    return all(
-        _holds(group, key, OBJECT_GROUP_DEFAULTS[key])
+    keys = {
+        key
         for preset in load_material_presets().values()
         if preset.get("object_type") == group.object_type
-        for key in _values(preset, group)
+        for key, _value in _params(group, preset)
+    }
+    return all(
+        _holds(group, key, OBJECT_GROUP_DEFAULTS[key])
+        for key in keys
         if key in OBJECT_GROUP_DEFAULTS
     )
 

@@ -255,12 +255,15 @@ def debug_transfer_without_build():
     if reason:
         raise MCPError(f"Cannot transfer without a build: {reason}")
     _require_poll(DEBUG_OT_TransferWithoutBuild, "transfer without a build")
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.debug.transfer_without_build()
-    return {
-        "message": "Transfer without build initiated",
-        "current_status": com.info.status.value,
-    }
+    from .simulation import _press_staged
+
+    return _press_staged(
+        bpy.ops.debug.transfer_without_build, "debug_transfer_without_build",
+        lambda: {
+            "message": "Transfer without build initiated",
+            "current_status": com.info.status.value,
+        },
+        pressed="INVOKE_DEFAULT")
 
 
 # [feature] tool:build_remote_scene

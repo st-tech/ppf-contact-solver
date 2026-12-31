@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: *dry_run
+      stamp:
+        description: 'The YYYY_MM_DD_HHMM stamp a caller already tagged; empty: stamp it here'
+        type: string
+        required: false
+        default: ''
     outputs:
       TAG:
         description: 'The dated release tag this build names (addon-...)'
@@ -68,6 +73,8 @@ jobs:
 
       - name: Resolve manifest version and release tag
         id: vt
+        env:
+          STAMPED: ${{ inputs.stamp }}
         run: |
           MANIFEST=blender_addon/blender_manifest.toml
           field() {
@@ -79,7 +86,7 @@ jobs:
           }
           ID=$(field id)
           VERSION=$(field version)
-          STAMP=$(TZ='Asia/Tokyo' date '+%Y_%m_%d_%H%M')
+          STAMP="${STAMPED:-$(TZ='Asia/Tokyo' date '+%Y_%m_%d_%H%M')}"
           TAG="addon-$(echo "$STAMP" | tr '_' '-')"
           ZIP="${ID}_${STAMP}.zip"
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
@@ -96,6 +103,16 @@ jobs:
           echo "Manifest version : $VERSION"
           echo "Release tag      : $TAG"
           echo "Zip stamp        : $STAMP"
+
+      # Before the build, while this commit is most likely still the branch
+      # head (release.yml, the version job). A caller that stamped the name has
+      # created the tag already, and this accepts it.
+      - name: Create the release tag
+        if: ${{ ! inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.vt.outputs.TAG }}
+        run: bash .github/workflows/scripts/release/tag.sh create "$TAG"
 
       - name: Cache Blender
         id: blender-cache

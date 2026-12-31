@@ -110,11 +110,12 @@ try:
                      project_name=root.state.project_name)
     dh.log("connected")
 
-    dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
+    dh.com.build_pipeline(
         data=data_bytes, param=param_bytes,
         data_hash=pre_data_hash, param_hash=pre_param_hash,
         message="drape:transfer-and-build",
-    ))
+        on_landed=dh.record_transfer(),
+    )
     deadline = time.time() + 90.0
     while time.time() < deadline:
         dh.facade.engine.dispatch(dh.events.PollTick())

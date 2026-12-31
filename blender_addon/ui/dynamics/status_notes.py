@@ -11,8 +11,12 @@
 # its placeholders take. Everything here reads declarations only, so a draw may
 # ask on every redraw.
 
-from ...i18n.text import iface_
+import bpy  # pyright: ignore
 
+from ...i18n.text import iface_
+from .force_field_status import draw_wrapped
+
+from ...core import sand_mesh
 from ...core.hair_curves import pin_is_weighted
 from ...core.pattern import missing_layer
 from ...core.pin_rename import pin_name_refusal
@@ -39,8 +43,10 @@ def _note(icon: str, message: str, **values):
 def draw_note(layout, note) -> None:
     """Draw *note* as a panel label in the interface language."""
     icon, message, values = note
-    text = iface_(message).format(**values) if values else message
-    layout.label(text=text, icon=icon)
+    text = iface_(message)
+    if values:
+        text = text.format(**values)
+    draw_wrapped(layout, bpy.context, text, icon=icon, depth=2)
 
 
 def draw_playback_note(layout, state, note) -> None:
@@ -398,6 +404,14 @@ def sand_radius_note(group):
     return _note("ERROR", "Grains were converted at different radii; Transfer will refuse")
 
 
+def sand_surface_note(group):
+    """Sand members whose faces the grains pull apart; the transfer goes on."""
+    names = sand_mesh.members_of(group)
+    if not names:
+        return None
+    return _note("ERROR", sand_mesh.WARNING, names=sand_mesh.quoted(names))
+
+
 def multigrid_note(scene, state):
     if multigrid_refusal(scene, state) is None:
         return None
@@ -533,5 +547,6 @@ def group_notes(group) -> list:
     found.append(shrink_strain_note(group))
     found.append(ease_in_note(group))
     found.append(sand_radius_note(group))
+    found.append(sand_surface_note(group))
     found.append(fluid_sim_note(group))
     return [note for note in found if note is not None]

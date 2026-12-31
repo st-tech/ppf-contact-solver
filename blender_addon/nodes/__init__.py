@@ -47,18 +47,20 @@ def _hooks():
 
 
 def register():
-    from . import editor, tree, widgets
+    from . import editor, tooltips, tree, widgets
 
     tree.register()
     editor.register()
     widgets.register()
     for rows, hook in _hooks():
         rows.append(hook)
+    tooltips.register()
 
 
 def unregister():
-    from . import actions, collider_view, editor, map_view, passes, tree, widgets
+    from . import actions, collider_view, editor, map_view, passes, tooltips, tree, widgets
 
+    tooltips.unregister()
     map_view.hide()
     collider_view.hide()
     widgets.unregister()

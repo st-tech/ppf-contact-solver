@@ -81,7 +81,7 @@ def restore_original_meshes(object_names: list[str] | None = None):
         raise MCPError("No object here has a refined mesh")
     with _selected_exactly(objects, "restore_original_meshes"), hearing() as said:
         try:
-            status = bpy.ops.object.restore_original_meshes("EXEC_DEFAULT", selected_only=True)
+            status = yield Press(bpy.ops.object.restore_original_meshes, selected_only=True)
         except RuntimeError as exc:
             raise MCPError(_poll_reason(exc) or f"Restoring was refused: {exc}") from exc
     if "FINISHED" not in status:

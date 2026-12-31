@@ -239,9 +239,10 @@ def menu() -> list:
 
 @cache
 def _pressed() -> frozenset:
-    """The operators the MCP code runs, so a tool does what their button does."""
+    """The operators the MCP code runs, so a tool does what their button does.
+    Not the one that runs a tool's own work, which has no button."""
     return frozenset(f"op:{name}" for path in _files() if path.relative_to(ADDON).parts[0] == "mcp"
-                     for name in re.findall(r"\bbpy\.ops\.(\w+\.\w+)", path.read_text(encoding="utf-8")))
+                     for name in re.findall(r"\bbpy\.ops\.(\w+\.\w+)", path.read_text(encoding="utf-8"))) - {"op:ppf.tool_steps"}
 
 
 def _graph_tools() -> frozenset:

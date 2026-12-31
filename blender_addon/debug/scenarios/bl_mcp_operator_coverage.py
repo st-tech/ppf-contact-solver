@@ -100,6 +100,7 @@ OPERATOR_ROUTES = {
     "ppf_nodes.add_objects": "edit_node_graph",  # set names
     "ppf_nodes.select_objects": "select_node_objects",  # runs the operator class's body
     "ppf_nodes.add_object_row": "edit_node_graph",  # set names, once picked
+    "ppf_nodes.set_value": "edit_node_graph",  # set a value
     "ppf_nodes.remove_object": "edit_node_graph",  # set names
     "ppf_nodes.add_starter": "create_node_graph",  # the same nodes, as JSON
     "ppf_nodes.detach": "detach_node_graph",
@@ -245,7 +246,6 @@ OPERATOR_ROUTES = {
     "object.tailor_remove_fold_lines": "set_fold_lines",  # angle 0
     "object.tailor_flip_fold": "update_seam",  # fold_angle
     "object.tailor_weld_seam": "update_seam",  # welded
-    "object.tailor_flatten": "flatten_to_pattern",
     "object.tailor_fold_from_pose": "update_seam",  # fold_from_start
     "object.tailor_finished_view": "add_finished_view",
     "object.tailor_firm_edge": "add_finished_view",
@@ -292,6 +292,7 @@ OPERATOR_EXCLUDED = {
     "ppf_nodes.select_nozzle": "selects the nozzle for its viewport handles; set_fluid_emitter sets what they drag",
     "ppf_nodes.show_node": "scrolls the node editor to a node; check_node_graph names the node of each error",
     "object.stitch_line_draw": "an interactive drawing mode in the viewport; add_stitch_line takes the points",
+    "object.stitch_line_cut": "internal: the end of object.stitch_line_draw, which presses it",
     "object.tailor_mode": "an interactive picking mode in the viewport; sew_seam names the runs it would pick, and get_edge_run finds them",
     "mcp.start_server": "the MCP server's own lifecycle: a client reaches it only once it is started",
     "mcp.stop_server": "the MCP server's own lifecycle: stopping it would cut the calling client off",
@@ -304,6 +305,7 @@ OPERATOR_EXCLUDED = {
     "examples.reset_params": "resets the panel's parameter fields; populate_example takes the parameters per call and an omitted one takes the script's default",
     "ssh.degenerate_tessellation_dialog": "the dialog a refused Transfer opens; its repair is triangulate_degenerate_faces",
     "ppf.frame_pump": "internal modal that drains fetched frames; no panel draws it",
+    "ppf.tool_steps": "internal modal that runs a tool's own work in slices (mcp/tool_steps.py)",
     "ppf.report_refusal": "internal modal that carries a profile dropdown's refusal to the Info log; MCP load_profile returns the same refusal as its error",
     "ppf_nodes.show_collider": "a viewport preview of a node with no effect on the scene",
     "zozo_contact_solver.set": "the Python API's generic property setter behind solver.param and group.param; the set_* tools write the same properties",
@@ -364,6 +366,7 @@ FACADE_EXCLUDED = {
     "set_applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
     "return_animation_frame": "the frame pump's own: a frame an undo cut short goes back to its queue; get_fetch_status reports what landed",
     "drop_pending_animation": "the frame pump's own: queued frames of a deleted scene are dropped by the apply timer; get_fetch_status reports the fetch as not completed",
+    "params_changed_since_run": "the status line's own reading of whether a run is Finished; get_remote_status reports the status",
     "dismiss_violations": "taken by the resolve tools themselves once they move the geometry the violations point at",
     "last_saved_session_id": "the reconnect logic's record of the session a file was saved in",
 }
@@ -372,6 +375,7 @@ FACADE_EXCLUDED = {
 # them, so there is no button whose availability to ask about.
 UI_STATUS_EXCLUDED = {
     "ppf.frame_pump": "internal modal that drains fetched frames",
+    "ppf.tool_steps": "internal modal that runs a tool's own work in slices",
     "ppf.report_refusal": "internal modal that reports a profile dropdown's refusal",
     "ppf_nodes.show_collider": "a viewport preview of a node with no effect on the scene",
     "zozo_contact_solver.set": "the Python API's property setter, called from scripts only",
@@ -448,6 +452,22 @@ API_ROUTES = {
 
 # Members of the Python API with no tool, and why. None today: every member
 # reaches the scene through something a tool also reaches.
+# The older names core/compat/operators keeps for released scripts. Each is
+# INTERNAL, no surface draws it, and it runs the operator of the new name,
+# which has its tool.
+_OLDER_NAMES = {
+    "object.ppf_delete_duplicate_faces": "the older name of object.delete_duplicate_faces, kept for released scripts",
+    "object.ppf_dissolve_degenerate": "the older name of object.dissolve_degenerate, kept for released scripts",
+    "object.ppf_merge_by_distance": "the older name of object.merge_by_distance, kept for released scripts",
+    "object.ppf_recalc_normals_outside": "the older name of object.recalc_normals_outside, kept for released scripts",
+    "object.ppf_remove_loose_vertices": "the older name of object.remove_loose_vertices, kept for released scripts",
+    "object.ppf_scan_mesh_defects": "the older name of object.scan_mesh_defects, kept for released scripts",
+    "object.ppf_symmetric_triangulate": "the older name of object.symmetric_triangulate, kept for released scripts",
+    "object.ppf_triangulate_for_solver": "the older name of object.triangulate_for_solver, kept for released scripts",
+}
+OPERATOR_EXCLUDED.update(_OLDER_NAMES)
+UI_STATUS_EXCLUDED.update(_OLDER_NAMES)
+
 API_EXCLUDED: dict[str, str] = {}
 
 

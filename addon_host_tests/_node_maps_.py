@@ -50,6 +50,9 @@ class _World:
     def object_info(self, name):
         return {"vertex_count": 0 if name == "Curve" else len(POINTS)}
 
+    def is_curve(self, name):
+        return False
+
     def has_vertex_group(self, name, group):
         return False
 
@@ -173,3 +176,16 @@ def test_every_map_recipe_stands_unwired_where_the_add_menu_puts_it(m):
         after = m.graph.edited(m.types, doc, [{"op": "recipe", "recipe": recipe.id, "location": [0.0, 0.0]}])
         assert len(after["nodes"]) == 1 + len(recipe.nodes), recipe.id
         assert len(after["links"]) == len(recipe.links), recipe.id
+
+
+def test_a_per_vertex_value_in_a_per_object_input_is_said_of_that_input(m):
+    """The refusal names the input it was wired into by mistake, and where it goes."""
+    doc = m.graph.normalized(m.types, {
+        "nodes": [_node("Out", "output"), _node("O", "objects", names="Cloth"), _node("G", "group"),
+                  _node("V", "vertex_info"), _node("S", "separate_xyz"), _node("C", "compare"),
+                  _node("P", "pin", {"source": "SELECTION"})],
+        "links": [["O.objects", "G.objects"], ["G.group", "Out.groups"], ["P.pin", "G.pins"],
+                  ["V.bounds", "S.vector"], ["S.x", "C.a"], ["C.result", "P.where"]]})
+    error = m.evaluate.evaluate(m.types, doc, _World()).errors[0]
+    assert (error["node"], error["socket"]) == ("P", "where")
+    assert "goes into 'selection'" in error["message"]

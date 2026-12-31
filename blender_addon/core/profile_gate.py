@@ -19,20 +19,15 @@
 
 from __future__ import annotations
 
-import sys
-
 from ..i18n.text import iface_
+from .compat.profiles import RENAMED_SCENE_KEYS, RETIRED_KEYS, retired_key_target, retired_type
 from .profile import (
-    _LEGACY_SCENE_PARAM_KEYS,
     _MATERIAL_PARAM_FIELDS,
     _OP_FIELDS,
-    _RETIRED_PROFILE_KEY_DEFAULT,
-    _RETIRED_PROFILE_KEYS,
     _SCENE_PARAM_FIELDS,
     _SSH_STATE_FIELDS,
     PROFILE_TYPE_MAP,
     ProfileFileError,
-    _retired_type,
     load_profiles,
     pin_motion_refusal,
 )
@@ -56,14 +51,14 @@ FIELDS = {
 RECOGNIZED = {
     "SCENE": (
         frozenset(_SCENE_PARAM_FIELDS)
-        | frozenset(_LEGACY_SCENE_PARAM_KEYS)
+        | frozenset(RENAMED_SCENE_KEYS)
         | frozenset({"dyn_params", "colliders", "fluid_sims"})
     ),
     "MATERIAL": frozenset(_MATERIAL_PARAM_FIELDS) | frozenset({"pins"}),
     "PIN": frozenset({"operations"}),
     "CONNECTION": (
         frozenset(_SSH_STATE_FIELDS)
-        | frozenset(_RETIRED_PROFILE_KEYS)
+        | frozenset(RETIRED_KEYS)
         | frozenset({"type"})
     ),
 }
@@ -100,14 +95,13 @@ def assigned_values(kind: str, entry: dict) -> list[tuple[str, str, object]]:
     fields = FIELDS[kind]
     assigned = []
     for key, value in entry.items():
-        if kind == "SCENE" and key in _LEGACY_SCENE_PARAM_KEYS:
-            current = _LEGACY_SCENE_PARAM_KEYS[key]
+        if kind == "SCENE" and key in RENAMED_SCENE_KEYS:
+            current = RENAMED_SCENE_KEYS[key]
             if current not in entry:
                 assigned.append((key, fields[current], value))
             continue
-        if kind == "CONNECTION" and key in _RETIRED_PROFILE_KEYS:
-            prop_name = _RETIRED_PROFILE_KEYS[key].get(
-                sys.platform, _RETIRED_PROFILE_KEY_DEFAULT[key])
+        if kind == "CONNECTION" and key in RETIRED_KEYS:
+            prop_name = retired_key_target(key)
             if prop_name not in entry:
                 assigned.append((key, prop_name, value))
             continue
@@ -325,7 +319,7 @@ def entry_refusal(kind: str, name: str, absolute: str, entry, owner, group,
             return " ".join(refusals) + " Nothing was written."
     if kind == "CONNECTION":
         type_str = entry.get("type", "")
-        if PROFILE_TYPE_MAP.get(type_str) is None and _retired_type(type_str) is None:
+        if PROFILE_TYPE_MAP.get(type_str) is None and retired_type(type_str) is None:
             return (
                 "The entry names no server type this addon knows, so no "
                 "connection setting was written. Its 'type' key has to be one of "

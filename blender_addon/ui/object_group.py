@@ -243,8 +243,13 @@ class ObjectGroup(PropertyGroup):
     # [node] group.objects
     # [feature] prop:ObjectGroup.assigned_objects
     assigned_objects: CollectionProperty(type=AssignedObject, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.assigned_objects_index
-    assigned_objects_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore  # Selected item in assigned objects list
+    assigned_objects_index: IntProperty(
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore  # Selected item in assigned objects list
     # [feature] prop:ObjectGroup.index
     index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore  # Display index for UI
     # [feature] prop:ObjectGroup.uuid
@@ -258,10 +263,20 @@ class ObjectGroup(PropertyGroup):
     # [node] material
     # [feature] prop:ObjectGroup.material_maps
     material_maps: CollectionProperty(type=MaterialMapItem, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.material_maps_index
-    material_maps_index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
+    material_maps_index: IntProperty(
+        name="Selected Material Map",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options={"HIDDEN"},
+    )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.pin_vertex_groups_index
-    pin_vertex_groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    pin_vertex_groups_index: IntProperty(
+        name="Selected Pin",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
+    )  # pyright: ignore
 
     @dynamic_enum_items
     def _get_velocity_object_items(self, context):
@@ -1183,7 +1198,7 @@ class ObjectGroup(PropertyGroup):
         # Explicit numbers: FLAT and FROM_GEOMETRY were saved as 0 and 1 when
         # this list auto-numbered, so they keep those numbers.
         # FROM_REFERENCE replaced the retired `bend_rest_from_reference`
-        # checkbox (`core.migrate_renames.migrate_bend_rest_reference` carries
+        # checkbox (`core.compat.scene_renames.migrate_bend_rest_reference` carries
         # a saved checkbox onto it).
         items=[
             ("FLAT", "Flat / Straight",
@@ -1285,9 +1300,12 @@ class ObjectGroup(PropertyGroup):
     allow_self_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.allow_self_intersection_objects_index
     allow_self_intersection_objects_index: IntProperty(
-        default=-1, options=NOT_ANIMATABLE
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # [node] material.allow_inter_object_intersection
     # [feature] prop:ObjectGroup.allow_inter_object_intersection
@@ -1323,9 +1341,12 @@ class ObjectGroup(PropertyGroup):
     allow_inter_object_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.allow_inter_object_intersection_objects_index
     allow_inter_object_intersection_objects_index: IntProperty(
-        default=-1, options=NOT_ANIMATABLE
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # The narrower sibling of the allowance above: it covers only a pair whose
     # two objects are assigned to DIFFERENT groups, so the objects of one
@@ -1367,9 +1388,12 @@ class ObjectGroup(PropertyGroup):
     allow_inter_group_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.allow_inter_group_intersection_objects_index
     allow_inter_group_intersection_objects_index: IntProperty(
-        default=-1, options=NOT_ANIMATABLE
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Not a pair rule but a starting-state one: the pairs this group's objects
     # START the simulation intersecting with are exempted from contact for the
@@ -1412,9 +1436,12 @@ class ObjectGroup(PropertyGroup):
     allow_existing_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [node] none: which row of the list is picked
     # [feature] prop:ObjectGroup.allow_existing_intersection_objects_index
     allow_existing_intersection_objects_index: IntProperty(
-        default=-1, options=NOT_ANIMATABLE
+        name="Selected Object",
+        description="The row picked in the list. Click a row to pick it",
+        default=-1, options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Allow Rest Proximity: a checkbox and the DISTANCE it ships while on. The
     # pairs of elements that share no vertex and start closer than the
@@ -1677,7 +1704,7 @@ class ObjectGroup(PropertyGroup):
     show_pin: BoolProperty(
         name="Pins",
         default=OBJECT_GROUP_DEFAULTS["show_pin"],
-        description="Toggle visibility of pinned vertex group",
+        description="Show or hide the pins, or a Static group's Transform section",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # [node] none: which box is open

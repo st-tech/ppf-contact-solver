@@ -31,6 +31,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .numpy_mesh_utils import unique_pairs
+
 # A rest triangle thinner than this (smallest over largest singular value) has no
 # size to go back to.
 _THIN = 0.01
@@ -239,7 +241,7 @@ class _Cloth:
         self.measure(self.tri)
         # Edges, the border of the cloth and the middle of the neighbors.
         pair = np.sort(np.concatenate([self.tri[:, [0, 1]], self.tri[:, [1, 2]], self.tri[:, [2, 0]]]), axis=1)
-        self.edges, used = np.unique(pair, axis=0, return_counts=True)
+        self.edges, used = unique_pairs(pair, return_counts=True)
         self.edge = float(np.mean(np.linalg.norm(
             self.rest[self.edges[:, 0]] - self.rest[self.edges[:, 1]], axis=1)))
         self.border = np.zeros(n, bool)
@@ -697,7 +699,7 @@ class _Layers:
         t = np.flatnonzero(held[cloth.owner])
         ring = np.concatenate([cloth.tri[t][:, [0, 1, 2]], cloth.tri[t][:, [1, 2, 0]], cloth.tri[t][:, [2, 0, 1]]])
         t = np.tile(t, 3)
-        _, index, count = np.unique(np.sort(ring[:, :2], axis=1), axis=0, return_inverse=True, return_counts=True)
+        _, index, count = unique_pairs(np.sort(ring[:, :2], axis=1), return_inverse=True, return_counts=True)
         rim = count[index.ravel()] == 1
         self.rims, self.unread = (np.zeros(unread.shape), ring[rim], t[rim]), unread
         i, t, _, high = _over(cloth, p, reach, self.outer)
@@ -898,12 +900,11 @@ def surface_ways(points, tri):
     np.add.at(corner, tri.ravel(), (angle[:, :, None] * face[:, None, :]).reshape(-1, 3))
     # The edge across from each corner.
     ends = np.sort(np.stack([np.roll(tri, -1, axis=1), np.roll(tri, 1, axis=1)], axis=2).reshape(-1, 2), axis=1)
-    _, edge = np.unique(ends, axis=0, return_inverse=True)
+    ends, edge = unique_pairs(ends, return_inverse=True)
     edge = edge.reshape(-1, 3)
     side = np.zeros((edge.max(initial=-1) + 1, 3))
     np.add.at(side, edge.ravel(), np.repeat(face, 3, axis=0))
     free = np.bincount(edge.ravel()) == 1
-    ends = np.unique(ends, axis=0)
     rim = np.zeros(len(points), bool)
     rim[ends[free].ravel()] = True
 

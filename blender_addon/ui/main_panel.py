@@ -7,8 +7,8 @@
 # operator registration.  Extracted from ui/client.py.
 
 import os
+import re
 import sys
-import textwrap
 from dataclasses import dataclass
 
 import bpy  # pyright: ignore
@@ -17,6 +17,7 @@ from ..i18n.text import english, iface_, shown
 
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
+from ..core.client import holds_foreign_upload
 from ..core.protocol import STATUS_READY, STATUS_RESUMABLE
 from ..core.status import crash_cause_summary
 from ..core.derived import (
@@ -40,6 +41,7 @@ from ..core.utils import (
 )
 
 from .dynamics.utils import unregister_classes
+from .dynamics.force_field_status import draw_hint, draw_wrapped
 from .connection_ops import (
     REMOTE_OT_Abort,
     REMOTE_OT_CancelConnect,
@@ -115,11 +117,6 @@ from .geometry_cleanup_ops import (
 # entry instead of accumulating a dict key per distinct port hit.
 _PROBE_TTL_S = 1.5
 
-# Character budget for the crash detail row. A panel label renders one line
-# and Blender clips whatever does not fit without marking the cut, so the
-# ellipsis has to be added here for the reader to know the line continues in
-# the Console.
-_CRASH_DETAIL_CHARS = 96
 _probe_cache: tuple[int, float, bool] | None = None
 
 
@@ -152,11 +149,25 @@ def remote_frame_to_blender(value, *, grouped=False, start=REMOTE_FRAME_OFFSET) 
     return f"{n:,}" if grouped else str(n)
 
 
+def displayed_progress(message: str, state) -> str:
+    """The server's progress line with its two solver frame indices shown as
+    the Blender frames they play at, like every other frame number here: a
+    solve of 200 frames ends at "frame 200/200", not the server's "199/199"."""
+    def blender(match):
+        start = resolve_start_frame(state)
+        done, last = (remote_frame_to_blender(n, start=start) for n in match.group(2, 3))
+        return f"{match.group(1)}{done}/{last}"
+
+    return re.sub(r"(, frame )(\d+)/(\d+)", blender, message or "")
+
+
 def displayed_statistics(response, state) -> tuple[str, dict] | None:
     """The Realtime or Average Statistics box: its title and rows, or None
     when the panel draws none. The solver's frame index is shown as the
     Blender frame it plays at, from the starting frame, like Last Saved."""
     simulating = is_simulating(response)
+    if not simulating and holds_foreign_upload(state):
+        return None
     summary = response.get("summary" if simulating else "average_summary", {})
     if not simulating and not summary:
         return None
@@ -186,6 +197,15 @@ def ran_to_its_end(response) -> bool:
     return total.isdecimal() and int(response.get("frame", 0)) + 1 >= int(total)
 
 
+def run_finished(com) -> bool:
+    """Whether the server's idle state is that of a run which solved its last
+    frame with the parameters it holds now. The protocol calls that "Ready to Run" (or "Resumable" after a
+    resume), which reads as if nothing had run yet."""
+    return (com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE)
+            and not com.start_unanswered and not com.params_changed_since_run()
+            and ran_to_its_end(com.response))
+
+
 def easing_line(response) -> tuple[str, str] | None:
     """The panel's line about Ease In, ``(icon, text)``: a count while the run
     goes on, a warning once it has solved its last frame with triangles still
@@ -202,6 +222,8 @@ def easing_line(response) -> tuple[str, str] | None:
 
 def displayed_scene_info(response, state) -> dict:
     """The Scene Info box's rows, its frame numbers as Blender frames."""
+    if not is_simulating(response) and holds_foreign_upload(state):
+        return {}
     scene_info = dict(response.get("scene_info", {}))
     # Remap remote frame indices to Blender frames (0-based to 1-based)
     if "Total Frames" in scene_info:
@@ -245,16 +267,13 @@ def _draw_error_lines(layout, error: str) -> None:
     """Draw a connection error across as many label rows as it needs.
 
     A single label renders one line and Blender clips the overflow without
-    marking the cut, which is the same limit ``_CRASH_DETAIL_CHARS`` exists
-    for. A connection refusal is not a summary with a fuller report behind it
-    though: it IS the whole report, and the part that gets clipped is the part
-    that says what to do (which folder to pick, which flag to add). So it is
-    wrapped rather than truncated, and the icon goes on the first row so the
-    block reads as one error.
+    marking the cut. A connection refusal is not a summary with a fuller report
+    behind it: it IS the whole report, and the part that gets clipped is the
+    part that says what to do (which folder to pick, which flag to add). So it
+    is wrapped to the sidebar's width rather than truncated, and the icon goes
+    on the first row so the block reads as one error.
     """
-    lines = textwrap.wrap(error, width=_CRASH_DETAIL_CHARS) or [error]
-    for i, line in enumerate(lines):
-        layout.label(text=line, icon="ERROR" if i == 0 else "BLANK1")
+    draw_wrapped(layout, bpy.context, " ".join(error.split()), icon="ERROR")
 
 
 def _crash_detail_line(server_error: str, crash_kind: str) -> str:
@@ -265,18 +284,31 @@ def _crash_detail_line(server_error: str, crash_kind: str) -> str:
     colon is left here. When the report has no detail (an empty ``detail``
     field), the split yields nothing and no second row is drawn.
 
-    The line is truncated to a panel-width budget, because a label renders one
-    line and Blender clips the overflow with no indication that it did. The
-    Console keeps the untruncated report.
+    The whole detail is returned: the panel wraps it, and what failed is often
+    at its end. The Console keeps the whole report.
     """
     first_line = server_error.split("\n", 1)[0]
     summary = crash_cause_summary(crash_kind)
     prefix = f"{summary}: "
     detail = first_line[len(prefix):] if first_line.startswith(prefix) else first_line
-    detail = detail.strip()
-    if len(detail) > _CRASH_DETAIL_CHARS:
-        detail = detail[: _CRASH_DETAIL_CHARS - 1].rstrip() + "…"
-    return detail
+    return detail.strip()
+
+
+def _draw_crash(layout, context, server_error: str, crash_kind: str) -> None:
+    """The localized cause of a crash and the report's one-line detail, each
+    wrapped: a single label is clipped where it says what happened."""
+    draw_wrapped(
+        layout, context,
+        iface_("Solver failed: {cause}").format(
+            cause=iface_(crash_cause_summary(crash_kind))
+        ),
+        icon="ERROR",
+    )
+    detail = _crash_detail_line(server_error, crash_kind)
+    if detail:
+        # Drawn untranslated: it is machine data (a CUDA error name, a
+        # signal name, a file and line), not prose.
+        draw_wrapped(layout, context, detail, icon="BLANK1")
 
 
 def _draw_path_warning(layout, path, *, windows: bool,
@@ -335,6 +367,20 @@ def _draw_native_gpu_backend(layout, props, root, builds) -> None:
         )
 
 
+def _draw_device_buttons(layout, props, have) -> None:
+    """The GPU/CPU selector, each button enabled for itself.
+
+    Never one `enabled` for the whole row: see `native_device_button_open`.
+    """
+    from ..core.connection import DEVICE_CPU, DEVICE_GPU, native_device_button_open
+
+    row = layout.row(align=True)
+    for device in (DEVICE_GPU, DEVICE_CPU):
+        cell = row.row(align=True)
+        cell.enabled = native_device_button_open(have, props.native_device, device)
+        cell.prop_enum(props, "native_device", device)
+
+
 def _draw_native_device(layout, props, root, resolver, builds=None) -> None:
     """Draw the GPU/CPU selector for a local native backend, ALWAYS.
 
@@ -350,18 +396,11 @@ def _draw_native_device(layout, props, root, resolver, builds=None) -> None:
     the reverse is the common case: an ordinary GPU checkout has no CPU build
     until someone asks for one.
     """
-    from ..core.connection import DEVICE_CPU, DEVICE_GPU, native_device_choice_open, trim_root
+    from ..core.connection import DEVICE_CPU, DEVICE_GPU, trim_root
 
     root = trim_root(resolve_local_path(root or ""))
     have = {device: bool(resolver(root, device)) for device in (DEVICE_GPU, DEVICE_CPU)}
-    row = layout.row(align=True)
-    # Only a root that holds BOTH gives the artist a choice to make; with one,
-    # the property cannot be moved onto something that is not there. It stays
-    # open while the selection names the ABSENT build, because the property
-    # defaults to GPU and a folder holding only the CPU build would otherwise
-    # lock it on a device Connect can only refuse.
-    row.enabled = native_device_choice_open(have, props.native_device)
-    row.prop(props, "native_device", expand=True)
+    _draw_device_buttons(layout, props, have)
     if builds is not None and props.native_device == DEVICE_GPU:
         _draw_native_gpu_backend(layout, props, root, builds)
     if not any(have.values()):
@@ -380,16 +419,17 @@ def _draw_native_device(layout, props, root, resolver, builds=None) -> None:
         # cleaned tree, replaces the GPU build they still want.
         layout.label(text=iface_("CPU build not found. To add one:"), icon="INFO")
         # [feature] hint:_draw_native_device.cargo_target_dir_target_cpu_cargo
-        layout.label(
-            text="CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu"
-        )
+        draw_hint(
+            layout, bpy.context,
+            iface_("CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu"))
     elif not have[DEVICE_GPU]:
         if props.native_device == DEVICE_GPU:
             # The selection names the absent build, which is where a CPU-only
             # folder starts; the selector above is open for exactly this, so
             # the line says what to pick.
-            layout.label(
-                text=iface_("GPU build not found under this root. Choose CPU to run the CPU build."),
+            draw_wrapped(
+                layout, bpy.context,
+                iface_("GPU build not found under this root. Choose CPU to run the CPU build."),
                 icon="ERROR",
             )
         else:
@@ -464,10 +504,8 @@ def _draw_connection_advanced(layout, state, props) -> None:
         return
     if ping_outlasts_idle_stop(idle, props.ping_interval):
         # [feature] hint:_draw_connection_advanced.ping_interval_must_be_shorter_than
-        box.label(
-            text="Ping Interval must be shorter than the idle time",
-            icon="ERROR",
-        )
+        draw_hint(
+            box, bpy.context, iface_("Ping Interval must be shorter than the idle time"), icon="ERROR", depth=1)
 
 
 def _draw_remote_device(layout, props) -> None:
@@ -497,7 +535,6 @@ def _draw_remote_device(layout, props) -> None:
     from ..core.connection import (
         DEVICE_CPU,
         DEVICE_GPU,
-        native_device_choice_open,
         remote_server_binary,
     )
 
@@ -537,9 +574,7 @@ def _draw_remote_device(layout, props) -> None:
         device: bool(remote_server_binary(root, listing, device))
         for device in (DEVICE_GPU, DEVICE_CPU)
     }
-    row = col.row(align=True)
-    row.enabled = native_device_choice_open(have, props.native_device)
-    row.prop(props, "native_device", expand=True)
+    _draw_device_buttons(col, props, have)
 
     if props.native_device == DEVICE_GPU:
         _draw_remote_gpu_backend(col, props, root, listing)
@@ -552,8 +587,9 @@ def _draw_remote_device(layout, props) -> None:
         return
     if not have[props.native_device]:
         other = DEVICE_CPU if props.native_device == DEVICE_GPU else DEVICE_GPU
-        col.label(
-            text=iface_("The solver host has no {device} build here; it has {other}").format(
+        draw_wrapped(
+            col, bpy.context,
+            iface_("The solver host has no {device} build here; it has {other}").format(
                 device=props.native_device, other=other
             ),
             icon="ERROR",
@@ -842,14 +878,18 @@ def _draw_long_path_warning(layout, path, project_name) -> bool:
     projected = windows_path_too_long(resolve_local_path(path), project_name)
     if projected is None:
         return False
-    layout.label(
-        text=iface_("Path too long: cache files reach {chars} chars (Windows limit {limit})").format(
+    draw_wrapped(
+        layout, bpy.context,
+        iface_("Path too long: cache files reach {chars} chars (Windows limit {limit})").format(
             chars=projected, limit=WINDOWS_MAX_PATH
         ),
         icon="ERROR",
     )
+    # Two labels: one sentence is cut in the middle at the sidebar's width.
     # [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or
-    layout.label(text="Use a shorter solver path, or enable Windows long paths")
+    layout.label(text="Use a shorter solver path, or")
+    # [feature] hint:_draw_long_path_warning.enable_windows_long_paths
+    layout.label(text="enable Windows long paths")
     return True
 
 
@@ -1099,8 +1139,9 @@ class MAIN_PT_RemotePanel(Panel):
                 and connected_to
                 and connected_to != state.project_name.strip()
             ):
-                box.label(
-                    text=iface_(
+                draw_wrapped(
+                    box, context,
+                    iface_(
                         "Still on project '{name}': the next Transfer or Run switches"
                     ).format(name=connected_to),
                     icon="INFO",
@@ -1133,23 +1174,35 @@ class MAIN_PT_RemotePanel(Panel):
                 row.label(text="Fill entries and click \"Connect\"", icon="INFO")
             elif com.is_connected() and not com.is_server_running() and not com.is_server_launching():
                 row = box.row()
-                row.label(text="Click \"Start Server on Remote\"", icon="INFO")
+                row.label(text="Click \"Start Server\"", icon="INFO")
 
         status = com.info.status
         # After a crash the server stays in the failed state but keeps the
         # saved checkpoints, so surface both: "Simulation Failed (Resumable)"
         # rather than a bare "Resumable" (which hides the failure) or a bare
         # "Simulation Failed" (which hides that a resume is still possible).
-        status_text = iface_(status.value)
+        status_text = iface_("Finished" if run_finished(com) else status.value)
         if status == RemoteStatus.SIMULATION_FAILED and len(com.saved_state_frames()) > 0:
             status_text = iface_("{status} (Resumable)").format(status=iface_(status.value))
-        message = com.message or iface_("Status: {status}").format(status=status_text)
+        # A refused build reads as a failed simulation too, though none ran.
+        elif status == RemoteStatus.SIMULATION_FAILED \
+                and com.info.response.get("status") == "NO_BUILD":
+            status_text = iface_("Build Failed")
+        if holds_foreign_upload(state):
+            status_text = iface_("Not Transferred")
+        message = displayed_progress(com.message, get_addon_data(context.scene).state) or iface_(
+            "Status: {status}").format(status=status_text)
         # Between the runs of several passes the solver itself is only ready.
         from ..nodes import passes
         in_passes = passes.running()
         if in_passes and not status.in_progress():
             message = iface_("Refining the mesh" if passes.status()["doing"] == "refine_shells"
                              else "Preparing the next step")
+        from ..core import remote_builds
+
+        foreign_tree = remote_builds.server_warning()
+        if foreign_tree:
+            draw_wrapped(layout, context, foreign_tree, icon="ERROR")
         if com.is_connecting():
             layout.label(text=message, icon=status.icon)
             layout.operator(REMOTE_OT_CancelConnect.bl_idname, text="Cancel", icon="X")
@@ -1233,7 +1286,8 @@ class MAIN_PT_RemotePanel(Panel):
             )
             col = layout.column(align=True)
             col.label(text=text.format(name=busy_project), icon="TIME")
-            col.label(text=iface_("It takes this project when that is done."))
+            draw_wrapped(
+                col, context, iface_("It takes this project when that is done."), depth=1)
 
         server_error = com.server_error
         crash_kind = com.crash_kind
@@ -1243,17 +1297,7 @@ class MAIN_PT_RemotePanel(Panel):
             # truncated line. Draw the localized cause plus the first line of
             # detail here, and leave the full report to the Console, which the
             # same response already logged line by line.
-            layout.label(
-                text=iface_("Solver failed: {cause}").format(
-                    cause=iface_(crash_cause_summary(crash_kind))
-                ),
-                icon="ERROR",
-            )
-            detail = _crash_detail_line(server_error, crash_kind)
-            if detail:
-                # Drawn untranslated: it is machine data (a CUDA error name, a
-                # signal name, a file and line), not prose.
-                layout.label(text=detail)
+            _draw_crash(layout, bpy.context, server_error, crash_kind)
         elif server_error:
             # Any server error can carry supporting lines below its first one
             # (a build failure appends the worker's traceback), and
@@ -1261,7 +1305,9 @@ class MAIN_PT_RemotePanel(Panel):
             # the breaks as glyphs. Show the headline; the Show Console button
             # on the next row opens the full report, one line each.
             headline = server_error.partition("\n")[0]
-            layout.label(text=iface_("Remote: {error}").format(error=headline), icon="ERROR")
+            draw_wrapped(
+                layout, bpy.context,
+                iface_("Remote: {error}").format(error=headline), icon="ERROR")
             if names_exiting_solver(headline, com.exiting_refusal):
                 # The refusal asks for Terminate, which is otherwise drawn
                 # only while a run is simulating: here the run has ended and
@@ -1274,8 +1320,9 @@ class MAIN_PT_RemotePanel(Panel):
         # next answer replaces that error.
         start_refusal = com.start_refusal
         if start_refusal and start_refusal != server_error:
-            layout.label(
-                text=iface_("Start refused: {reason}").format(
+            draw_wrapped(
+                layout, bpy.context,
+                iface_("Start refused: {reason}").format(
                     reason=start_refusal.partition("\n")[0]
                 ),
                 icon="ERROR",
@@ -1288,12 +1335,10 @@ class MAIN_PT_RemotePanel(Panel):
         other_solvers = SOLVER_OT_KillOtherSolvers.count()
         if other_solvers:
             col = layout.column(align=True)
-            col.label(
-                text=iface_("Other solvers running on the server: {count}").format(
+            draw_wrapped(
+                col, context, iface_("Other solvers running on the server: {count}").format(
                     count=other_solvers
-                ),
-                icon="INFO",
-            )
+                ), icon="INFO", depth=1)
             projects = com.other_solver_projects
             if projects:
                 # Project names are the artist's own, drawn as they are.
@@ -1316,7 +1361,8 @@ class MAIN_PT_RemotePanel(Panel):
             col.enabled = bool(SOLVER_OT_OpenSessionFolder.session_path())
             col.operator(SOLVER_OT_OpenSessionFolder.bl_idname, icon="FILE_FOLDER")
             if not col.enabled:
-                col.label(text=iface_("The session folder is not known for this run."))
+                draw_wrapped(
+                    col, context, iface_("The session folder is not known for this run."), depth=1)
 
         # Remote Hardware info (shown when connected)
         hardware = com.response.get("hardware", {})
@@ -1362,7 +1408,9 @@ class MAIN_PT_RemotePanel(Panel):
             layout.operator("solver.encode_cancel", icon="CANCEL", text="Cancel")
 
         if com.info.status.in_progress() or is_running(response):
-            progress_text = com.message or com.info.status.value
+            progress_text = displayed_progress(
+                com.message, get_addon_data(context.scene).state
+            ) or com.info.status.value
             layout.progress(
                 factor=com.info.progress, type="BAR", text=progress_text
             )

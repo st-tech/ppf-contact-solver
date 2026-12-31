@@ -47,7 +47,9 @@ from . import bl_force_field_objects_only
 from . import bl_force_field_check
 from . import bl_force_field_panel
 from . import bl_fluid_nozzle
+from . import bl_nodes_new_tools
 from . import bl_nodes_nozzle
+from . import bl_nodes_nozzle_wiring
 from . import bl_fluid_sim_panel
 from . import bl_fluid_sim_solve
 from . import rig_fluid_sim
@@ -71,12 +73,16 @@ from . import rig_existing_intersection_build
 from . import rig_existing_intersection_run
 from . import bl_existing_intersection
 from . import bl_start_pose_agrees
+from . import bl_start_check_follow_up_work
 from . import bl_check_start_pose_slides_yields
 from . import bl_check_start_pose_yields
 from . import bl_pin_follow_encode_yields
 from . import bl_start_pose_rigid
 from . import bl_start_pose_rod
 from . import bl_start_pose_solid
+from . import bl_capture_ends_in_steps
+from . import bl_capture_walks_yield
+from . import bl_capture_reads_each_frame_once
 from . import bl_capture_without_wait_in_background
 from . import bl_existing_intersection_draws
 from . import rig_rest_proximity
@@ -92,6 +98,7 @@ from . import bl_servers_answer_outside_calls
 from . import bl_probe_sampler_phase_change
 from . import rig_friction_record_overflow
 from . import rig_restitution_rebound
+from . import bl_large_scene_reads
 from . import bl_local_servers_start
 from . import bl_server_stop_is_real
 from . import bl_server_ping_keeps_it_up
@@ -106,6 +113,7 @@ from . import rig_fold_lines
 from . import rig_rest_angle_map
 from . import rig_air_drag
 from . import rig_bend_friction
+from . import rig_compat_frontend
 from . import rig_fold_curvature
 from . import rig_weld_corner
 from . import rig_fold_restart
@@ -138,6 +146,11 @@ from . import bl_material_map_encode_yields
 from . import bl_pin_curve_points_read_once
 from . import bl_fetch_asks_for_frames_once
 from . import bl_fetch_frame_discovery
+from . import bl_fetch_needs_a_target
+from . import bl_new_file_shows_no_old_run
+from . import bl_fetch_refuses_a_copys_upload
+from . import bl_offline_unfetched_frames_warn
+from . import bl_status_notes_wrap
 from . import rig_degenerate_tet_rest_shape
 from . import rig_coincident_contact_pair
 from . import rig_tetgen_volume_cap
@@ -158,6 +171,9 @@ from . import bl_special_character_paths
 from . import bl_remote_paths_quoted
 from . import bl_scene_gravity_checkbox
 from . import bl_scene_unit_scale
+from . import bl_mirrored_shell_outward
+from . import bl_hidden_collider_moves
+from . import bl_collider_carried_motion
 from . import bl_connection_path_relative
 from . import bl_connection_failure_reporting
 from . import bl_connect_cancel_releases
@@ -201,6 +217,7 @@ from . import bl_pin_scale_centroid
 from . import bl_pin_scale_fixed
 from . import bl_pin_scale_max_towards
 from . import bl_pin_torque
+from . import bl_pin_torque_curve_hint
 from . import bl_pin_compose_move_spin
 from . import bl_pin_compose_spin_move
 from . import bl_pin_compose_full
@@ -213,7 +230,9 @@ from . import bl_snap_coincident_message
 from . import bl_feature_markers_live
 from . import bl_list_buttons_follow_poll
 from . import bl_transfer_missing_uuid
+from . import bl_transfer_without_build_yields
 from . import bl_server_type_drops_stale_error
+from . import bl_operation_error_survives_polls
 from . import bl_ui_texts_and_order
 from . import bl_allowance_note_cases
 from . import bl_enum_props_guard
@@ -275,6 +294,7 @@ from . import bl_mcp_resolve_outcomes
 from . import bl_mcp_dyn_schedule_on_timeline
 from . import bl_mcp_panel_warnings_readable
 from . import bl_mcp_shell_only_notes
+from . import bl_mcp_triangle_counts
 from . import bl_mcp_refused_under_button_run
 from . import bl_mcp_export_reports_hidden
 from . import bl_mcp_export_reports_cacheless
@@ -418,6 +438,13 @@ from . import bl_mcp_undo_every_edit_part5
 from . import bl_mcp_undo_every_edit_part6
 from . import bl_mcp_undo_every_edit_part2
 from . import bl_migrate_every_scene
+from . import bl_compat_node_graph
+from . import bl_compat_refused_values
+from . import bl_compat_mirrored_shell
+from . import bl_compat_open_inflation
+from . import bl_compat_releases
+from . import bl_compat_scripts
+from . import bl_compat_surface
 from . import bl_mcp_viewport_vs_panel
 from . import bl_mcp_kept_text_is_english
 from . import bl_mcp_descriptions_state_their_limits
@@ -480,6 +507,8 @@ from . import bl_mcp_force_field_object_named_script
 from . import bl_mcp_panel_readouts
 from . import bl_mcp_statistics_start_frame
 from . import bl_mcp_reads_keep_the_timeline
+from . import bl_mcp_graph_tools_yield
+from . import bl_mcp_tools_scale_with_objects
 from . import bl_mcp_undo
 from . import bl_mcp_transport_faults
 from . import bl_mcp_stream_and_connection_caps
@@ -532,6 +561,7 @@ from . import bl_pin_create_clears_stale_membership
 from . import bl_overlay_invalidation
 from . import bl_overlay_collider_lines
 from . import bl_snap_poll_one_walk
+from . import bl_overlay_rebuilds_what_moved
 from . import bl_overlay_redraw_work
 from . import bl_overlay_large_scene
 from . import bl_group_resets_scale
@@ -556,6 +586,7 @@ from . import bl_open_mainfile_disconnect
 from . import bl_param_dirty
 from . import bl_run_consistency
 from . import bl_drape_ready_to_run
+from . import bl_panel_run_readouts
 from . import bl_elastic_drape
 from . import bl_sand_roundtrip
 from . import bl_angular_spin
@@ -589,6 +620,7 @@ from . import bl_degenerate_tessellation_rejection
 from . import bl_degenerate_tessellation_repair
 from . import bl_mesh_cleaning
 from . import bl_bulk_edits_walk_once
+from . import bl_edit_lookups_once
 from . import bl_stepped_ops_yield
 from . import bl_stepped_ops_yield_part4
 from . import bl_stepped_ops_yield_part3
@@ -654,6 +686,7 @@ from . import bl_grainline
 from . import bl_folds_with_reference
 from . import bl_keep_folds
 from . import bl_rest_shape_pattern
+from . import bl_tailor_dense_reads
 from . import bl_tailor_fasten
 from . import bl_tailor_trim_run
 from . import bl_tailor_seam_layers
@@ -692,23 +725,34 @@ from . import bl_tailor_arrange
 from . import bl_tailor_arrange_cut
 from . import bl_tailor_arrange_worn
 from . import bl_tailor_arrange_steps
+from . import bl_tailor_buttons_yield
+from . import bl_tailor_buttons_yield_part2
+from . import bl_tailor_buttons_yield_part3
+from . import bl_tailor_buttons_yield_part4
 from . import bl_tailor_figure_steps
 from . import bl_tailor_finished_drag
 from . import bl_tailor_finished_look
 from . import bl_tailor_finished_view
 from . import bl_tailor_finished_view_run
+from . import bl_tailor_finished_groups_kept
 from . import bl_tailor_finished_view_remade
+from . import bl_tailor_flatten_yields
 from . import bl_tailor_fold_weld_undo
+from . import bl_tailor_stitches_read_once
 from . import bl_tailor_mode_state
+from . import bl_tailor_mode_yields
 from . import bl_tailor_render_spikes
 from . import bl_tailor_smooth_triangles
 from . import bl_tailor_strip_border
 from . import bl_tailor_two_garments
 from . import bl_tailor_view_without_addon
 from . import bl_tailor_panel
+from . import bl_tailor_look_work
+from . import bl_tailor_many_pieces
 from . import bl_tailor_reads
 from . import bl_tailor_tack_reads
 from . import bl_tailor_idle_edit
+from . import bl_tailor_large_pieces
 from . import bl_weld_stitch
 from . import bl_blender_examples
 from . import bl_blender_examples_part8
@@ -739,6 +783,7 @@ from . import bl_blender_examples_part15
 from . import bl_blender_examples_part14
 from . import bl_blender_examples_part13
 from . import bl_blender_examples_part12
+from . import bl_examples_panel_reads_in_slices
 from . import bl_examples_populate
 from . import bl_examples_populate_part2
 from . import bl_examples_populate_part3
@@ -748,11 +793,16 @@ from . import bl_encode_refusals
 from . import bl_encode_refusal_language
 from . import bl_geometry_bulk_reads
 from . import bl_object_lookups_grow_linearly
+from . import bl_fluid_grid_reads_what_changed
+from . import bl_whole_file_work_is_bounded
+from . import bl_script_calls_grow_linearly
+from . import bl_large_edits_read_in_bulk
 from . import bl_pin_dots_one_product_per_object
 from . import bl_rod_start_pose_no_toggle
 from . import bl_resolve_all_setup_yields
 from . import bl_vertex_group_reads
 from . import bl_encode_pins_linear
+from . import bl_encode_heavy_mesh_slices
 from . import bl_cbor_arrays
 from . import bl_mcp_staged_tools_headless
 from . import bl_mcp_abort_overtakes_own_encode
@@ -772,12 +822,17 @@ from . import bl_mcp_staged_tools_yield_part2
 from . import bl_staged_encode_same_bytes
 from . import bl_staged_encode_yields
 from . import bl_pc2_append_truncates
+from . import bl_manifest_hashes_side_by_side
+from . import bl_many_pinned_objects_work
+from . import bl_many_caches_read_once
 from . import bl_curve_playback_bulk
 from . import bl_curve_cache_appends_read_new_frames
 from . import bl_mcp_timer_follows_calls
 from . import bl_mcp_burst_yields
 from . import bl_fetch_gap_frames_unevaluated
 from . import bl_fetch_all_stays_responsive
+from . import bl_pin_hash_and_fetch_check_sliced
+from . import bl_pin_hash_refresh_matches
 from . import bl_fetch_all_output
 from . import bl_api_force_field
 from . import bl_api_stale_pin_proxy
@@ -812,12 +867,14 @@ from . import bl_console_reports_again_after_a_file_load
 from . import bl_dead_transport_goes_offline
 from . import bl_disk_read_lets_the_solver_replace
 from . import bl_curve_playback_writes_nothing
+from . import bl_curve_work_grows_with_points
 from . import bl_server_reads_damaged_scene_info
 from . import bl_timing_refusals
 from . import bl_fallback_refusals
 from . import bl_precond_multigrid
 from . import bl_animation_and_units
 from . import bl_merge_pair_no_stitch_rejection
+from . import bl_merge_pairs_read_groups_once
 from . import bl_post_snap_toggle
 from . import bl_solid_solid_stitch
 from . import bl_static_stitch
@@ -859,11 +916,14 @@ from . import bl_pdrd_hinge
 from . import bl_pdrd_surface_winding
 from . import bl_contact_gap_unsolvable
 from . import bl_build_refusal_survives_polls
+from . import bl_refusals_name_objects
 from . import bl_resolve_intersections
 from . import bl_resolve_all_intersections
 from . import bl_resolve_all_intersections_held
 from . import bl_resolve_all_intersections_writes
 from . import bl_resolve_all_intersections_interface
+from . import bl_resolve_all_refuses_moved_held_shell
+from . import bl_resolve_all_refuses_changed_lengths
 from . import bl_untangle_progress_polled
 from . import bl_resolve_intersections_threaded_chain
 from . import bl_contact_gap_limit
@@ -956,6 +1016,9 @@ from . import bl_undo_hair_cache_files
 from . import bl_mcp_scene_copy_groups
 from . import bl_mcp_full_copy_no_update
 from . import bl_uuid_original_keeps_its_uuid
+from . import bl_duplicate_member_tint
+from . import bl_add_selected_says_what_it_skips
+from . import bl_removed_pins_are_named
 from . import bl_mcp_recover_rebinds_cache
 from . import bl_deleted_scene_frames
 from . import bl_live_frame_failure_is_reported
@@ -1004,12 +1067,23 @@ from . import bl_mcp_material_maps
 from . import bl_mcp_object_locks
 from . import bl_mcp_zero_direction_pairs
 from . import bl_nodes_action_menu
+from . import bl_nodes_actions_after_render
+from . import bl_nodes_actions_clear_fresh
+from . import bl_nodes_actions_show_warnings
+from . import bl_nodes_actions_command_exit
+from . import bl_nodes_actions_new_scene
+from . import bl_nodes_actions_start_frame
 from . import bl_nodes_action_results
 from . import bl_nodes_actions_guard
 from . import bl_nodes_actions_solve
 from . import bl_nodes_agent
 from . import bl_nodes_apply_fields
 from . import bl_nodes_coverage
+from . import bl_nodes_dynamic_wind
+from . import bl_nodes_hand_work
+from . import bl_sand_faced_warning
+from . import bl_wind_faceless_warning
+from . import bl_inflate_sewn_normals
 from . import bl_nodes_editor
 from . import bl_nodes_examples
 from . import bl_nodes_examples_part2
@@ -1019,22 +1093,43 @@ from . import bl_nodes_force
 from . import bl_nodes_force_solve
 from . import bl_nodes_from_scene
 from . import bl_nodes_from_scene_keeps
+from . import bl_nodes_from_scene_unheld
+from . import bl_nodes_built_selection
+from . import bl_nodes_connection_port
+from . import bl_nodes_fluid_cells
 from . import bl_nodes_hidden
+from . import bl_nodes_i18n
+from . import bl_nodes_scene_revert
 from . import bl_nodes_workflow
 from . import bl_nodes_graph_tools
 from . import bl_nodes_mcp_edits
+from . import bl_nodes_held_names
+from . import bl_nodes_input_values
+from . import bl_nodes_object_lists
 from . import bl_nodes_names
 from . import bl_nodes_maps
 from . import bl_nodes_lookups
+from . import bl_nodes_large_graph
+from . import bl_nodes_tooltip_writes
+from . import bl_nodes_pin_lookups
+from . import bl_nodes_repeated_failure
 from . import bl_nodes_sliced
 from . import bl_nodes_pin_follow
 from . import bl_nodes_pins
+from . import bl_nodes_from_scene_status
 from . import bl_nodes_material
+from . import bl_nodes_material_reroute
+from . import bl_nodes_muted_output
+from . import bl_nodes_status_redraw
+from . import bl_nodes_stitch_line_redraw
+from . import bl_nodes_weight_map
+from . import bl_nodes_tooltips
 from . import bl_nodes_widgets
 from . import bl_nodes_scene_layout
 from . import bl_nodes_undo
 from . import bl_nodes_scene_stale
 from . import bl_nodes_refusals
+from . import bl_nodes_round_trip
 from . import bl_nodes_run_state
 from . import bl_nodes_tailoring
 from . import bl_nodes_tailor_edits
@@ -1044,6 +1139,7 @@ from . import bl_mcp_real_solve_bakes_part2
 from . import bl_mcp_real_solve_jobs
 from . import bl_mcp_bake_across_first_save
 from . import bl_shared_mesh_across_group_types
+from . import bl_shared_mesh_own_shape
 from . import bl_mcp_prompts
 from . import bl_mcp_resources
 from . import bl_mcp_scene_inspection
@@ -1053,6 +1149,7 @@ from . import bl_mcp_trim_refusals
 from . import bl_mcp_pin_and_line_names
 from . import bl_mcp_seam_edits
 from . import bl_mcp_tailor_presses
+from . import bl_mcp_refused_presses
 from . import bl_mcp_statistics
 from . import bl_mcp_bake_refuses_misfit_cache
 from . import bl_mcp_bake_single_frame_pose
@@ -1161,6 +1258,8 @@ from . import bl_abort_resolves
 # (scene_has_solver_cache) that reflects cache presence on every redraw.
 from . import bl_clear_anim_poll
 from . import bl_rod_loose_vertices
+from . import bl_rod_edge_mesh_visible
+from . import bl_repair_dialog_nothing_listed
 from . import bl_clear_keeps_mesh_animation
 from . import bl_orphan_curve_playback
 from . import bl_deform_clear_spares_other_sessions
@@ -1226,6 +1325,8 @@ REGISTRY = {
     "bl_force_field_panel": bl_force_field_panel,
     "bl_fluid_nozzle": bl_fluid_nozzle,
     "bl_nodes_nozzle": bl_nodes_nozzle,
+    "bl_nodes_nozzle_wiring": bl_nodes_nozzle_wiring,
+    "bl_nodes_new_tools": bl_nodes_new_tools,
     "bl_fluid_sim_panel": bl_fluid_sim_panel,
     "bl_fluid_sim_solve": bl_fluid_sim_solve,
     "rig_fluid_sim": rig_fluid_sim,
@@ -1256,12 +1357,16 @@ REGISTRY = {
     "rig_existing_intersection_run": rig_existing_intersection_run,
     "bl_existing_intersection": bl_existing_intersection,
     "bl_start_pose_agrees": bl_start_pose_agrees,
+    "bl_start_check_follow_up_work": bl_start_check_follow_up_work,
     "bl_check_start_pose_slides_yields": bl_check_start_pose_slides_yields,
     "bl_check_start_pose_yields": bl_check_start_pose_yields,
     "bl_pin_follow_encode_yields": bl_pin_follow_encode_yields,
     "bl_start_pose_rigid": bl_start_pose_rigid,
     "bl_start_pose_rod": bl_start_pose_rod,
     "bl_start_pose_solid": bl_start_pose_solid,
+    "bl_capture_ends_in_steps": bl_capture_ends_in_steps,
+    "bl_capture_walks_yield": bl_capture_walks_yield,
+    "bl_capture_reads_each_frame_once": bl_capture_reads_each_frame_once,
     "bl_capture_without_wait_in_background": bl_capture_without_wait_in_background,
     "bl_existing_intersection_draws": bl_existing_intersection_draws,
     "rig_rest_proximity": rig_rest_proximity,
@@ -1277,6 +1382,7 @@ REGISTRY = {
     "bl_probe_sampler_phase_change": bl_probe_sampler_phase_change,
     "rig_friction_record_overflow": rig_friction_record_overflow,
     "rig_restitution_rebound": rig_restitution_rebound,
+    "bl_large_scene_reads": bl_large_scene_reads,
     "bl_local_servers_start": bl_local_servers_start,
 
     # The solver's build-time rest-shape gate: a near-collinear shell face is
@@ -1307,6 +1413,7 @@ REGISTRY = {
     "rig_rest_angle_map": rig_rest_angle_map,
     "rig_air_drag": rig_air_drag,
     "rig_bend_friction": rig_bend_friction,
+    "rig_compat_frontend": rig_compat_frontend,
     "rig_fold_curvature": rig_fold_curvature,
     "rig_weld_corner": rig_weld_corner,
     "rig_fold_restart": rig_fold_restart,
@@ -1345,6 +1452,11 @@ REGISTRY = {
     "bl_pin_curve_points_read_once": bl_pin_curve_points_read_once,
     "bl_fetch_asks_for_frames_once": bl_fetch_asks_for_frames_once,
     "bl_fetch_frame_discovery": bl_fetch_frame_discovery,
+    "bl_fetch_needs_a_target": bl_fetch_needs_a_target,
+    "bl_new_file_shows_no_old_run": bl_new_file_shows_no_old_run,
+    "bl_fetch_refuses_a_copys_upload": bl_fetch_refuses_a_copys_upload,
+    "bl_offline_unfetched_frames_warn": bl_offline_unfetched_frames_warn,
+    "bl_status_notes_wrap": bl_status_notes_wrap,
     "rig_degenerate_tet_rest_shape": rig_degenerate_tet_rest_shape,
     "rig_coincident_contact_pair": rig_coincident_contact_pair,
     "rig_tetgen_volume_cap": rig_tetgen_volume_cap,
@@ -1400,6 +1512,9 @@ REGISTRY = {
     "bl_scene_gravity_checkbox": bl_scene_gravity_checkbox,
     # Take Unit Scale from Scene uses the scene's Unit Scale as World Scaling.
     "bl_scene_unit_scale": bl_scene_unit_scale,
+    "bl_mirrored_shell_outward": bl_mirrored_shell_outward,
+    "bl_hidden_collider_moves": bl_hidden_collider_moves,
+    "bl_collider_carried_motion": bl_collider_carried_motion,
     "bl_connection_path_relative": bl_connection_path_relative,
     "bl_remote_device_select": bl_remote_device_select,
     "bl_connection_failure_reporting": bl_connection_failure_reporting,
@@ -1451,6 +1566,7 @@ REGISTRY = {
     "bl_pin_scale_fixed": bl_pin_scale_fixed,
     "bl_pin_scale_max_towards": bl_pin_scale_max_towards,
     "bl_pin_torque": bl_pin_torque,
+    "bl_pin_torque_curve_hint": bl_pin_torque_curve_hint,
     "bl_pin_compose_move_spin": bl_pin_compose_move_spin,
     "bl_pin_compose_spin_move": bl_pin_compose_spin_move,
     "bl_pin_compose_full": bl_pin_compose_full,
@@ -1463,8 +1579,11 @@ REGISTRY = {
     "bl_feature_markers_live": bl_feature_markers_live,
     "bl_list_buttons_follow_poll": bl_list_buttons_follow_poll,
     "bl_transfer_missing_uuid": bl_transfer_missing_uuid,
+    "bl_transfer_without_build_yields": bl_transfer_without_build_yields,
     "bl_server_type_drops_stale_error": bl_server_type_drops_stale_error,
+    "bl_operation_error_survives_polls": bl_operation_error_survives_polls,
     "bl_ui_texts_and_order": bl_ui_texts_and_order,
+    "bl_panel_run_readouts": bl_panel_run_readouts,
     "bl_allowance_note_cases": bl_allowance_note_cases,
     "bl_enum_props_guard": bl_enum_props_guard,
     "bl_i18n_no_leaks": bl_i18n_no_leaks,
@@ -1518,6 +1637,7 @@ REGISTRY = {
     "bl_connection_settings_lock_while_connecting": bl_connection_settings_lock_while_connecting,
     "bl_mcp_panel_warnings_readable": bl_mcp_panel_warnings_readable,
     "bl_mcp_shell_only_notes": bl_mcp_shell_only_notes,
+    "bl_mcp_triangle_counts": bl_mcp_triangle_counts,
     "bl_mcp_refused_under_button_run": bl_mcp_refused_under_button_run,
     "bl_mcp_export_reports_hidden": bl_mcp_export_reports_hidden,
     "bl_mcp_export_reports_cacheless": bl_mcp_export_reports_cacheless,
@@ -1668,6 +1788,13 @@ REGISTRY = {
     "bl_mcp_undo_every_edit_part6": bl_mcp_undo_every_edit_part6,
     "bl_mcp_undo_every_edit_part2": bl_mcp_undo_every_edit_part2,
     "bl_migrate_every_scene": bl_migrate_every_scene,
+    "bl_compat_node_graph": bl_compat_node_graph,
+    "bl_compat_refused_values": bl_compat_refused_values,
+    "bl_compat_mirrored_shell": bl_compat_mirrored_shell,
+    "bl_compat_open_inflation": bl_compat_open_inflation,
+    "bl_compat_releases": bl_compat_releases,
+    "bl_compat_scripts": bl_compat_scripts,
+    "bl_compat_surface": bl_compat_surface,
     "bl_mcp_viewport_vs_panel": bl_mcp_viewport_vs_panel,
     "bl_mcp_kept_text_is_english": bl_mcp_kept_text_is_english,
     "bl_mcp_descriptions_state_their_limits": bl_mcp_descriptions_state_their_limits,
@@ -1730,6 +1857,8 @@ REGISTRY = {
     "bl_mcp_panel_readouts": bl_mcp_panel_readouts,
     "bl_mcp_statistics_start_frame": bl_mcp_statistics_start_frame,
     "bl_mcp_reads_keep_the_timeline": bl_mcp_reads_keep_the_timeline,
+    "bl_mcp_graph_tools_yield": bl_mcp_graph_tools_yield,
+    "bl_mcp_tools_scale_with_objects": bl_mcp_tools_scale_with_objects,
     "bl_mcp_undo": bl_mcp_undo,
     "bl_mcp_transport_faults": bl_mcp_transport_faults,
     "bl_mcp_stream_and_connection_caps": bl_mcp_stream_and_connection_caps,
@@ -1778,6 +1907,7 @@ REGISTRY = {
 
     # UI / state-machine integration
     "bl_overlay_invalidation": bl_overlay_invalidation,
+    "bl_overlay_rebuilds_what_moved": bl_overlay_rebuilds_what_moved,
     "bl_overlay_redraw_work": bl_overlay_redraw_work,
     "bl_overlay_collider_lines": bl_overlay_collider_lines,
     "bl_snap_poll_one_walk": bl_snap_poll_one_walk,
@@ -1840,6 +1970,7 @@ REGISTRY = {
         bl_degenerate_tessellation_repair,
     "bl_mesh_cleaning": bl_mesh_cleaning,
     "bl_bulk_edits_walk_once": bl_bulk_edits_walk_once,
+    "bl_edit_lookups_once": bl_edit_lookups_once,
     "bl_stepped_ops_yield": bl_stepped_ops_yield,
     "bl_stepped_ops_yield_part4": bl_stepped_ops_yield_part4,
     "bl_stepped_ops_yield_part3": bl_stepped_ops_yield_part3,
@@ -1913,6 +2044,7 @@ REGISTRY = {
     "bl_folds_with_reference": bl_folds_with_reference,
     "bl_keep_folds": bl_keep_folds,
     "bl_rest_shape_pattern": bl_rest_shape_pattern,
+    "bl_tailor_dense_reads": bl_tailor_dense_reads,
     "bl_tailor_fasten": bl_tailor_fasten,
     "bl_tailor_trim_run": bl_tailor_trim_run,
     "bl_tailor_seam_layers": bl_tailor_seam_layers,
@@ -1951,28 +2083,40 @@ REGISTRY = {
     "bl_tailor_arrange_cut": bl_tailor_arrange_cut,
     "bl_tailor_arrange_worn": bl_tailor_arrange_worn,
     "bl_tailor_arrange_steps": bl_tailor_arrange_steps,
+    "bl_tailor_buttons_yield": bl_tailor_buttons_yield,
+    "bl_tailor_buttons_yield_part2": bl_tailor_buttons_yield_part2,
+    "bl_tailor_buttons_yield_part3": bl_tailor_buttons_yield_part3,
+    "bl_tailor_buttons_yield_part4": bl_tailor_buttons_yield_part4,
     "bl_tailor_figure_steps": bl_tailor_figure_steps,
     "bl_tailor_finished_drag": bl_tailor_finished_drag,
     "bl_tailor_finished_look": bl_tailor_finished_look,
     "bl_tailor_finished_view": bl_tailor_finished_view,
     "bl_tailor_finished_view_run": bl_tailor_finished_view_run,
+    "bl_tailor_flatten_yields": bl_tailor_flatten_yields,
+    "bl_tailor_stitches_read_once": bl_tailor_stitches_read_once,
+    "bl_tailor_finished_groups_kept": bl_tailor_finished_groups_kept,
     "bl_tailor_finished_view_remade": bl_tailor_finished_view_remade,
     "bl_tailor_fold_weld_undo": bl_tailor_fold_weld_undo,
     "bl_tailor_mode_state": bl_tailor_mode_state,
+    "bl_tailor_mode_yields": bl_tailor_mode_yields,
     "bl_tailor_render_spikes": bl_tailor_render_spikes,
     "bl_tailor_smooth_triangles": bl_tailor_smooth_triangles,
     "bl_tailor_strip_border": bl_tailor_strip_border,
     "bl_tailor_two_garments": bl_tailor_two_garments,
     "bl_tailor_view_without_addon": bl_tailor_view_without_addon,
     "bl_tailor_panel": bl_tailor_panel,
+    "bl_tailor_look_work": bl_tailor_look_work,
+    "bl_tailor_many_pieces": bl_tailor_many_pieces,
     "bl_tailor_reads": bl_tailor_reads,
     "bl_tailor_tack_reads": bl_tailor_tack_reads,
     "bl_tailor_idle_edit": bl_tailor_idle_edit,
+    "bl_tailor_large_pieces": bl_tailor_large_pieces,
     "bl_mcp_seam_refusals": bl_mcp_seam_refusals,
     "bl_mcp_trim_refusals": bl_mcp_trim_refusals,
     "bl_mcp_pin_and_line_names": bl_mcp_pin_and_line_names,
     "bl_mcp_seam_edits": bl_mcp_seam_edits,
     "bl_mcp_tailor_presses": bl_mcp_tailor_presses,
+    "bl_mcp_refused_presses": bl_mcp_refused_presses,
     "bl_weld_stitch": bl_weld_stitch,
     "bl_blender_examples": bl_blender_examples,
     "bl_blender_examples_part8": bl_blender_examples_part8,
@@ -2003,6 +2147,7 @@ REGISTRY = {
     "bl_blender_examples_part14": bl_blender_examples_part14,
     "bl_blender_examples_part13": bl_blender_examples_part13,
     "bl_blender_examples_part12": bl_blender_examples_part12,
+    "bl_examples_panel_reads_in_slices": bl_examples_panel_reads_in_slices,
     "bl_examples_populate": bl_examples_populate,
     "bl_examples_populate_part2": bl_examples_populate_part2,
     "bl_examples_populate_part3": bl_examples_populate_part3,
@@ -2012,11 +2157,16 @@ REGISTRY = {
     "bl_encode_refusal_language": bl_encode_refusal_language,
     "bl_geometry_bulk_reads": bl_geometry_bulk_reads,
     "bl_object_lookups_grow_linearly": bl_object_lookups_grow_linearly,
+    "bl_fluid_grid_reads_what_changed": bl_fluid_grid_reads_what_changed,
+    "bl_whole_file_work_is_bounded": bl_whole_file_work_is_bounded,
+    "bl_script_calls_grow_linearly": bl_script_calls_grow_linearly,
+    "bl_large_edits_read_in_bulk": bl_large_edits_read_in_bulk,
     "bl_pin_dots_one_product_per_object": bl_pin_dots_one_product_per_object,
     "bl_rod_start_pose_no_toggle": bl_rod_start_pose_no_toggle,
     "bl_resolve_all_setup_yields": bl_resolve_all_setup_yields,
     "bl_vertex_group_reads": bl_vertex_group_reads,
     "bl_encode_pins_linear": bl_encode_pins_linear,
+    "bl_encode_heavy_mesh_slices": bl_encode_heavy_mesh_slices,
     "bl_cbor_arrays": bl_cbor_arrays,
     "bl_mcp_staged_tools_headless": bl_mcp_staged_tools_headless,
     "bl_mcp_abort_overtakes_own_encode": bl_mcp_abort_overtakes_own_encode,
@@ -2036,12 +2186,17 @@ REGISTRY = {
     "bl_staged_encode_same_bytes": bl_staged_encode_same_bytes,
     "bl_staged_encode_yields": bl_staged_encode_yields,
     "bl_pc2_append_truncates": bl_pc2_append_truncates,
+    "bl_manifest_hashes_side_by_side": bl_manifest_hashes_side_by_side,
+    "bl_many_pinned_objects_work": bl_many_pinned_objects_work,
+    "bl_many_caches_read_once": bl_many_caches_read_once,
     "bl_curve_playback_bulk": bl_curve_playback_bulk,
     "bl_curve_cache_appends_read_new_frames": bl_curve_cache_appends_read_new_frames,
     "bl_mcp_timer_follows_calls": bl_mcp_timer_follows_calls,
     "bl_mcp_burst_yields": bl_mcp_burst_yields,
     "bl_fetch_gap_frames_unevaluated": bl_fetch_gap_frames_unevaluated,
     "bl_fetch_all_stays_responsive": bl_fetch_all_stays_responsive,
+    "bl_pin_hash_and_fetch_check_sliced": bl_pin_hash_and_fetch_check_sliced,
+    "bl_pin_hash_refresh_matches": bl_pin_hash_refresh_matches,
     "bl_fetch_all_output": bl_fetch_all_output,
     "bl_api_force_field": bl_api_force_field,
     "bl_api_stale_pin_proxy": bl_api_stale_pin_proxy,
@@ -2076,12 +2231,14 @@ REGISTRY = {
     "bl_dead_transport_goes_offline": bl_dead_transport_goes_offline,
     "bl_disk_read_lets_the_solver_replace": bl_disk_read_lets_the_solver_replace,
     "bl_curve_playback_writes_nothing": bl_curve_playback_writes_nothing,
+    "bl_curve_work_grows_with_points": bl_curve_work_grows_with_points,
     "bl_server_reads_damaged_scene_info": bl_server_reads_damaged_scene_info,
     "bl_timing_refusals": bl_timing_refusals,
     "bl_fallback_refusals": bl_fallback_refusals,
     "bl_precond_multigrid": bl_precond_multigrid,
     "bl_animation_and_units": bl_animation_and_units,
     "bl_merge_pair_no_stitch_rejection": bl_merge_pair_no_stitch_rejection,
+    "bl_merge_pairs_read_groups_once": bl_merge_pairs_read_groups_once,
     "bl_post_snap_toggle": bl_post_snap_toggle,
     "bl_solid_solid_stitch": bl_solid_solid_stitch,
     "bl_static_stitch": bl_static_stitch,
@@ -2126,6 +2283,8 @@ REGISTRY = {
     # A refused Transfer still reads as failed after more status queries
     # and after the ping, and its refusal is in the Console once.
     "bl_build_refusal_survives_polls": bl_build_refusal_survives_polls,
+    # A refused Transfer or Run names the objects at fault.
+    "bl_refusals_name_objects": bl_refusals_name_objects,
     # Resolve Intersections pushes overlapping SOLID and PDRD objects apart
     # as rigid bodies, so Transfer accepts a scene it refused.
     "bl_resolve_intersections": bl_resolve_intersections,
@@ -2136,6 +2295,8 @@ REGISTRY = {
     "bl_resolve_all_intersections_held": bl_resolve_all_intersections_held,
     "bl_resolve_all_intersections_writes": bl_resolve_all_intersections_writes,
     "bl_resolve_all_intersections_interface": bl_resolve_all_intersections_interface,
+    "bl_resolve_all_refuses_moved_held_shell": bl_resolve_all_refuses_moved_held_shell,
+    "bl_resolve_all_refuses_changed_lengths": bl_resolve_all_refuses_changed_lengths,
     # Its child process finishes while Blender reads the progress file in a
     # loop: on Windows a replace onto a file being read is refused (#159).
     "bl_untangle_progress_polled": bl_untangle_progress_polled,
@@ -2242,6 +2403,9 @@ REGISTRY = {
     "bl_mcp_scene_copy_groups": bl_mcp_scene_copy_groups,
     "bl_mcp_full_copy_no_update": bl_mcp_full_copy_no_update,
     "bl_uuid_original_keeps_its_uuid": bl_uuid_original_keeps_its_uuid,
+    "bl_duplicate_member_tint": bl_duplicate_member_tint,
+    "bl_add_selected_says_what_it_skips": bl_add_selected_says_what_it_skips,
+    "bl_removed_pins_are_named": bl_removed_pins_are_named,
     "bl_mcp_recover_rebinds_cache": bl_mcp_recover_rebinds_cache,
     "bl_deleted_scene_frames": bl_deleted_scene_frames,
     "bl_live_frame_failure_is_reported": bl_live_frame_failure_is_reported,
@@ -2290,12 +2454,23 @@ REGISTRY = {
     "bl_mcp_object_locks": bl_mcp_object_locks,
     "bl_mcp_zero_direction_pairs": bl_mcp_zero_direction_pairs,
     "bl_nodes_action_menu": bl_nodes_action_menu,
+    "bl_nodes_actions_after_render": bl_nodes_actions_after_render,
+    "bl_nodes_actions_clear_fresh": bl_nodes_actions_clear_fresh,
+    "bl_nodes_actions_show_warnings": bl_nodes_actions_show_warnings,
+    "bl_nodes_actions_command_exit": bl_nodes_actions_command_exit,
+    "bl_nodes_actions_new_scene": bl_nodes_actions_new_scene,
+    "bl_nodes_actions_start_frame": bl_nodes_actions_start_frame,
     "bl_nodes_action_results": bl_nodes_action_results,
     "bl_nodes_actions_guard": bl_nodes_actions_guard,
     "bl_nodes_actions_solve": bl_nodes_actions_solve,
     "bl_nodes_agent": bl_nodes_agent,
     "bl_nodes_apply_fields": bl_nodes_apply_fields,
     "bl_nodes_coverage": bl_nodes_coverage,
+    "bl_nodes_dynamic_wind": bl_nodes_dynamic_wind,
+    "bl_nodes_hand_work": bl_nodes_hand_work,
+    "bl_sand_faced_warning": bl_sand_faced_warning,
+    "bl_wind_faceless_warning": bl_wind_faceless_warning,
+    "bl_inflate_sewn_normals": bl_inflate_sewn_normals,
     "bl_nodes_editor": bl_nodes_editor,
     "bl_nodes_examples": bl_nodes_examples,
     "bl_nodes_examples_part2": bl_nodes_examples_part2,
@@ -2305,17 +2480,38 @@ REGISTRY = {
     "bl_nodes_force_solve": bl_nodes_force_solve,
     "bl_nodes_from_scene": bl_nodes_from_scene,
     "bl_nodes_from_scene_keeps": bl_nodes_from_scene_keeps,
+    "bl_nodes_from_scene_unheld": bl_nodes_from_scene_unheld,
+    "bl_nodes_built_selection": bl_nodes_built_selection,
+    "bl_nodes_connection_port": bl_nodes_connection_port,
+    "bl_nodes_fluid_cells": bl_nodes_fluid_cells,
     "bl_nodes_hidden": bl_nodes_hidden,
+    "bl_nodes_i18n": bl_nodes_i18n,
+    "bl_nodes_scene_revert": bl_nodes_scene_revert,
     "bl_nodes_workflow": bl_nodes_workflow,
     "bl_nodes_graph_tools": bl_nodes_graph_tools,
     "bl_nodes_mcp_edits": bl_nodes_mcp_edits,
+    "bl_nodes_held_names": bl_nodes_held_names,
+    "bl_nodes_input_values": bl_nodes_input_values,
+    "bl_nodes_object_lists": bl_nodes_object_lists,
     "bl_nodes_names": bl_nodes_names,
+    "bl_nodes_round_trip": bl_nodes_round_trip,
     "bl_nodes_maps": bl_nodes_maps,
     "bl_nodes_lookups": bl_nodes_lookups,
+    "bl_nodes_large_graph": bl_nodes_large_graph,
+    "bl_nodes_tooltip_writes": bl_nodes_tooltip_writes,
+    "bl_nodes_pin_lookups": bl_nodes_pin_lookups,
+    "bl_nodes_repeated_failure": bl_nodes_repeated_failure,
     "bl_nodes_sliced": bl_nodes_sliced,
     "bl_nodes_pin_follow": bl_nodes_pin_follow,
     "bl_nodes_pins": bl_nodes_pins,
+    "bl_nodes_from_scene_status": bl_nodes_from_scene_status,
     "bl_nodes_material": bl_nodes_material,
+    "bl_nodes_material_reroute": bl_nodes_material_reroute,
+    "bl_nodes_muted_output": bl_nodes_muted_output,
+    "bl_nodes_status_redraw": bl_nodes_status_redraw,
+    "bl_nodes_stitch_line_redraw": bl_nodes_stitch_line_redraw,
+    "bl_nodes_weight_map": bl_nodes_weight_map,
+    "bl_nodes_tooltips": bl_nodes_tooltips,
     "bl_nodes_widgets": bl_nodes_widgets,
     "bl_nodes_scene_layout": bl_nodes_scene_layout,
     "bl_nodes_undo": bl_nodes_undo,
@@ -2330,6 +2526,7 @@ REGISTRY = {
     "bl_mcp_real_solve_jobs": bl_mcp_real_solve_jobs,
     "bl_mcp_bake_across_first_save": bl_mcp_bake_across_first_save,
     "bl_shared_mesh_across_group_types": bl_shared_mesh_across_group_types,
+    "bl_shared_mesh_own_shape": bl_shared_mesh_own_shape,
     "bl_mcp_prompts": bl_mcp_prompts,
     "bl_mcp_resources": bl_mcp_resources,
     "bl_mcp_scene_inspection": bl_mcp_scene_inspection,
@@ -2455,6 +2652,8 @@ REGISTRY = {
     # Clear-Local-Animation stateless enable signal.
     "bl_clear_anim_poll": bl_clear_anim_poll,
     "bl_rod_loose_vertices": bl_rod_loose_vertices,
+    "bl_rod_edge_mesh_visible": bl_rod_edge_mesh_visible,
+    "bl_repair_dialog_nothing_listed": bl_repair_dialog_nothing_listed,
     "bl_clear_keeps_mesh_animation": bl_clear_keeps_mesh_animation,
     "bl_orphan_curve_playback": bl_orphan_curve_playback,
     "bl_deform_clear_spares_other_sessions": bl_deform_clear_spares_other_sessions,

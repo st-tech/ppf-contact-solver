@@ -44,7 +44,7 @@ def _refuse_frames_past_the_timeline(
 ) -> None:
     """Refuse a frame range whose last frame Blender's timeline cannot hold.
 
-    The timeline follows the simulation by setting the scene's end frame to
+    The timeline follows the simulation by raising the scene's end frame to
     the last simulated frame, and Blender stores the nearest frame it has for
     one past its last, so the solve would run on frames the timeline does not
     show while the settings looked accepted. Judged on the range the call

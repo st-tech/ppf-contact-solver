@@ -244,3 +244,12 @@ def test_a_setting_changed_reads_the_coarse_frame_once(monkeypatch):
         assert gone() is None
     finally:
         gc.enable()
+
+
+def test_the_cells_merged_for_a_coarser_drawing_are_their_mean_to_the_bit():
+    rng = np.random.default_rng(3)
+    v = (rng.normal(size=(40, 3, 8, 8, 8)) * np.exp(3 * rng.normal(size=(40, 3, 8, 8, 8)))
+         ).astype(np.float32)
+    expected = v.reshape(40, 3, 4, 2, 4, 2, 4, 2).mean(axis=(3, 5, 7))
+    got = ff._halved(v)
+    assert got.dtype == np.float32 and np.array_equal(got, expected)

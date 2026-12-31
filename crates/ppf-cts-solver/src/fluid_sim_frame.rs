@@ -86,6 +86,7 @@ pub fn write(path: &Path, sims: &[SimFrame]) -> Result<(), String> {
 }
 
 /// Read the file at `path`, refusing anything [`write`] would not have made.
+#[cfg(test)]
 pub fn read(path: &Path) -> Result<Vec<SimFrame>, String> {
     let bytes = ppf_cts_disk::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
@@ -256,12 +257,14 @@ fn header(sim: &SimFrame, offset: usize, out: &mut Vec<u8>) -> Result<(), String
 }
 
 /// The next `N` bytes of `at`, which its caller has checked to hold them.
+#[cfg(test)]
 fn take<const N: usize>(at: &mut &[u8]) -> [u8; N] {
     let (head, tail) = at.split_at(N);
     *at = tail;
     head.try_into().unwrap()
 }
 
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> Result<Vec<SimFrame>, String> {
     if bytes.len() < FILE_HEADER {
         return Err(format!("{} bytes is too short for a fluid frame", bytes.len()));

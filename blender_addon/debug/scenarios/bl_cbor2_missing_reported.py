@@ -242,9 +242,10 @@ try:
            guard_src.count("Cbor2NotInstalledError") >= 2 and all(callers.values()),
            {"occurrences": guard_src.count("Cbor2NotInstalledError"), "callers": callers})
 
-    debug_src = inspect.getsource(debug_ops.DEBUG_OT_TransferWithoutBuild.execute)
+    debug_op = debug_ops.DEBUG_OT_TransferWithoutBuild
     record("debug_transfer_catches_the_typed_error",
-           "Cbor2NotInstalledError" in debug_src, {})
+           all("Cbor2NotInstalledError" in inspect.getsource(stage) for stage in
+               (debug_op._stage_encode_geometry, debug_op._stage_encode_params)), {})
 
     # The generic staged-encode fallback must record the failure on the
     # connection too, so an unclassified encode error is visible in the panel.

@@ -118,7 +118,7 @@ try:
     group = next(groups.iterate_active_object_groups(scene))
     undone = leftovers()
     mcp_check(result, "E_again_and_removed",
-              again == [1, True, ["Sew", "Smooth", "Even Seams"], 13] and hidden == ["A", "B", "C", "Loose", "Patch"]
+              again == [1, True, ["Sew", "Smooth", "Even Seams"], 13 + 4] and hidden == ["A", "B", "C", "Loose", "Patch"]
               and gone == before and made == 1 and undone == before,
               {"again": again, "hidden": hidden, "gone": gone, "before": before, "made": made, "undone": undone})
 
@@ -299,7 +299,9 @@ try:
     seams.add_seam(scene, p, col_p(14), q, col_q(0), name="pq")
     ops.add_finished_view(scene)
     view = ops.finished_view(scene)
-    hold = next(n for n in view.modifiers["Sew"].node_group.nodes
+    join = next(n.node_tree for n in view.modifiers["Sew"].node_group.nodes
+                if n.type == "GROUP" and n.node_tree.name.startswith("Finished View Join"))
+    hold = next(n for n in join.nodes
                 if n.type == "MATH" and n.operation == "MULTIPLY"
                 and abs(n.inputs[1].default_value - ops._HOLD["SUBSURF"][0]) < 1e-6).inputs[1]
     smooth, _ = shape("Smooth")

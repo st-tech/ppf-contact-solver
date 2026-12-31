@@ -5,6 +5,7 @@
 import bpy  # pyright: ignore
 
 from ...core.linked_data import linked_key_removal_refusal
+from ...core.selected_row import name_key
 from ...i18n.text import iface_
 from ...models.groups import get_addon_data
 from ..state import ObjectGroup
@@ -65,18 +66,23 @@ def assigned_resolver():
     Make one per loop: it does not follow objects added, removed or renamed
     afterwards.
     """
-    from ...core.uuid_registry import get_object_uuid, resolve_assigned
+    from ...core.uuid_registry import get_object_uuid, index_memo, resolve_assigned
 
     by_uuid = None
+
+    def read():
+        found = {}
+        for obj in bpy.data.objects:
+            uid = get_object_uuid(obj)
+            if uid:
+                found[uid] = None if uid in found else obj
+        return found
 
     def resolve(assigned):
         nonlocal by_uuid
         if by_uuid is None:
-            by_uuid = {}
-            for obj in bpy.data.objects:
-                uid = get_object_uuid(obj)
-                if uid:
-                    by_uuid[uid] = None if uid in by_uuid else obj
+            # The loops of one draw (a group's own, an overlay's) share a walk.
+            by_uuid = index_memo("the only object of each UUID", read)
         obj = by_uuid.get(assigned.uuid)
         if obj is not None and obj.name == assigned.name:
             return obj
@@ -91,12 +97,16 @@ def get_assigned_by_selection_uuid(group: ObjectGroup, selection_attr: str):
     Used by the Velocity/Collision-Window sub-panels which store the active
     object as a UUID string on the group rather than as a positional index.
     Returns None if nothing is selected or the uuid is stale.
+
+    The choice is read as the dropdown reads it (``kept_by_name`` over the
+    group's included objects: a choice never made is the first of them), from
+    what it stores. Read as a property it lists every object of the group with
+    its name, once for each button of each group a redraw polls.
     """
-    sel_uuid = getattr(group, selection_attr, "") or ""
-    if not sel_uuid or sel_uuid == "NONE":
-        return None
+    chosen = group.get(name_key(selection_attr))
     for assigned in group.assigned_objects:
-        if assigned.uuid == sel_uuid:
+        uuid = assigned.uuid
+        if uuid and (not chosen or uuid == chosen) and assigned.included:
             return assigned
     return None
 

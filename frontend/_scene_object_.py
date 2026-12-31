@@ -22,6 +22,7 @@ import numpy as np
 from . import _rust  # type: ignore[attr-defined]
 
 from ._asset_ import AssetManager
+from ._compat_ import ObjectParamHolder
 from ._param_ import ParamHolder, object_param
 from ._scene_ import EnumColor, _stitch_rest_rows
 from ._scene_pin_ import PinHolder
@@ -98,7 +99,7 @@ class Object:
         # in radians and this object's own vertex order, or None. Set by
         # `tilt`, which only a Cosserat rod accepts.
         self._cosserat_tilt = None
-        self._param = ParamHolder(object_param(self.obj_type))
+        self._param = ObjectParamHolder(object_param(self.obj_type))
         # Per-key animated material values, one entry per keyframe in the
         # scene's shared `param_anim_times`. Empty for an object whose
         # materials are constant, which is every object unless the caller

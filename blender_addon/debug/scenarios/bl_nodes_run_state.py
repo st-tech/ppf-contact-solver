@@ -21,7 +21,7 @@
 #   K. a_map_of_a_deleted_graph_is_taken_off.
 #   L. between_two_steps_nothing_else_takes_the_solver: a button or a tool is
 #      refused while a run waits, and accepted once it is stopped. Captures,
-#      Resolve and mesh edits are among them.
+#      Resolve, mesh edits and Apply (button, tool, Auto Apply) are among them.
 #   M. a_call_not_at_work_lets_nothing_in: a step's call still queued, or
 #      answered and not collected, refuses as between two steps.
 #
@@ -260,17 +260,24 @@ try:
                 transfer.scene_job_refusal(), str(tool("bake_all_animation").get("message")),
                 transfer.capture_start_refusal("STATIC"), transfer.capture_start_refusal("PIN"),
                 transfer.capture_clear_refusal(), resolve.resolve_start_refusal(),
-                cleaning.mesh_edit_refusal()]
+                cleaning.mesh_edit_refusal(), str(tool("apply_node_graph", name="Two").get("message"))]
 
+    def button():
+        with bpy.context.temp_override(window=window, area=area, region=region, space_data=area.spaces.active):
+            return bpy.ops.ppf_nodes.apply.poll()
+
+    area.spaces.active.node_tree = tree_mod.find_tree("Two")
     actions.start(tree_mod.find_tree("Waiting"))
     drive(8)
     held = reasons()
+    held_button, held_auto = button(), editor._auto_apply_now()
     actions.stop()
     after = reasons()
     taken = "actions of a node graph are running"
     record("L_between_two_steps_nothing_else_takes_the_solver",
-           all(taken in r for r in held) and not any(taken in r for r in after),
-           {"held": held, "after": after})
+           all(taken in r for r in held) and not any(taken in r for r in after)
+           and not held_button and button() and held_auto == editor._AUTO_DELAY_S,
+           {"held": held, "after": after, "button": held_button, "auto": held_auto})
 
     passes = mod("nodes.passes")
     actions.start(chain("Queued", ["set_current_frame"]), actions.Plan(

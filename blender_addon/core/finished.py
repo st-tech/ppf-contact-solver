@@ -42,8 +42,15 @@ def connected(pairs, names) -> list:
     found = set(names) & set(every)
     if not found:
         return every
-    for _ in every:         # a chain of pieces is never longer than this
-        found.update(name for pair in pairs if not found.isdisjoint(pair) for name in pair)
+    beside = {name: [] for name in every}
+    for a, b in pairs:
+        beside[a].append(b)
+        beside[b].append(a)
+    reached = list(found)
+    while reached:
+        new = [name for name in beside[reached.pop()] if name not in found]
+        found.update(new)
+        reached += new
     return [name for name in every if name in found]
 
 
@@ -190,7 +197,9 @@ def seam_numbers(points, runs) -> dict:
             for point in points[name][run].tolist():
                 at[point] = number if at.get(point, number) == number else 0
     at[0] = 0
-    return {name: np.array([at.get(p, 0) for p in ids.tolist()], dtype=np.int32) for name, ids in points.items()}
+    number = np.zeros(1 + max([*at, *(int(ids.max(initial=0)) for ids in points.values())]), dtype=np.int32)
+    number[list(at)] = list(at.values())
+    return {name: number[ids] for name, ids in points.items()}
 
 
 def seam_ends(points, runs) -> dict:
@@ -256,23 +265,40 @@ def _to_lines(flat, islands, edges, cap=FAR):
         way = b - a
         size = np.maximum((way * way).sum(axis=1), 1e-30)
         middle, half = 0.5 * (a + b), 0.5 * np.sqrt((way * way).sum(axis=1))
-        cells = (_cells(flat[mine]) if len(a) > _FEW else (slice(None),)) if len(mine) else ()
+        # A row for each axis from here on: numpy is many times faster along
+        # long rows than over the two or three numbers of one point.
+        places, a, way, middle = flat.T, a.T, way.T, middle.T
+        cells = (_cells(flat[mine]) if len(size) > _FEW else (slice(None),)) if len(mine) else ()
         for cell in cells:
             some = mine[cell]
-            points = flat[some]
-            low, high = points.min(axis=0), points.max(axis=0)
+            points = places[:, some]
+            low, high = points.min(axis=1), points.max(axis=1)
             reach = 0.5 * np.linalg.norm(high - low)
-            apart = np.linalg.norm(middle - 0.5 * (low + high), axis=1)
+            apart = _length(middle - (0.5 * (low + high))[:, None])
             # No point of the cell is farther from its nearest edge than this.
             within = min((apart.min() + reach) * (1.0 + 1e-6) + 1e-12, cap)
             near = np.flatnonzero(apart - half - reach <= within)
             if not len(near):
                 continue
-            for few in np.array_split(some, len(some) * len(near) // 1_000_000 + 1):
-                off = flat[few][:, None] - a[near]
-                t = np.clip((off * way[near]).sum(axis=2) / size[near], 0.0, 1.0)
-                best[few] = np.minimum(best[few], np.linalg.norm(off - t[..., None] * way[near], axis=2).min(axis=1))
+            from_, along, long = a[:, near], way[:, near], size[near]
+            parts = len(some) * len(near) // 1_000_000 + 1
+            for few in np.array_split(some, parts) if parts > 1 else (some,):
+                off = [p[few][:, None] - q for p, q in zip(places, from_)]
+                t = np.clip(_dot(off, along) / long, 0.0, 1.0)
+                best[few] = np.minimum(best[few], _length([o - t * w for o, w in zip(off, along)]).min(axis=1))
     return best
+
+
+def _dot(left, right):
+    """The dot products of vectors given as one array for each axis."""
+    total = left[0] * right[0]
+    for a, b in zip(left[1:], right[1:]):
+        total += a * b
+    return total
+
+
+def _length(axes):
+    return np.sqrt(_dot(axes, axes))
 
 
 def _joined(edges, count) -> np.ndarray:
@@ -295,8 +321,10 @@ def along_edges(flat, tri, islands, edges, painted, value, reach=6.0) -> np.ndar
     the one it covers the longest run of, so a buttonhole or an eyelet in it is
     not its edge. Where it ends at no steady distance within *reach* mean edges,
     *value* stays."""
+    from .numpy_mesh_utils import unique_pairs
+
     flat, on = np.asarray(flat, dtype=np.float64), np.asarray(painted) > 0.5
-    sides = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1), axis=0)
+    sides = unique_pairs(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1))
     ends = sides[on[sides[:, 0]] != on[sides[:, 1]]]
     if not len(ends) or not len(edges):
         return value
@@ -338,40 +366,44 @@ def along_edges(flat, tri, islands, edges, painted, value, reach=6.0) -> np.ndar
     return out
 
 
-def turned(flat, islands, edges, wide, layers) -> tuple:
+def turned(flat, islands, edges, wide, layers, to_lines=None) -> tuple:
     """What the turned edges *edges* (vertex pairs) make of each point of *flat*:
     how far it is from the nearest, and the width and the layers of that one, and
     to which side the cloth is turned there: 1 to the inside, -1 where the piece
     is turned over. *wide* and *layers* are theirs, edge by edge, the layers below
     zero where it is turned over. Where a run turned to one side goes on to the other,
-    as at the break of a lapel, the side changes evenly over ``CHANGES`` of cloth."""
+    as at the break of a lapel, the side changes evenly over ``CHANGES`` of cloth.
+    *to_lines*: what stands in for :func:`_to_lines`, as one that keeps what it measured."""
+    to_lines = to_lines or _to_lines
     far, width, count = np.full(len(flat), FAR), np.zeros(len(flat)), np.ones(len(flat))
     kinds = np.round(np.stack([wide, layers], axis=1), 6)
     for kind in np.unique(kinds, axis=0):
-        off = _to_lines(np.asarray(flat, dtype=np.float64), islands, edges[(kinds == kind).all(axis=1)])
+        off = to_lines(np.asarray(flat, dtype=np.float64), islands, edges[(kinds == kind).all(axis=1)])
         nearer = off < far
         far[nearer], width[nearer], count[nearer] = off[nearer], kind[0], kind[1]
     side, over = np.where(count < 0.0, -1.0, 1.0), layers < 0.0
     runs = [_joined(edges[kind], len(flat)) for kind in (over, ~over)]
     for v in np.intersect1d(edges[over], edges[~over]).tolist():
         # How much nearer the one run is than the other tells how far along it is.
-        to_over, to_in = (_to_lines(np.asarray(flat, dtype=np.float64), islands, edges[kind & (run[edges[:, 0]] == run[v])])
+        to_over, to_in = (to_lines(np.asarray(flat, dtype=np.float64), islands, edges[kind & (run[edges[:, 0]] == run[v])])
                           for kind, run in ((over, runs[0]), (~over, runs[1])))
         here = np.minimum(to_over, to_in) <= far + 1e-9
         side[here] = np.clip(2.0 * (to_over - to_in)[here] / CHANGES, -1.0, 1.0)
     return far, width, np.abs(count), side
 
 
-def strips(flat, islands, edges, wide, layers) -> tuple:
+def strips(flat, islands, edges, wide, layers, to_lines=None) -> tuple:
     """How deep each point of *flat* lies in a strip of more layers of cloth, and how
     many that strip has. A strip is *wide* along its *edges* (vertex pairs): turned
     edges, or seams with an allowance. The depth is below zero outside, down to
     -``FAR``, and the layers are still those of the nearest strip there: between two
-    points both change evenly, so the border is a line, whatever the cells are."""
+    points both change evenly, so the border is a line, whatever the cells are.
+    *to_lines* as for :func:`turned`."""
+    to_lines = to_lines or _to_lines
     depth, count = np.full(len(flat), -FAR), np.ones(len(flat))
     kinds = np.round(np.stack([wide, np.abs(layers)], axis=1), 6)
     for kind in np.unique(kinds, axis=0):
-        here = kind[0] - _to_lines(np.asarray(flat, dtype=np.float64), islands, edges[(kinds == kind).all(axis=1)])
+        here = kind[0] - to_lines(np.asarray(flat, dtype=np.float64), islands, edges[(kinds == kind).all(axis=1)])
         deeper = here > depth
         depth[deeper], count[deeper] = here[deeper], kind[1]
     return depth, count

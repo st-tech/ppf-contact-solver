@@ -27,6 +27,11 @@
 #      while the dialog was open); the row chosen from the old list is not
 #      resumed.
 #
+#   E. last_frame_warned: the only checkpoint is the last frame. Both Resume
+#      operators resume it as they always did (a script or node graph that
+#      resumes a finished run keeps working), after a warning that names
+#      Frame Count; the earlier rows of a longer list carry no warning.
+#
 # The OK is driven as Blender drives it: the poll, then execute. No server, no
 # solver: the real reducer and facade with a stub backend; the scene's
 # encodings are stood in by tokens so a change is one assignment.
@@ -128,6 +133,9 @@ try:
     enc_params = imp(".core.encoder.params")
     orig = (enc_mesh.compute_data_hash, enc_params.compute_param_hash,
             ui_solver.compute_data_hash, ui_solver.compute_param_hash)
+    # A scene that can resume has sent the upload the server names.
+    saved_record = state.mesh_hash_json
+    state.set_mesh_hash({"sent": True})
     try:
         runner._backend = _Stub()
         com.resume = fake_resume
@@ -179,6 +187,31 @@ try:
             "details": {"invoked": invoked, "confirmed": confirmed,
                         "resumed": resumed[:]},
         }
+        def run_plain():
+            try:
+                return sorted(bpy.ops.solver.resume())
+            except RuntimeError as exc:
+                return ["RuntimeError: " + str(exc).strip()]
+
+        saved_count = state.frame_count
+        state.frame_count = 10
+        SAVED[:] = [9]
+        connect()
+        invoked = run_op("INVOKE_DEFAULT")
+        confirmed = run_op("EXEC_DEFAULT")
+        connect()
+        plain = run_plain()
+        with_dialog = ui_solver.past_last_frame_warning(bpy.context, 9)
+        earlier = ui_solver.past_last_frame_warning(bpy.context, 3)
+        result["checks"]["E_last_frame_warned"] = {
+            "ok": invoked == confirmed == plain == ["RUNNING_MODAL"]
+            and resumed == [None]
+            and "Frame Count" in with_dialog and earlier == "",
+            "details": {"invoked": invoked, "confirmed": confirmed,
+                        "plain": plain, "resumed": resumed[:],
+                        "warning": with_dialog, "earlier": earlier},
+        }
+        state.frame_count = saved_count
     finally:
         (enc_mesh.compute_data_hash, enc_params.compute_param_hash,
          ui_solver.compute_data_hash, ui_solver.compute_param_hash) = orig
@@ -193,6 +226,7 @@ try:
         runner._response_cache.clear()
         engine.reset()
         state.project_name = saved_field
+        state.mesh_hash_json = saved_record
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

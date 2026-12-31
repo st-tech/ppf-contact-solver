@@ -26,6 +26,8 @@ NO_STEP = {
     "flow.save_pictures": "writes files; the frame it moves is put back",
     "solver.check_start_pose":
         "writes the last report and the viewport marks, module values outside the file",
+    "object.stitch_line_cut": "Draw Stitch Line, which presses it, records the step when the run has ended",
+    "ppf.tool_steps": "the tool it runs for records its own step when the run has ended",
     "ppf_nodes.check": "writes the list of changes the panel shows, a module dict",
     "ppf_nodes.copy_results": "writes the clipboard, which is outside the file",
     "ppf_nodes.show_node": "selects a node and scrolls to it, as a click does; nothing of the setup changes",
@@ -35,7 +37,6 @@ NO_STEP = {
         "records the chosen GPU by the index and UUID the probed device now "
         "has, the same choice; the server it starts is outside the file",
     "debug.data_receive": "writes the debug results, a module dict",
-    "debug.transfer_without_build": "clears the animation buffer in memory",
     "debug.delete_log": "deletes the log file on disk",
     "debug.git_pull_local": "a process and its output, outside the file",
     "debug.render_animation": "the render job's module state",
@@ -49,8 +50,6 @@ NO_STEP = {
     "scene.select_statistics_object":
         "which object the statistics panel shows, a selection",
     "examples.refresh": "the example browser, on the window manager",
-    "object.tailor_mode":
-        "a modal mode: each write pushes its own named step with ed.undo_push",
     "solver.resume_from":
         "fills the dialog's list of the server's checkpoints before it opens",
 }

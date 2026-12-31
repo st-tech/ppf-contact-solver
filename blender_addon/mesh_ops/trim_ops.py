@@ -191,8 +191,7 @@ def _near_places(scene, piece, points) -> list:
     """The place on the pattern of *piece* nearest to each of the world
     *points*."""
     cloth = tack_ops._Piece(scene, piece)
-    uv = fasten_ops._triangles(scene, piece)[0]
-    world = seam_ops._world_array(scene, piece)
+    uv, world = cloth.uv, cloth.world
     tree = BVHTree.FromPolygons(world.tolist(), cloth.tri.tolist())
     places = []
     for point in points:
@@ -228,6 +227,7 @@ def _leave_group(scene, obj) -> None:
         solver.get_group(group.uuid).remove(obj.name)
 
 
+@fasten_ops.reads_once()        # of the cloth; the trimming alone is changed
 def start(scene, obj, piece=None, at=None, *, grams=None, material=None, tacks=4, points=None, also=None,
           strength=None, gap=None, thread=None, lift=None, turn=None, inside=None, keep_place=False) -> dict:
     """Make *obj*, fastened to *piece* or fastened now, take part in the
@@ -440,6 +440,12 @@ def _sew(scene, obj, holds, density, *, strength, gap, **record) -> dict:
 def _loose_edges(obj) -> bool:
     used = {key for face in obj.data.polygons for key in face.edge_keys}
     return any(edge.key not in used for edge in obj.data.edges)
+
+
+def fastened_before(obj):
+    """The piece :func:`stop` fastens the simulated *obj* to again, or None."""
+    record = held(obj)
+    return get_object_by_uuid(record["holds"][0][0]) if record["settings"] is not None else None
 
 
 def _refasten(scene, obj, record, resew=False) -> dict:

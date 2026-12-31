@@ -54,10 +54,18 @@ def _press_connect():
     Blender's "context is incorrect". The operator runs the modal timer loop
     the connection lifecycle needs.
     """
-    from ...ui.connection_ops import connect_refusal
+    from ...ui.connection_ops import NATIVE_PATH_FIELDS, SERVER_TYPE_BACKENDS, connect_refusal
 
     reason = connect_refusal(bpy.context)
     if reason is not None:
+        props = get_addon_data(bpy.context.scene).ssh_state
+        kind = props.server_type
+        # The panel's label is no argument of a tool or input of a node, so an
+        # empty solver folder also says which setting it is.
+        field = NATIVE_PATH_FIELDS.get(kind)
+        if field and not getattr(props, field).strip():
+            reason += (f"; set {field} with set_connection_settings or on a Connection node, "
+                       f"or call connect_{SERVER_TYPE_BACKENDS[kind]}, which takes the path")
         raise MCPError(f"Cannot initiate connection: {reason}")
     bpy.ops.ssh.run_command()
 
@@ -583,6 +591,9 @@ def get_remote_status():
     - `error`: the panel's error line, or empty.
     - `superseded_error`: a port-in-use failure that our server has since
       answered, else null; `error` is then empty.
+    - `run_finished`: true while the latest run has solved its last frame,
+      which `status` still calls Ready to Run or Resumable. The panel says
+      Finished.
     - `server_response`: the server's last answer; `frame` counts solver
       frames. Until the server answers a Run or Resume it names no run
       (`status`, `frame` and `run_id` are absent).
@@ -620,7 +631,8 @@ def get_remote_status():
     """
     from ...core import encode_progress, sew_first
     from ...nodes import passes
-    from ...ui.main_panel import displayed_scene_info, displayed_statistics, rest_easing
+    from ...ui.main_panel import (displayed_scene_info, displayed_statistics, rest_easing,
+                                  run_finished)
     from ...ui.solver_control_ops import SOLVER_OT_OpenSessionFolder
 
     response = com.response
@@ -660,6 +672,7 @@ def get_remote_status():
             else {"title": statistics[0], "rows": statistics[1]}
         ),
         "scene_info": displayed_scene_info(response, state),
+        "run_finished": run_finished(com),
         "rest_easing": rest_easing(_response_of_this_run(response)),
         "open_seam": sew_first.open_seam(state, _response_of_this_run(response)),
         "weld_when_closed": _welding(_response_of_this_run(response)),
@@ -734,6 +747,10 @@ def get_connection_info():
     or `connection_status.error` is set. That error is the panel's line for a
     failed or lost connection, kept until the next attempt. get_remote_status
     cannot report it while disconnected.
+
+    `connection_status.warning` is set (else null) when an SSH or Docker
+    server is used although its build is outside the connection's solver path,
+    which holds none. Runs use that other build.
 
     A port-in-use failure that our server has since answered moves to
     `superseded_error` (else null), leaving `error` empty. That failure no
@@ -834,6 +851,8 @@ def get_connection_info():
     }
 
     # Build connection status
+    from ...core import remote_builds
+
     connection_status = {
         "connected": com.is_connected(),
         "server_running": connection.server_running,
@@ -842,6 +861,7 @@ def get_connection_info():
         "status": info.status.value,
         "error": error,
         "superseded_error": superseded_error,
+        "warning": remote_builds.server_warning() or None,
     }
 
     from ...ui.connection_ops import force_terminate_note
@@ -1224,6 +1244,7 @@ def set_connection_settings(settings: dict):
     from ..rna_bindings import (
         canonical_property_value,
         offered_enum_identifiers,
+        stored_equal,
         value_refusal,
     )
 
@@ -1259,6 +1280,7 @@ def set_connection_settings(settings: dict):
 
     expected = {"BOOLEAN": (bool,), "INT": (int,), "FLOAT": (int, float),
                 "STRING": (str,), "ENUM": (str,)}
+    unchanged = set()
     for name, value in settings.items():
         prop = known[name]
         kinds = expected.get(prop.type, ())
@@ -1277,18 +1299,21 @@ def set_connection_settings(settings: dict):
                 raise MCPError(
                     f"{name} accepts {', '.join(offered)}, got {value!r}"
                 )
-        reason = _connection_setting_lock(name)
-        if reason is not None:
+        # A value the setting already holds changes nothing, so no lock
+        # refuses it, and it is not written again.
+        if stored_equal(props, name, value):
+            unchanged.add(name)
+        elif reason := _connection_setting_lock(name):
             raise MCPError(f"Cannot change {name}: {reason}")
 
     # The type first, so a path or port written beside it lands on the type
     # it belongs to whatever order the caller gave.
-    for name in sorted(settings, key=lambda n: n != "server_type"):
+    for name in sorted(set(settings) - unchanged, key=lambda n: n != "server_type"):
         setattr(props, name, settings[name])
 
     warnings = _setting_warnings(props)
     return {
-        "message": f"Updated {len(settings)} connection settings",
+        "message": f"Updated {len(settings) - len(unchanged)} connection settings",
         "settings": {name: getattr(props, name) for name in sorted(settings)},
         "warnings": warnings,
     }

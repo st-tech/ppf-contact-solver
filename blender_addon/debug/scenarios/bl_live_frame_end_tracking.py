@@ -3,19 +3,23 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# Live scene.frame_end tracking (commit 92546e18).
+# The timeline's Start and End are the user's. A run and Fetch All raise End to
+# hold the fetched frames and never lower it (commit 92546e18 added the
+# tracking), and never write Start.
 #
-# During a live simulation, frames flow in via DoFetchFrames and
-# apply_animation writes them to PC2 + advances scene.frame_end to the
-# latest fetched frame. The timeline grows in lockstep with the sim.
+# The buttons are pressed from a timer, so a run's live frames reach the scene
+# through the frame pump and Fetch All runs as its modal operator.
 #
-# Subtests:
-#   A. live_frame_end_grows_monotonically
-#         Start a run with frame_count=12. While the solver is RUNNING,
-#         loop PollTick + tick + apply_animation, sampling
-#         scene.frame_end. Assert the sequence is non-decreasing, ends
-#         at exactly the final blender frame, and never exceeds the
-#         configured frame_count.
+# Subtests, over runs of 12 frames:
+#   A. live_frames_keep_longer_end: End 40, Run. End reads 40 throughout.
+#   B. fetch_all_keeps_longer_end: End 40, Fetch All. End reads 40.
+#   C. live_frames_extend_shorter_end: Clear Local Animation, End 4, Run. End
+#         never falls, ends at the last fetched frame, 12, and stays there.
+#   D. fetch_all_extends_shorter_end: End 4, Fetch All. End reads 12.
+#   E. start_is_kept: Start is 3, later than the Starting Frame, before each of
+#         the four actions above, and reads 3 throughout each.
+#   F. fetch_all_plays_from_start: Fetch All takes the playhead to Start 3, and
+#         never to a frame before it.
 
 from __future__ import annotations
 
@@ -28,27 +32,14 @@ from . import REPO_ROOT_POSIX
 
 NEEDS_BLENDER = True
 
-# AN OBSERVATION WINDOW, ASKED FOR RATHER THAN INHERITED. This scenario
-# samples a solve while it is running, and a real solve on a scene this
-# size finishes faster than the addon polls, so a correct run would be
-# unobservable and the assertions could not tell "the state never
-# appeared" from "the state was never sampled". It used to get its window
-# from the deleted stub, whose advance slept 1000 ms BY DEFAULT; nothing
-# here ever requested that. `PPF_STEP_DELAY_MS` is the replacement and
-# defaults to zero, so the window is now a declared property of this
-# scenario. 300 rather than 1000 because a real step already does work.
+# A step delay, so live frames arrive over several polls rather than all at
+# once, and End is read while it can still move.
 KNOBS = {"PPF_STEP_DELAY_MS": "300"}
 
-# RUNS ON THE REAL BACKEND. What it needs is an observation window wide
-# enough to sample a running solve, which `PPF_STEP_DELAY_MS` above
-# supplies explicitly.
 BACKENDS = ("real",)
 
-# Live-fetch race: the modal can't drain the apply queue mid-driver
-# under host load, so a trailing frame is dropped at parallel >= 2.
-# The orchestrator's serial postlude runs this scenario after the
-# parallel batch, where it passes deterministically.
-NOT_PARALLELIZABLE = True
+# The frame pump and the Fetch All modal need Blender's event loop.
+NEEDS_EVENT_LOOP = True
 
 
 _DRIVER_BODY = r"""
@@ -62,17 +53,111 @@ result.setdefault("checks", {})
 LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
 FRAME_COUNT = 12
+# One End past the run's last frame and one short of it.
+LONG_END = 40
+SHORT_END = 4
+# The user's Start, later than the Starting Frame (1).
+USER_START = 3
+STARTS = []
+BEGAN = []
+PLAYED = []
 
 
-try:
-    dh = DriverHelpers(pkg, result)
-    client_mod = __import__(pkg + ".core.client",
-                            fromlist=["apply_animation"])
-    encoder_mesh = __import__(pkg + ".core.encoder.mesh",
-                              fromlist=["compute_data_hash"])
-    encoder_params = __import__(pkg + ".core.encoder.params",
-                                fromlist=["compute_param_hash"])
+def in_viewport():
+    window = bpy.context.window_manager.windows[0]
+    area = next(a for a in window.screen.areas if a.type == "VIEW_3D")
+    region = next(x for x in area.regions if x.type == "WINDOW")
+    return bpy.context.temp_override(window=window, area=area, region=region)
 
+
+def enabled(name):
+    category, op = name.split(".")
+    with in_viewport():
+        return getattr(getattr(bpy.ops, category), op).poll()
+
+
+def press(name):
+    # A button press: refused here if the panel would draw it greyed out.
+    category, op = name.split(".")
+    if not enabled(name):
+        raise RuntimeError(f"{name} is greyed out")
+    with in_viewport():
+        verdict = getattr(getattr(bpy.ops, category), op)("INVOKE_DEFAULT")
+    if "CANCELLED" in verdict:
+        raise RuntimeError(f"{name} was cancelled")
+    dh.log(f"pressed {name}")
+
+
+def until(what, done, timeout, ends=None):
+    # Hand the main thread back until `done()` holds, noting End each time.
+    deadline = time.monotonic() + timeout
+    while not done():
+        STARTS.append(int(bpy.context.scene.frame_start))
+        if ends is not None:
+            ends.append(int(bpy.context.scene.frame_end))
+        if time.monotonic() > deadline:
+            state = dh.facade.engine.state
+            raise RuntimeError(
+                f"waited {timeout}s for {what}: phase={state.phase.name} "
+                f"solver={state.solver.name} frame={state.frame} "
+                f"error={state.error!r} busy={dh.com.busy()} "
+                f"arriving={dh.com.frames_arriving()} fetched="
+                f"{sorted(dh.groups.get_addon_data(bpy.context.scene).state.convert_fetched_frames_to_list())}")
+        yield 0.05
+    STARTS.append(int(bpy.context.scene.frame_start))
+    if ends is not None:
+        ends.append(int(bpy.context.scene.frame_end))
+
+
+def settled(root):
+    # The run's last frame is on the scene and nothing is still applying. A
+    # live fetch takes the newest frame each time, so a loaded host leaves
+    # gaps before it, which Fetch All fills.
+    fetched = root.state.convert_fetched_frames_to_list()
+    return (FRAME_COUNT - 1 in fetched
+            and dh.facade.engine.state.solver.name
+            not in ("STARTING", "RUNNING", "SAVING")
+            and not dh.com.busy() and not dh.com.frames_arriving())
+
+
+def run_and_follow(root, ends):
+    bpy.context.scene.frame_start = USER_START
+    press("solver.run")
+    yield from until("the run and its live frames", lambda: settled(root),
+                     180.0, ends)
+
+
+def fetch_all(root):
+    scene = bpy.context.scene
+    scene.frame_start = USER_START
+    scene.frame_set(scene.frame_end)
+
+    # The apply shows each batch's newest frame before playback starts, and
+    # that may lie before Start, so only playback is read.
+    def began(scene, *_args):
+        BEGAN.append(int(scene.frame_current))
+
+    def note(scene, *_args):
+        if any(w.screen.is_animation_playing
+               for w in bpy.context.window_manager.windows):
+            PLAYED.append(int(scene.frame_current))
+
+    bpy.app.handlers.animation_playback_pre.append(began)
+    bpy.app.handlers.frame_change_post.append(note)
+    press("solver.fetch_remote_data")
+    # Fetch All starts playback once it has set the range.
+    yield from until("Fetch All to finish",
+                     lambda: bpy.context.screen.is_animation_playing
+                     or any(w.screen.is_animation_playing
+                            for w in bpy.context.window_manager.windows), 60.0)
+    with in_viewport():
+        bpy.ops.screen.animation_cancel(restore_frame=False)
+    bpy.app.handlers.frame_change_post.remove(note)
+    bpy.app.handlers.animation_playback_pre.remove(began)
+
+
+def session():
+    scene = bpy.context.scene
     plane = dh.reset_scene_to_pinned_plane(name="LiveFrameEndMesh")
     dh.save_blend(PROBE_DIR, "live_frame_end.blend")
     root = dh.configure_state(project_name="live_frame_end_tracking",
@@ -82,126 +167,75 @@ try:
     pin = cloth.create_pin(plane.name, "AllPin")
     pin.move_by(delta=(0.1, 0.0, 0.0), frame_start=1, frame_end=FRAME_COUNT - 1,
                 transition="LINEAR")
-
-    data_bytes, param_bytes = dh.encode_payload()
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
-                     project_name=root.state.project_name)
-    dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
-        data=data_bytes, param=param_bytes,
-        data_hash=encoder_mesh.compute_data_hash(bpy.context),
-        param_hash=encoder_params.compute_param_hash(bpy.context),
-        message="live_frame_end:build",
-    ))
-    deadline = time.time() + 90.0
-    while time.time() < deadline:
-        dh.facade.engine.dispatch(dh.events.PollTick())
-        dh.facade.tick()
-        s = dh.facade.engine.state
-        if (s.activity.name == "IDLE"
-                and s.solver.name in ("READY", "RESUMABLE", "FAILED")):
-            break
-        time.sleep(0.3)
-    assert dh.facade.engine.state.solver.name in ("READY", "RESUMABLE")
+               project_name=root.state.project_name)
+    yield from until("Transfer to be enabled",
+                     lambda: enabled("solver.transfer"), 90.0)
+    press("solver.transfer")
+    yield from until("the build to end and Run to be enabled",
+                     lambda: enabled("solver.run"), 120.0)
 
-    # Pre-run sentinel: scene.frame_end should be Blender's default
-    # (250). After the run we expect it to be at most FRAME_COUNT.
-    pre_frame_end = bpy.context.scene.frame_end
+    scene.frame_end = LONG_END
+    ends = []
+    yield from run_and_follow(root, ends)
+    dh.record("A_live_frames_keep_longer_end",
+              set(ends) == {LONG_END},
+              {"expected": LONG_END, "seen": sorted(set(ends))})
 
-    dh.com.run()
-    samples = []
-    saw_running = False
-    saw_terminal = False
-    deadline = time.time() + 120.0
-    while time.time() < deadline:
-        dh.facade.engine.dispatch(dh.events.PollTick())
-        dh.facade.tick()
-        # Drive apply_animation manually (the FramePump modal's TIMER
-        # cannot fire while the driver holds the main thread).
-        try:
-            client_mod.apply_animation()
-        except Exception:
-            pass
-        samples.append(int(bpy.context.scene.frame_end))
-        s = dh.facade.engine.state
-        if s.solver.name == "RUNNING":
-            saw_running = True
-        # Drop the saw_running gate on the terminal-state check: a fast
-        # CUDA run can finish between two polls without ever being
-        # observed in RUNNING (the bounded stale-poll guard then accepts
-        # the next non-BUSY response). Break on any terminal state
-        # directly so the trailing-frame drain still gets a chance.
-        if s.solver.name in ("READY", "RESUMABLE", "FAILED"):
-            # Settle: drain any final fetches before sampling.
-            # Timeout sized for slow CI runners; the local rig finishes
-            # this drain in 1-2 seconds, but a free GitHub Linux runner
-            # can lag behind the solver's wall-clock pace and
-            # need much more headroom.
-            dh.force_frame_query(expected_frames=FRAME_COUNT - 1, timeout=60.0)
-            # Inner drain has to be long enough for every queued frame
-            # to actually flow through apply_animation: force_frame_query
-            # returns when the **state.frame** counter (server-reported)
-            # hits the threshold, but scene.frame_end only advances when
-            # apply_animation actually pulls the vertex bytes out of the
-            # in-memory queue and writes them to PC2 + the timeline.
-            # 200 * 0.05s = 10s, with early exit once frame_end is at
-            # the expected last frame.
-            for _ in range(200):
-                try:
-                    client_mod.apply_animation()
-                except Exception:
-                    pass
-                samples.append(int(bpy.context.scene.frame_end))
-                dh.facade.tick()
-                if int(bpy.context.scene.frame_end) >= FRAME_COUNT:
-                    break
-                time.sleep(0.05)
-            saw_terminal = True
-            break
-        time.sleep(0.15)
+    scene.frame_end = LONG_END
+    yield from fetch_all(root)
+    dh.record("B_fetch_all_keeps_longer_end", scene.frame_end == LONG_END,
+              {"expected": LONG_END, "frame_end": scene.frame_end})
 
-    final_frame_end = int(bpy.context.scene.frame_end)
-    # Filter out the pre-fetch default (250). We care about the
-    # post-first-frame trajectory.
-    advanced = [v for v in samples if v != pre_frame_end]
-    monotonic_ok = all(advanced[i] <= advanced[i + 1]
-                       for i in range(len(advanced) - 1))
-    cap_ok = max(advanced) <= FRAME_COUNT if advanced else False
-    # ``_apply_single_frame`` sets ``blender_frame = n + 1`` (Blender
-    # uses 1-indexed timeline frames), and ``apply_animation`` writes
-    # ``scene.frame_end = max(blender_frame)`` for applied frames. With
-    # ``frame_count = FRAME_COUNT`` solver frames numbered n=0..N-1,
-    # max blender_frame = N = FRAME_COUNT. (The earlier
-    # ``FRAME_COUNT - 1`` expectation was masked by an off-by-one fetch
-    # bug that hid the trailing frame; once the trailing-frame fix
-    # landed the production-correct value is FRAME_COUNT.)
-    final_ok = final_frame_end == FRAME_COUNT
-    grew = bool(advanced) and advanced[-1] > advanced[0]
-    dh.record(
-        "A_live_frame_end_grows_monotonically",
-        # Drop saw_running from the assertion for the same reason as
-        # the loop's gate above: a sub-second CUDA run can finish
-        # between two polls and never be observed in RUNNING. The
-        # terminal-state observation plus monotonic frame_end growth
-        # proves the live-frame tracker actually advanced; whether the
-        # rig saw the intermediate RUNNING state is irrelevant.
-        saw_terminal and monotonic_ok and cap_ok
-        and final_ok and grew,
-        {
-            "saw_running": saw_running,
-            "saw_terminal": saw_terminal,
-            "pre_frame_end": pre_frame_end,
-            "final_frame_end": final_frame_end,
-            "frame_count": FRAME_COUNT,
-            "advanced_first10": advanced[:10],
-            "advanced_last5": advanced[-5:],
-            "monotonic_ok": monotonic_ok,
-            "cap_ok": cap_ok,
-        },
-    )
+    press("solver.clear_animation")
+    yield from until("Run to be enabled again",
+                     lambda: enabled("solver.run"), 60.0)
+    assert not len(root.state.fetched_frame), "the animation was not cleared"
+    scene.frame_end = SHORT_END
+    ends = []
+    yield from run_and_follow(root, ends)
+    steps_up = all(a <= b for a, b in zip(ends, ends[1:]))
+    dh.record("C_live_frames_extend_shorter_end",
+              steps_up and ends[0] >= SHORT_END and ends[-1] == FRAME_COUNT,
+              {"expected_last": FRAME_COUNT, "never_fell": steps_up,
+               "first": ends[:1], "seen": sorted(set(ends))})
 
-except Exception as exc:
+    scene.frame_end = SHORT_END
+    yield from fetch_all(root)
+    dh.record("D_fetch_all_extends_shorter_end",
+              scene.frame_end == FRAME_COUNT,
+              {"expected": FRAME_COUNT, "frame_end": scene.frame_end})
+
+    dh.record("E_start_is_kept", set(STARTS[STARTS.index(USER_START):]) == {USER_START},
+              {"expected": USER_START, "seen": sorted(set(STARTS))})
+    dh.record("F_fetch_all_plays_from_start",
+              bool(BEGAN) and set(BEGAN) == {USER_START}
+              and all(f >= USER_START for f in PLAYED),
+              {"expected_start": USER_START, "began_at": BEGAN,
+               "least_played": min(PLAYED, default=None)})
+
+
+def failed(exc):
     result["errors"].append(f"{type(exc).__name__}: {exc}")
     result["errors"].append(traceback.format_exc())
+
+
+try:
+    dh = DriverHelpers(pkg, result)
+    steps = session()
+
+    def advance():
+        try:
+            return next(steps)
+        except StopIteration:
+            pass
+        except Exception as exc:
+            failed(exc)
+        return None
+
+    DEFERRED = advance
+except Exception as exc:
+    failed(exc)
 """
 
 
@@ -221,4 +255,16 @@ def run(ctx: r.ScenarioContext) -> dict:
     result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 300.0))
     if err is not None:
         return err
-    return r.report_named_checks(result.get("checks", {}))
+    checks = dict(result.get("checks", {}))
+    for name in ("A_live_frames_keep_longer_end",
+                 "B_fetch_all_keeps_longer_end",
+                 "C_live_frames_extend_shorter_end",
+                 "D_fetch_all_extends_shorter_end",
+                 "E_start_is_kept",
+                 "F_fetch_all_plays_from_start"):
+        checks.setdefault(name, {"ok": False, "details": "not recorded"})
+    verdict = r.report_named_checks(checks)
+    if result.get("errors"):
+        verdict["status"] = "fail"
+        verdict.setdefault("violations", []).extend(result["errors"][:2])
+    return verdict

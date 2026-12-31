@@ -31,16 +31,24 @@
 // A generated entry rendering is compiled ALONE, where nothing does.
 #include "../../utility/svd3x3.kernel.cpp"
 
+// THE PRESSURE ON ONE FACE PUSHES ITS THREE VERTICES ALIKE, p A n / 3 each,
+// which is -gradient here. It reads the two edge vectors and nothing else, so it
+// is the same wherever the face sits, on a closed surface and on an open one.
+//
+// On a closed surface the sum at each vertex equals the gradient of the
+// enclosed volume, `p (v1 x v2) / 6` summed over the vertex's ring. At a vertex
+// of an open boundary the ring does not close, and that volume form is left with
+// cross products of absolute positions: a force that grows with the distance
+// from the world origin. So the force is stated per face and not as a volume's
+// gradient.
 [[seam::device_fn]] inline Mat3x3f
-face_pressure_gradient(float pressure, const Vec3f &v0,
-                           const Vec3f &e1,
-                           const Vec3f &e2) {
-    const float coefficient = -pressure / 6.0f;
+face_pressure_gradient(float pressure, const Vec3f &e1,
+                       const Vec3f &e2) {
+    const Vec3f share = (-pressure / 6.0f) * e1.cross(e2);
     Mat3x3f gradient;
-    gradient.col(0) =
-        coefficient * (e1.cross(e2) + (e1 - e2).cross(v0));
-    gradient.col(1) = coefficient * e2.cross(v0);
-    gradient.col(2) = coefficient * v0.cross(e1);
+    gradient.col(0) = share;
+    gradient.col(1) = share;
+    gradient.col(2) = share;
     return gradient;
 }
 

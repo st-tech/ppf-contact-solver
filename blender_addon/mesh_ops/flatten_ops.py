@@ -9,6 +9,7 @@
 import numpy as np
 
 from ..core import flatten as flatten_math
+from ..core import stepped
 from ..core.numpy_mesh_utils import loop_triangle_indices, loop_vertex_indices
 from ..i18n.text import iface_
 from . import seam_ops
@@ -45,11 +46,21 @@ def _new_map(mesh, name, of):
     return made
 
 
+# What the last run of the button came to, "worst", "refused" or "error" (what it
+# raised), and before it "asked", the piece the tool that presses it names in place of the active one.
+last_flattened: dict = {}
+
+
 def flatten_to_pattern(scene, obj, uv_map="UVMap") -> float:
+    """:func:`flatten_steps` run to its end."""
+    return stepped.drain(flatten_steps(scene, obj, uv_map))
+
+
+def flatten_steps(scene, obj, uv_map="UVMap"):
     """Write the piece *obj*, laid flat with as little stretch as possible, to
     its UV map *uv_map* in meters, making the map when it has none. Returns
     the worst stretch in percent. Raises ValueError with a reason, and then
-    writes nothing."""
+    writes nothing. The mesh is written at the end, in one step."""
     seam_ops._require_writable(scene)
     if obj is None or obj.type != "MESH":
         raise ValueError(iface_("Pick a mesh to lay flat"))
@@ -75,7 +86,7 @@ def flatten_to_pattern(scene, obj, uv_map="UVMap") -> float:
             "'{name}' has vertices on no face, which a pattern cannot place; remove them"
         ).format(name=obj.name))
     try:
-        flat, worst = flatten_math.flatten(world, tri)
+        flat, worst = yield from stepped.steps_in_thread(flatten_math.flatten_steps(world, tri), lambda _value: None)
     except flatten_math.FlattenError as exc:
         raise ValueError(_why(exc, obj.name)) from None
     layer = mesh.uv_layers.get(name)

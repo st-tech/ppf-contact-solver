@@ -137,6 +137,9 @@ class AsyncOperator(Operator):
     _modal_interval = None
     # What the report says when the artist cancels between two slices.
     cancel_message: str = "Canceled before the scene was uploaded."
+    # Whether an edit or a moved frame between two slices ends the run: what
+    # the slices read is sent, and must be of one scene.
+    stages_send_scene: bool = True
 
     def is_complete(self) -> bool:
         raise NotImplementedError
@@ -302,7 +305,7 @@ class AsyncOperator(Operator):
                 if watch.stale == "save":
                     raise StageAbort(iface_(
                         "The file was saved while preparing; run it again"))
-                if watch.stale or watch.moved():
+                if self.stages_send_scene and (watch.stale or watch.moved()):
                     raise StageAbort(iface_(
                         "The scene was edited while preparing; run it again"))
             run = self._run

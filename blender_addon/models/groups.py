@@ -6,6 +6,8 @@
 # Pure data-access functions for object groups.
 # Extracted from ui/state.py to break core/ → ui/ dependency.
 
+import contextlib
+import functools
 import re
 
 import bpy  # pyright: ignore
@@ -405,6 +407,14 @@ def withdrawn_shell_model_refusal(group):
 
 @dynamic_enum_items
 def get_vertex_group_items(self, _):
+    from ..core.uuid_registry import index_memo
+
+    # A panel draw asks for them several times.
+    return index_memo(("vertex group items", self.as_pointer()),
+                      lambda: _vertex_group_items(self))
+
+
+def _vertex_group_items(self) -> list:
     from ..core.uuid_registry import get_object_by_uuid, object_index
 
     items = []
@@ -475,12 +485,50 @@ def encode_vertex_group_identifier(obj_name: str, vg_name: str) -> str:
     return f"[{obj_name}][{vg_name}]"
 
 
+@functools.lru_cache(maxsize=16384)
 def decode_vertex_group_identifier(identifier: str):
     """Decode identifier in the format [NAME1][NAME2] to (NAME1, NAME2), allowing [ or ] in names."""
+    # Kept: every draw and every pin tool reads the identifier of every pin.
     match = re.fullmatch(r"\[(.*)]\[(.*)]", identifier)
     if match:
         return match.group(1), match.group(2)
     return None, None
+
+
+def pin_index_of(group, obj, obj_uuid: str, vg_name: str) -> int:
+    """Index of *group*'s pin on the vertex group *vg_name* of *obj*, whose
+    UUID is *obj_uuid*, or -1. *obj* is None for a deleted object."""
+    pins = group.pin_vertex_groups
+    if obj is not None:
+        # Blender's own search by name finds a pin whose name is up to date.
+        from ..core.uuid_registry import pin_names_current
+
+        name = encode_vertex_group_identifier(obj.name, vg_name)
+        at = pins.find(name)
+        if (at >= 0 and pins[at].object_uuid == obj_uuid
+                and decode_vertex_group_identifier(name)[1] == vg_name):
+            return at
+        # A pin that is not there, as one about to be added, is not searched
+        # for one row at a time where the names are known to be up to date.
+        if at < 0 and pin_names_current(group.uuid):
+            return -1
+    for index, item in enumerate(pins):
+        if (item.object_uuid == obj_uuid
+                and decode_vertex_group_identifier(item.name)[1] == vg_name):
+            return index
+    return -1
+
+
+def assigned_index_of(group, obj, obj_uuid: str) -> int:
+    """Index of *obj*, whose UUID is *obj_uuid*, among *group*'s objects, or -1."""
+    rows = group.assigned_objects
+    at = rows.find(obj.name)
+    if at >= 0 and rows[at].uuid == obj_uuid:
+        return at
+    for index, item in enumerate(rows):
+        if item.uuid == obj_uuid:
+            return index
+    return -1
 
 
 def _split_pin_identifier(identifier: str):
@@ -549,6 +597,73 @@ def iterate_active_object_groups(scene):
     for group in iterate_object_groups(scene):
         if group.active:
             yield group
+
+
+class _MemberIndex:
+    """What the open ``member_index`` blocks share: empty outside them."""
+
+    def __init__(self):
+        self.depth = 0  # nested blocks open
+        self.rows: dict = {}  # scene uid -> {object UUID: its rows}
+        self.memo: dict = {}  # what ``member_memo`` built
+
+
+_members = _MemberIndex()
+
+
+@contextlib.contextmanager
+def member_index():
+    """Answer ``member_rows`` from one walk of the groups, and
+    ``get_object_by_uuid`` from one of the file, while the body runs.
+
+    A tool that asks for the group of every piece, or of both ends of every
+    seam, else walks every member of every group each time. Only for code that
+    changes no group, no membership, no object and no mesh, and never held over
+    a ``yield``.
+    """
+    from ..core.uuid_registry import object_index
+
+    _members.depth += 1
+    try:
+        with object_index():
+            yield
+    finally:
+        _members.depth -= 1
+        if not _members.depth:
+            _members.rows.clear()
+            _members.memo.clear()
+
+
+def member_memo(key, build):
+    """``build()``, built once per *key* while a ``member_index`` block is open,
+    and every time outside one."""
+    if not _members.depth:
+        return build()
+    if key not in _members.memo:
+        _members.memo[key] = build()
+    return _members.memo[key]
+
+
+def member_rows(scene, uid):
+    """``(group, row)`` for each row of an active group of *scene* that names the
+    object with UUID *uid*, in the order of the groups. None for no UUID."""
+    if not uid:
+        return ()
+    if not _members.depth:
+        return ((group, row) for group in iterate_active_object_groups(scene)
+                for row in group.assigned_objects if row.uuid == uid)
+    found = _members.rows.get(scene.session_uid)
+    if found is None:
+        found = _members.rows[scene.session_uid] = {}
+        for group in iterate_active_object_groups(scene):
+            for row in group.assigned_objects:
+                found.setdefault(row.uuid, []).append((group, row))
+    return found.get(uid, ())
+
+
+def member_row(scene, uid):
+    """The first of :func:`member_rows`, ``(None, None)`` without one."""
+    return next(iter(member_rows(scene, uid)), (None, None))
 
 
 # Object types that participate in the dynamics solve (STATIC is excluded).
@@ -625,7 +740,7 @@ def new_pin_refusal(group, obj):
     from ..core.uuid_registry import get_object_uuid
 
     uid = get_object_uuid(obj)
-    if uid and any(a.uuid == uid for a in group.assigned_objects):
+    if uid and assigned_index_of(group, obj, uid) >= 0:
         return None
     return iface_(
         "'{name}' is not in this group, so a pin on it would hold nothing; "
@@ -693,6 +808,20 @@ def state_data_path() -> str:
     ``get_addon_data(scene).state.path_from_id()`` answers, without the search
     of every collection that call makes."""
     return f"{_ADDON_NAMESPACE}.state"
+
+
+def owner_data_path(owner, name: str) -> str:
+    """The data path of the property *name* of *owner*, a group or the add-on's
+    scene state, from its scene.
+
+    Keys are written with it through the scene. Asked of the owner itself,
+    Blender searches every collection of the add-on's state for the path on
+    each call: 25 ms a search with 2000 objects assigned, and an insert makes
+    two.
+    """
+    if owner.as_pointer() == get_addon_data(owner.id_data).state.as_pointer():
+        return f"{state_data_path()}.{name}"
+    return f"{group_data_path(owner)}.{name}"
 
 
 def get_group_by_uuid(scene, group_uuid: str):

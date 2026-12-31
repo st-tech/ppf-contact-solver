@@ -14,6 +14,8 @@
 #   A. ready_names_the_status: in Ready, both tools are refused and the text
 #      says the status does not allow it; nothing is resumed.
 #   B. resumable_resumes: in Resumable the same call is accepted.
+#   C. ready_with_no_checkpoint_names_it: a run that saved nothing ends in
+#      Ready, and the refusal says no checkpoint is saved and how to get one.
 #
 # No server, no solver: the real reducer, facade and runner, with a stub
 # backend and the scene's hashes stubbed.
@@ -130,6 +132,9 @@ try:
     patched = [(enc_mesh, "compute_data_hash"), (enc_params, "compute_param_hash"),
                (ui_solver, "compute_data_hash"), (ui_solver, "compute_param_hash")]
     originals = [getattr(mod, name) for mod, name in patched]
+    # A scene that can resume has sent the upload the server names.
+    saved_record = state.mesh_hash_json
+    state.set_mesh_hash({"sent": True})
     try:
         state.project_name = "rig-drift"
         runner.project_name = "rig-drift"
@@ -149,6 +154,18 @@ try:
             and not resumed,
             "details": {"text": text[:300], "text_from": text2[:300],
                         "resumed": resumed[:]},
+        }
+
+        connect(stm.Solver.READY)
+        runner._response_cache.record({"saved_states": []})
+        kind, text = call()
+        kind2, text2 = call_from()
+        settle(lambda: not runner.commands_pending())
+        result["checks"]["C_ready_with_no_checkpoint_names_it"] = {
+            "ok": kind == "error" and kind2 == "error" and not resumed
+            and all("no checkpoint is saved" in t and "save_state_on_finish" in t
+                    for t in (text, text2)),
+            "details": {"text": text[:400], "text_from": text2[:400]},
         }
 
         connect(stm.Solver.RESUMABLE)
@@ -171,6 +188,7 @@ try:
         runner._response_cache.clear()
         engine.reset()
         state.project_name = saved_field
+        state.mesh_hash_json = saved_record
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

@@ -58,7 +58,9 @@ By group type:
   object. See [Group Types](object_groups.md#group-types) and
   [Hair Curves](hair_curves.md).
 - **Sand**: only a particle mesh made with **Convert To Solid Particle Mesh**.
-  Any other mesh is refused.
+  Any other mesh is refused when it is added. A group given the Sand type
+  after its meshes were added keeps them: each vertex is then a separate grain,
+  so faces come apart. Transfer, Run and the group's material box say so.
 - **Static**: any mesh that passes
   [the Transfer checks](mesh_cleaning.md#which-errors-transfer-also-refuses).
   These refuse points that belong to no face.

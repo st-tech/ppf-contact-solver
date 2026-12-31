@@ -94,7 +94,7 @@ Each table has a required `type` and up to fifteen connection fields:
 | `linux_native_path` | **Solver Path** | Linux solver root (Linux Native). |
 | `docker_port` | **Docker Port** | Server port (1024-65535), for every type. |
 | `solver_gpu` | **GPU** | CUDA device index, or `-1` for Automatic. The launch uses `solver_gpu_uuid`. |
-| `solver_gpu_uuid` | **GPU** | UUID of the GPU used at **Start Server on Remote**. `solver_gpu` without it clears the saved UUID. |
+| `solver_gpu_uuid` | **GPU** | UUID of the GPU used at **Start Server**. `solver_gpu` without it clears the saved UUID. |
 
 The solver-path keys are absolute paths on the Blender machine, or `//` plus a
 path relative to the `.blend`. A leading `~` is not expanded.

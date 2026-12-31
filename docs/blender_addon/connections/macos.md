@@ -37,7 +37,7 @@ For larger scenes, use a remote GPU via [SSH](ssh.md) or
 4. Set **Project Name**: letters, digits, `.`, `-`, and `_`.
 5. Click **Connect**. It refuses a root without the chosen build, naming the
    folder. It does not start the server.
-6. Click **Start Server on Remote**. The add-on clears any Gatekeeper
+6. Click **Start Server**. The add-on clears any Gatekeeper
    quarantine, starts the server, and waits up to 16 seconds. A
    `ppf-cts-server` already on the port is attached instead.
 
@@ -69,7 +69,7 @@ effect.
 
 ## Troubleshooting
 
-**Start Server on Remote** errors begin with **Failed to start server:**.
+**Start Server** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 
 - **`ppf-cts-server not found under <root>`**: not a solver root, often the

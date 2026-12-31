@@ -22,9 +22,10 @@ import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy.props import FloatProperty  # pyright: ignore
 
-from ..core import fold_lines, selection, stitch_lines
+from ..core import edit_sync, fold_lines, selection, stitch_lines
 from ..core.availability import refuse_when_unavailable
 from ..core.linked_data import linked_data_refusal
+from ..core.numpy_mesh_utils import edge_vertex_indices
 from ..core.seam import chains_from_edges
 from ..i18n.text import iface_
 from ..models.groups import get_addon_data, invalidate_overlays
@@ -79,9 +80,7 @@ def read_folds(obj) -> tuple:
     folded = np.flatnonzero(angles)
     if not len(folded):
         return none
-    ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", ends)
-    return ends.reshape(-1, 2)[folded].astype(np.int64), angles[folded].astype(np.float64)
+    return edge_vertex_indices(mesh)[folded].astype(np.int64), angles[folded].astype(np.float64)
 
 
 def _write_folds(obj, wanted, replace) -> None:
@@ -96,25 +95,26 @@ def _write_folds(obj, wanted, replace) -> None:
         bm = bmesh.from_edit_mesh(mesh)
         layers = bm.edges.layers.float
         layer = layers.get(fold_lines.ATTRIBUTE) or layers.new(fold_lines.ATTRIBUTE)
-        bm.verts.index_update()
-        for e in bm.edges:
-            low, high = sorted(v.index for v in e.verts)
-            angle = wanted.get(low * count + high)
-            if angle is not None:
+        bm.verts.ensure_lookup_table()
+        if replace:
+            for e in bm.edges:
+                if e[layer]:
+                    e[layer] = 0.0
+        # Only the edges named are looked up: a mesh has far more of them.
+        for key, angle in wanted.items():
+            low, high = divmod(key, count)
+            e = bm.edges.get((bm.verts[low], bm.verts[high]))
+            if e is not None:
                 e[layer] = angle
-            elif replace:
-                e[layer] = 0.0
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
     else:
         held = held or mesh.attributes.new(fold_lines.ATTRIBUTE, "FLOAT", "EDGE")
         angles = np.zeros(len(mesh.edges), dtype=np.float32)
         if not replace:
             held.data.foreach_get("value", angles)
-        ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-        mesh.edges.foreach_get("vertices", ends)
-        for k, key in enumerate(fold_lines.edge_keys(ends, count).tolist()):
-            if key in wanted:
-                angles[k] = wanted[key]
+        keys = fold_lines.edge_keys(edge_vertex_indices(mesh), count)
+        for k in np.flatnonzero(np.isin(keys, list(wanted))).tolist():
+            angles[k] = wanted[int(keys[k])]
         if angles.any():
             held.data.foreach_set("value", angles)
         else:
@@ -210,8 +210,8 @@ def checked_folds(obj, runs, angle, side="front") -> tuple:
             bad = int(edges.min() if edges.min() < 0 else edges.max())
             raise ValueError(iface_("'{object}' has {count} vertices; no vertex {vertex}").format(
                 object=obj.name, count=count, vertex=bad))
-        ends = np.empty(2 * len(obj.data.edges), dtype=np.int32)
-        obj.data.edges.foreach_get("vertices", ends)
+        with edit_sync.edited_mesh(obj) as mesh:
+            ends = edge_vertex_indices(mesh)
         edges = stitch_lines.across_cuts(obj.data, edges)
         known = np.isin(fold_lines.edge_keys(edges, count), fold_lines.edge_keys(ends, count))
         if not known.all():

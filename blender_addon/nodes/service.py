@@ -23,7 +23,7 @@ from .evaluate import evaluate, listed
 from .facts import catalog
 from .graph import GraphError, shown_node
 from .pickers import LIST_NODES
-from .tree import cautions, checked, library, mark_applied, read_graph, reports, scene_nodes
+from .tree import cautions, checked, library, mark_applied, read_graph, redraw_status, reports, scene_nodes
 from .world import World
 
 
@@ -47,6 +47,7 @@ def _keep_report(tree, errors, warnings=()):
         rows = held[tree.session_uid] = {}
         for row in found:
             rows.setdefault(shown_node(row["node"]), []).append(row["message"])
+    redraw_status()
 
 
 def holds_setup(scene) -> bool:
@@ -96,7 +97,8 @@ def check_steps(tree, scene=None, visit=False, job=None, seconds: "float | None"
         except GraphError as exc:
             planner.errors.append(exc.report())
         errors += planner.errors
-    warnings = list(setup.warnings)
+    warnings = [*setup.warnings, *([] if errors else _notes(planner) + _wind_notes(setup, scene)
+                                  + _inflate_notes(setup, scene))]
     takes_over = replaced(tree, scene) if changes and not errors else ""
     if takes_over:
         warnings.append({"node": "", "socket": "", "message": takes_over})
@@ -173,7 +175,7 @@ def _summary(setup) -> list:
     return [{
         "name": g["name"], "type": g["type"], "node": g["node"], "objects": [r["name"] for r in g["objects"]],
         "material": g["material"], "keyframed": {k: len(v) for k, v in g["keys"].items()},
-        "weight_maps": [m["parameter"] for m in g["maps"]],
+        "weight_maps": [m["parameter"] for m in (*g["maps"], *g["painted"])],
         "pins": [{"object": p["object"], "vertex_group": p["vertex_group"],
                   "operations": len(p["operations"])} for p in g["pins"]],
     } for g in setup.groups]
@@ -215,6 +217,81 @@ def apply(tree, scene=None, on_write=None, visit=True) -> dict:
     return drain(apply_steps(tree, scene, on_write, visit, seconds=None))
 
 
+def _wind_notes(setup, scene) -> list:
+    """A warning where the wind the scene will have cannot push a group."""
+    from ..core import wind_reach
+    from ..models.groups import get_active_group_by_uuid, get_addon_data, iterate_active_object_groups
+
+    written = json.loads(scene_nodes(scene).record).get("groups", {})
+    made = {noted["node"]: uuid for uuid, noted in written.items()}
+
+    def called(group):
+        """The name the scene shows the group by, else the graph's."""
+        live = get_active_group_by_uuid(scene, made.get(group["node"], "-"))
+        return (live.name if live is not None else "") or group["name"] or group["node"]
+
+    groups = [(called(g), "") for g in setup.groups
+              if g["type"] in wind_reach.FACELESS_TYPES and g["objects"]]
+    groups += [(g.name, g.uuid) for g in wind_reach.faceless_groups(scene) if g.uuid not in written]
+    if not groups:
+        return []
+    state = get_addon_data(scene).state
+    part = setup.scene
+    # What the graph says of the strength, else what the scene holds of it.
+    given = [row["wind_strength"] for row in part.get("dynamic", {}).get("WIND", ()) if "wind_strength" in row]
+    given += [value for _, value in part.get("parameter_keys", {}).get("wind_strength", ())]
+    if "wind_strength" in part.get("parameters", {}):
+        given.append(part["parameters"]["wind_strength"])
+    blows = any(value != 0.0 for value in given) if given else wind_reach.scene_blows(scene, state)
+    names = [name for name, uuid in groups if blows or wind_reach.fields_reach(scene, state, uuid)]
+    if not names:
+        return []
+    return [{"node": "", "socket": "", "message": wind_reach.WARNING.format(groups=wind_reach.quoted(names))}]
+
+
+def _inflate_notes(setup, scene) -> list:
+    """A warning where inflation cannot puff sewn pieces apart."""
+    from ..core import inflate_fronts
+
+    inflated = inflate_fronts.inflated_in_scene(scene)
+    for group in setup.groups:
+        said = group.get("material") or {}
+        for row in group["objects"]:
+            was = inflated.get(row["name"], False)
+            on = said.get("enable_inflate", was)
+            inflated[row["name"]] = (group["type"] == "SHELL" and bool(on)
+                                     and said.get("inflate_pressure", 1.0 if was else 0.0) != 0.0)
+    pairs = inflate_fronts.graph_pairs(scene, setup.scene.get("seams", []), inflated)
+    sewn = {frozenset(pair) for pair in pairs}
+    pairs += [pair for pair in inflate_fronts.scene_pairs(scene, inflated) if frozenset(pair) not in sewn]
+    if not pairs:
+        return []
+    return [{"node": "", "socket": "",
+             "message": inflate_fronts.WARNING.format(pairs=inflate_fronts.said(pairs))}]
+
+
+def _notes(planner) -> list:
+    return [{"node": "", "socket": "", "message": note} for note in planner.notes]
+
+
+def _grid_shortfalls(setup, scene) -> list:
+    """What the sidebar says of a Fluid Simulator whose Max Cells does not hold
+    its cell size. The solve takes larger cells without a word, and an emitter
+    smaller than one blows nothing."""
+    from ..models.fluid_sims import sim_by_name
+    from ..models.groups import get_addon_data
+    from ..ui.dynamics import fluid_grid_preview as grids
+
+    found = []
+    state = get_addon_data(scene).state
+    for row in setup.scene.get("fluid_sims", []):
+        sim = sim_by_name(state, row["name"])
+        if sim is not None and (why := grids.shortfall(grids.preview(bpy.context, sim))):
+            found.append({"node": row["node"], "socket": "max_cells",
+                          "message": f"{sim.name}: {why}"})
+    return found
+
+
 def apply_steps(tree, scene=None, on_write=None, visit=True, job=None, seconds: "float | None" = BUDGET,
                 span=(0.0, 1.0)):
     """:func:`apply` in slices of *seconds* (in one when None). Closed between
@@ -228,6 +305,13 @@ def apply_steps(tree, scene=None, on_write=None, visit=True, job=None, seconds: 
     linked = linked_scene_reason(scene)
     if linked:
         raise GraphError(linked)
+    # Between a run's steps or passes the tools an Apply calls refuse some of
+    # its writes (mesh edits), which would leave it half done. The button,
+    # Auto Apply, the tool and the Python API all come through here.
+    from .passes import step_refusal
+
+    if refusal := step_refusal():
+        raise GraphError(refusal)
     setup = evaluated(tree, scene, visit)
     _keep_lists(tree, scene)
     if setup.errors:
@@ -241,7 +325,7 @@ def apply_steps(tree, scene=None, on_write=None, visit=True, job=None, seconds: 
     if planner.errors:
         _keep_report(tree, planner.errors, setup.warnings)
         raise _joined(planner.errors)
-    warnings = list(setup.warnings)
+    warnings = [*setup.warnings, *_notes(planner), *_wind_notes(setup, scene), *_inflate_notes(setup, scene)]
     takes_over = replaced(tree, scene) if planner.steps else ""
     if takes_over:
         warnings.append({"node": "", "socket": "", "message": takes_over})
@@ -263,6 +347,9 @@ def apply_steps(tree, scene=None, on_write=None, visit=True, job=None, seconds: 
             if store.tree != tree:
                 store.tree = tree
     mark_applied(tree, scene)
+    if short := _grid_shortfalls(setup, scene):
+        warnings += short
+        _keep_report(tree, (), warnings)
     return {"graph": tree.name, "changes": done, "change_count": len(done), "warnings": warnings,
             "group_uuids": dict(sorted(
                 (g["name"], planner.uuid_of[g["key"]]) for g in setup.groups if g["key"] in planner.uuid_of))}

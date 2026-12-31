@@ -1,4 +1,4 @@
-# File: core/migrate_renames.py
+# File: core/compat/scene_renames.py
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
@@ -18,16 +18,15 @@ reading its default, and for a connection that means a file opens pointed at
 somewhere other than where its solver is. ``migrate_retired_connection`` is that
 case for the retired Local connection type.
 
-Unlike ``migrate.py`` (the one-shot UUID cutover, which is slated for deletion),
-this module is permanent: it is where any future property rename registers its
-legacy key.
+A future property rename registers its legacy key here, and its entry in
+``registry``.
 """
 
 import sys
 
 import bpy  # pyright: ignore
 
-from ..models.groups import get_addon_data, iterate_object_groups
+from ...models.groups import get_addon_data, iterate_object_groups
 
 # Legacy ID-property key -> current State field.
 #

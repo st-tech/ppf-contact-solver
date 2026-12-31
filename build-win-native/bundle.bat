@@ -809,14 +809,6 @@ if "!HAS_CUDA!"=="1" (
     echo See: https://docs.nvidia.com/cuda/eula/index.html
     echo.
     echo.
-    echo Eigen
-    echo -----
-    echo Eigen is a C++ template library for linear algebra.
-    echo Licensed under the Mozilla Public License 2.0 ^(MPL2^).
-    echo.
-    echo See: https://eigen.tuxfamily.org/
-    echo.
-    echo.
     )
 )
 if "!HAS_ROCM!"=="1" (

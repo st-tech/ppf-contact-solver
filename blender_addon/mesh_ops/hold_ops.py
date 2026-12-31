@@ -17,16 +17,14 @@ import bpy  # pyright: ignore
 from bpy.props import BoolProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
-from ..core import girth, pin_follow, selection
+from ..core import edit_sync, girth, pin_follow, selection
 from ..core.availability import refuse_when_unavailable
+from ..core.numpy_mesh_utils import edge_vertex_indices, loop_edge_indices, loop_vertex_indices
 from ..core.stepped import drain, running_label
-from ..core.uuid_registry import compute_vg_hash, get_object_by_uuid, get_object_uuid, get_or_create_object_uuid
+from ..core.uuid_registry import get_object_by_uuid, get_object_uuid, get_or_create_object_uuid, hash_indices
 from ..i18n.text import iface_
 from ..models.groups import (
-    decode_vertex_group_identifier,
-    encode_vertex_group_identifier,
-    invalidate_overlays,
-    iterate_active_object_groups,
+    decode_vertex_group_identifier, encode_vertex_group_identifier, invalidate_overlays, iterate_active_object_groups, member_index,
 )
 from . import seam_ops
 
@@ -80,14 +78,65 @@ def _members(obj, names) -> set:
     slots = _slots(obj, names)
     if not slots:
         return set()
-    seam_ops._sync_edit(obj)
-    return {v.index for v in obj.data.vertices if any(g.group in slots for g in v.groups)}
+    if obj.mode == "EDIT":
+        import bmesh  # pyright: ignore
+
+        bm = bmesh.from_edit_mesh(obj.data)
+        layer = bm.verts.layers.deform.active
+        if layer is None:
+            return set()
+        bm.verts.index_update()
+        return {v.index for v in bm.verts if (own := v[layer]) and not slots.isdisjoint(own.keys())}
+    held = set()
+    for v in obj.data.vertices:
+        for g in v.groups:
+            if g.group in slots:
+                held.add(v.index)
+                break
+    return held
+
+
+def _hash_of(obj, name) -> str:
+    """``compute_vg_hash`` of the vertex group *name*, read as :func:`_members` reads it."""
+    return str(hash_indices(sorted(_members(obj, {name}))))
+
+
+def _pins_by_object(scene) -> dict:
+    """The pins of every object in a Shell group, ``{UUID: [(pin, vertex group
+    name)]}``: :func:`_pins_of` in :func:`_group_of` for each of them, from one
+    walk of the groups instead of one per object."""
+    out: dict = {}
+    for group in iterate_active_object_groups(scene):
+        if group.object_type != "SHELL":
+            continue
+        own = {a.uuid for a in group.assigned_objects if a.uuid} - out.keys()
+        out.update((uid, []) for uid in own)
+        for pin in group.pin_vertex_groups:
+            if pin.object_uuid in own:
+                out[pin.object_uuid].append((pin, decode_vertex_group_identifier(pin.name)[1]))
+    return out
 
 
 def slots(scene, obj) -> set:
     """The numbers of the vertex groups that hold *obj* on a body."""
     group = _group_of(scene, obj)
     return _slots(obj, {name for _, name in _holds_of(group, obj)}) if group is not None else set()
+
+
+def slots_of_all(scene, objects) -> list:
+    """:func:`slots` of each of *objects*, from one walk of the groups: the
+    pins of a group are walked once, not once per object."""
+    owner, held = {}, {}
+    for group in iterate_active_object_groups(scene):
+        if group.object_type != "SHELL":
+            continue
+        own = {a.uuid for a in group.assigned_objects if a.uuid} - owner.keys()
+        owner.update(dict.fromkeys(own))
+        for pin in group.pin_vertex_groups:
+            if pin.object_uuid in own and pin_follow.follows(pin):
+                held.setdefault(pin.object_uuid, set()).add(decode_vertex_group_identifier(pin.name)[1])
+    names = [held.get(get_object_uuid(obj)) for obj in objects]
+    return [_slots(obj, own) if own else set() for obj, own in zip(objects, names)]
 
 
 def _write(obj, name, vertices, put) -> None:
@@ -111,6 +160,7 @@ def _write(obj, name, vertices, put) -> None:
         elif vg.index in weights:
             del weights[vg.index]
     bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+    edit_sync.changed(obj)
     seam_ops._sync_edit(obj)
 
 
@@ -195,7 +245,7 @@ def hold(scene, obj, vertices, body=None):
         pin.object_uuid = uuid
         pin_follow.set_followed(pin, body.name)
         group.pin_vertex_groups_index = len(group.pin_vertex_groups) - 1
-    pin.vg_hash = str(compute_vg_hash(obj, name))
+    pin.vg_hash = _hash_of(obj, name)
     invalidate_overlays()
     return body, len(new)
 
@@ -216,7 +266,7 @@ def release(scene, obj, vertices=None) -> int:
         gone += len(out)
         if out != has:
             _write(obj, name, out, False)
-            pin.vg_hash = str(compute_vg_hash(obj, name))
+            pin.vg_hash = _hash_of(obj, name)
             continue
         dropped = True
         index = next(k for k, p in enumerate(group.pin_vertex_groups) if p == pin)
@@ -232,9 +282,11 @@ def release(scene, obj, vertices=None) -> int:
 
 def described(scene) -> list:
     """``{"object", "pin", "body", "vertices"}`` of every hold."""
-    out = []
+    out, pins = [], _pins_by_object(scene)
     for obj in seam_ops._shell_pieces(scene):
-        for pin, name in _holds_of(_group_of(scene, obj), obj):
+        for pin, name in pins.get(get_object_uuid(obj), ()):
+            if not pin_follow.follows(pin):
+                continue
             run = sorted(_members(obj, {name}))
             if run:
                 out.append({"object": obj.name, "pin": name, "body": pin_follow.followed_name(pin), "vertices": run})
@@ -244,17 +296,13 @@ def described(scene) -> list:
 def outline(obj, vertices) -> np.ndarray:
     """The edges ``(n, 2)`` between two of *vertices* that border the rest of
     the cloth: a held edge itself, or the outline of a held area."""
+    with edit_sync.edited_mesh(obj) as mesh:
+        ends, corner, edge = edge_vertex_indices(mesh), loop_vertex_indices(mesh), loop_edge_indices(mesh)
     mesh = obj.data
     inside = np.zeros(len(mesh.vertices), dtype=bool)
     inside[vertices] = True
-    ends = np.empty(2 * len(mesh.edges), dtype=np.int32)
-    mesh.edges.foreach_get("vertices", ends)
-    ends = ends.reshape(-1, 2)
     full = np.zeros(len(ends))
     if len(mesh.polygons):
-        corner, edge = (np.empty(len(mesh.loops), dtype=np.int32) for _ in range(2))
-        mesh.loops.foreach_get("vertex_index", corner)
-        mesh.loops.foreach_get("edge_index", edge)
         start = np.empty(len(mesh.polygons), dtype=np.int32)
         mesh.polygons.foreach_get("loop_start", start)
         faces = np.logical_and.reduceat(inside[corner], start)
@@ -310,25 +358,28 @@ def _joined(parent, x):
     return x
 
 
-def _openings(scene) -> list:
+def _openings_steps(scene):
     """The openings of each sewn garment, as ``[[edge, ...], ...]`` per garment,
     an edge being ``(object, vertex, vertex)``. An opening is a closed ring of
-    cut edges that no seam joins, and it may run over several pieces."""
+    cut edges that no seam joins, and it may run over several pieces. A step
+    for each piece."""
     pieces = {obj.name: obj for obj in seam_ops._shell_pieces(scene)}
     sewn = seam_ops._sewn_edges(scene)
     garment, corner = {}, {}
-    for pair in seam_ops._state(scene).merge_pairs:
-        seams = seam_ops.read_seams(pair)
-        a, b = seam_ops.pair_roles(scene, pair) if seams else (None, None)
-        if a is None or a.name not in pieces or b.name not in pieces:
-            continue
-        garment[_joined(garment, a.name)] = _joined(garment, b.name)
-        for seam in seams:
-            far = seam["b"][::-1] if seam["reverse"] else seam["b"]
-            for x, y in ((seam["a"][0], far[0]), (seam["a"][-1], far[-1])):
-                corner[_joined(corner, (a.name, x))] = _joined(corner, (b.name, y))
+    with member_index():        # both pieces of every seam are asked for their group
+        for pair in seam_ops._state(scene).merge_pairs:
+            seams = seam_ops.read_seams(pair)
+            a, b = seam_ops.pair_roles(scene, pair) if seams else (None, None)
+            if a is None or a.name not in pieces or b.name not in pieces:
+                continue
+            garment[_joined(garment, a.name)] = _joined(garment, b.name)
+            for seam in seams:
+                far = seam["b"][::-1] if seam["reverse"] else seam["b"]
+                for x, y in ((seam["a"][0], far[0]), (seam["a"][-1], far[-1])):
+                    corner[_joined(corner, (a.name, x))] = _joined(corner, (b.name, y))
     ring, degree, edges = {}, {}, []
     for name, obj in pieces.items():
+        yield
         for x, y in seam_ops._boundary_edges(obj):
             if frozenset((x, y)) in sewn.get(name, ()):
                 continue
@@ -362,11 +413,17 @@ def sliding_steps(scene):
     tri = np.concatenate([body[2] + b for body, b in zip(bodies, base)])
     tape = girth.Tape(points, tri)
     out = []
-    for rings in _openings(scene):
+    openings = yield from _openings_steps(scene)
+    # Names, not pins: a list of pins is not kept over a yield.
+    pinned = {uid: {name for _, name in pins} for uid, pins in _pins_by_object(scene).items() if pins}
+    for rings in openings:
+        yield
         pieces = {obj.name: obj for ring in rings for obj, _, _ in ring}
-        if any(_is_pinned(scene, obj) for obj in pieces.values()):
+        if any(names and _members(obj, names) for obj in pieces.values()
+               for names in (pinned.get(get_object_uuid(obj)),)):
             continue
-        arrays = {name: seam_ops._piece_arrays(scene, obj) for name, obj in pieces.items()}
+        with member_index():
+            arrays = {name: seam_ops._piece_arrays(scene, obj) for name, obj in pieces.items()}
 
         def places(ring, arrays=arrays):
             return np.array([arrays[obj.name][0][v] for obj, *edge in ring for v in edge])
@@ -431,8 +488,11 @@ def is_held(context) -> bool:
             return False
         bm = bmesh.from_edit_mesh(obj.data)
         layer = bm.verts.layers.deform.active
-        if layer is None or any(e.select and not all(on & set(v[layer].keys()) for v in e.verts) for e in bm.edges):
+        if layer is None:
             return False
+        for e in bm.edges:
+            if e.select and not all(on & set(v[layer].keys()) for v in e.verts):
+                return False
     return some
 
 
@@ -453,6 +513,7 @@ class OBJECT_OT_TailorHold(Operator):
     def poll(cls, context):
         return seam_ops._poll(cls)
 
+    @edit_sync.once()
     def execute(self, context):
         scene = context.scene
         try:

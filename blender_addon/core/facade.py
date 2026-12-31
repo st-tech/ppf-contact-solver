@@ -465,6 +465,11 @@ class CommunicatorFacade:
             self._bind_report_scene(context)
         return accepted
 
+    def params_changed_since_run(self) -> bool:
+        """Whether the server's parameters are no longer those of its latest run."""
+        state = self._engine.state
+        return bool(state.run_param_hash) and state.run_param_hash != state.server_param_hash
+
     def saved_state_frames(self) -> list[int]:
         """Resumable checkpoint frames from the latest server response.
 

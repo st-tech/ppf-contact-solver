@@ -104,6 +104,9 @@ class MockLayout:
     def row(self, *a, **k):
         return MockLayout(self.sink)
 
+    def column(self, *a, **k):
+        return MockLayout(self.sink)
+
     def label(self, *a, text="", **k):
         self.sink["labels"].append(text)
 
