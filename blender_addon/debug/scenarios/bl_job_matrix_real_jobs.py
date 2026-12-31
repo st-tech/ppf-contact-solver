@@ -52,6 +52,10 @@ BACKENDS = ("real",)
 # The timer jobs, the modal Resolve run, the window's scene and Full Copy
 # need Blender's event loop, which --background does not run.
 NEEDS_EVENT_LOOP = True
+# A run of this scene's ~50 steps can finish on a GPU between two status
+# polls, so the engine never reads it as running. Each step waits this long,
+# so the run lasts several polls.
+KNOBS = {"PPF_STEP_DELAY_MS": "50"}
 
 MATRIX = Path(__file__).with_name("_job_matrix.json")
 
