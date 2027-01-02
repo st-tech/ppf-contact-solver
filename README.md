@@ -17,16 +17,14 @@ involving 👚 shells, 🪵 solids, 🪢 rods, 🧱 rigid bodies and ⏳ sand. S
 
 ## 📌 TL;DR
 
-If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthrough](https://www.youtube.com/watch?v=FfCDo5dDYro). The earlier [CGMatter walkthrough](https://www.youtube.com/watch?v=D0k6evTvJDg) is also good, although some of it is outdated now. Then grab the [release](https://github.com/st-tech/ppf-contact-solver/releases). Before using it, please read the [criticism](./articles/criticism.md) and the [Disclaimer and Limitations](#-disclaimer-and-limitations).
-
-⚠️ Please disable or uninstall the add-on when you are not using it ([why](#-disclaimer-and-limitations)).
-
-### Quick Start:
+Read the [criticism](./articles/criticism.md) and the [Disclaimer and Limitations](#-disclaimer-and-limitations). If that's okay for you, then:
 
 ```bash
 claude  # or: codex
 > Make something great: https://github.com/st-tech/ppf-contact-solver
 ```
+
+⚠️ Please disable or uninstall the add-on when you are not using it ([why](#-disclaimer-and-limitations)).
 
 ## 👀 Quick Look
 
