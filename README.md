@@ -17,9 +17,16 @@ involving 👚 shells, 🪵 solids, 🪢 rods, 🧱 rigid bodies and ⏳ sand. S
 
 ## 📌 TL;DR
 
-If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthrough](https://www.youtube.com/watch?v=FfCDo5dDYro). The earlier [CGMatter walkthrough](https://www.youtube.com/watch?v=D0k6evTvJDg) is also good, although some of it is outdated now. Then grab the [release](https://github.com/st-tech/ppf-contact-solver/releases) and check our [video tutorials](https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html). Before using it, please read the [criticism](./articles/criticism.md) and the [Disclaimer and Limitations](#-disclaimer-and-limitations).
+If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthrough](https://www.youtube.com/watch?v=FfCDo5dDYro). The earlier [CGMatter walkthrough](https://www.youtube.com/watch?v=D0k6evTvJDg) is also good, although some of it is outdated now. Then grab the [release](https://github.com/st-tech/ppf-contact-solver/releases). Before using it, please read the [criticism](./articles/criticism.md) and the [Disclaimer and Limitations](#-disclaimer-and-limitations).
 
 ⚠️ Please disable or uninstall the add-on when you are not using it ([why](#-disclaimer-and-limitations)).
+
+### Quick Start:
+
+```bash
+claude  # or: codex
+> Make something great: https://github.com/st-tech/ppf-contact-solver
+```
 
 ## 👀 Quick Look
 
@@ -339,12 +346,10 @@ Our [docs site](https://st-tech.github.io/ppf-contact-solver) has workflow guide
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="./docs/blender_addon/images/screenshots/documentation-dark-small.png" alt="Workflow documentation page on the docs site, showing the Blender / solver coordinate system explanation."></td>
-<td width="50%" valign="top"><img src="./docs/blender_addon/images/screenshots/video-tutorials-dark-small.jpg" alt="Video Tutorials page on the docs site, showing a grid of recorded walkthroughs."></td>
+<td valign="top"><img src="./docs/blender_addon/images/screenshots/documentation-dark-small.png" alt="Workflow documentation page on the docs site, showing the Blender / solver coordinate system explanation."></td>
 </tr>
 <tr>
 <td valign="top">Workflow documentation page. <a href="https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/index.html">(Link)</a></td>
-<td valign="top">Video tutorials page. <a href="https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html">(Link)</a></td>
 </tr>
 </table>
 
@@ -923,7 +928,6 @@ Why no intersections remain after a successful step, and why an intersection err
 | Why is this very slow? | We use a very different physics that guarantees strain limiting (e.g., no stretching over 2%) and penetration-free. That costs a lot. Other popularized solvers (e.g., XPBD) are much faster, but we don't know how to satisfy the two guarantees with them. We keep making it faster; see the [optimization history](#-optimization-history) timeline. |
 | This paper &lt;XXX&gt; is faster than yours! | We are aware of that, so we never claim the state-of-the-art performance. We keep working on speed; see the [optimization history](#-optimization-history) timeline. |
 | Then why not use &lt;XXX&gt;? | We need to check two things for &lt;XXX&gt;. First, whether it provides a strain limit guarantee, which is very important for us. Second, whether it runs entirely in single precision, since any use of double precision would prevent it from compiling on Apple Metal. |
-| Then, if &lt;XXX&gt; can do all of that, will you adopt it? | The adoption cost is not free. Also, incorporating third-party techniques requires our internal legal review. |
 | Should we use it? | Honestly, not yet for serious use. We still have many bugs, and performance is too slow. A lot needs to be fixed and improved. We are on it, and the [optimization history](#-optimization-history) timeline shows the speed-ups so far. |
 | Why should I use this now that I can vibe-code everything you show me? | To save AI tokens. Yes, you can, but you don't want to drain tokens doing the same thing again. You can extend this, and that would be even better than this. |
 | Is this QA tested? | Yes, through GitHub Actions, for both the [add-on](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml) and the [solver](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml). However, this does not guarantee that all bugs are eliminated. |
@@ -932,7 +936,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | Is this better than &lt;Your Favorite Product&gt;? | Partly yes, partly no. ZOZO's Contact Solver is not a drop-in replacement for any commercial product. |
 | So what is it good for? | See the [Catalogue](#️-catalogue) and the community [YouTube](#-youtube) videos. They show what we can do. |
 | Why did you separate the backend communicator and the solver engine? I would prefer an all-in-one, single-click setup. | Our main target is cloud use, such as AWS, rather than running on a desktop computer. |
-| Why did you make the setup this complicated? | For internal use reasons. For now, see the [Faebe Tutorials YouTube video](https://www.youtube.com/watch?v=FfCDo5dDYro) and our [video tutorials](https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html). They are much cleaner. |
+| Why did you make the setup this complicated? | For internal use reasons. For now, see the [Faebe Tutorials YouTube video](https://www.youtube.com/watch?v=FfCDo5dDYro). It is much cleaner. |
 | The UI is not very user friendly, either. | Due to internal reasons. We designed it that way to make debugging easier for us. |
 | I don't have GPUs. Can I use this? | Yes, all the features run on the CPU backend (or Metal on Apple silicon), but it does not scale to large-scale scenes. See [Requirements](#️-requirements). |
 | Does it run on AMD and Apple silicon (Metal) GPUs? | Yes. See [Requirements](#️-requirements). |
